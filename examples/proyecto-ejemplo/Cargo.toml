@@ -1,0 +1,12 @@
+[package]
+name = "proyecto-ejemplo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "proyecto-ejemplo"
+path = "lib/main.rs"
+
+[dependencies]
+kairux = { path = "../.." }
