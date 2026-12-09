@@ -1,6 +1,31 @@
-/target
+# Build artifacts
+target/
 
-/mobile/target
-/tools/target
+# Generated packages
+*.apk
+*.aab
+*.ipa
+*.app
+*.msi
 
-/examples/proyecto-ejemplo/target
+# Generated images
+*.ppm
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Temporary files
+*.tmp
+*.log
+*.swp
+
+# System
+.DS_Store
+Thumbs.db
+
+# Signing credentials
+*.jks
+*.keystore
+*.p12

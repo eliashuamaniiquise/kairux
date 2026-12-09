@@ -1,9 +1,0 @@
-[package]
-name = "kairux-package"
-version = "0.1.0"
-edition = "2024"
-publish = false
-
-[[bin]]
-name = "kairux-package"
-path = "package.rs"
