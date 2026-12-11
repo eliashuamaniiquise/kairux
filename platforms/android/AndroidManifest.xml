@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Manifiesto mínimo del paquete de diagnóstico de empaquetado.
+  Decisiones:
+  - package: identificador de desarrollo, no de publicación.
+  - minSdk/targetSdk 33: API del dispositivo físico de pruebas
+    (Android 13); subir targetSDK exige revisar vigencia de
+    NativeActivity y políticas de instalación antes de publicar.
+  - hasCode=false: no hay bytecode propio; la clase de actividad
+    (android.app.NativeActivity) la aporta el sistema y el código
+    es la biblioteca nativa.
+  - extractNativeLibs=false: la .so se carga mapeada desde el
+    APK; exige zipalign con alineación de página (-p) en el pipeline.
+  - Sin permisos: el diagnóstico no usa red ni almacenamiento.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.kairux.probe"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+
+    <uses-sdk
+        android:minSdkVersion="33"
+        android:targetSdkVersion="33" />
+
+    <application
+        android:label="Kairux Probe"
+        android:hasCode="false"
+        android:extractNativeLibs="false">
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:label="Kairux Probe">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="kairux_android_probe" />
+        </activity>
+    </application>
+</manifest>

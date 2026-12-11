@@ -1,0 +1,64 @@
+use super::GalleryApp;
+use super::section;
+use crate::material::MaterialTheme;
+use crate::widgets::{BuildContext, Column, Text};
+use crate::View;
+
+/// Pantalla de diagnóstico: solo métricas reales del Runtime
+/// de esta construcción (ver `DiagnosticsInfo`). Sin FPS
+/// inventados ni refresco permanente: los valores se capturan
+/// al construir la raíz (navegar o tocar un botón reconstruye).
+pub(super) fn build(
+    app: &GalleryApp,
+    theme: &MaterialTheme,
+    ctx: &BuildContext,
+) -> View {
+    let _ = app;
+    let d = ctx.diagnostics();
+    let row = |label: &str, value: String| {
+        Text::new(format!("{label}: {value}")).color(theme.colors.on_surface)
+    };
+
+    Column::new()
+        .spacing(16)
+        .stretch()
+        .child(section(
+            theme,
+            "Dimensiones y densidad",
+            "Tamaños lógicos y físicos reales del frame; densidad fraccionaria aplicada una vez.",
+            Column::new()
+                .spacing(4)
+                .child(row("Lógico", format!("{}×{}", d.logical_width, d.logical_height)))
+                .child(row("Físico", format!("{}×{}", d.physical_width, d.physical_height)))
+                .child(row("Densidad", format!("{:.2}", d.density)))
+                .child(row("Framebuffer RGB24", format!("{} B", d.framebuffer_bytes))),
+        ))
+        .child(section(
+            theme,
+            "Caché tipográfica",
+            "Entradas retenidas e hits/misses acumulados del FontManager.",
+            Column::new()
+                .spacing(4)
+                .child(row("Entradas", d.glyph_entries.to_string()))
+                .child(row("Bytes en caché", d.glyph_used_bytes.to_string()))
+                .child(row("Hits", d.glyph_hits.to_string()))
+                .child(row("Misses", d.glyph_misses.to_string())),
+        ))
+        .child(section(
+            theme,
+            "Runtime",
+            "Ciclo de vida, invalidación pendiente y estado local (antes/reclamados en esta construcción).",
+            Column::new()
+                .spacing(4)
+                .child(row("Ciclo de vida", d.lifecycle.clone()))
+                .child(row("Invalidación pendiente", d.pending_invalidation.clone()))
+                .child(row("Estados retenidos antes", d.retained_states.to_string()))
+                .child(row("Reclamados en esta construcción", ctx.claimed_count().to_string()))
+                .child(row("Plataforma", format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH)))
+                .child(row("Renderer", "Software propio (CPU, sin GPU)".to_string())),
+        ))
+        .child(Text::new(
+            "Navega o toca un botón para reconstruir y refrescar estos valores.",
+        ))
+        .build()
+}

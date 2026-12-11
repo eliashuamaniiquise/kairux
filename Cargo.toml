@@ -8,6 +8,10 @@ edition = "2024"
 [lib]
 path = "lib/src/lib.rs"
 
+[[bin]]
+name = "kairux"
+path = "cli/main.rs"
+
 [[example]]
 name = "proyecto-ejemplo"
 path = "examples/proyecto-ejemplo/lib/main.rs"

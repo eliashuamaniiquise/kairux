@@ -1,0 +1,343 @@
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+};
+
+use crate::typography::{FontManager, FontManagerError};
+use crate::{ButtonId, Color, ScrollId, View};
+
+use super::compositor::Compositor;
+use super::layout::Layout;
+use super::surface::{Clip, Surface};
+
+pub(super) struct HitArea {
+    pub(super) id: ButtonId,
+    pub(super) clip: Clip,
+}
+
+/// Áreas de hit-testing tipográfico registradas al pintar un
+/// campo de texto: `(byte_offset, x_absoluta)` por frontera.
+pub(super) struct TextHitArea {
+    pub(super) id: ButtonId,
+    pub(super) positions: Vec<(usize, i128)>,
+}
+
+pub(super) struct ScrollArea {
+    pub(super) id: ScrollId,
+    pub(super) clip: Clip,
+    pub(super) max_offset: usize,
+}
+
+/// Contexto gráfico y orquestador del motor.
+///
+/// Posee la `Surface`, el único `FontManager` de la aplicación
+/// —sus fuentes registradas y su caché de glifos persisten
+/// mientras el frame vive y se reutilizan entre renders; nunca
+/// se crea un administrador por carácter, widget o frame— y el
+/// estado de interacción y scroll entre renders.
+pub struct Frame {
+    surface: Surface,
+    hit_areas: Vec<HitArea>,
+    scroll_areas: Vec<ScrollArea>,
+    scroll_offsets: HashMap<ScrollId, usize>,
+    text_areas: Vec<TextHitArea>,
+    pressed: Option<ButtonId>,
+    typography: FontManager,
+}
+
+impl Frame {
+    pub fn new(width: usize, height: usize, background: Color) -> io::Result<Self> {
+        let surface = Surface::new(width, height, background)?;
+        let typography = FontManager::with_builtin_fonts().map_err(io::Error::other)?;
+        Ok(Self {
+            surface,
+            hit_areas: Vec::new(),
+            scroll_areas: Vec::new(),
+            scroll_offsets: HashMap::new(),
+            text_areas: Vec::new(),
+            pressed: None,
+            typography,
+        })
+    }
+
+    /// Administrador tipográfico persistente de esta superficie.
+    pub fn typography(&self) -> &FontManager {
+        &self.typography
+    }
+
+    /// Acceso mutable al administrador tipográfico persistente.
+    pub fn typography_mut(&mut self) -> &mut FontManager {
+        &mut self.typography
+    }
+
+    /// Cambia el tamaño de la superficie. Renderiza de nuevo antes de leerla.
+    pub fn resize(&mut self, width: usize, height: usize) -> io::Result<()> {
+        self.resize_with_density_f32(width, height, self.surface.density())
+    }
+
+    /// Ajusta las dimensiones lógicas a densidad 1× o 2× (contrato heredado).
+    pub fn resize_with_density(
+        &mut self,
+        width: usize,
+        height: usize,
+        density: usize,
+    ) -> io::Result<()> {
+        match density {
+            1 | 2 => self.resize_with_density_f32(width, height, density as f32),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "densidad inválida",
+            )),
+        }
+    }
+
+    /// Ajusta las dimensiones lógicas con densidad fraccionaria
+    /// (`0 < density ≤ 8`, finita). Las físicas son
+    /// `round(lógicas × densidad)` por eje.
+    pub fn resize_with_density_f32(
+        &mut self,
+        width: usize,
+        height: usize,
+        density: f32,
+    ) -> io::Result<()> {
+        let before = (
+            self.surface.dimensions(),
+            self.surface.pixel_dimensions(),
+            self.surface.density(),
+        );
+        self.surface.resize_with_density(width, height, density)?;
+        self.after_resize(before);
+        Ok(())
+    }
+
+    /// Ajusta por dimensiones físicas exactas (p. ej. una
+    /// ventana nativa de 1080×2400) y densidad fraccionaria;
+    /// las lógicas se derivan redondeando `physical / density`.
+    pub fn resize_physical_with_density(
+        &mut self,
+        physical_width: usize,
+        physical_height: usize,
+        density: f32,
+    ) -> io::Result<()> {
+        let before = (
+            self.surface.dimensions(),
+            self.surface.pixel_dimensions(),
+            self.surface.density(),
+        );
+        self.surface
+            .resize_physical_with_density(physical_width, physical_height, density)?;
+        self.after_resize(before);
+        Ok(())
+    }
+
+    fn after_resize(&mut self, before: ((usize, usize), (usize, usize), f32)) {
+        let after = (
+            self.surface.dimensions(),
+            self.surface.pixel_dimensions(),
+            self.surface.density(),
+        );
+        if before != after {
+            self.hit_areas.clear();
+            self.scroll_areas.clear();
+            self.text_areas.clear();
+            self.pressed = None;
+        }
+    }
+
+    /// Densidad física vigente (para detección de cambios en Runtime).
+    pub(crate) fn density(&self) -> f32 {
+        self.surface.density()
+    }
+
+    /// Tamaño intrínseco del árbol en su disposición compacta, en píxeles lógicos.
+    ///
+    /// Mide con el mismo `FontManager` y las mismas restricciones
+    /// que el pintado, sin rasterizar glifos.
+    pub fn intrinsic_size(&self, root: &View) -> Result<(usize, usize), FontManagerError> {
+        let layout = Layout::measure(root, 0, &self.typography)?;
+        Ok((layout.width, layout.height))
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) {
+        self.surface.dimensions()
+    }
+
+    /// Dimensiones físicas del búfer devuelto por `pixels`.
+    pub fn pixel_dimensions(&self) -> (usize, usize) {
+        self.surface.pixel_dimensions()
+    }
+
+    pub fn pixels(&self) -> &[Color] {
+        self.surface.pixels()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn background(&self) -> Color {
+        self.surface.background()
+    }
+
+    pub fn render(&mut self, root: &View) -> Result<(), FontManagerError> {
+        self.render_revealing(root, None)
+    }
+
+    pub(crate) fn render_revealing(
+        &mut self,
+        root: &View,
+        target: Option<ButtonId>,
+    ) -> Result<(), FontManagerError> {
+        self.surface.clear();
+        self.hit_areas.clear();
+        self.scroll_areas.clear();
+        self.text_areas.clear();
+        let (width, height) = self.surface.dimensions();
+        let mut layout = Layout::measure(root, width, &self.typography)?;
+        layout.arrange_root(width, height);
+        if let Some(target) = target {
+            layout.reveal_text_field(target, &mut self.scroll_offsets);
+        }
+        let clip = Clip {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+        let mut compositor = Compositor {
+            surface: &mut self.surface,
+            fonts: &mut self.typography,
+            hit_areas: &mut self.hit_areas,
+            scroll_areas: &mut self.scroll_areas,
+            scroll_offsets: &mut self.scroll_offsets,
+            text_areas: &mut self.text_areas,
+            pressed: self.pressed,
+        };
+        compositor.paint(&layout, 0, 0, clip)
+    }
+
+    fn button_at(&self, x: usize, y: usize) -> Option<ButtonId> {
+        self.hit_areas
+            .iter()
+            .rev()
+            .find(|area| area.clip.contains(x, y))
+            .map(|area| area.id)
+    }
+
+    /// Registra la pulsación del botón primario en coordenadas del búfer.
+    pub fn pointer_down(&mut self, x: usize, y: usize) -> bool {
+        let pressed = self.button_at(x, y);
+        std::mem::replace(&mut self.pressed, pressed) != pressed
+    }
+
+    pub fn pressed_button(&self) -> Option<ButtonId> {
+        self.pressed
+    }
+
+    /// Área lógica `(x, y, w, h)` del botón presionado, si hay
+    /// una registrada (para controles con captura de puntero).
+    pub fn pressed_area(&self) -> Option<(ButtonId, (usize, usize, usize, usize))> {
+        let id = self.pressed?;
+        let area = self.hit_areas.iter().rev().find(|area| area.id == id)?;
+        let (left, top, right, bottom) = (area.clip.left, area.clip.top, area.clip.right, area.clip.bottom);
+        Some((id, (left, top, right.saturating_sub(left), bottom.saturating_sub(top))))
+    }
+
+    /// Offset UTF-8 más cercano a `(x, y)` en el área tipográfica
+    /// del botón indicado (desempate: menor offset). `None` si el
+    /// botón no es un campo de texto registrado en el último render.
+    pub fn text_hit_offset(&self, id: ButtonId, x: usize, _y: usize) -> Option<usize> {
+        let area = self.text_areas.iter().rev().find(|area| area.id == id)?;
+        let target = x as i128;
+        let mut best: Option<(usize, i128)> = None;
+        for &(offset, pos_x) in &area.positions {
+            let distance = (pos_x - target).abs();
+            if best.is_none_or(|(_, best_distance)| distance < best_distance) {
+                best = Some((offset, distance));
+            }
+        }
+        best.map(|(offset, _)| offset)
+    }
+
+    /// Cancela una pulsación al iniciar un gesto o perder el puntero.
+    pub fn pointer_cancel(&mut self) -> bool {
+        self.pressed.take().is_some()
+    }
+
+    /// Activa el botón si la pulsación y la liberación ocurren sobre el mismo control.
+    pub fn pointer_up(&mut self, x: usize, y: usize) -> Option<ButtonId> {
+        let pressed = self.pressed.take();
+        pressed.filter(|&id| Some(id) == self.button_at(x, y))
+    }
+
+    /// Copia de los offsets de scroll por `ScrollId` (para que
+    /// una lista virtual pueda construirse en la ventana actual).
+    pub(crate) fn scroll_offsets_snapshot(&self) -> std::collections::HashMap<ScrollId, usize> {
+        self.scroll_offsets.clone()
+    }
+
+    pub(crate) fn set_scroll_offset(&mut self, id: ScrollId, offset: usize) {
+        if offset == 0 {
+            self.scroll_offsets.remove(&id);
+        } else {
+            self.scroll_offsets.insert(id, offset);
+        }
+    }
+
+    pub(crate) fn scroll_offsets_to_reveal(
+        &self,
+        root: &View,
+        target: ButtonId,
+    ) -> Result<HashMap<ScrollId, usize>, FontManagerError> {
+        let (width, height) = self.dimensions();
+        let mut layout = Layout::measure(root, width, &self.typography)?;
+        layout.arrange_root(width, height);
+        let mut offsets = self.scroll_offsets.clone();
+        layout.reveal_text_field(target, &mut offsets);
+        offsets.retain(|&id, offset| *offset != self.scroll_offset(id));
+        Ok(offsets)
+    }
+
+    /// Offset vertical actual de un contenedor de scroll
+    /// (0 si nunca se registró). Diagnóstico para hosts/tests.
+    pub fn scroll_offset(&self, id: ScrollId) -> usize {
+        self.scroll_offsets.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Desplaza el contenedor visible bajo el puntero. Un delta positivo baja.
+    /// Si devuelve `true`, renderiza de nuevo antes de procesar otro evento.
+    pub fn scroll_vertical(&mut self, x: usize, y: usize, delta: isize) -> bool {
+        self.scroll_vertical_id(x, y, delta).is_some()
+    }
+
+    /// Como `scroll_vertical`, devolviendo el `ScrollId` desplazado.
+    pub(crate) fn scroll_vertical_id(
+        &mut self,
+        x: usize,
+        y: usize,
+        delta: isize,
+    ) -> Option<ScrollId> {
+        for area in self
+            .scroll_areas
+            .iter()
+            .rev()
+            .filter(|area| area.clip.contains(x, y))
+        {
+            let offset = self.scroll_offsets.get(&area.id).copied().unwrap_or(0);
+            let next = offset.saturating_add_signed(delta).min(area.max_offset);
+            if next != offset {
+                self.scroll_offsets.insert(area.id, next);
+                self.hit_areas.clear();
+                self.pressed = None;
+                return Some(area.id);
+            }
+        }
+        None
+    }
+
+    pub fn write_ppm(&self, output: impl Write) -> io::Result<()> {
+        self.surface.write_ppm(output)
+    }
+
+    /// Presenta dos filas de píxeles por línea en una terminal ANSI truecolor.
+    pub fn write_terminal(&self, output: impl Write) -> io::Result<()> {
+        self.surface.write_terminal(output)
+    }
+}

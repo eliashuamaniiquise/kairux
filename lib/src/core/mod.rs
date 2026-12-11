@@ -1,0 +1,24 @@
+//! Núcleo arquitectónico de Kairux: tipos fundamentales sin
+//! dependencia de `Frame`, de las plataformas nativas ni de
+//! widgets concretos.
+//!
+//! La dirección de dependencias es:
+//! `core → typography` (solo para `TextStyle`/`FontFamily` en la
+//! representación declarativa de vistas), y el resto de capas
+//! (`frame`, `widgets`, `material`, `app`, plataformas) dependen
+//! del núcleo a través de la fachada pública de `lib.rs`.
+//! Typography no depende del núcleo: es una hoja sobre `std`.
+
+mod color;
+mod geometry;
+mod view;
+
+pub use color::Color;
+pub use geometry::{
+    BoxConstraints, CrossAxisAlignment, HorizontalAlignment, MainAxisAlignment,
+    VerticalAlignment,
+};
+pub use view::{ButtonId, ScrollId, View, button, column, row, row_or_column, vertical_scroll};
+
+pub(crate) use geometry::Axis;
+pub(crate) use view::{Content, Flow};

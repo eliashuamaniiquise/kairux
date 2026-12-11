@@ -1,0 +1,483 @@
+use std::collections::HashMap;
+use std::fmt;
+
+use super::{Font, GlyphId};
+
+/// Errores durante la interpretación de una fuente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FontParseError {
+    InvalidHeader,
+    UnsupportedFormat,
+    MissingTable([u8; 4]),
+    InvalidTable,
+    UnexpectedEnd,
+    InvalidGlyph,
+}
+
+impl fmt::Display for FontParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidHeader => {
+                write!(f, "Invalid font header")
+            }
+            Self::UnsupportedFormat => {
+                write!(f, "Unsupported font format")
+            }
+            Self::MissingTable(tag) => {
+                write!(
+                    f,
+                    "Missing font table: {}",
+                    String::from_utf8_lossy(tag)
+                )
+            }
+            Self::InvalidTable => {
+                write!(f, "Invalid font table")
+            }
+            Self::UnexpectedEnd => {
+                write!(f, "Unexpected end of font data")
+            }
+            Self::InvalidGlyph => {
+                write!(f, "Invalid glyph")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FontParseError {}
+
+/// Métricas generales expresadas en unidades de fuente.
+#[derive(Debug, Clone, Copy)]
+pub struct FontMetrics {
+    pub units_per_em: u16,
+    pub ascender: i16,
+    pub descender: i16,
+    pub line_gap: i16,
+    pub glyph_count: u16,
+}
+
+/// Métricas horizontales sin rasterizar.
+#[derive(Debug, Clone, Copy)]
+pub struct HorizontalMetrics {
+    pub advance_width: u16,
+    pub left_side_bearing: i16,
+}
+
+/// Registro de una tabla TrueType.
+#[derive(Debug, Clone, Copy)]
+struct TableRecord {
+    offset: usize,
+    length: usize,
+}
+
+/// Lector seguro de datos Big Endian.
+struct Reader<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+
+    fn bytes(
+        &self,
+        offset: usize,
+        length: usize,
+    ) -> Result<&'a [u8], FontParseError> {
+        let end = offset
+            .checked_add(length)
+            .ok_or(FontParseError::InvalidTable)?;
+
+        self.data
+            .get(offset..end)
+            .ok_or(FontParseError::UnexpectedEnd)
+    }
+
+    fn u16(&self, offset: usize) -> Result<u16, FontParseError> {
+        let bytes = self.bytes(offset, 2)?;
+
+        Ok(u16::from_be_bytes([
+            bytes[0],
+            bytes[1],
+        ]))
+    }
+
+    fn i16(&self, offset: usize) -> Result<i16, FontParseError> {
+        Ok(self.u16(offset)? as i16)
+    }
+
+    fn u32(&self, offset: usize) -> Result<u32, FontParseError> {
+        let bytes = self.bytes(offset, 4)?;
+
+        Ok(u32::from_be_bytes([
+            bytes[0],
+            bytes[1],
+            bytes[2],
+            bytes[3],
+        ]))
+    }
+}
+
+/// Parser de fuentes TrueType.
+pub struct FontParser<'a> {
+    reader: Reader<'a>,
+    tables: HashMap<[u8; 4], TableRecord>,
+    metrics: FontMetrics,
+    loca_format: i16,
+    horizontal_metric_count: u16,
+}
+
+impl<'a> FontParser<'a> {
+    pub fn parse(font: &'a Font) -> Result<Self, FontParseError> {
+        let reader = Reader::new(font.data());
+
+        if font.data().len() < 12 {
+            return Err(FontParseError::InvalidHeader);
+        }
+
+        let version = reader.u32(0)?;
+
+        // TrueType con contornos glyf.
+        if version != 0x0001_0000 {
+            return Err(FontParseError::UnsupportedFormat);
+        }
+
+        let table_count = usize::from(reader.u16(4)?);
+
+        let mut tables = HashMap::new();
+
+        for index in 0..table_count {
+            let position = 12 + index * 16;
+
+            let tag = reader.bytes(position, 4)?;
+
+            let offset = reader.u32(position + 8)? as usize;
+            let length = reader.u32(position + 12)? as usize;
+
+            // Verificar que la tabla esté dentro del archivo.
+            reader.bytes(offset, length)?;
+
+            tables.insert(
+                [tag[0], tag[1], tag[2], tag[3]],
+                TableRecord {
+                    offset,
+                    length,
+                },
+            );
+        }
+
+        let mut parser = Self {
+            reader,
+            tables,
+            metrics: FontMetrics {
+                units_per_em: 0,
+                ascender: 0,
+                descender: 0,
+                line_gap: 0,
+                glyph_count: 0,
+            },
+            loca_format: 0,
+            horizontal_metric_count: 0,
+        };
+
+        parser.read_metadata()?;
+
+        Ok(parser)
+    }
+
+    /// Obtiene el contenido binario de una tabla.
+    pub fn table(
+        &self,
+        tag: [u8; 4],
+    ) -> Result<&'a [u8], FontParseError> {
+        let record = self
+            .tables
+            .get(&tag)
+            .ok_or(FontParseError::MissingTable(tag))?;
+
+        self.reader.bytes(
+            record.offset,
+            record.length,
+        )
+    }
+
+    fn read_metadata(&mut self) -> Result<(), FontParseError> {
+        let head = Reader::new(self.table(*b"head")?);
+        let maxp = Reader::new(self.table(*b"maxp")?);
+        let hhea = Reader::new(self.table(*b"hhea")?);
+
+        let units_per_em = head.u16(18)?;
+
+        if !(16..=16384).contains(&units_per_em) {
+            return Err(FontParseError::InvalidTable);
+        }
+
+        let glyph_count = maxp.u16(4)?;
+        let metric_count = hhea.u16(34)?;
+        let loca_format = head.i16(50)?;
+
+        if glyph_count == 0
+            || metric_count == 0
+            || metric_count > glyph_count
+            || !matches!(loca_format, 0 | 1)
+        {
+            return Err(FontParseError::InvalidTable);
+        }
+
+        self.metrics = FontMetrics {
+            units_per_em,
+            ascender: hhea.i16(4)?,
+            descender: hhea.i16(6)?,
+            line_gap: hhea.i16(8)?,
+            glyph_count,
+        };
+
+        self.loca_format = loca_format;
+        self.horizontal_metric_count = metric_count;
+
+        // Verificar tablas requeridas.
+        self.table(*b"cmap")?;
+        self.table(*b"glyf")?;
+
+        let loca_size = (usize::from(glyph_count) + 1)
+            * if loca_format == 0 { 2 } else { 4 };
+
+        let hmtx_size = usize::from(metric_count) * 4
+            + usize::from(glyph_count - metric_count) * 2;
+
+        if self.table(*b"loca")?.len() < loca_size
+            || self.table(*b"hmtx")?.len() < hmtx_size
+        {
+            return Err(FontParseError::InvalidTable);
+        }
+
+        Ok(())
+    }
+
+    pub fn metrics(&self) -> &FontMetrics {
+        &self.metrics
+    }
+
+    /// Convierte unidades tipográficas en píxeles.
+    pub fn scale(&self, font_size: f32) -> f32 {
+        font_size / f32::from(self.metrics.units_per_em)
+    }
+
+    /// Obtiene las métricas horizontales de un glifo.
+    pub fn horizontal_metrics(
+        &self,
+        glyph: GlyphId,
+    ) -> Result<HorizontalMetrics, FontParseError> {
+        let index = usize::from(glyph.0);
+        let count = usize::from(self.horizontal_metric_count);
+
+        if glyph.0 >= self.metrics.glyph_count {
+            return Err(FontParseError::InvalidGlyph);
+        }
+
+        let hmtx = Reader::new(self.table(*b"hmtx")?);
+
+        if index < count {
+            Ok(HorizontalMetrics {
+                advance_width: hmtx.u16(index * 4)?,
+                left_side_bearing: hmtx.i16(index * 4 + 2)?,
+            })
+        } else {
+            Ok(HorizontalMetrics {
+                advance_width: hmtx.u16((count - 1) * 4)?,
+                left_side_bearing: hmtx.i16(
+                    count * 4 + (index - count) * 2,
+                )?,
+            })
+        }
+    }
+
+    /// Localiza los datos vectoriales de un glifo.
+    pub fn glyph_data(
+        &self,
+        glyph: GlyphId,
+    ) -> Result<&'a [u8], FontParseError> {
+        let index = usize::from(glyph.0);
+
+        if glyph.0 >= self.metrics.glyph_count {
+            return Err(FontParseError::InvalidGlyph);
+        }
+
+        let loca = Reader::new(self.table(*b"loca")?);
+        let glyf = Reader::new(self.table(*b"glyf")?);
+
+        let (start, end) = if self.loca_format == 0 {
+            (
+                usize::from(loca.u16(index * 2)?) * 2,
+                usize::from(loca.u16((index + 1) * 2)?) * 2,
+            )
+        } else {
+            (
+                loca.u32(index * 4)? as usize,
+                loca.u32((index + 1) * 4)? as usize,
+            )
+        };
+
+        let length = end
+            .checked_sub(start)
+            .ok_or(FontParseError::InvalidGlyph)?;
+
+        glyf.bytes(start, length)
+    }
+
+    /// Busca el identificador correspondiente a un carácter Unicode.
+    pub fn glyph_id(
+        &self,
+        character: char,
+    ) -> Result<Option<GlyphId>, FontParseError> {
+        let cmap = Reader::new(self.table(*b"cmap")?);
+        let count = usize::from(cmap.u16(2)?);
+
+        let mut format4 = None;
+        let mut format12 = None;
+
+        for index in 0..count {
+            let position = 4 + index * 8;
+
+            let platform = cmap.u16(position)?;
+            let encoding = cmap.u16(position + 2)?;
+            let offset = cmap.u32(position + 4)? as usize;
+
+            let unicode = platform == 0
+                || (platform == 3 && matches!(encoding, 1 | 10));
+
+            if !unicode {
+                continue;
+            }
+
+            match cmap.u16(offset)? {
+                4 => {
+                    let length = usize::from(cmap.u16(offset + 2)?);
+
+                    format4 = Some(Reader::new(
+                        cmap.bytes(offset, length)?,
+                    ));
+                }
+                12 => {
+                    let length = cmap.u32(offset + 4)? as usize;
+
+                    format12 = Some(Reader::new(
+                        cmap.bytes(offset, length)?,
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        let code = character as u32;
+
+        let glyph = if let Some(table) = format12 {
+            Self::cmap_format12(&table, code)?
+        } else if let Some(table) = format4 {
+            Self::cmap_format4(&table, code)?
+        } else {
+            return Err(FontParseError::UnsupportedFormat);
+        };
+
+        match glyph {
+            Some(0) | None => Ok(None),
+
+            Some(id) if id < self.metrics.glyph_count => {
+                Ok(Some(GlyphId(id)))
+            }
+
+            _ => Err(FontParseError::InvalidGlyph),
+        }
+    }
+
+    fn cmap_format4(
+        table: &Reader<'_>,
+        code: u32,
+    ) -> Result<Option<u16>, FontParseError> {
+        if code > 0xFFFF {
+            return Ok(None);
+        }
+
+        let code = code as u16;
+        let segment_count_x2 = table.u16(6)?;
+
+        if segment_count_x2 == 0 || segment_count_x2 % 2 != 0 {
+            return Err(FontParseError::InvalidTable);
+        }
+
+        let count = usize::from(segment_count_x2 / 2);
+
+        let end_codes = 14;
+        let start_codes = end_codes + count * 2 + 2;
+        let deltas = start_codes + count * 2;
+        let ranges = deltas + count * 2;
+
+        table.bytes(ranges, count * 2)?;
+
+        for index in 0..count {
+            let end = table.u16(end_codes + index * 2)?;
+            let start = table.u16(start_codes + index * 2)?;
+
+            if code < start || code > end {
+                continue;
+            }
+
+            let delta = table.u16(deltas + index * 2)?;
+            let range_position = ranges + index * 2;
+            let range = usize::from(table.u16(range_position)?);
+
+            let glyph = if range == 0 {
+                code.wrapping_add(delta)
+            } else {
+                let position = range_position
+                    + range
+                    + usize::from(code - start) * 2;
+
+                let id = table.u16(position)?;
+
+                if id == 0 {
+                    return Ok(None);
+                }
+
+                id.wrapping_add(delta)
+            };
+
+            return Ok(Some(glyph));
+        }
+
+        Ok(None)
+    }
+
+    fn cmap_format12(
+        table: &Reader<'_>,
+        code: u32,
+    ) -> Result<Option<u16>, FontParseError> {
+        let groups = table.u32(12)? as usize;
+
+        let length = groups
+            .checked_mul(12)
+            .ok_or(FontParseError::InvalidTable)?;
+
+        table.bytes(16, length)?;
+
+        for index in 0..groups {
+            let position = 16 + index * 12;
+
+            let start = table.u32(position)?;
+            let end = table.u32(position + 4)?;
+            let first_glyph = table.u32(position + 8)?;
+
+            if code >= start && code <= end {
+                let id = first_glyph
+                    .checked_add(code - start)
+                    .ok_or(FontParseError::InvalidGlyph)?;
+
+                return u16::try_from(id)
+                    .map(Some)
+                    .map_err(|_| FontParseError::InvalidGlyph);
+            }
+        }
+
+        Ok(None)
+    }
+}

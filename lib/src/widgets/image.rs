@@ -1,0 +1,91 @@
+use crate::{Content, View};
+
+use super::Widget;
+
+/// Imagen RGB de 8 bits por canal, empacada por filas y sin cabecera.
+#[derive(Clone, Copy)]
+pub struct RgbImage {
+    pub(crate) pixels: &'static [u8],
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+}
+
+impl RgbImage {
+    pub fn new(pixels: &'static [u8], width: usize, height: usize) -> Option<Self> {
+        if width == 0 || height == 0 || width.checked_mul(height)?.checked_mul(3)? != pixels.len() {
+            return None;
+        }
+        Some(Self {
+            pixels,
+            width,
+            height,
+        })
+    }
+
+    /// Llena una región recortando el excedente desde el centro.
+    pub fn cover(self, width: usize, height: usize) -> Image {
+        Image {
+            image: self,
+            width,
+            height,
+            opacity: 255,
+        }
+    }
+}
+
+pub struct Image {
+    image: RgbImage,
+    width: usize,
+    height: usize,
+    opacity: u8,
+}
+
+impl Image {
+    pub fn opacity(mut self, opacity: u8) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    pub fn build(self) -> View {
+        View::new(Content::Image(
+            self.image,
+            self.width,
+            self.height,
+            self.opacity,
+        ))
+    }
+}
+
+impl Widget for Image {
+    fn build(self) -> View {
+        Image::build(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RgbImage;
+    use crate::{Color, Frame};
+
+    #[test]
+    fn image_covers_and_respects_rounded_clip_at_fractional_density() {
+        let rgb = &[240, 48, 32, 40, 180, 210];
+        assert!(RgbImage::new(rgb, 2, 2).is_none());
+        let image = RgbImage::new(rgb, 2, 1).unwrap();
+        let mut frame = Frame::new(12, 12, Color(0, 0, 0)).unwrap();
+        frame.resize_with_density_f32(12, 12, 2.75).unwrap();
+        frame
+            .render(&image.cover(12, 12).build().rounded(4))
+            .unwrap();
+        assert_eq!(frame.pixels()[0], Color(0, 0, 0));
+        assert_eq!(frame.pixels()[16 * 33 + 9], Color(240, 48, 32));
+        assert_eq!(frame.pixels()[16 * 33 + 24], Color(40, 180, 210));
+        frame
+            .render(&image.cover(12, 12).opacity(128).build())
+            .unwrap();
+        assert_eq!(
+            frame.pixels()[16 * 33 + 9],
+            Color(0, 0, 0).mix(Color(240, 48, 32), 128)
+        );
+    }
+}

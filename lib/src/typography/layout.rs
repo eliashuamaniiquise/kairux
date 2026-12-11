@@ -1,0 +1,1230 @@
+use std::fmt;
+
+use super::{
+    FontParser,
+    FontParseError,
+    GlyphId,
+    Kerning,
+    SubpixelPosition,
+    TextStyle,
+};
+
+/// Alineación horizontal del texto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// Comportamiento del ajuste de línea.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextWrap {
+    None,
+
+    #[default]
+    Word,
+
+    Character,
+}
+
+/// Restricciones de composición.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutConfig {
+    pub max_width: Option<f32>,
+    pub align: TextAlign,
+    pub wrap: TextWrap,
+    pub density: f32,
+    pub kerning: bool,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            max_width: None,
+            align: TextAlign::Start,
+            wrap: TextWrap::Word,
+            density: 1.0,
+            kerning: true,
+        }
+    }
+}
+
+impl LayoutConfig {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
+    pub fn align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    pub fn wrap(mut self, wrap: TextWrap) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    pub fn density(mut self, density: f32) -> Self {
+        self.density = density;
+        self
+    }
+
+    pub fn kerning(mut self, enabled: bool) -> Self {
+        self.kerning = enabled;
+        self
+    }
+}
+
+/// Errores del sistema de composición.
+#[derive(Debug)]
+pub enum LayoutError {
+    Parse(FontParseError),
+    InvalidSize,
+    InvalidDensity,
+    InvalidWidth,
+    InvalidLineHeight,
+    InvalidSpacing,
+    InvalidPosition,
+    InvalidMetrics,
+    MissingGlyph(char),
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(error) => write!(f, "{error}"),
+
+            Self::InvalidSize => {
+                write!(f, "Invalid font size")
+            }
+
+            Self::InvalidDensity => {
+                write!(f, "Invalid display density")
+            }
+
+            Self::InvalidWidth => {
+                write!(f, "Invalid layout width")
+            }
+
+            Self::InvalidLineHeight => {
+                write!(f, "Invalid line height")
+            }
+
+            Self::InvalidSpacing => {
+                write!(f, "Invalid letter spacing")
+            }
+
+            Self::InvalidPosition => {
+                write!(f, "Invalid glyph position")
+            }
+
+            Self::InvalidMetrics => {
+                write!(f, "Invalid font metrics")
+            }
+
+            Self::MissingGlyph(character) => {
+                write!(f, "Missing glyph: {character}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LayoutError {}
+
+impl From<FontParseError> for LayoutError {
+    fn from(error: FontParseError) -> Self {
+        Self::Parse(error)
+    }
+}
+
+/// Glifo ubicado dentro de una línea.
+///
+/// Todas las coordenadas y avances se expresan
+/// en píxeles físicos.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PositionedGlyph {
+    pub id: GlyphId,
+    pub character: char,
+
+    /// Posición horizontal del origen del glifo.
+    pub x: f32,
+
+    /// Posición vertical de la línea base.
+    pub y: f32,
+
+    /// Avance horizontal original.
+    pub advance_x: f32,
+
+    /// Índice UTF-8 dentro del texto original.
+    pub byte_index: usize,
+
+    /// Posición física cuantizada.
+    pub position: SubpixelPosition,
+}
+
+/// Línea de texto compuesta.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextLine {
+    pub glyphs: Vec<PositionedGlyph>,
+    pub width: f32,
+    pub height: f32,
+    pub baseline: f32,
+    pub offset_x: f32,
+}
+
+impl TextLine {
+    pub fn is_empty(&self) -> bool {
+        self.glyphs.is_empty()
+    }
+
+    pub fn glyph_count(&self) -> usize {
+        self.glyphs.len()
+    }
+}
+
+/// Resultado de la composición tipográfica.
+///
+/// Las dimensiones almacenadas son físicas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutResult {
+    pub lines: Vec<TextLine>,
+    pub width: f32,
+    pub height: f32,
+    pub ascender: f32,
+    pub descender: f32,
+    pub line_height: f32,
+    pub font_size: f32,
+    pub density: f32,
+}
+
+impl LayoutResult {
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn glyph_count(&self) -> usize {
+        self.lines
+            .iter()
+            .map(TextLine::glyph_count)
+            .sum()
+    }
+
+    pub fn logical_width(&self) -> f32 {
+        self.width / self.density
+    }
+
+    pub fn logical_height(&self) -> f32 {
+        self.height / self.density
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.glyph_count() == 0
+    }
+}
+
+/// Glifo preparado para la composición.
+#[derive(Debug, Clone, Copy)]
+struct GlyphItem {
+    id: GlyphId,
+    character: char,
+    byte_index: usize,
+    advance: f32,
+}
+
+/// Estado temporal de una línea.
+#[derive(Debug, Default)]
+struct LineBuilder {
+    items: Vec<GlyphItem>,
+    positions: Vec<f32>,
+    width: f32,
+}
+
+impl LineBuilder {
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn last_id(&self) -> Option<GlyphId> {
+        self.items.last().map(|item| item.id)
+    }
+
+    fn append(
+        &mut self,
+        item: GlyphItem,
+        spacing: f32,
+    ) {
+        let x = self.width + spacing;
+
+        self.items.push(item);
+        self.positions.push(x);
+
+        self.width = x + item.advance;
+    }
+}
+
+/// Motor de composición tipográfica.
+pub struct TextLayout;
+
+impl TextLayout {
+    /// Compone un texto utilizando una fuente.
+    ///
+    /// El tamaño del estilo y las restricciones
+    /// se reciben en píxeles lógicos.
+    pub fn layout(
+        parser: &FontParser<'_>,
+        text: &str,
+        style: &TextStyle,
+        config: &LayoutConfig,
+    ) -> Result<LayoutResult, LayoutError> {
+        Self::validate(style, config)?;
+
+        let font_size = style.size * config.density;
+
+        if !font_size.is_finite()
+            || font_size <= 0.0
+        {
+            return Err(LayoutError::InvalidSize);
+        }
+
+        let scale = parser.scale(font_size);
+        let metrics = parser.metrics();
+
+        let ascender =
+            f32::from(metrics.ascender) * scale;
+
+        let descender =
+            -f32::from(metrics.descender) * scale;
+
+        let line_gap =
+            f32::from(metrics.line_gap) * scale;
+
+        let natural_height =
+            ascender + descender + line_gap;
+
+        let line_height = match style.line_height {
+            Some(multiplier) => {
+                font_size * multiplier
+            }
+
+            None => natural_height,
+        };
+
+        if !line_height.is_finite()
+            || line_height <= 0.0
+            || !ascender.is_finite()
+            || !descender.is_finite()
+        {
+            return Err(LayoutError::InvalidMetrics);
+        }
+
+        let max_width = config
+            .max_width
+            .map(|width| width * config.density);
+
+        if max_width.is_some_and(|width| {
+            !width.is_finite() || width <= 0.0
+        }) {
+            return Err(LayoutError::InvalidWidth);
+        }
+
+        let letter_spacing =
+            style.letter_spacing * config.density;
+
+        if !letter_spacing.is_finite() {
+            return Err(LayoutError::InvalidSpacing);
+        }
+
+        let leading =
+            line_height - ascender - descender;
+
+        let first_baseline =
+            ascender + leading * 0.5;
+
+        let mut result = LayoutResult {
+            lines: Vec::new(),
+            width: 0.0,
+            height: 0.0,
+            ascender,
+            descender,
+            line_height,
+            font_size,
+            density: config.density,
+        };
+
+        let mut current = LineBuilder::default();
+
+        let mut paragraph = Vec::new();
+
+        let mut characters =
+            text.char_indices().peekable();
+
+        while let Some((index, character)) =
+            characters.next()
+        {
+            match character {
+                '\n' | '\r' => {
+                    // CRLF cuenta como un solo salto.
+                    if character == '\r'
+                        && characters
+                            .peek()
+                            .is_some_and(|entry| {
+                                entry.1 == '\n'
+                            })
+                    {
+                        characters.next();
+                    }
+
+                    Self::compose_paragraph(
+                        parser,
+                        &paragraph,
+                        &mut current,
+                        &mut result,
+                        config,
+                        max_width,
+                        letter_spacing,
+                        first_baseline,
+                    )?;
+
+                    paragraph.clear();
+
+                    Self::finish_line(
+                        &mut current,
+                        &mut result,
+                        config,
+                        max_width,
+                        first_baseline,
+                    )?;
+                }
+
+                _ => {
+                    // Soporte inicial de tabulación:
+                    // cuatro espacios consecutivos.
+                    let repetitions =
+                        if character == '\t' {
+                            4
+                        } else {
+                            1
+                        };
+
+                    let mapped =
+                        if character == '\t' {
+                            ' '
+                        } else {
+                            character
+                        };
+
+                    let id = parser
+                        .glyph_id(mapped)?
+                        .ok_or(
+                            LayoutError::MissingGlyph(mapped)
+                        )?;
+
+                    let horizontal =
+                        parser.horizontal_metrics(id)?;
+
+                    let advance =
+                        f32::from(horizontal.advance_width)
+                            * scale;
+
+                    for _ in 0..repetitions {
+                        paragraph.push(GlyphItem {
+                            id,
+                            character: mapped,
+                            byte_index: index,
+                            advance,
+                        });
+                    }
+                }
+            }
+        }
+
+        Self::compose_paragraph(
+            parser,
+            &paragraph,
+            &mut current,
+            &mut result,
+            config,
+            max_width,
+            letter_spacing,
+            first_baseline,
+        )?;
+
+        Self::finish_line(
+            &mut current,
+            &mut result,
+            config,
+            max_width,
+            first_baseline,
+        )?;
+
+        result.height =
+            result.lines.len() as f32 * line_height;
+
+        if !result.height.is_finite() {
+            return Err(LayoutError::InvalidPosition);
+        }
+
+        Ok(result)
+    }
+
+    fn validate(
+        style: &TextStyle,
+        config: &LayoutConfig,
+    ) -> Result<(), LayoutError> {
+        if !style.size.is_finite()
+            || style.size <= 0.0
+        {
+            return Err(LayoutError::InvalidSize);
+        }
+
+        if !config.density.is_finite()
+            || config.density <= 0.0
+        {
+            return Err(LayoutError::InvalidDensity);
+        }
+
+        if let Some(width) = config.max_width {
+            if !width.is_finite() || width <= 0.0 {
+                return Err(LayoutError::InvalidWidth);
+            }
+        }
+
+        if !style.letter_spacing.is_finite() {
+            return Err(LayoutError::InvalidSpacing);
+        }
+
+        if let Some(height) = style.line_height {
+            if !height.is_finite() || height <= 0.0 {
+                return Err(LayoutError::InvalidLineHeight);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Calcula el espacio entre dos glifos.
+    fn spacing(
+        parser: &FontParser<'_>,
+        previous: Option<GlyphId>,
+        next: GlyphId,
+        size: f32,
+        letter_spacing: f32,
+        kerning: bool,
+    ) -> Result<f32, LayoutError> {
+        let Some(previous) = previous else {
+            return Ok(0.0);
+        };
+
+        let adjustment = if kerning {
+            Kerning::pixels(
+                parser,
+                previous,
+                next,
+                size,
+            )?
+        } else {
+            0.0
+        };
+
+        Ok(letter_spacing + adjustment)
+    }
+
+    /// Compone un párrafo aplicando su modo de ajuste.
+    fn compose_paragraph(
+        parser: &FontParser<'_>,
+        items: &[GlyphItem],
+        current: &mut LineBuilder,
+        result: &mut LayoutResult,
+        config: &LayoutConfig,
+        max_width: Option<f32>,
+        letter_spacing: f32,
+        first_baseline: f32,
+    ) -> Result<(), LayoutError> {
+        if config.wrap != TextWrap::Word {
+            for &item in items {
+                Self::append_item(
+                    parser,
+                    item,
+                    current,
+                    result,
+                    config,
+                    max_width,
+                    letter_spacing,
+                    first_baseline,
+                )?;
+            }
+
+            return Ok(());
+        }
+
+        let mut index = 0;
+
+        while index < items.len() {
+            let start = index;
+
+            let whitespace =
+                Self::breakable_space(
+                    items[index].character
+                );
+
+            index += 1;
+
+            while index < items.len()
+                && Self::breakable_space(
+                    items[index].character
+                ) == whitespace
+            {
+                index += 1;
+            }
+
+            let group = &items[start..index];
+
+            if whitespace {
+                for &item in group {
+                    Self::append_item(
+                        parser,
+                        item,
+                        current,
+                        result,
+                        config,
+                        max_width,
+                        letter_spacing,
+                        first_baseline,
+                    )?;
+                }
+
+                continue;
+            }
+
+            // Calcular el ancho de la palabra antes
+            // de agregarla a la línea.
+            let mut width = current.width;
+            let mut previous = current.last_id();
+
+            for item in group {
+                width += Self::spacing(
+                    parser,
+                    previous,
+                    item.id,
+                    result.font_size,
+                    letter_spacing,
+                    config.kerning,
+                )? + item.advance;
+
+                previous = Some(item.id);
+            }
+
+            if max_width.is_some_and(|max| width > max)
+                && !current.is_empty()
+            {
+                Self::finish_line(
+                    current,
+                    result,
+                    config,
+                    max_width,
+                    first_baseline,
+                )?;
+            }
+
+            // Si una palabra supera el ancho máximo,
+            // utilizar ajuste por caracteres.
+            for &item in group {
+                Self::append_item(
+                    parser,
+                    item,
+                    current,
+                    result,
+                    config,
+                    max_width,
+                    letter_spacing,
+                    first_baseline,
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn breakable_space(character: char) -> bool {
+        character.is_whitespace()
+            && character != '\u{00A0}'
+            && character != '\u{202F}'
+            && character != '\u{2007}'
+    }
+
+    fn append_item(
+        parser: &FontParser<'_>,
+        item: GlyphItem,
+        current: &mut LineBuilder,
+        result: &mut LayoutResult,
+        config: &LayoutConfig,
+        max_width: Option<f32>,
+        letter_spacing: f32,
+        first_baseline: f32,
+    ) -> Result<(), LayoutError> {
+        let mut spacing = Self::spacing(
+            parser,
+            current.last_id(),
+            item.id,
+            result.font_size,
+            letter_spacing,
+            config.kerning,
+        )?;
+
+        let projected_width =
+            current.width + spacing + item.advance;
+
+        if config.wrap != TextWrap::None
+            && !current.is_empty()
+            && max_width.is_some_and(|max| {
+                projected_width > max
+            })
+        {
+            Self::finish_line(
+                current,
+                result,
+                config,
+                max_width,
+                first_baseline,
+            )?;
+
+            spacing = 0.0;
+        }
+
+        // Evitar espacios iniciales generados
+        // por el ajuste automático de palabras.
+        if config.wrap == TextWrap::Word
+            && max_width.is_some()
+            && current.is_empty()
+            && Self::breakable_space(item.character)
+        {
+            return Ok(());
+        }
+
+        current.append(item, spacing);
+
+        if !current.width.is_finite() {
+            return Err(LayoutError::InvalidPosition);
+        }
+
+        Ok(())
+    }
+
+    /// Finaliza una línea y calcula sus posiciones.
+    fn finish_line(
+        current: &mut LineBuilder,
+        result: &mut LayoutResult,
+        config: &LayoutConfig,
+        max_width: Option<f32>,
+        first_baseline: f32,
+    ) -> Result<(), LayoutError> {
+        let mut builder = std::mem::take(current);
+
+        // Eliminar espacios finales en líneas
+        // ajustadas por palabras.
+        if config.wrap == TextWrap::Word
+            && max_width.is_some()
+        {
+            while builder.items.last().is_some_and(
+                |item| {
+                    Self::breakable_space(item.character)
+                }
+            ) {
+                builder.items.pop();
+                builder.positions.pop();
+            }
+
+            builder.width = match (
+                builder.items.last(),
+                builder.positions.last(),
+            ) {
+                (Some(item), Some(position)) => {
+                    position + item.advance
+                }
+
+                _ => 0.0,
+            };
+        }
+
+        let width = builder.width.max(0.0);
+
+        let available = max_width.unwrap_or(width);
+
+        let remaining =
+            (available - width).max(0.0);
+
+        let offset_x = match config.align {
+            TextAlign::Start => 0.0,
+            TextAlign::Center => remaining * 0.5,
+            TextAlign::End => remaining,
+        };
+
+        let baseline = first_baseline
+            + result.lines.len() as f32
+                * result.line_height;
+
+        let mut glyphs =
+            Vec::with_capacity(builder.items.len());
+
+        for (item, x) in builder
+            .items
+            .into_iter()
+            .zip(builder.positions)
+        {
+            let x = x + offset_x;
+            let y = baseline;
+
+            let position =
+                SubpixelPosition::new(x, y)
+                    .ok_or(LayoutError::InvalidPosition)?;
+
+            glyphs.push(PositionedGlyph {
+                id: item.id,
+                character: item.character,
+                x,
+                y,
+                advance_x: item.advance,
+                byte_index: item.byte_index,
+                position,
+            });
+        }
+
+        result.width = result.width.max(width);
+
+        result.lines.push(TextLine {
+            glyphs,
+            width,
+            height: result.line_height,
+            baseline,
+            offset_x,
+        });
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::typography::{
+        Font,
+        FontFamily,
+    };
+
+    fn roboto() -> Font {
+        Font::new(
+            FontFamily::Roboto,
+            include_bytes!(
+                "../../assets/fonts/Roboto/static/Roboto-Regular.ttf"
+            ).as_slice(),
+        )
+    }
+
+    #[test]
+    fn layout_single_line() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux",
+            &TextStyle::new(32.0),
+            &LayoutConfig::default(),
+        ).unwrap();
+
+        assert_eq!(result.line_count(), 1);
+        assert_eq!(result.glyph_count(), 6);
+        assert!(result.width > 0.0);
+        assert!(result.height > 0.0);
+    }
+
+    #[test]
+    fn layout_empty_text() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let result = TextLayout::layout(
+            &parser,
+            "",
+            &TextStyle::new(16.0),
+            &LayoutConfig::default(),
+        ).unwrap();
+
+        assert_eq!(result.line_count(), 1);
+        assert_eq!(result.glyph_count(), 0);
+        assert_eq!(result.width, 0.0);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn explicit_line_breaks() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux\nTypography\nEngine",
+            &TextStyle::new(24.0),
+            &LayoutConfig::default(),
+        ).unwrap();
+
+        assert_eq!(result.line_count(), 3);
+
+        assert!(
+            result.lines[1].baseline
+                > result.lines[0].baseline
+        );
+    }
+
+    #[test]
+    fn windows_line_breaks() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux\r\nEngine",
+            &TextStyle::new(24.0),
+            &LayoutConfig::default(),
+        ).unwrap();
+
+        assert_eq!(result.line_count(), 2);
+    }
+
+    #[test]
+    fn trailing_line_break() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux\n",
+            &TextStyle::new(24.0),
+            &LayoutConfig::default(),
+        ).unwrap();
+
+        assert_eq!(result.line_count(), 2);
+        assert!(result.lines[1].is_empty());
+    }
+
+    #[test]
+    fn word_wrapping() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let config = LayoutConfig::new()
+            .max_width(150.0)
+            .wrap(TextWrap::Word);
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux Native Typography Engine",
+            &TextStyle::new(24.0),
+            &config,
+        ).unwrap();
+
+        assert!(result.line_count() > 1);
+
+        for line in &result.lines {
+            assert!(line.width <= 150.01);
+        }
+    }
+
+    #[test]
+    fn character_wrapping() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let config = LayoutConfig::new()
+            .max_width(50.0)
+            .wrap(TextWrap::Character);
+
+        let result = TextLayout::layout(
+            &parser,
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            &TextStyle::new(24.0),
+            &config,
+        ).unwrap();
+
+        assert!(result.line_count() > 1);
+        assert_eq!(result.glyph_count(), 26);
+    }
+
+    #[test]
+    fn disable_wrapping() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let config = LayoutConfig::new()
+            .max_width(50.0)
+            .wrap(TextWrap::None);
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux Typography Engine",
+            &TextStyle::new(24.0),
+            &config,
+        ).unwrap();
+
+        assert_eq!(result.line_count(), 1);
+        assert!(result.width > 50.0);
+    }
+
+    #[test]
+    fn center_alignment() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let config = LayoutConfig::new()
+            .max_width(500.0)
+            .align(TextAlign::Center);
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux",
+            &TextStyle::new(32.0),
+            &config,
+        ).unwrap();
+
+        let line = &result.lines[0];
+
+        let expected =
+            (500.0 - line.width) * 0.5;
+
+        assert!(
+            (line.offset_x - expected).abs()
+                < 0.001
+        );
+    }
+
+    #[test]
+    fn end_alignment() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let config = LayoutConfig::new()
+            .max_width(500.0)
+            .align(TextAlign::End);
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux",
+            &TextStyle::new(32.0),
+            &config,
+        ).unwrap();
+
+        let line = &result.lines[0];
+
+        assert!(
+            (
+                line.offset_x + line.width - 500.0
+            ).abs() < 0.001
+        );
+    }
+
+    #[test]
+    fn kerning_changes_width() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let style = TextStyle::new(48.0);
+
+        let enabled = TextLayout::layout(
+            &parser,
+            "AVAV",
+            &style,
+            &LayoutConfig::new().kerning(true),
+        ).unwrap();
+
+        let disabled = TextLayout::layout(
+            &parser,
+            "AVAV",
+            &style,
+            &LayoutConfig::new().kerning(false),
+        ).unwrap();
+
+        assert!(enabled.width < disabled.width);
+    }
+
+    #[test]
+    fn letter_spacing_changes_width() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let config = LayoutConfig::new()
+            .kerning(false);
+
+        let normal = TextLayout::layout(
+            &parser,
+            "Kairux",
+            &TextStyle::new(24.0),
+            &config,
+        ).unwrap();
+
+        let spaced = TextLayout::layout(
+            &parser,
+            "Kairux",
+            &TextStyle::new(24.0)
+                .letter_spacing(2.0),
+            &config,
+        ).unwrap();
+
+        // Seis glifos producen cinco espacios.
+        assert!(
+            (spaced.width - normal.width - 10.0)
+                .abs() < 0.001
+        );
+    }
+
+    #[test]
+    fn density_scaling() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let style = TextStyle::new(24.0);
+
+        let normal = TextLayout::layout(
+            &parser,
+            "Kairux",
+            &style,
+            &LayoutConfig::new().density(1.0),
+        ).unwrap();
+
+        let hidpi = TextLayout::layout(
+            &parser,
+            "Kairux",
+            &style,
+            &LayoutConfig::new().density(2.0),
+        ).unwrap();
+
+        assert!(
+            (hidpi.width - normal.width * 2.0)
+                .abs() < 0.001
+        );
+
+        assert!(
+            (
+                hidpi.logical_width()
+                    - normal.logical_width()
+            ).abs() < 0.001
+        );
+    }
+
+    #[test]
+    fn custom_line_height() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux\nEngine",
+            &TextStyle::new(20.0)
+                .line_height(1.5),
+            &LayoutConfig::default(),
+        ).unwrap();
+
+        assert_eq!(result.line_height, 30.0);
+        assert_eq!(result.height, 60.0);
+    }
+
+    #[test]
+    fn layout_accented_characters() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let text = "Diseño y precisión";
+
+        let result = TextLayout::layout(
+            &parser,
+            text,
+            &TextStyle::new(32.0),
+            &LayoutConfig::default(),
+        ).unwrap();
+
+        assert_eq!(
+            result.glyph_count(),
+            text.chars().count(),
+        );
+    }
+
+    #[test]
+    fn utf8_byte_indices() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let result = TextLayout::layout(
+            &parser,
+            "año",
+            &TextStyle::new(24.0),
+            &LayoutConfig::default(),
+        ).unwrap();
+
+        let glyphs = &result.lines[0].glyphs;
+
+        assert_eq!(glyphs[0].byte_index, 0);
+        assert_eq!(glyphs[1].byte_index, 1);
+        assert_eq!(glyphs[2].byte_index, 3);
+    }
+
+    #[test]
+    fn subpixel_positions_are_valid() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let result = TextLayout::layout(
+            &parser,
+            "Kairux Typography",
+            &TextStyle::new(17.0),
+            &LayoutConfig::default(),
+        ).unwrap();
+
+        for line in &result.lines {
+            for glyph in &line.glyphs {
+                let error_x = (
+                    glyph.position.physical_x()
+                        - f64::from(glyph.x)
+                ).abs();
+
+                let error_y = (
+                    glyph.position.physical_y()
+                        - f64::from(glyph.y)
+                ).abs();
+
+                assert!(error_x <= 0.1251);
+                assert!(error_y <= 0.1251);
+            }
+        }
+    }
+
+    #[test]
+    fn reject_invalid_configuration() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+
+        let style = TextStyle::new(24.0);
+
+        for config in [
+            LayoutConfig::new().density(0.0),
+            LayoutConfig::new().density(f32::NAN),
+            LayoutConfig::new().max_width(-10.0),
+            LayoutConfig::new().max_width(f32::INFINITY),
+        ] {
+            assert!(
+                TextLayout::layout(
+                    &parser,
+                    "Kairux",
+                    &style,
+                    &config,
+                ).is_err()
+            );
+        }
+    }
+}

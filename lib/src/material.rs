@@ -1,6 +1,11 @@
 //! Roles de color y tipografía inspirados en Material 3.
-use crate::{ButtonId, Color, FontFamily, TextStyle, View, button, widgets::Text};
+use crate::{
+    Badge, ButtonId, Card, Color, FontFamily, FontWeight, LinearProgressIndicator, TextStyle,
+    View, button,
+    widgets::Text,
+};
 mod scaffold;
+pub(crate) use scaffold::SCAFFOLD_BODY_REGION;
 
 pub use scaffold::{MaterialApp, Scaffold};
 
@@ -20,13 +25,13 @@ pub struct ColorScheme {
     pub on_tertiary_container: Color,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct MaterialTheme {
     pub colors: ColorScheme,
     pub typography: Typography,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Typography {
     pub family: FontFamily,
     pub display: TextStyle,
@@ -39,14 +44,26 @@ pub struct Typography {
 
 impl Default for Typography {
     fn default() -> Self {
+        // Roles heredados de los antiguos atlas, expresados con el
+        // motor actual. Tamaño y multiplicador de línea conservan
+        // las alturas históricas de Roboto (display 58, headline 43,
+        // title 26, body 18, label/supporting 17 px lógicos).
         Self {
             family: FontFamily::default(),
-            display: TextStyle::Figure,
-            headline: TextStyle::Heading,
-            title: TextStyle::Name,
-            body: TextStyle::Body,
-            label: TextStyle::Label,
-            supporting: TextStyle::Small,
+            display: TextStyle::new(44.0)
+                .weight(FontWeight::Bold)
+                .line_height(1.32),
+            headline: TextStyle::new(32.0)
+                .weight(FontWeight::Bold)
+                .line_height(1.34),
+            title: TextStyle::new(20.0)
+                .weight(FontWeight::Medium)
+                .line_height(1.3),
+            body: TextStyle::new(14.0).line_height(1.29),
+            label: TextStyle::new(12.0)
+                .weight(FontWeight::Medium)
+                .line_height(1.42),
+            supporting: TextStyle::new(12.0).line_height(1.42),
         }
     }
 }
@@ -99,7 +116,7 @@ impl MaterialTheme {
 
     pub fn styled_text(&self, value: impl Into<String>, style: TextStyle, color: Color) -> View {
         Text::new(value)
-            .font_family(self.typography.family)
+            .font_family(self.typography.family.clone())
             .style(style)
             .color(color)
             .build()
@@ -107,6 +124,34 @@ impl MaterialTheme {
 
     pub fn text(&self, value: impl Into<String>) -> View {
         self.styled_text(value, self.typography.body, self.colors.on_surface)
+    }
+
+    /// Tarjeta Material: superficie elevada con radio y padding
+    /// de rol. El fondo lo fija el esquema, no el llamador.
+    pub fn card(&self, child: View) -> View {
+        Card::new()
+            .child(child)
+            .background(self.colors.elevated)
+            .rounded(16)
+            .padding(16)
+            .elevation(2)
+            .build()
+    }
+
+    /// Progreso lineal con los colores primarios del esquema.
+    pub fn primary_progress(&self, value: f32) -> View {
+        LinearProgressIndicator::new(value)
+            .progress_color(self.colors.primary)
+            .track_color(self.colors.primary_container)
+            .build()
+    }
+
+    /// Badge de rol secundario del esquema.
+    pub fn badge(&self, label: impl Into<String>) -> View {
+        Badge::new(label)
+            .background(self.colors.secondary_container)
+            .text_color(self.colors.on_secondary_container)
+            .build()
     }
 
     pub fn filled_tonal_button(&self, id: ButtonId, label: impl Into<String>) -> View {

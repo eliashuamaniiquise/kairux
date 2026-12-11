@@ -1,0 +1,739 @@
+//! Estado local persistente propiedad del `Runtime`.
+//!
+//! Diseño (Fase 8.2):
+//!
+//! - [`StateStore`] es el registro persistente: un mapa
+//!   `WidgetKey → Box<dyn Any>` que vive en el `Runtime` entre
+//!   reconstrucciones. No conserva builders ni vistas: solo
+//!   datos de estado (`'static`), para siempre acotados por la
+//!   GC de fin de construcción (ver abajo).
+//! - [`BuildContext`] es efímero: existe solo durante una
+//!   construcción de la raíz. Mantiene (a) el conjunto de
+//!   claves *presentes* en esta pasada, (b) las asociaciones
+//!   botón→estado que los componentes registran, (c) el primer
+//!   error detectado, (d) un almacén de reserva para degradar
+//!   sin pánico ante claves duplicadas o tipos incompatibles y
+//!   (e) un *staging* de inserciones: el estado de claves
+//!   nuevas nace ahí y solo se fusiona al almacén si la
+//!   construcción se aplica. Al terminar con éxito, el
+//!   `Runtime` sustituye las asociaciones y libera el estado
+//!   de las claves no visitadas. Si la construcción registra
+//!   un error, el staging se descarta (ni retiene ni libera
+//!   lo ya persistente) y la raíz anterior se conserva.
+//! - La verificación de tipos es por `TypeId` + downcast real:
+//!   una clave reutilizada con otro tipo de estado es un error
+//!   tipado (`StateError::TypeMismatch`), nunca corrupción.
+//!   Sin `unsafe`: todo acceso es `Any::downcast_mut/downcast_ref`.
+//! - El estado sobrevive a suspensión/reanudación del
+//!   `Runtime` (solo vive en su almacén) y se libera al
+//!   destruir el `Runtime` (`Drop` del mapa). No se promete
+//!   persistencia tras finalizar el proceso.
+//! - Limitación explícita (sin transacciones sobre `Any`):
+//!   las mutaciones que un handler de click aplica a estados
+//!   *preexistentes* antes de una reconstrucción fallida se
+//!   conservan (no hay rollback sin `Clone` de los estados).
+//!   Lo que sí es transaccional es la *retención*: una
+//!   construcción fallida nunca retiene claves nuevas ni
+//!   libera claves persistentes.
+
+use std::any::{Any, TypeId};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use crate::ButtonId;
+
+use super::key::WidgetKey;
+
+/// Error de construcción de estado local. El primer error de
+/// una construcción aborta su aplicación (raíz y asociaciones
+/// anteriores se conservan; ningún estado se libera).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StateError {
+    /// La misma clave se reclamó dos veces en una construcción.
+    DuplicateKey(WidgetKey),
+    /// La clave ya tenía estado de otro tipo.
+    TypeMismatch {
+        key: WidgetKey,
+        expected: TypeId,
+        actual: TypeId,
+    },
+    /// Dos componentes registraron el mismo botón.
+    DuplicateBinding(ButtonId),
+    /// Se registró un botón para una clave sin estado reclamado
+    /// en esta construcción (o con tipo incompatible).
+    BindingWithoutState { id: ButtonId, key: WidgetKey },
+    /// Dos registros de foco con la misma clave en una construcción.
+    DuplicateFocusDestination(WidgetKey),
+}
+
+impl fmt::Display for StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DuplicateKey(key) => {
+                write!(f, "clave de widget duplicada: {}:{}", key.scope(), key.name())
+            }
+            Self::TypeMismatch {
+                key,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "tipo de estado incompatible para {}:{} (esperado {:?}, existente {:?})",
+                key.scope(),
+                key.name(),
+                expected,
+                actual
+            ),
+            Self::DuplicateBinding(id) => {
+                write!(f, "botón {} registrado por dos componentes", id.0)
+            }
+            Self::DuplicateFocusDestination(key) => {
+                write!(f, "destino de foco duplicado: {}:{}", key.scope(), key.name())
+            }
+            Self::BindingWithoutState { id, key } => write!(
+                f,
+                "botón {} registrado para {}:{} sin estado reclamado en esta construcción",
+                id.0,
+                key.scope(),
+                key.name()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
+
+/// Registro heterogéneo y persistente de estados locales,
+/// propiedad del `Runtime`. Seguro: acceso solo vía `Any`.
+/// Registro propiedad del `Runtime`. Es público para poder
+/// crear contextos efímeros (tests/preview); sus operaciones
+/// de acceso son del crate: el uso normal es vía `Runtime`.
+#[derive(Default)]
+pub struct StateStore {
+    entries: HashMap<WidgetKey, Box<dyn Any>>,
+}
+
+impl StateStore {
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn contains(&self, key: &WidgetKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn type_of(&self, key: &WidgetKey) -> Option<TypeId> {
+        self.entries.get(key).map(|state| (**state).type_id())
+    }
+
+    /// Acceso mutable tipado-erased para el Runtime (IME). Uso interno.
+    pub(crate) fn get_any_mut(&mut self, key: &WidgetKey) -> Option<&mut (dyn Any + 'static)> {
+        self.entries.get_mut(key).map(|b| &mut **b)
+    }
+
+    pub(crate) fn get_ref<S: 'static>(&self, key: &WidgetKey) -> Option<&S> {
+        self.entries
+            .get(key)
+            .and_then(|state| state.downcast_ref::<S>())
+    }
+
+    /// Libera todo estado cuya clave no esté en `presentes`.
+    fn retain_present(&mut self, presentes: &HashSet<WidgetKey>) {
+        self.entries.retain(|key, _| presentes.contains(key));
+    }
+
+    /// Aplica un handler de botón: localiza el estado por clave
+    /// y lo pasa por el adaptador tipado del componente.
+    /// Ausencia o tipo incompatible ⇒ `false` (sin mutación).
+    fn apply(&mut self, key: &WidgetKey, handler: &mut StateHandler) -> bool {
+        match self.entries.get_mut(key) {
+            Some(state) => handler(&mut **state),
+            None => false,
+        }
+    }
+}
+
+/// Resultado de aplicar una construcción: bindings de click,
+/// bindings de puntero y ventanas virtuales construidas.
+/// Resultado de aplicar una construcción (bindings y registros).
+pub(crate) struct BuildOutcome {
+    pub(crate) bindings: Vec<ButtonBinding>,
+    pub(crate) pointer_bindings: Vec<PointerBinding>,
+    pub(crate) windows: std::collections::HashMap<crate::ScrollId, super::VirtualWindow>,
+    pub(crate) destinations: Vec<crate::runtime::FocusDestination>,
+    pub(crate) text_bindings: Vec<TextBinding>,
+}
+
+/// Asociación editor→estado para eventos de edición dirigidos
+/// por foco (`TextInput`/`EditCommand` del Runtime).
+pub(crate) type TextHandler =
+    Box<dyn FnMut(&mut dyn Any, &crate::editing::EditEvent) -> bool + Send>;
+
+pub(crate) struct TextBinding {
+    pub(crate) key: WidgetKey,
+    handler: Option<TextHandler>,
+}
+
+impl TextBinding {
+    pub(crate) fn key(&self) -> &WidgetKey {
+        &self.key
+    }
+
+    pub(crate) fn invoke(
+        &mut self,
+        store: &mut StateStore,
+        event: &crate::editing::EditEvent,
+    ) -> bool {
+        let Some(mut handler) = self.handler.take() else {
+            return false;
+        };
+        let changed = match store.entries.get_mut(&self.key) {
+            Some(state) => handler(&mut **state, event),
+            None => false,
+        };
+        self.handler = Some(handler);
+        changed
+    }
+}
+
+/// Handler tipado de un botón, ya adaptado a `dyn Any` por
+/// `BuildContext::bind_button`.
+pub(crate) type StateHandler = Box<dyn FnMut(&mut dyn Any) -> bool + Send>;
+
+/// Fase de un gesto de puntero sobre un control con captura.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerPhase {
+    /// Pulsación inicial sobre el control (tap-to-position).
+    Down,
+    /// Movimiento con la captura activa (puede salir del rect).
+    Move,
+    /// Liberación tras la captura (fuera también vale).
+    Up,
+}
+
+/// Muestra de puntero para handlers de controles deslizantes:
+/// posición lógica y rectángulo lógico asignado al control
+/// (su área de click vigente en el `Frame`).
+#[derive(Debug, Clone, Copy)]
+pub struct PointerSample {
+    pub phase: PointerPhase,
+    pub x: usize,
+    pub y: usize,
+    /// `(x, y, width, height)` lógicos del área capturada.
+    pub rect: (usize, usize, usize, usize),
+    /// Offset UTF-8 bajo el puntero si el área es un campo de
+    /// texto registrado por el último render (hit-testing
+    /// tipográfico); `None` en el resto de controles.
+    pub text_offset: Option<usize>,
+}
+
+/// Handler de puntero ya adaptado a `dyn Any`.
+pub(crate) type PointerHandler =
+    Box<dyn FnMut(&mut dyn Any, &PointerSample) -> bool + Send>;
+
+/// Asociación botón→estado registrada durante la construcción.
+/// Vive en el `Runtime`, nunca dentro de un `View`.
+pub(crate) struct ButtonBinding {
+    pub(crate) id: ButtonId,
+    pub(crate) key: WidgetKey,
+    handler: Option<StateHandler>,
+}
+
+impl ButtonBinding {
+    pub(crate) fn id(&self) -> ButtonId {
+        self.id
+    }
+
+    pub(crate) fn invoke(&mut self, store: &mut StateStore) -> bool {
+        let Some(mut handler) = self.handler.take() else {
+            return false;
+        };
+        let changed = store.apply(&self.key, &mut handler);
+        self.handler = Some(handler);
+        changed
+    }
+}
+
+/// Instantánea real del Runtime en el momento de construir
+/// (las rellena `Runtime::rebuild_root`/`new`; con un contexto
+/// efímero manual son ceros). Permite diagnósticos veraces en
+/// pantalla sin que la aplicación conozca el Frame: solo
+/// lectura, solo durante la construcción.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnosticsInfo {
+    pub logical_width: usize,
+    pub logical_height: usize,
+    pub physical_width: usize,
+    pub physical_height: usize,
+    /// Densidad efectiva del frame (f32, finita y > 0 si hay frame).
+    pub density: f32,
+    /// Bytes RGB24 del framebuffer físico (`physical_w * physical_h * 3`).
+    pub framebuffer_bytes: usize,
+    pub glyph_entries: usize,
+    pub glyph_used_bytes: usize,
+    pub glyph_hits: u64,
+    pub glyph_misses: u64,
+    /// `Debug` de la invalidación pendiente y del ciclo de vida.
+    pub pending_invalidation: String,
+    pub lifecycle: String,
+    /// Destino enfocado al construir (`scope:name`), si lo hay.
+    pub focused_widget: Option<String>,
+    /// Última transición de foco aplicada (`scope:name`).
+    pub last_focus_from: Option<String>,
+    pub last_focus_to: Option<String>,
+    /// Foco de ventana del sistema operativo informado por el host.
+    pub window_focused: bool,
+    /// Estados locales retenidos *antes* de esta construcción
+    /// (el snapshot se toma antes de construir; tras aplicar,
+    /// el almacén retiene exactamente las claves reclamadas).
+    pub retained_states: usize,
+}
+
+/// Asociación puntero→estado (controles con captura, p. ej.
+/// `Slider`): a diferencia de `ButtonBinding`, recibe la
+/// muestra completa (fase, posición y rectángulo del control).
+pub(crate) struct PointerBinding {
+    pub(crate) id: ButtonId,
+    pub(crate) key: WidgetKey,
+    handler: Option<PointerHandler>,
+}
+
+impl PointerBinding {
+    pub(crate) fn id(&self) -> ButtonId {
+        self.id
+    }
+
+    pub(crate) fn key(&self) -> &WidgetKey {
+        &self.key
+    }
+
+    pub(crate) fn invoke(
+        &mut self,
+        store: &mut StateStore,
+        sample: &PointerSample,
+    ) -> bool {
+        let Some(mut handler) = self.handler.take() else {
+            return false;
+        };
+        let changed = match store.entries.get_mut(&self.key) {
+            Some(state) => handler(&mut **state, sample),
+            None => false,
+        };
+        self.handler = Some(handler);
+        changed
+    }
+}
+
+/// Componente con estado local persistente. Lo implementan
+/// componentes concretos (p. ej. `CounterWidget`); el usuario
+/// puede implementar el suyo. `build` recibe el contexto de
+/// construcción y reclama/modifica estado solo a través de él.
+pub trait StatefulWidget: Sized {
+    type State: 'static;
+
+    /// Identidad estable de esta instancia de componente.
+    fn key(&self) -> &WidgetKey;
+
+    /// Estado inicial, creado una sola vez por clave.
+    fn initial_state(&self) -> Self::State;
+
+    /// Construye la vista reclamando el estado en `ctx`.
+    fn build(self, ctx: &mut BuildContext) -> crate::View;
+}
+
+/// Contexto efímero de una construcción de raíz. Lo crea el
+/// `Runtime`; la aplicación lo recibe en
+/// `Application::build_with_context`. Los widgets sin estado
+/// no necesitan conocerlo.
+pub struct BuildContext<'store> {
+    store: &'store mut StateStore,
+    diagnostics: DiagnosticsInfo,
+    /// Offsets de scroll vigentes al construir (snapshot que
+    /// fija el `Runtime` desde el `Frame`); las listas virtuales
+    /// derivan su ventana de filas de aquí.
+    scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
+    /// Inserciones de esta construcción, aún sin fusionar: si
+    /// la construcción falla se descartan (con su `Drop`) sin
+    /// retener claves nuevas en el almacén persistente.
+    staged: HashMap<WidgetKey, Box<dyn Any>>,
+    present: HashSet<WidgetKey>,
+    /// Claves a retener para la GC sin reclamarlas en esta
+    /// pasada (listas virtuales: filas ya visitadas). Separado
+    /// de `present` para no falsear la detección de duplicados;
+    /// `finish` retiene `present ∪ retained`.
+    retained: HashSet<WidgetKey>,
+    virtual_windows: std::collections::HashMap<crate::ScrollId, super::VirtualWindow>,
+    focus_destinations: Vec<crate::runtime::FocusDestination>,
+    text_bindings: Vec<TextBinding>,
+    focused_snapshot: Option<WidgetKey>,
+    bindings: Vec<ButtonBinding>,
+    pointer_bindings: Vec<PointerBinding>,
+    fallback: HashMap<TypeId, Box<dyn Any>>,
+    error: Option<StateError>,
+}
+
+impl<'store> BuildContext<'store> {
+    /// Crea un contexto sobre un almacén. En uso normal lo crea
+    /// el `Runtime`; público para contextos efímeros de preview.
+    pub fn new(store: &'store mut StateStore) -> Self {
+        Self {
+            store,
+            scroll_offsets: std::collections::HashMap::new(),
+            diagnostics: DiagnosticsInfo::default(),
+            staged: HashMap::new(),
+            present: HashSet::new(),
+            retained: HashSet::new(),
+            virtual_windows: std::collections::HashMap::new(),
+            focus_destinations: Vec::new(),
+            text_bindings: Vec::new(),
+            focused_snapshot: None,
+            bindings: Vec::new(),
+            pointer_bindings: Vec::new(),
+            fallback: HashMap::new(),
+            error: None,
+        }
+    }
+
+    /// Registra el destino de eventos de edición para `key`:
+    /// solo se invocará cuando esa clave tenga el foco lógico
+    /// y la ventana esté activa. Requiere haber reclamado el
+    /// estado con `state` antes, en esta construcción.
+    pub fn bind_text<S: 'static>(
+        &mut self,
+        key: WidgetKey,
+        mut handler: impl FnMut(&mut S, &crate::editing::EditEvent) -> bool + Send + 'static,
+    ) {
+        let claimed = self.present.contains(&key);
+        let expected = std::any::TypeId::of::<S>();
+        let existing = self
+            .store
+            .type_of(&key)
+            .or_else(|| self.staged.get(&key).map(|state| (**state).type_id()));
+        if !claimed || (existing.is_some() && existing != Some(expected)) {
+            self.record(StateError::BindingWithoutState {
+                id: crate::ButtonId(0),
+                key,
+            });
+            return;
+        }
+        self.text_bindings.push(TextBinding {
+            key,
+            handler: Some(Box::new(move |raw: &mut dyn Any, event| {
+                match raw.downcast_mut::<S>() {
+                    Some(state) => handler(state, event),
+                    None => false,
+                }
+            })),
+        });
+    }
+
+    /// Registra un destino enfocable para esta construcción.
+    /// El registro se aplica atómicamente al terminar con éxito
+    /// (una construcción fallida conserva el anterior).
+    /// Duplicar clave en la misma pasada es error. `button_id`
+    /// asocia el destino a un botón existente: pulsarlo solicita
+    /// el foco sin consumir su binding propio.
+    pub fn register_focus(
+        &mut self,
+        key: &WidgetKey,
+        enabled: bool,
+        button_id: Option<crate::ButtonId>,
+    ) {
+        if self.focus_destinations.iter().any(|d| &d.key == key) {
+            self.record(StateError::DuplicateFocusDestination(key.clone()));
+            return;
+        }
+        self.focus_destinations.push(crate::runtime::FocusDestination {
+            key: key.clone(),
+            enabled,
+            button_id,
+        });
+    }
+
+    /// ¿Posee `key` el foco según la instantánea de esta construcción?
+    pub fn is_focused(&self, key: &WidgetKey) -> bool {
+        self.focused_snapshot.as_ref() == Some(key)
+    }
+
+    /// Destino enfocado al construir, si lo hay.
+    pub fn focused_widget(&self) -> Option<&WidgetKey> {
+        self.focused_snapshot.as_ref()
+    }
+
+    /// Destinos registrados hasta ahora en esta construcción.
+    pub fn focus_destination_count(&self) -> usize {
+        self.focus_destinations.len()
+    }
+
+    pub(crate) fn set_focused_snapshot(&mut self, focused: Option<WidgetKey>) {
+        self.focused_snapshot = focused;
+    }
+
+    /// Registra la ventana construida por una lista virtual en
+    /// esta pasada (la usa el Runtime para no reconstruir
+    /// cuando un desplazamiento no la cambia).
+    pub(crate) fn set_virtual_window(
+        &mut self,
+        id: crate::ScrollId,
+        window: super::VirtualWindow,
+    ) {
+        self.virtual_windows.insert(id, window);
+    }
+
+    /// Fija los offsets de scroll para esta construcción
+    /// (la usa el `Runtime` desde el `Frame`).
+    pub(crate) fn set_scroll_offsets(
+        &mut self,
+        offsets: std::collections::HashMap<crate::ScrollId, usize>,
+    ) {
+        self.scroll_offsets = offsets;
+    }
+
+    /// Offset actual de una región de scroll (0 si nunca se
+    /// desplazó). Es el valor *sin recortar* del `Frame`: el
+    /// compositor lo clampea a `max_offset` al pintar.
+    pub fn scroll_offset(&self, id: crate::ScrollId) -> usize {
+        self.scroll_offsets.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Marca una clave como presente a efectos de la GC de
+    /// fin de construcción, sin reclamar su estado: las
+    /// listas virtuales retienen así el estado de filas ya
+    /// visitadas aunque estén fuera del viewport.
+    pub fn retain(&mut self, key: &WidgetKey) {
+        self.retained.insert(key.clone());
+    }
+
+    /// Claves reclamadas/retenidas en esta construcción.
+    pub fn claimed_keys(&self) -> Vec<WidgetKey> {
+        self.present.iter().cloned().collect()
+    }
+
+    /// Fija la instantánea de diagnóstico de esta construcción
+    /// (la usa el `Runtime`; disponible para previews manuales).
+    pub fn set_diagnostics(&mut self, diagnostics: DiagnosticsInfo) {
+        self.diagnostics = diagnostics;
+    }
+
+    /// Instantánea del Runtime para esta construcción.
+    pub fn diagnostics(&self) -> &DiagnosticsInfo {
+        &self.diagnostics
+    }
+
+    fn record(&mut self, error: StateError) {
+        if self.error.is_none() {
+            self.error = Some(error);
+        }
+    }
+
+    /// Estado de reserva para seguir construyendo tras un error
+    /// (duplicado o tipo incompatible) sin pánico. Se descarta
+    /// al terminar la construcción; el primer error se devuelve
+    /// al `Runtime`, que conserva la raíz anterior.
+    fn fallback_state<S: 'static>(&mut self, initial: S) -> &mut S {
+        match self
+            .fallback
+            .entry(TypeId::of::<S>())
+            .or_insert_with(|| Box::new(initial) as Box<dyn Any>)
+            .downcast_mut::<S>()
+        {
+            Some(state) => state,
+            // Inalcanzable: la entrada se creó justo arriba con
+            // este mismo tipo. Se evita el unwrap con un estado
+            // estático por tipo vía fuga controlada no; en su
+            // lugar, este camino no puede ocurrir.
+            None => unreachable!("fallback recién insertado con el tipo pedido"),
+        }
+    }
+
+    /// Reclama (creándolo si falta) el estado local de `key`.
+    ///
+    /// Inicialización perezosa: `initial` solo se ejecuta la
+    /// primera vez que la clave aparece. Reclamar dos veces la
+    /// misma clave en una construcción, o con otro tipo,
+    /// registra un `StateError` y devuelve estado de reserva:
+    /// el componente construye, pero la construcción completa
+    /// se rechaza al aplicarla (ver documentación del módulo).
+    pub fn state<S: 'static>(
+        &mut self,
+        key: &WidgetKey,
+        initial: impl FnOnce() -> S,
+    ) -> &mut S {
+        if !self.present.insert(key.clone()) {
+            self.record(StateError::DuplicateKey(key.clone()));
+            return self.fallback_state(initial());
+        }
+        let expected = TypeId::of::<S>();
+        let actual = self
+            .store
+            .type_of(key)
+            .or_else(|| self.staged.get(key).map(|state| (**state).type_id()));
+        if let Some(actual) = actual
+            && actual != expected
+        {
+            self.record(StateError::TypeMismatch {
+                key: key.clone(),
+                expected,
+                actual,
+            });
+            return self.fallback_state(initial());
+        }
+        if self.store.contains(key) {
+            let entry = self.store.entries.get_mut(key).expect("recién comprobado");
+            return match entry.downcast_mut::<S>() {
+                Some(state) => state,
+                None => unreachable!("el tipo se verificó justo arriba"),
+            };
+        }
+        // Clave nueva: nace en staging y solo se fusiona al
+        // almacén si finish() aplica la construcción.
+        let entry = self
+            .staged
+            .entry(key.clone())
+            .or_insert_with(|| Box::new(initial()) as Box<dyn Any>);
+        match entry.downcast_mut::<S>() {
+            Some(state) => state,
+            None => unreachable!("el tipo se verificó justo arriba"),
+        }
+    }
+
+    /// Acceso mutable al estado ya reclamado en esta
+    /// construcción (sin volver a reclamarlo): para que un
+    /// contenedor actualice su propio estado tras construir
+    /// hijos (p. ej. las claves retenidas de una lista virtual).
+    pub(crate) fn state_mut_existing<S: 'static>(
+        &mut self,
+        key: &WidgetKey,
+    ) -> Option<&mut S> {
+        self.store
+            .entries
+            .get_mut(key)
+            .or_else(|| self.staged.get_mut(key))
+            .and_then(|entry| entry.downcast_mut::<S>())
+    }
+
+    /// Lee el estado de `key` sin reclamarlo en esta
+    /// construcción (debe reclamarse antes con `state` en la
+    /// misma pasada para que exista). Para previews después
+    /// de construir el propio componente en el mismo build.
+    pub fn peek_state<S: 'static>(&self, key: &WidgetKey) -> Option<&S> {
+        self.store
+            .get_ref(key)
+            .or_else(|| self.staged.get(key).and_then(|s| s.downcast_ref::<S>()))
+    }
+
+    /// Registra la captura de puntero de un control deslizante:
+    /// el handler recibe cada `Down`/`Move`/`Up` sobre su
+    /// botón (con el rectángulo asignado) y devuelve si el
+    /// estado cambió de forma efectiva. Requiere haber reclamado
+    /// el estado con `state` antes, en esta construcción. Un
+    /// id con binding de puntero no llega a `on_click`.
+    pub fn bind_pointer<S: 'static>(
+        &mut self,
+        id: ButtonId,
+        key: WidgetKey,
+        mut handler: impl FnMut(&mut S, &PointerSample) -> bool + Send + 'static,
+    ) {
+        let claimed = self.present.contains(&key);
+        let expected = TypeId::of::<S>();
+        let existing = self
+            .store
+            .type_of(&key)
+            .or_else(|| self.staged.get(&key).map(|state| (**state).type_id()));
+        if !claimed || (existing.is_some() && existing != Some(expected)) {
+            self.record(StateError::BindingWithoutState { id, key });
+            return;
+        }
+        self.pointer_bindings.push(PointerBinding {
+            id,
+            key,
+            handler: Some(Box::new(move |raw: &mut dyn Any, sample: &PointerSample| {
+                match raw.downcast_mut::<S>() {
+                    Some(state) => handler(state, sample),
+                    None => false,
+                }
+            })),
+        });
+    }
+
+    /// Registra qué ocurre cuando el botón `id` recibe un click
+    /// aceptado: `handler` muta el estado de `key` y devuelve si
+    /// cambió de forma efectiva (`false` ⇒ sin reconstrucción).
+    /// Requiere haber reclamado el estado con `state` antes, en
+    /// esta misma construcción. Los clicks de botones sin
+    /// asociación siguen llegando a `Application::on_click`.
+    pub fn bind_button<S: 'static>(
+        &mut self,
+        id: ButtonId,
+        key: WidgetKey,
+        mut handler: impl FnMut(&mut S) -> bool + Send + 'static,
+    ) {
+        let claimed = self.present.contains(&key);
+        let expected = TypeId::of::<S>();
+        let existing = self
+            .store
+            .type_of(&key)
+            .or_else(|| self.staged.get(&key).map(|state| (**state).type_id()));
+        let type_ok = existing == Some(expected);
+        if !claimed || (existing.is_some() && !type_ok) {
+            self.record(StateError::BindingWithoutState { id, key });
+            return;
+        }
+        self.bindings.push(ButtonBinding {
+            id,
+            key,
+            handler: Some(Box::new(move |raw: &mut dyn Any| match raw.downcast_mut::<S>() {
+                Some(state) => handler(state),
+                None => false,
+            })),
+        });
+    }
+
+    /// Claves reclamadas en esta construcción hasta ahora.
+    /// Tras una construcción aplicada, el almacén retiene
+    /// exactamente este conjunto (GC de `finish`), así que es
+    /// el número de estados retenidos que verá el Runtime.
+    pub fn claimed_count(&self) -> usize {
+        self.present.len()
+    }
+
+    /// Primer error registrado en esta construcción, si lo hay.
+    pub fn error(&self) -> Option<&StateError> {
+        self.error.as_ref()
+    }
+
+    /// Aplica la construcción: fusiona el staging en el
+    /// almacén, libera el estado de claves no presentes y
+    /// devuelve las asociaciones registradas. Si hubo error,
+    /// el staging se descarta con esta llamada (sus estados se
+    /// destruyen) y el almacén persistente queda intacto.
+    pub(crate) fn finish(mut self) -> Result<BuildOutcome, StateError> {
+        if let Some(error) = self.error.take() {
+            return Err(error);
+        }
+        // ButtonId no implementa Hash; las listas son cortas.
+        // Un id solo puede tener un binding (click o puntero).
+        let all_ids: Vec<ButtonId> = self
+            .bindings
+            .iter()
+            .map(|b| b.id)
+            .chain(self.pointer_bindings.iter().map(|b| b.id))
+            .collect();
+        for (index, id) in all_ids.iter().enumerate() {
+            if all_ids[..index].contains(id) {
+                return Err(StateError::DuplicateBinding(*id));
+            }
+        }
+        self.store.entries.extend(self.staged.drain());
+        let retained_all: HashSet<WidgetKey> =
+            self.present.union(&self.retained).cloned().collect();
+        self.store.retain_present(&retained_all);
+        Ok(BuildOutcome {
+            bindings: std::mem::take(&mut self.bindings),
+            pointer_bindings: std::mem::take(&mut self.pointer_bindings),
+            windows: std::mem::take(&mut self.virtual_windows),
+            destinations: std::mem::take(&mut self.focus_destinations),
+            text_bindings: std::mem::take(&mut self.text_bindings),
+        })
+    }
+}

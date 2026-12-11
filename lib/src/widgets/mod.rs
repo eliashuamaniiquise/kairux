@@ -1,12 +1,133 @@
 //! Vocabulario declarativo sobre el árbol y el layout de Kairux.
-use crate::{Content, View};
-pub use crate::{button, column, row, row_or_column, typography as text, vertical_scroll};
+//!
+//! # Modelo (Fase 8.1)
+//!
+//! Los widgets son *constructores por valor* que se traducen al
+//! `View`/`Content` existente con `build(self) -> View`: no hay
+//! un segundo árbol persistente, ni reconciliación, ni
+//! `Box<dyn Widget>`. La composición es por ownership: cada
+//! `child(...)` consume el widget hijo (o un `View` ya construido)
+//! y lo mueve al árbol final; el orden de inserción es el orden
+//! de dibujo y de layout. La composición condicional es Rust
+//! ordinario (`if`, iteradores, `Option`): no hacen falta macros.
+//!
+//! El trait [`Widget`] existe para que `child`/`children` acepten
+//! cualquier widget (incluido `View` mismo y componentes
+//! personalizados del usuario) con despacho estático, sin exigir
+//! conversiones previas. Los constructores funcionales anteriores
+//! (`column`, `button`, `vertical_scroll`, …) se conservan como
+//! API compatible y son exactamente lo que los builders invocan.
+//!
+//! Los builders aplican sus modificadores en un orden fijo
+//! documentado en `modifiers` —una sola semántica, la de `View`—
+//! y solo exponen propiedades que el motor representa hoy.
+//!
+//! ```text
+//! Column::new().spacing(16).padding(24)
+//!     .child(Text::new("Hello, Kairux").size(32.0).weight(FontWeight::Bold))
+//!     .child(Button::new("Incrementar").id(INCREMENT))
+//!     .build()
+//! ```
+use crate::{
+    Color, Content, HorizontalAlignment, TextStyle, VerticalAlignment, View,
+};
+pub use crate::{button, column, row, row_or_column, vertical_scroll};
 
+/// Un constructor declarativo que se traduce a un `View`.
+///
+/// `build` consume el widget por valor (ownership): no hay
+/// clonaciones ni estado retenido. Un componente personalizado
+/// solo necesita implementar este trait; también puede ser una
+/// función que devuelva `View`, insertable directamente.
+pub trait Widget {
+    fn build(self) -> View;
+}
+
+/// Un `View` ya construido es un widget trivial: permite mezclar
+/// vistas funcionales y declarativas en los mismos hijos.
+impl Widget for View {
+    fn build(self) -> View {
+        self
+    }
+}
+
+/// Texto proporcional con estilo explícito; alias de `crate::typography`.
+pub fn text(value: impl Into<String>, style: TextStyle, color: Color) -> View {
+    crate::typography(value, style, color)
+}
+
+mod align;
+mod checkbox;
+mod appbar;
+mod avatar;
+mod badge;
+mod button;
+mod card;
 mod center;
+mod chip;
+mod constrained;
+mod column;
+mod container;
+mod counter;
+mod divider;
+mod expandable;
+mod flex;
+mod focusable;
+mod gallery;
+mod key;
+mod list_tile;
+mod modifiers;
+mod padding;
+mod progress;
+mod radio;
+mod scroll;
+mod virtual_list;
+mod slider;
+mod switch;
+mod sized_box;
+mod state;
 mod text;
+mod textfield;
 
+pub use align::Align;
+pub use appbar::AppBar;
+pub use checkbox::Checkbox;
+pub use avatar::Avatar;
+pub use badge::Badge;
+pub use chip::{Chip, SelectableChip};
+pub use button::Button;
 pub use center::{Center, center};
+pub use column::{Column, Row};
+pub use container::Container;
+pub use counter::{CounterState, CounterWidget};
+pub use constrained::ConstrainedBox;
+pub use divider::Divider;
+pub use expandable::ExpandableTile;
+pub use gallery::{GALLERY_COUNTER_IDS, GALLERY_TILE_ID, component_gallery};
+pub use list_tile::ListTile;
+pub use progress::LinearProgressIndicator;
+pub use radio::{RadioGroup, RadioState};
+pub use slider::{Slider, SliderState};
+pub use switch::Switch;
+pub use flex::{Expanded, Spacer};
+pub use focusable::Focusable;
+pub use card::Card;
+pub use key::WidgetKey;
+pub use padding::Padding;
+pub use scroll::VerticalScroll;
+pub use virtual_list::{
+    StateRetention, VirtualList, VirtualListState, VirtualWindow, visible_range,
+};
+pub use sized_box::SizedBox;
+pub use state::{
+    BuildContext, DiagnosticsInfo, PointerPhase, PointerSample, StatefulWidget, StateError,
+    StateStore,
+};
+pub(crate) use state::{BuildOutcome, ButtonBinding, PointerBinding, TextBinding};
 pub use text::Text;
+mod image;
+pub use image::{Image, RgbImage};
+pub use textfield::{TextField, TextFieldState};
 
 /// Contenedor decorable con los modificadores de View.
 pub fn container(child: View) -> View {
@@ -19,7 +140,12 @@ pub fn sized_box(width: Option<usize>, height: Option<usize>, child: Option<View
         child: Box::new(child.unwrap_or_else(|| column([]))),
         width,
         height,
-        center: false,
+        min_width: None,
+        max_width: None,
+        min_height: None,
+        max_height: None,
+        halign: HorizontalAlignment::Start,
+        valign: VerticalAlignment::Start,
     })
 }
 

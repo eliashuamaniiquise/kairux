@@ -1,0 +1,524 @@
+//! Kairux Widget Gallery: aplicación de pruebas compartida
+//! entre el ejemplo de escritorio (`examples/widget_gallery.rs`)
+//! y el host Android. Vive en la librería porque ambos hosts
+//! consumen la misma `Application`; no forma parte del catálogo
+//! de widgets (es su consumidor de demostración permanente).
+//!
+//! Navegación: estado `State<GalleryScreen>` + `ButtonId`s de
+//! navegación, sin routing nuevo. Cada categoría vuelve a la
+//! pantalla principal con el botón Volver (`NAV_BACK_ID`).
+
+mod animation;
+mod focus_screen;
+mod basic;
+pub mod diagnostics;
+mod interactive;
+mod layout;
+mod lists;
+mod material_screen;
+mod registry;
+mod scrolling;
+mod state_screen;
+mod typography;
+
+use crate::app::Application;
+use crate::material::MaterialTheme;
+use crate::runtime::{TickOutcome};
+use crate::widgets::BuildContext;
+use crate::widgets::Text;
+use crate::{ButtonId, Column, ScrollId, State, Transition, VerticalScroll, View, widgets};
+
+pub use registry::{GALLERY_REGISTRY, GalleryEntry, registry_count_in, registry_len};
+
+/// Botón Volver común a todas las categorías.
+pub const NAV_BACK_ID: ButtonId = ButtonId(1);
+
+/// Categorías de la galería, en el orden de la pantalla principal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GalleryScreen {
+    Overview,
+    Typography,
+    Layout,
+    BasicComponents,
+    Interactive,
+    Scrolling,
+    Lists,
+    FocusInput,
+    StateIdentity,
+    Animation,
+    Material,
+    Diagnostics,
+}
+
+impl GalleryScreen {
+    pub const ALL: [GalleryScreen; 12] = [
+        GalleryScreen::Overview,
+        GalleryScreen::Typography,
+        GalleryScreen::Layout,
+        GalleryScreen::BasicComponents,
+        GalleryScreen::Interactive,
+        GalleryScreen::Scrolling,
+        GalleryScreen::Lists,
+        GalleryScreen::FocusInput,
+        GalleryScreen::StateIdentity,
+        GalleryScreen::Animation,
+        GalleryScreen::Material,
+        GalleryScreen::Diagnostics,
+    ];
+
+    /// Categorías navegables desde Overview (sin Overview misma).
+    pub const NAVIGABLE: [GalleryScreen; 11] = [
+        GalleryScreen::Typography,
+        GalleryScreen::Layout,
+        GalleryScreen::BasicComponents,
+        GalleryScreen::Interactive,
+        GalleryScreen::Scrolling,
+        GalleryScreen::Lists,
+        GalleryScreen::FocusInput,
+        GalleryScreen::StateIdentity,
+        GalleryScreen::Animation,
+        GalleryScreen::Material,
+        GalleryScreen::Diagnostics,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Typography => "Typography",
+            Self::Layout => "Layout",
+            Self::BasicComponents => "Basic Components",
+            Self::Interactive => "Interactive Widgets",
+            Self::Scrolling => "Scrolling",
+            Self::Lists => "Lists & Virtualization",
+            Self::FocusInput => "Focus & Input",
+            Self::StateIdentity => "State & Identity",
+            Self::Animation => "Animation",
+            Self::Material => "Material",
+            Self::Diagnostics => "Engine Diagnostics",
+        }
+    }
+
+    /// `ButtonId` del botón de navegación a esta categoría.
+    pub fn nav_id(self) -> ButtonId {
+        let index = Self::NAVIGABLE.iter().position(|s| *s == self).unwrap_or(0);
+        ButtonId(100 + index as u64)
+    }
+
+    fn from_nav_id(id: ButtonId) -> Option<Self> {
+        Self::NAVIGABLE
+            .iter()
+            .copied()
+            .find(|screen| screen.nav_id() == id)
+    }
+}
+
+/// Definición de la aplicación de galería.
+pub struct GalleryApp {
+    pub(crate) screen: State<GalleryScreen>,
+    pub(crate) dark: bool,
+    pub(crate) last_event: State<String>,
+    pub(crate) app_clicks: State<u32>,
+    pub(crate) order: Vec<widgets::WidgetKey>,
+    pub(crate) transition: Transition,
+    pub(crate) animating: bool,
+    pub(crate) anim_duration_ms: u32,
+    /// Cantidad de la lista principal de la galería (Lists).
+    pub(crate) list_count: usize,
+    /// Política de retención elegida para la lista persistente.
+    pub(crate) retention: widgets::StateRetention,
+    /// Ids de datos de la lista persistente (identidad por dato).
+    pub(crate) persist_ids: Vec<u32>,
+    pub(crate) next_persist_id: u32,
+    /// item_keys eliminados pendientes de liberar en el próximo build.
+    pub(crate) removed_keys: Vec<String>,
+    /// Orden vivo de los destinos de la pantalla de foco.
+    pub(crate) focus_order: Vec<widgets::WidgetKey>,
+    /// Comando de foco pendiente tras un click (401-403).
+    pub(crate) pending_focus: Option<crate::runtime::FocusCommand>,
+}
+
+impl Default for GalleryApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GalleryApp {
+    pub fn new() -> Self {
+        Self::with_screen(GalleryScreen::Overview)
+    }
+
+    /// Galería abriendo en una categoría concreta (tests/PPM).
+    pub fn with_screen(screen: GalleryScreen) -> Self {
+        Self {
+            screen: State::new(screen),
+            dark: false,
+            last_event: State::new("Sin eventos todavía".to_string()),
+            app_clicks: State::new(0),
+            order: vec![
+                widgets::WidgetKey::new("gallery-state", "a"),
+                widgets::WidgetKey::new("gallery-state", "b"),
+                widgets::WidgetKey::new("gallery-state", "c"),
+            ],
+            transition: Transition::new(0),
+            animating: false,
+            anim_duration_ms: 1000,
+            list_count: 100_000,
+            retention: widgets::StateRetention::KeepVisited,
+            persist_ids: (0..20).collect(),
+            next_persist_id: 20,
+            removed_keys: Vec::new(),
+            focus_order: vec![
+                widgets::WidgetKey::new("focus", "a"),
+                widgets::WidgetKey::new("focus", "b"),
+                widgets::WidgetKey::new("focus", "c"),
+            ],
+            pending_focus: None,
+        }
+    }
+
+    pub fn screen(&self) -> GalleryScreen {
+        *self.screen.get()
+    }
+
+    /// Si hay una animación temporal en curso (Android/tests).
+    pub fn is_animating(&self) -> bool {
+        self.animating
+    }
+
+    fn note(&mut self, what: &str) {
+        self.last_event.set(what.to_string());
+    }
+
+    fn body(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        match self.screen() {
+            GalleryScreen::Overview => self.overview(theme, ctx),
+            GalleryScreen::Typography => self.with_header(
+                theme,
+                GalleryScreen::Typography,
+                typography::build(self, theme),
+            ),
+            GalleryScreen::Layout => self.with_header(
+                theme,
+                GalleryScreen::Layout,
+                layout::build(self, theme),
+            ),
+            GalleryScreen::BasicComponents => self.with_header(
+                theme,
+                GalleryScreen::BasicComponents,
+                basic::build(self, theme, ctx),
+            ),
+            GalleryScreen::Interactive => self.with_header(
+                theme,
+                GalleryScreen::Interactive,
+                interactive::build(self, theme, ctx),
+            ),
+            GalleryScreen::Scrolling => self.with_header(
+                theme,
+                GalleryScreen::Scrolling,
+                scrolling::build(self, theme, ctx),
+            ),
+            GalleryScreen::Lists => self.with_header(
+                theme,
+                GalleryScreen::Lists,
+                lists::build(self, theme, ctx),
+            ),
+            GalleryScreen::FocusInput => self.with_header(
+                theme,
+                GalleryScreen::FocusInput,
+                focus_screen::build(self, theme, ctx),
+            ),
+            GalleryScreen::StateIdentity => self.with_header(
+                theme,
+                GalleryScreen::StateIdentity,
+                state_screen::build(self, theme, ctx),
+            ),
+            GalleryScreen::Animation => self.with_header(
+                theme,
+                GalleryScreen::Animation,
+                animation::build(self, theme),
+            ),
+            GalleryScreen::Material => self.with_header(
+                theme,
+                GalleryScreen::Material,
+                material_screen::build(self, theme),
+            ),
+            GalleryScreen::Diagnostics => self.with_header(
+                theme,
+                GalleryScreen::Diagnostics,
+                diagnostics::build(self, theme, ctx),
+            ),
+        }
+    }
+
+    fn with_header(&self, theme: &MaterialTheme, screen: GalleryScreen, content: View) -> View {
+        Column::new()
+            .spacing(12)
+            .stretch()
+            .child(
+                widgets::Row::new()
+                    .spacing(12)
+                    .cross_alignment(crate::CrossAxisAlignment::Center)
+                    .child(theme.filled_tonal_button(NAV_BACK_ID, "Volver"))
+                    .child(header_title(theme, screen.title())),
+            )
+            .child(VerticalScroll::new(ScrollId(50)).flex(1).child(content))
+            .build()
+    }
+
+    fn overview(&self, theme: &MaterialTheme, ctx: &BuildContext) -> View {
+        let d = ctx.diagnostics();
+        let mut column = Column::new()
+            .spacing(10)
+            .stretch()
+            .child(
+                Column::new()
+                    .spacing(4)
+                    .child(
+                        Text::new("Kairux Widget Gallery")
+                            .style(theme.typography.headline)
+                            .color(theme.colors.primary),
+                    )
+                    .child(theme.text(format!(
+                        "Laboratorio de pruebas · v{} · {} demostraciones registradas",
+                        env!("CARGO_PKG_VERSION"),
+                        registry_len()
+                    )))
+                    .child(theme.text(format!(
+                        "Plataforma: {} · Arquitectura: {}",
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    )))
+                    .child(theme.text("Renderer: software propio (CPU)"))
+                    .child(theme.text(format!(
+                        "Densidad: {:.2} · Lógico: {}×{} · Físico: {}×{}",
+                        d.density,
+                        d.logical_width,
+                        d.logical_height,
+                        d.physical_width,
+                        d.physical_height
+                    )))
+                    .child(theme.text(format!(
+                        "Último evento: {}",
+                        self.last_event.get()
+                    ))),
+            );
+        for screen in GalleryScreen::NAVIGABLE {
+            let count = registry_count_in(screen.title());
+            column = column.child(theme.filled_tonal_button(
+                screen.nav_id(),
+                format!("{} ({count})", screen.title()),
+            ));
+        }
+        column
+            .child(theme.text(
+                "Toca una categoría para abrir su demostración. Volver regresa aquí.",
+            ))
+            .build()
+    }
+}
+
+impl Application for GalleryApp {
+    fn config(&self) -> std::io::Result<crate::app::AppConfig> {
+        // Alto suficiente para el índice completo sin recortar
+        // botones de navegación en escritorio (640×420 por defecto
+        // se queda corto); en móvil manda el rectángulo seguro.
+        "width = 640\nheight = 900\ntheme = light\nfont = roboto"
+            .parse()
+            .map_err(std::io::Error::other)
+    }
+
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let chosen = if self.dark {
+            MaterialTheme::dark()
+        } else {
+            theme.clone()
+        };
+        let body = self.body(&chosen, ctx);
+        crate::material::MaterialApp::new(&chosen).build(|theme| {
+            crate::material::Scaffold::new(body)
+                .app_bar(theme.text("Kairux Widget Gallery"))
+                .background(theme.colors.surface)
+        })
+    }
+
+    fn on_click(&mut self, id: ButtonId) {
+        if id == NAV_BACK_ID {
+            self.screen.set(GalleryScreen::Overview);
+            self.note("Volver (overview)");
+            return;
+        }
+        if let Some(screen) = GalleryScreen::from_nav_id(id) {
+            self.screen.set(screen);
+            self.note(screen.title());
+            return;
+        }
+        match id {
+            x if x == widgets::GALLERY_TILE_ID => self.note("ListTile de la galería"),
+            ButtonId(41) => self.note("Botón Primario de la galería"),
+            ButtonId(42) => self.note("Botón Plano de la galería"),
+            ButtonId(61) => self.note("ListTile dentro de scroll"),
+            ButtonId(63) => self.note("ListTile interactivo"),
+            ButtonId(64) => {
+                self.app_clicks.update(|v| v + 1);
+                self.note("Contador de la aplicación");
+            }
+            ButtonId(71) => {
+                self.order.reverse();
+                self.note("Reordenar contadores");
+            }
+            ButtonId(72) => {
+                self.order
+                    .retain(|key| key.name() != "c");
+                self.note("Eliminar contador c");
+            }
+            ButtonId(73) => {
+                if self.order.iter().all(|key| key.name() != "c") {
+                    self.order
+                        .push(widgets::WidgetKey::new("gallery-state", "c"));
+                }
+                self.note("Restaurar contador c");
+            }
+            ButtonId(81) => {
+                self.transition.retarget(u16::MAX, self.anim_duration_ms);
+                self.animating = true;
+                self.note("Iniciar animación");
+            }
+            ButtonId(82) => {
+                self.transition = Transition::new(0);
+                self.transition
+                    .retarget(u16::MAX, self.anim_duration_ms);
+                self.animating = true;
+                self.note("Reiniciar animación");
+            }
+            ButtonId(83) => {
+                let target = if self.transition.value() < u16::MAX / 2 {
+                    u16::MAX
+                } else {
+                    0
+                };
+                self.transition.retarget(target, self.anim_duration_ms);
+                self.animating = true;
+                self.note("Cambiar dirección");
+            }
+            ButtonId(84) => {
+                self.anim_duration_ms = 400;
+                self.note("Duración 400 ms");
+            }
+            ButtonId(85) => {
+                self.anim_duration_ms = 1000;
+                self.note("Duración 1000 ms");
+            }
+            ButtonId(86) => {
+                self.anim_duration_ms = 2000;
+                self.note("Duración 2000 ms");
+            }
+            ButtonId(331) => self.list_count = 100,
+            ButtonId(332) => self.list_count = 1_000,
+            ButtonId(333) => self.list_count = 10_000,
+            ButtonId(334) => self.list_count = 100_000,
+            ButtonId(341) => self.retention = widgets::StateRetention::VisibleOnly,
+            ButtonId(342) => self.retention = widgets::StateRetention::KeepVisited,
+            ButtonId(343) => self.retention = widgets::StateRetention::Bounded(4),
+            ButtonId(351) => {
+                let id = self.next_persist_id;
+                self.next_persist_id += 1;
+                self.persist_ids.push(id);
+            }
+            ButtonId(352) => {
+                if let Some(id) = self.persist_ids.pop() {
+                    self.removed_keys.push(format!("item-{id}"));
+                }
+            }
+            ButtonId(353) => self.persist_ids.reverse(),
+            ButtonId(401) => self.pending_focus = Some(crate::runtime::FocusCommand::Next),
+            ButtonId(402) => {
+                self.pending_focus = Some(crate::runtime::FocusCommand::Previous)
+            }
+            ButtonId(403) => self.pending_focus = Some(crate::runtime::FocusCommand::Clear),
+            ButtonId(404) => self.focus_order.reverse(),
+            ButtonId(405) => {
+                self.focus_order
+                    .retain(|key| key.name() != "a");
+            }
+            ButtonId(406) => {
+                if self.focus_order.iter().all(|key| key.name() != "a") {
+                    self.focus_order
+                        .insert(0, widgets::WidgetKey::new("focus", "a"));
+                }
+            }
+            ButtonId(91) => {
+                self.dark = !self.dark;
+                self.note(if self.dark {
+                    "Tema oscuro"
+                } else {
+                    "Tema claro"
+                });
+            }
+            other => {
+                self.note(&format!("botón {other:?}"));
+            }
+        }
+    }
+
+    fn take_focus_command(&mut self) -> Option<crate::runtime::FocusCommand> {
+        self.pending_focus.take()
+    }
+
+    fn tick(&mut self, elapsed: std::time::Duration) -> TickOutcome {
+        if !self.animating {
+            return TickOutcome::default();
+        }
+        let before = self.transition.value();
+        let millis = u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX);
+        let active = self.transition.advance(millis);
+        // `advance` devuelve false en el tick posterior a llegar
+        // al objetivo; ese tick también debe invalidar para que
+        // la etiqueta pase a «detenida» sin esperar a un click.
+        let finished_now = !active;
+        if !active {
+            self.animating = false;
+        }
+        // El tick que termina la animación también invalida: si
+        // no, la etiqueta quedaría en «en curso» al 100 %.
+        TickOutcome::new(
+            self.transition.value() != before || finished_now,
+            active && self.animating,
+        )
+    }
+}
+
+fn header_title(theme: &MaterialTheme, title: &str) -> View {
+    Text::new(format!("Kairux · {title}"))
+        .style(theme.typography.title)
+        .color(theme.colors.on_surface)
+        .build()
+}
+
+/// Pequeña ayuda compartida entre pantallas (título + descripción + cuerpo).
+pub(super) fn section(
+    theme: &MaterialTheme,
+    title: impl Into<String>,
+    description: impl Into<String>,
+    body: impl widgets::Widget,
+) -> View {
+    Column::new()
+        .spacing(6)
+        .stretch()
+        .child(Text::new(title).style(theme.typography.title).color(theme.colors.on_surface))
+        .child(
+            Text::new(description)
+                .style(theme.typography.supporting)
+                .color(theme.colors.on_surface_variant)
+                .wrap(crate::TextWrap::Word),
+        )
+        .child(body.build())
+        .build()
+}
+

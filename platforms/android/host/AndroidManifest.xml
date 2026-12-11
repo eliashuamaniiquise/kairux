@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Host gráfico Android (8.7.5). hasCode=true para puente IME Java mínimo.
+  La Activity extiende NativeActivity y añade una View/InputConnection
+  sin reemplazar la superficie nativa ni el motor gráfico.
+  Mantiene configChanges para que el Runtime sobreviva a rotación.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.kairux.host"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+
+    <uses-sdk
+        android:minSdkVersion="33"
+        android:targetSdkVersion="33" />
+
+    <application
+        android:label="Kairux Host"
+        android:hasCode="true"
+        android:extractNativeLibs="false">
+        <activity
+            android:name="org.kairux.host.ImeActivity"
+            android:configChanges="orientation|screenSize|density|keyboardHidden|screenLayout|smallestScreenSize"
+            android:exported="true"
+            android:label="Kairux Host"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="kairux_android_host" />
+        </activity>
+    </application>
+</manifest>

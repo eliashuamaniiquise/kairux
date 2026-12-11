@@ -1,0 +1,13 @@
+[package]
+name = "kairux-android-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "kairux_android_probe"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+kairux = { path = "../../.." }

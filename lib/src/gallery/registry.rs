@@ -1,0 +1,113 @@
+//! Inventario explícito de demostraciones de la galería.
+//!
+//! Rust no ofrece reflexión sobre la API pública, así que la
+//! cobertura se garantiza por declaración: esta lista es el
+//! inventario versionado y `tests/gallery.rs` la compara con su
+//! propio inventario esperado. Todo widget nuevo debe añadir su
+//! entrada aquí y su demostración en la pantalla correspondiente
+//! (regla permanente en `AGENTS.md`).
+
+/// Una demostración registrada: nombre público y categoría.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GalleryEntry {
+    pub name: &'static str,
+    pub category: &'static str,
+}
+
+macro_rules! entry {
+    ($name:literal, $category:literal) => {
+        GalleryEntry {
+            name: $name,
+            category: $category,
+        }
+    };
+}
+
+/// Inventario completo de widgets/componentes demostrados.
+pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
+    // Typography
+    entry!("Text", "Typography"),
+    entry!("widgets::text (función)", "Typography"),
+    entry!("typography (función)", "Typography"),
+    entry!("FontFamily", "Typography"),
+    entry!("MaterialTheme.typography", "Material"),
+    // Layout
+    entry!("Column", "Layout"),
+    entry!("Row", "Layout"),
+    entry!("Container", "Layout"),
+    entry!("Center", "Layout"),
+    entry!("Align", "Layout"),
+    entry!("Padding", "Layout"),
+    entry!("SizedBox", "Layout"),
+    entry!("ConstrainedBox", "Layout"),
+    entry!("Spacer", "Layout"),
+    entry!("Expanded", "Layout"),
+    entry!("BoxConstraints", "Layout"),
+    entry!("MainAxisAlignment", "Layout"),
+    entry!("CrossAxisAlignment", "Layout"),
+    entry!("column/row (funciones)", "Layout"),
+    entry!("sized_box/container/expanded (funciones)", "Layout"),
+    entry!("center (función)", "Layout"),
+    // Basic Components
+    entry!("Image", "Basic Components"),
+    entry!("Card", "Basic Components"),
+    entry!("AppBar", "Basic Components"),
+    entry!("ListTile", "Basic Components"),
+    entry!("Divider", "Basic Components"),
+    entry!("Chip", "Basic Components"),
+    entry!("Badge", "Basic Components"),
+    entry!("Avatar", "Basic Components"),
+    entry!("LinearProgressIndicator", "Basic Components"),
+    // Interactive
+    entry!("Button", "Interactive Widgets"),
+    entry!("button (función)", "Interactive Widgets"),
+    entry!("State (app)", "Interactive Widgets"),
+    entry!("Checkbox", "Interactive Widgets"),
+    entry!("Switch", "Interactive Widgets"),
+    entry!("RadioGroup", "Interactive Widgets"),
+    entry!("SelectableChip", "Interactive Widgets"),
+    entry!("ExpandableTile", "Interactive Widgets"),
+    entry!("Slider", "Interactive Widgets"),
+    // Scrolling
+    entry!("VerticalScroll", "Scrolling"),
+    entry!("vertical_scroll (función)", "Scrolling"),
+    entry!("VirtualList", "Lists & Virtualization"),
+    entry!("Focusable", "Focus & Input"),
+    entry!("TextEditingController", "Focus & Input"),
+    entry!("TextSelection", "Focus & Input"),
+    entry!("TextField", "Focus & Input"),
+    entry!("FocusManager (Runtime)", "Focus & Input"),
+    entry!("InputConnection (Android IME)", "Focus & Input"),
+    // State & Identity
+    entry!("CounterWidget", "State & Identity"),
+    entry!("StatefulWidget", "State & Identity"),
+    entry!("WidgetKey", "State & Identity"),
+    entry!("BuildContext", "State & Identity"),
+    // Animation
+    entry!("Transition", "Animation"),
+    entry!("Reveal", "Animation"),
+    entry!("reveal (función)", "Animation"),
+    // Engine Diagnostics
+    entry!("DiagnosticsInfo", "Engine Diagnostics"),
+    // Material
+    entry!("MaterialApp", "Material"),
+    entry!("Scaffold", "Material"),
+    entry!("MaterialTheme::card", "Material"),
+    entry!("MaterialTheme::badge", "Material"),
+    entry!("MaterialTheme::primary_progress", "Material"),
+    entry!("MaterialTheme::filled_tonal_button", "Material"),
+    entry!("surface (MaterialTheme)", "Material"),
+];
+
+/// Número de demostraciones registradas.
+pub fn registry_len() -> usize {
+    GALLERY_REGISTRY.len()
+}
+
+/// Cuántas demostraciones hay en una categoría.
+pub fn registry_count_in(category: &str) -> usize {
+    GALLERY_REGISTRY
+        .iter()
+        .filter(|entry| entry.category == category)
+        .count()
+}

@@ -1,0 +1,278 @@
+//! Declaraciones FFI mínimas del NDK, contrastadas campo a
+//! campo con los headers instalados (ver `tests_abi/probe.c`,
+//! ejecutada en el teléfono para fijar tamaños y offsets).
+//!
+//! Solo se declaran estructuras/funciones con consumidor real
+//! en el host. Los tipos opacos ajenos (`ANativeWindow`,
+//! `AInputQueue`, `AInputEvent`, `ALooper`, `AConfiguration`)
+//! se representan como `*mut c_void`: nunca se copia su
+//! representación ni se dereferencia su interior.
+
+use std::ffi::{c_char, c_int, c_void};
+
+pub(super) type ALooperCallback =
+    unsafe extern "C" fn(fd: c_int, events: c_int, data: *mut c_void) -> c_int;
+
+#[repr(C)]
+pub(super) struct ANativeActivityCallbacks {
+    pub(super) on_start: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
+    pub(super) on_resume: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
+    pub(super) on_save_instance_state:
+        Option<unsafe extern "C" fn(*mut ANativeActivity, *mut usize) -> *mut c_void>,
+    pub(super) on_pause: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
+    pub(super) on_stop: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
+    pub(super) on_destroy: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
+    pub(super) on_window_focus_changed:
+        Option<unsafe extern "C" fn(*mut ANativeActivity, c_int)>,
+    pub(super) on_native_window_created:
+        Option<unsafe extern "C" fn(*mut ANativeActivity, *mut c_void)>,
+    pub(super) on_native_window_resized:
+        Option<unsafe extern "C" fn(*mut ANativeActivity, *mut c_void)>,
+    pub(super) on_native_window_redraw_needed:
+        Option<unsafe extern "C" fn(*mut ANativeActivity, *mut c_void)>,
+    pub(super) on_native_window_destroyed:
+        Option<unsafe extern "C" fn(*mut ANativeActivity, *mut c_void)>,
+    pub(super) on_input_queue_created:
+        Option<unsafe extern "C" fn(*mut ANativeActivity, *mut c_void)>,
+    pub(super) on_input_queue_destroyed:
+        Option<unsafe extern "C" fn(*mut ANativeActivity, *mut c_void)>,
+    pub(super) on_content_rect_changed:
+        Option<unsafe extern "C" fn(*mut ANativeActivity, *const ARect)>,
+    pub(super) on_configuration_changed: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
+    pub(super) on_low_memory: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
+}
+
+#[repr(C)]
+pub(super) struct ANativeActivity {
+    pub(super) callbacks: *mut ANativeActivityCallbacks,
+    pub(super) vm: *mut c_void,
+    pub(super) env: *mut c_void,
+    pub(super) clazz: *mut c_void,
+    pub(super) internal_data_path: *const c_char,
+    pub(super) external_data_path: *const c_char,
+    pub(super) sdk_version: c_int,
+    pub(super) instance: *mut c_void,
+    pub(super) asset_manager: *mut c_void,
+    pub(super) obb_path: *const c_char,
+}
+
+/// `ARect` de android/rect.h: cuatro i32 en orden.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ARect {
+    pub(super) left: c_int,
+    pub(super) top: c_int,
+    pub(super) right: c_int,
+    pub(super) bottom: c_int,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct ANativeWindowBuffer {
+    pub(super) width: c_int,
+    pub(super) height: c_int,
+    pub(super) stride: c_int,
+    pub(super) format: c_int,
+    pub(super) bits: *mut c_void,
+    pub(super) reserved: [u32; 6],
+}
+
+pub(super) const WINDOW_FORMAT_RGBA_8888: c_int = 1;
+pub(super) const AINPUT_EVENT_TYPE_MOTION: c_int = 2;
+pub(super) const AMOTION_ACTION_DOWN: c_int = 0;
+pub(super) const AMOTION_ACTION_UP: c_int = 1;
+pub(super) const AMOTION_ACTION_MOVE: c_int = 2;
+pub(super) const AMOTION_ACTION_CANCEL: c_int = 3;
+pub(super) const AMOTION_ACTION_POINTER_DOWN: c_int = 5;
+pub(super) const AMOTION_ACTION_POINTER_UP: c_int = 6;
+pub(super) const AMOTION_ACTION_MASK: c_int = 0xff;
+pub(super) const ANDROID_LOG_INFO: c_int = 4;
+
+#[cfg(target_os = "android")]
+#[link(name = "android")]
+unsafe extern "C" {
+    pub(super) fn ANativeWindow_acquire(window: *mut c_void);
+    pub(super) fn ANativeWindow_release(window: *mut c_void);
+    pub(super) fn ANativeWindow_getWidth(window: *mut c_void) -> c_int;
+    pub(super) fn ANativeWindow_getHeight(window: *mut c_void) -> c_int;
+    pub(super) fn ANativeWindow_setBuffersGeometry(
+        window: *mut c_void,
+        width: c_int,
+        height: c_int,
+        format: c_int,
+    ) -> c_int;
+    pub(super) fn ANativeWindow_lock(
+        window: *mut c_void,
+        out_buffer: *mut ANativeWindowBuffer,
+        in_out_dirty_bounds: *mut ARect,
+    ) -> c_int;
+    pub(super) fn ANativeWindow_unlockAndPost(window: *mut c_void) -> c_int;
+
+    pub(super) fn AInputQueue_attachLooper(
+        queue: *mut c_void,
+        looper: *mut c_void,
+        ident: c_int,
+        callback: ALooperCallback,
+        data: *mut c_void,
+    );
+    pub(super) fn AInputQueue_detachLooper(queue: *mut c_void);
+    pub(super) fn AInputQueue_hasEvents(queue: *mut c_void) -> c_int;
+    pub(super) fn AInputQueue_getEvent(queue: *mut c_void, out_event: *mut *mut c_void) -> c_int;
+    pub(super) fn AInputQueue_finishEvent(queue: *mut c_void, event: *mut c_void, handled: c_int);
+    pub(super) fn AInputEvent_getType(event: *const c_void) -> c_int;
+    pub(super) fn AMotionEvent_getAction(event: *const c_void) -> c_int;
+    pub(super) fn AMotionEvent_getPointerCount(event: *const c_void) -> usize;
+    pub(super) fn AMotionEvent_getPointerId(event: *const c_void, index: usize) -> c_int;
+    pub(super) fn AMotionEvent_getX(event: *const c_void, index: usize) -> f32;
+    pub(super) fn AMotionEvent_getY(event: *const c_void, index: usize) -> f32;
+
+    pub(super) fn ALooper_forThread() -> *mut c_void;
+    pub(super) fn ANativeActivity_showSoftInput(activity: *mut ANativeActivity, flags: u32);
+    pub(super) fn ANativeActivity_hideSoftInput(activity: *mut ANativeActivity, flags: u32);
+
+    pub(super) fn AConfiguration_new() -> *mut c_void;
+    pub(super) fn AConfiguration_delete(config: *mut c_void);
+    pub(super) fn AConfiguration_fromAssetManager(
+        out_config: *mut c_void,
+        asset_manager: *mut c_void,
+    );
+    pub(super) fn AConfiguration_getDensity(config: *const c_void) -> c_int;
+}
+
+#[cfg(target_os = "android")]
+#[link(name = "log")]
+unsafe extern "C" {
+    pub(super) fn __android_log_print(
+        prio: c_int,
+        tag: *const c_char,
+        fmt: *const c_char,
+        ...
+    ) -> c_int;
+}
+
+#[cfg(target_os = "android")]
+unsafe extern "C" {
+    pub(super) fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
+}
+
+/// Instrumentación opt-in vía propiedad de sistema de depuración
+/// `debug.kairux.perf=1` (leída una sola vez al instalar; sin
+/// efecto en funcionamiento normal). Solo Android.
+pub(super) fn perf_property_enabled() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let mut value = [0u8; 8];
+        // SAFETY: name es un literal C válido y value tiene
+        // PROP_VALUE_MAX de sobra para "1".
+        let len = unsafe {
+            __system_property_get(c"debug.kairux.perf".as_ptr(), value.as_mut_ptr().cast())
+        };
+        len == 1 && value[0] == b'1'
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Log mínimo con etiqueta del host (solo Android; fuera es no-op).
+pub(super) fn log_info(message: &str) {
+    #[cfg(target_os = "android")]
+    {
+        use std::ffi::CString;
+        let Ok(tag) = CString::new("kairux") else { return };
+        let Ok(text) = CString::new(message) else { return };
+        // SAFETY: tag/text/format son CStrings vivos locales con
+        // "%s\0"; el único argumento variádico es el texto.
+        unsafe {
+            __android_log_print(
+                ANDROID_LOG_INFO,
+                tag.as_ptr(),
+                c"%s".as_ptr(),
+                text.as_ptr(),
+            );
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = message;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{align_of, offset_of, size_of};
+
+    // Valores fijados por platforms/android/host/tests_abi/probe.c
+    // compilada con el NDK y ejecutada en el teléfono físico.
+    #[test]
+    fn abi_activity_layout_matches_ndk() {
+        assert_eq!(size_of::<ANativeActivity>(), 80);
+        assert_eq!(align_of::<ANativeActivity>(), 8);
+        assert_eq!(offset_of!(ANativeActivity, callbacks), 0);
+        assert_eq!(offset_of!(ANativeActivity, vm), 8);
+        assert_eq!(offset_of!(ANativeActivity, env), 16);
+        assert_eq!(offset_of!(ANativeActivity, clazz), 24);
+        assert_eq!(offset_of!(ANativeActivity, internal_data_path), 32);
+        assert_eq!(offset_of!(ANativeActivity, external_data_path), 40);
+        assert_eq!(offset_of!(ANativeActivity, sdk_version), 48);
+        assert_eq!(offset_of!(ANativeActivity, instance), 56);
+        assert_eq!(offset_of!(ANativeActivity, asset_manager), 64);
+        assert_eq!(offset_of!(ANativeActivity, obb_path), 72);
+    }
+
+    #[test]
+    fn abi_callbacks_layout_matches_ndk() {
+        assert_eq!(size_of::<ANativeActivityCallbacks>(), 128);
+        assert_eq!(align_of::<ANativeActivityCallbacks>(), 8);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_start), 0);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_resume), 8);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_save_instance_state), 16);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_pause), 24);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_stop), 32);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_destroy), 40);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_window_focus_changed), 48);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_native_window_created), 56);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_native_window_resized), 64);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_native_window_redraw_needed), 72);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_native_window_destroyed), 80);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_input_queue_created), 88);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_input_queue_destroyed), 96);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_content_rect_changed), 104);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_configuration_changed), 112);
+        assert_eq!(offset_of!(ANativeActivityCallbacks, on_low_memory), 120);
+    }
+
+    #[test]
+    fn abi_rect_layout_matches_ndk() {
+        assert_eq!(size_of::<ARect>(), 16);
+        assert_eq!(align_of::<ARect>(), 4);
+        assert_eq!(offset_of!(ARect, left), 0);
+        assert_eq!(offset_of!(ARect, top), 4);
+        assert_eq!(offset_of!(ARect, right), 8);
+        assert_eq!(offset_of!(ARect, bottom), 12);
+    }
+
+    #[test]
+    fn abi_buffer_layout_matches_ndk() {
+        assert_eq!(size_of::<ANativeWindowBuffer>(), 48);
+        assert_eq!(align_of::<ANativeWindowBuffer>(), 8);
+        assert_eq!(offset_of!(ANativeWindowBuffer, width), 0);
+        assert_eq!(offset_of!(ANativeWindowBuffer, height), 4);
+        assert_eq!(offset_of!(ANativeWindowBuffer, stride), 8);
+        assert_eq!(offset_of!(ANativeWindowBuffer, format), 12);
+        assert_eq!(offset_of!(ANativeWindowBuffer, bits), 16);
+        assert_eq!(offset_of!(ANativeWindowBuffer, reserved), 24);
+    }
+
+    #[test]
+    fn buffer_default_is_zeroed() {
+        let buffer = ANativeWindowBuffer::default();
+        assert_eq!(buffer.width, 0);
+        assert!(buffer.bits.is_null());
+        assert_eq!(buffer.reserved, [0; 6]);
+    }
+
+
+}

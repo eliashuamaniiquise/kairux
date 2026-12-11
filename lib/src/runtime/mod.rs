@@ -1,0 +1,1666 @@
+//! Runtime de Kairux: configuración, contrato de aplicación y
+//! coordinación común de ejecución.
+//!
+//! `Runtime` es propietario de la instancia de `Application`,
+//! del `Frame` persistente (y con él del `FontManager` y su
+//! caché) y de la vista raíz actual. Los hosts nativos solo
+//! traducen eventos del sistema operativo a los métodos de
+//! interacción del runtime y presentan `runtime.frame()`; no
+//! recrean la lógica de clicks, scroll ni reconstrucción, que
+//! vive aquí y delega en los contratos existentes de `Frame`.
+//!
+//! Dependencias: Runtime consume Engine (`Frame`), Core
+//! (`View`, `Color`, IDs) y Material (`MaterialTheme` en la
+//! configuración). Core, Typography y Engine no dependen de
+//! Runtime, y Runtime no depende de plataformas concretas.
+
+mod event;
+pub mod focus;
+mod invalidation;
+mod keyboard_scroll;
+mod lifecycle;
+mod scheduler;
+
+pub use event::{Event, EventOutcome, PointerButton};
+pub use focus::{FocusCommand, FocusDestination, FocusError, FocusTransition};
+pub use invalidation::Invalidation;
+pub use lifecycle::LifecycleState;
+pub use scheduler::{FrameOutcome, FrameScheduler, TickOutcome};
+
+use std::{
+    ffi::{CStr, CString},
+    io,
+    str::FromStr,
+    time::{Duration, Instant},
+};
+
+use crate::typography::FontManagerError;
+use crate::widgets::{
+    BuildContext, BuildOutcome, ButtonBinding, DiagnosticsInfo, PointerBinding, PointerPhase,
+    PointerSample, StateError, StateStore, VirtualWindow, WidgetKey, visible_range,
+};
+use crate::{ButtonId, FontFamily, Frame, View, material::MaterialTheme};
+
+/// Configuración de arranque de una aplicación.
+pub struct AppConfig {
+    title: CString,
+    width: usize,
+    height: usize,
+    scale: usize,
+    theme: MaterialTheme,
+}
+
+impl AppConfig {
+    pub fn title(&self) -> &CStr {
+        &self.title
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    pub fn scale(&self) -> usize {
+        self.scale
+    }
+
+    pub fn theme(&self) -> &MaterialTheme {
+        &self.theme
+    }
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            title: c"K A I R U X".to_owned(),
+            width: 640,
+            height: 420,
+            scale: 1,
+            theme: MaterialTheme::light(),
+        }
+    }
+}
+
+impl FromStr for AppConfig {
+    type Err = io::Error;
+
+    fn from_str(contents: &str) -> io::Result<Self> {
+        let mut config = Self::default();
+        let mut dark = false;
+        let mut font = FontFamily::default();
+        let mut seen = std::collections::HashSet::new();
+
+        for (index, line) in contents.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let invalid = |message: &str| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("app.rc, línea {}: {message}", index + 1),
+                )
+            };
+            let (key, value) = line
+                .split_once('=')
+                .ok_or_else(|| invalid("usa clave = valor"))?;
+            let key = key.trim();
+            let value = value.trim();
+            if !seen.insert(key) {
+                return Err(invalid("clave repetida"));
+            }
+            let dimension = || {
+                value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| invalid("se requiere un entero positivo"))
+            };
+            match key {
+                "title" => {
+                    if value.is_empty() {
+                        return Err(invalid("el título está vacío"));
+                    }
+                    config.title = CString::new(value)
+                        .map_err(|_| invalid("el título contiene un carácter nulo"))?;
+                }
+                "width" => config.width = dimension()?,
+                "height" => config.height = dimension()?,
+                "scale" => config.scale = dimension()?,
+                "theme" => match value {
+                    "light" => dark = false,
+                    "dark" => dark = true,
+                    _ => return Err(invalid("theme admite light o dark")),
+                },
+                "font" => match value {
+                    "roboto" => font = FontFamily::Roboto,
+                    _ => return Err(invalid("font admite roboto")),
+                },
+                _ => return Err(invalid("clave desconocida")),
+            }
+        }
+        if [config.width, config.height].into_iter().any(|side| {
+            side.checked_mul(config.scale)
+                .is_none_or(|scaled| scaled > i16::MAX as usize)
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "app.rc: las dimensiones de la ventana con la escala aplicada exceden 32767 píxeles",
+            ));
+        }
+        config.theme = if dark {
+            MaterialTheme::dark()
+        } else {
+            MaterialTheme::light()
+        }
+        .with_font_family(font);
+        Ok(config)
+    }
+}
+
+/// Raíz de una aplicación. La implementación conserva el estado entre clics.
+pub trait Application {
+    /// Ajustes iniciales. Implementa este método si la app tiene valores propios.
+    fn config(&self) -> io::Result<AppConfig> {
+        Ok(AppConfig::default())
+    }
+
+    fn build(&self, theme: &MaterialTheme) -> View;
+
+    /// Construcción con contexto de estado local (Fase 8.2).
+    /// Por defecto delega en `build`, así que los
+    /// implementadores actuales no cambian. Las aplicaciones
+    /// con componentes `StatefulWidget` (p. ej. `CounterWidget`)
+    /// sobrescriben este método y construyen los componentes
+    /// con `ctx`; el `Runtime` les garantiza persistencia del
+    /// estado entre reconstrucciones y reanuda la GC solo tras
+    /// construcciones sin error (ver `widgets::state`).
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let _ = ctx;
+        self.build(theme)
+    }
+
+    /// Avanza el trabajo temporal de la aplicación (anima sus
+    /// `Transition` con el `elapsed` real desde el tick anterior).
+    /// Devuelve si la interfaz cambió y si sigue necesitando
+    /// ticks. Por defecto no hace nada.
+    fn tick(&mut self, _elapsed: Duration) -> TickOutcome {
+        TickOutcome::default()
+    }
+
+    fn on_click(&mut self, _id: ButtonId) {}
+
+    /// Estado que el host Android de desarrollo conserva entre reinstalaciones.
+    /// La aplicación define el formato y decide qué valores guarda.
+    fn save_reload_state(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Restaura el estado antes de construir la primera vista. Ignora versiones
+    /// incompatibles del formato para poder seguir trabajando tras un cambio.
+    fn restore_reload_state(&mut self, _bytes: &[u8]) {}
+
+    /// Current value of a binding in a declarative live layout.
+    fn live_value(&self, _name: &str) -> Option<String> {
+        None
+    }
+
+    /// Comando de foco pendiente tras `on_click` (p. ej. botones
+    /// Siguiente/Anterior de una galería). El Runtime lo ejecuta
+    /// tras la reconstrucción del click; por defecto, ninguno.
+    fn take_focus_command(&mut self) -> Option<FocusCommand> {
+        let _ = self;
+        None
+    }
+
+    /// La aplicación acaba de suspenderse. Se invoca una sola
+    /// vez por transición Active → Suspended, con el estado
+    /// del runtime ya actualizado; solo recibe `&mut self`, así
+    /// que no puede alterar el ciclo de vida ajeno.
+    fn on_pause(&mut self) {}
+
+    /// La aplicación acaba de reanudarse (Suspended → Active).
+    fn on_resume(&mut self) {}
+
+    /// La aplicación acaba de terminar. Una única vez por
+    /// transición a `Terminated`; terminar no destruye el
+    /// runtime, que sigue poseyendo sus recursos hasta `Drop`.
+    fn on_terminate(&mut self) {}
+}
+
+/// Coordinador de ejecución de una aplicación Kairux.
+///
+/// Posee la configuración, la instancia de la aplicación, el
+/// `Frame` persistente y la vista raíz vigente. La primera
+/// vista se construye y renderiza al crearlo; tras un click
+/// aceptado la raíz se reconstruye sin renderizar, y el host
+/// decide cuándo llamar a `render` (misma secuencia que los
+/// hosts nativos antes de esta extracción).
+pub struct Runtime<A: Application> {
+    live_text: Vec<(String, String)>,
+    live_layouts: std::collections::BTreeMap<String, crate::live_layout::LiveLayout>,
+    config: AppConfig,
+    application: A,
+    frame: Frame,
+    root: View,
+    pending: Invalidation,
+    lifecycle: LifecycleState,
+    scheduler: FrameScheduler,
+    keyboard_scroll: keyboard_scroll::KeyboardScroll,
+    /// Estado local de componentes (`widgets::state`), propiedad
+    /// del runtime: sobrevive a reconstrucciones y a la
+    /// suspensión; se libera con el `Drop` del runtime.
+    store: StateStore,
+    /// Asociaciones botón→estado de la última construcción
+    /// aplicada. Se sustituyen atómicamente tras cada build
+    /// exitoso; un build con error conserva las anteriores.
+    bindings: Vec<ButtonBinding>,
+    /// Asociaciones de puntero (captura) de la última
+    /// construcción aplicada; sustitución atómica como las de click.
+    pointer_bindings: Vec<PointerBinding>,
+    /// Bindings de edición dirigidos por foco (TextField).
+    text_bindings: Vec<crate::widgets::TextBinding>,
+    /// Generación de sesión IME: se incrementa al cambiar el
+    /// editor enfocado o al recrear la conexión.
+    ime_session: u64,
+    ime_target_generation: u64,
+    ime_last_editor: Option<WidgetKey>,
+    /// Error del último rebuild disparado por un click vía la
+    /// API `bool` (`pointer_up`), recuperable con
+    /// `take_build_error`. `flush`/`rebuild`/`dispatch` lo
+    /// devuelven directamente en su `Result`.
+    last_build_error: Option<StateError>,
+    /// Ventanas construidas por listas virtuales en la última
+    /// construcción aplicada (para no reconstruir al desplazar
+    /// dentro de la misma ventana).
+    virtual_windows: std::collections::HashMap<crate::ScrollId, VirtualWindow>,
+    /// Captura de puntero activa: `(ButtonId, WidgetKey)` del
+    /// binding que recibió el Down. Si un rebuild cambia la
+    /// clave bajo el mismo botón, la captura se cancela sin
+    /// transferir el gesto a otro registro.
+    capture_session: Option<(ButtonId, WidgetKey)>,
+    /// Gestor de foco lógico (registro de la última
+    /// construcción aplicada + destino enfocado).
+    focus: focus::FocusManager,
+    /// Error del último comando de foco vía `pointer_up`.
+    last_focus_error: Option<FocusError>,
+}
+
+/// Construye la raíz con un almacén dado y aplica la
+/// construcción solo si no registró errores (GC incluida).
+fn build_with_store<A: Application>(
+    application: &A,
+    theme: &MaterialTheme,
+    store: &mut StateStore,
+    diagnostics: DiagnosticsInfo,
+    scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
+    focused: Option<WidgetKey>,
+) -> Result<(View, BuildOutcome), StateError> {
+    let mut ctx = BuildContext::new(store);
+    ctx.set_diagnostics(diagnostics);
+    ctx.set_scroll_offsets(scroll_offsets);
+    ctx.set_focused_snapshot(focused);
+    let root = application.build_with_context(theme, &mut ctx);
+    let outcome = ctx.finish()?;
+    Ok((root, outcome))
+}
+
+fn state_io(error: StateError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+}
+
+impl<A: Application> Runtime<A> {
+    /// Crea el runtime con la configuración dada: construye la
+    /// raíz con el tema configurado y la renderiza una vez.
+    pub fn new(config: AppConfig, application: A) -> io::Result<Self> {
+        let (width, height) = config.dimensions();
+        let mut frame = Frame::new(width, height, config.theme().colors.surface)?;
+        let mut store = StateStore::default();
+        let diagnostics = {
+            let (logical_width, logical_height) = frame.dimensions();
+            let (physical_width, physical_height) = frame.pixel_dimensions();
+            let stats = frame.typography().cache_stats();
+            DiagnosticsInfo {
+                logical_width,
+                logical_height,
+                physical_width,
+                physical_height,
+                density: frame.density(),
+                framebuffer_bytes: physical_width
+                    .saturating_mul(physical_height)
+                    .saturating_mul(3),
+                glyph_entries: stats.entries,
+                glyph_used_bytes: stats.used_bytes,
+                glyph_hits: stats.hits,
+                glyph_misses: stats.misses,
+                pending_invalidation: "None".to_string(),
+                lifecycle: "Active".to_string(),
+                focused_widget: None,
+                last_focus_from: None,
+                last_focus_to: None,
+                window_focused: true,
+                retained_states: 0,
+            }
+        };
+        let scroll_offsets = frame.scroll_offsets_snapshot();
+        let (root, outcome) = build_with_store(
+                &application,
+                config.theme(),
+                &mut store,
+                diagnostics,
+                scroll_offsets,
+                None,
+            )
+            .map_err(state_io)?;
+        frame.render(&root).map_err(io::Error::other)?;
+        let mut focus = focus::FocusManager::new();
+        focus.apply_registry(outcome.destinations);
+        let mut scheduler = FrameScheduler::default();
+        scheduler.note_frame(Instant::now());
+        Ok(Self {
+            config,
+            application,
+            frame,
+            root,
+            pending: Invalidation::None,
+            lifecycle: LifecycleState::Active,
+            scheduler,
+            live_text: Vec::new(),
+            live_layouts: Default::default(),
+            keyboard_scroll: keyboard_scroll::KeyboardScroll::default(),
+            store,
+            bindings: outcome.bindings,
+            pointer_bindings: outcome.pointer_bindings,
+            text_bindings: outcome.text_bindings,
+            virtual_windows: outcome.windows,
+            capture_session: None,
+            focus,
+            last_focus_error: None,
+            last_build_error: None,
+            ime_session: 1,
+            ime_target_generation: 0,
+            ime_last_editor: None,
+        })
+    }
+
+    /// Crea el runtime usando `Application::config`.
+    pub fn from_application(application: A) -> io::Result<Self> {
+        let config = application.config()?;
+        Self::new(config, application)
+    }
+
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    pub fn application(&self) -> &A {
+        &self.application
+    }
+
+    pub fn application_mut(&mut self) -> &mut A {
+        &mut self.application
+    }
+
+    /// Frame persistente; su `FontManager` y su caché sobreviven
+    /// entre renders mientras viva el runtime.
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    /// Libera la caché de glifos (p. ej. ante `onLowMemory` de
+    /// Android); las fuentes registradas no se tocan.
+    pub fn clear_glyph_cache(&mut self) {
+        self.frame.typography_mut().clear_cache();
+    }
+
+    /// Vista raíz vigente (reconstruida tras cada click aceptado).
+    pub fn root(&self) -> &View {
+        &self.root
+    }
+
+    pub fn dimensions(&self) -> (usize, usize) {
+        self.frame.dimensions()
+    }
+
+    /// Dimensiones físicas del búfer presentado.
+    pub fn pixel_dimensions(&self) -> (usize, usize) {
+        self.frame.pixel_dimensions()
+    }
+
+    pub fn pixels(&self) -> &[crate::Color] {
+        self.frame.pixels()
+    }
+
+    /// Tamaño intrínseco de la raíz vigente, con las mismas
+    /// métricas que el pintado.
+    pub fn intrinsic_size(&self) -> Result<(usize, usize), FontManagerError> {
+        self.frame.intrinsic_size(&self.root)
+    }
+
+    /// Renderiza la raíz vigente en el frame persistente.
+    ///
+    /// Si había una invalidación `Paint` pendiente, queda
+    /// satisfecha; una `Rebuild` permanece (esta llamada no
+    /// reconstruye). Si el render falla, la invalidación se
+    /// conserva tal cual.
+    fn ensure_active(&self, action: &str) -> io::Result<()> {
+        match self.lifecycle {
+            LifecycleState::Active => Ok(()),
+            LifecycleState::Suspended => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("runtime suspendido: no se puede {action}"),
+            )),
+            LifecycleState::Terminated => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("runtime terminado: no se puede {action}"),
+            )),
+        }
+    }
+
+    fn ensure_not_terminated(&self, action: &str) -> io::Result<()> {
+        if self.lifecycle == LifecycleState::Terminated {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("runtime terminado: no se puede {action}"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn render(&mut self) -> io::Result<()> {
+        self.render_at(None)
+    }
+
+    /// Render con instante de frame explícito (o el actual si
+    /// es `None`): registra el frame en el scheduler solo si
+    /// el render tuvo éxito.
+    fn render_at(&mut self, at: Option<Instant>) -> io::Result<()> {
+        self.render_revealing(at, None)
+    }
+
+    fn render_revealing(&mut self, at: Option<Instant>, target: Option<ButtonId>) -> io::Result<()> {
+        self.ensure_active("renderizar")?;
+        self.frame.render_revealing(&self.root, target).map_err(io::Error::other)?;
+        if self.pending == Invalidation::Paint {
+            self.pending = Invalidation::None;
+        }
+        self.scheduler.note_frame(at.unwrap_or_else(Instant::now));
+        Ok(())
+    }
+
+    /// Reconstruye la raíz desde la aplicación y la renderiza.
+    /// Satisface cualquier invalidación pendiente si tiene éxito.
+    pub fn rebuild(&mut self) -> io::Result<()> {
+        self.rebuild_after_viewport_change(false)
+    }
+
+    /// Tras reducir el área visible, permite revelar el editor activo en
+    /// los contenedores de scroll que lo envuelven, antes de presentar.
+    pub fn rebuild_after_viewport_change(&mut self, reveal_editor: bool) -> io::Result<()> {
+        self.ensure_active("reconstruir")?;
+        self.rebuild_root().map_err(state_io)?;
+        let target = reveal_editor.then(|| self.active_editor_button()).flatten();
+        self.render_revealing(None, target)?;
+        self.pending = Invalidation::None;
+        Ok(())
+    }
+
+    fn active_editor_button(&self) -> Option<ButtonId> {
+        if !self.has_active_text_editor() {
+            return None;
+        }
+        let key = self.focus.focused()?;
+        self.focus.destinations().iter()
+            .find(|destination| &destination.key == key)?
+            .button_id
+    }
+
+    /// Reconstruye con el nuevo viewport y anima el scroll del editor.
+    /// El host notifica el cierre para recuperar los offsets anteriores.
+    pub fn rebuild_for_keyboard(&mut self, open: bool, now: Instant) -> io::Result<()> {
+        self.ensure_active("actualizar el área del teclado")?;
+        self.rebuild_root().map_err(state_io)?;
+        if open {
+            self.keyboard_scroll.begin_reveal();
+            if let Some(target) = self.active_editor_button() {
+                let offsets = self.frame.scroll_offsets_to_reveal(&self.root, target)
+                    .map_err(io::Error::other)?;
+                for (id, offset) in offsets {
+                    self.keyboard_scroll.reveal(id, self.frame.scroll_offset(id), offset, now);
+                }
+            }
+        } else {
+            self.keyboard_scroll.restore(|id| self.frame.scroll_offset(id), now);
+        }
+        self.render_at(Some(now))?;
+        self.pending = Invalidation::None;
+        Ok(())
+    }
+
+    /// Estado de ciclo de vida vigente.
+    pub fn lifecycle_state(&self) -> LifecycleState {
+        self.lifecycle
+    }
+
+    /// `true` solo en estado `Active`.
+    pub fn is_active(&self) -> bool {
+        self.lifecycle == LifecycleState::Active
+    }
+
+    /// Suspende la aplicación: cancela la pulsación activa y
+    /// conserva aplicación, raíz, frame, `FontManager`, caché
+    /// e invalidaciones pendientes. Idempotente en suspensión;
+    /// error si el runtime ya terminó.
+    pub fn pause(&mut self) -> io::Result<()> {
+        match self.lifecycle {
+            LifecycleState::Active => {
+                self.lifecycle = LifecycleState::Suspended;
+                self.scheduler.suspend();
+                self.frame.pointer_cancel();
+                self.capture_session = None;
+                self.application.on_pause();
+                Ok(())
+            }
+            LifecycleState::Suspended => Ok(()),
+            LifecycleState::Terminated => {
+                self.ensure_not_terminated("pausar")?;
+                unreachable!("ensure_not_terminated rejects Terminated")
+            }
+        }
+    }
+
+    /// Reanuda tras una suspensión, conservando los mismos
+    /// recursos e invalidaciones pendientes (no las aplica:
+    /// eso es trabajo de `flush`). Idempotente en activo;
+    /// error si el runtime ya terminó.
+    pub fn resume(&mut self) -> io::Result<()> {
+        match self.lifecycle {
+            LifecycleState::Suspended => {
+                self.lifecycle = LifecycleState::Active;
+                self.application.on_resume();
+                Ok(())
+            }
+            LifecycleState::Active => Ok(()),
+            LifecycleState::Terminated => {
+                self.ensure_not_terminated("reanudar")?;
+                unreachable!("ensure_not_terminated rejects Terminated")
+            }
+        }
+    }
+
+    /// Termina la aplicación: estado final, sin renders ni
+    /// interacción posteriores. Los recursos siguen en
+    /// propiedad del runtime hasta su `Drop`. Idempotente.
+    pub fn terminate(&mut self) -> io::Result<()> {
+        match self.lifecycle {
+            LifecycleState::Active | LifecycleState::Suspended => {
+                self.lifecycle = LifecycleState::Terminated;
+                self.frame.pointer_cancel();
+                self.capture_session = None;
+                self.focus.clear_focus();
+                self.application.on_terminate();
+                Ok(())
+            }
+            LifecycleState::Terminated => Ok(()),
+        }
+    }
+
+    /// Invalidación pendiente de aplicar con `flush`.
+    pub fn pending_invalidation(&self) -> Invalidation {
+        self.pending
+    }
+
+    /// Solicita reconstruir la raíz y renderizarla en el
+    /// próximo `flush`. Varias solicitudes se agrupan en una
+    /// sola reconstrucción y un solo render.
+    pub fn invalidate(&mut self) {
+        self.pending = self.pending.merge(Invalidation::Rebuild);
+    }
+
+    /// Solicita repintar la raíz vigente sin reconstruirla.
+    pub fn request_redraw(&mut self) {
+        self.pending = self.pending.merge(Invalidation::Paint);
+    }
+
+    /// Actualiza texto en el árbol existente y conserva el cambio en futuras
+    /// composiciones por eventos, sin volver a ejecutar `Application::build`.
+    pub fn patch_live_text(&mut self, before: &str, after: &str) -> bool {
+        if self.root.count_live_text(before) != 1 || self.root.count_live_text(after) != 0 {
+            return false;
+        }
+        self.root.replace_live_text(before, after);
+        if let Some((_, value)) = self.live_text.iter_mut().find(|(_, value)| value == before) {
+            *value = after.to_owned();
+        } else {
+            self.live_text.push((before.to_owned(), after.to_owned()));
+        }
+        self.request_redraw();
+        true
+    }
+
+    /// Replaces one declared region while retaining the application and runtime.
+    pub fn patch_live_layout(&mut self, name: &str, source: &str) -> Result<(), String> {
+        let layout = crate::live_layout::LiveLayout::parse(source)?;
+        let region = self.root.find_live_region(name)
+            .ok_or_else(|| format!("la región {name} no está en la vista activa"))?;
+        *region = layout.build(self.config.theme(), |key| self.application.live_value(key))
+            .live_region(name);
+        self.frame.pointer_cancel();
+        self.capture_session = None;
+        self.live_layouts.insert(name.to_owned(), layout);
+        self.request_redraw();
+        Ok(())
+    }
+
+    /// Aplica la invalidación pendiente, como mucho una vez:
+    /// `None` no hace nada, `Paint` renderiza, `Rebuild`
+    /// reconstruye y renderiza. Si el render falla, la
+    /// invalidación se conserva para un `flush` posterior
+    /// (en el caso `Rebuild` la raíz ya reconstruida se
+    /// reconstruirá de nuevo al reintentar).
+    pub fn flush(&mut self) -> io::Result<()> {
+        if self.lifecycle == LifecycleState::Suspended {
+            // Suspendido: nunca renderiza ni pierde lo pendiente.
+            return Ok(());
+        }
+        self.ensure_active("aplicar invalidaciones")?;
+        self.flush_inner(None)?;
+        Ok(())
+    }
+
+    /// Como `flush`, registrando el frame en `at` si renderiza.
+    /// Devuelve si realmente renderizó.
+    fn flush_inner(&mut self, at: Option<Instant>) -> io::Result<bool> {
+        match self.pending {
+            Invalidation::None => Ok(false),
+            Invalidation::Paint => {
+                self.render_at(at)?;
+                self.pending = Invalidation::None;
+                Ok(true)
+            }
+            Invalidation::Rebuild => {
+                self.rebuild_root().map_err(state_io)?;
+                self.render_at(at)?;
+                self.pending = Invalidation::None;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Scheduler temporal vigente.
+    pub fn scheduler(&self) -> &FrameScheduler {
+        &self.scheduler
+    }
+
+    /// Ritmo objetivo de frames (p. ej. 30, 60, 90, 120 Hz;
+    /// cualquier valor en 1..=1000). No afirma sincronización
+    /// con el refresco físico: es un intervalo de temporizador.
+    pub fn set_target_frame_rate(&mut self, hz: u32) -> io::Result<()> {
+        self.ensure_not_terminated("configurar el ritmo de frames")?;
+        if hz == 0 || hz > 1000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("frecuencia de frame inválida: {hz} Hz"),
+            ));
+        }
+        self.scheduler.set_interval(Duration::from_secs(1) / hz);
+        Ok(())
+    }
+
+    /// Tiempo que el host puede esperar antes del próximo
+    /// frame temporal, o `None` para bloquear indefinidamente
+    /// (sin animación ni trabajo pendiente, en suspensión o
+    /// tras terminar). Determinista respecto a `now`.
+    pub fn frame_wait(&self, now: Instant) -> Option<Duration> {
+        if !self.is_active() {
+            return None;
+        }
+        if !self.scheduler.animation_active()
+            && !self.keyboard_scroll.is_active()
+            && self.pending == Invalidation::None
+        {
+            return None;
+        }
+        Some(self.scheduler.time_until_due(now))
+    }
+
+    /// Avanza el trabajo temporal en `now` (reloj monotónico
+    /// del host): deja avanzar a la aplicación, invalida si
+    /// cambió, y ejecuta como máximo un `flush` si el
+    /// intervalo objetivo ya venció. Nunca renderiza en
+    /// suspensión (resetea la referencia temporal para no
+    /// acumular deuda) y devuelve error si terminó.
+    pub fn tick(&mut self, now: Instant) -> io::Result<FrameOutcome> {
+        self.ensure_not_terminated("ejecutar un tick")?;
+        if self.lifecycle == LifecycleState::Suspended {
+            self.scheduler.reset_reference(now);
+            return Ok(FrameOutcome::new(
+                false,
+                false,
+                self.scheduler.animation_active(),
+            ));
+        }
+
+        let elapsed = self.scheduler.begin_tick(now);
+        let step = self.application.tick(elapsed);
+        if step.changed {
+            self.invalidate();
+        }
+        self.scheduler.set_animation_active(step.needs_next_frame);
+
+        if !self.scheduler.is_due(now) {
+            return Ok(FrameOutcome::new(
+                false,
+                false,
+                step.needs_next_frame || self.keyboard_scroll.is_active()
+                    || self.pending != Invalidation::None,
+            ));
+        }
+
+        let mut scroll_invalidation = Invalidation::None;
+        self.keyboard_scroll.advance(now, |id, offset| {
+            if self.frame.scroll_offset(id) != offset {
+                self.frame.set_scroll_offset(id, offset);
+                let invalidation = if self.root.contains_virtual_scroll(id) {
+                    Invalidation::Rebuild
+                } else {
+                    Invalidation::Paint
+                };
+                scroll_invalidation = scroll_invalidation.merge(invalidation);
+            }
+        });
+        self.pending = self.pending.merge(scroll_invalidation);
+        let was_rebuild = self.pending == Invalidation::Rebuild;
+        let rendered = self.flush_inner(Some(now))?;
+        Ok(FrameOutcome::new(
+            rendered,
+            rendered && was_rebuild,
+            step.needs_next_frame || self.keyboard_scroll.is_active()
+                || self.pending != Invalidation::None,
+        ))
+    }
+
+    /// Ejecuta `update` sobre la aplicación y, solo si devuelve
+    /// `true` (hubo cambio, p. ej. `State::set`), solicita una
+    /// reconstrucción agrupada. Es la vía para integrar
+    /// `State` sin suscripciones: quien muta decide si hubo
+    /// cambio. Mutar vía `application_mut()` no invalida por
+    /// sí solo; hace falta `invalidate()` o esta vía. En
+    /// suspensión sí ejecuta y conserva la invalidación; tras
+    /// terminar devuelve error sin ejecutar el closure.
+    pub fn update(&mut self, update: impl FnOnce(&mut A) -> bool) -> io::Result<bool> {
+        self.ensure_not_terminated("actualizar la aplicación")?;
+        let changed = update(&mut self.application);
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
+    }
+
+    /// Reconstruye la raíz aplicando el contexto de estado. Si
+    /// la construcción registra un error, la raíz y las
+    /// asociaciones anteriores se conservan y ningún estado se
+    /// libera (GC solo tras construcción aplicada).
+    /// Instantánea para el contexto de la próxima construcción.
+    fn diagnostics_snapshot(&self) -> DiagnosticsInfo {
+        let (logical_width, logical_height) = self.frame.dimensions();
+        let (physical_width, physical_height) = self.frame.pixel_dimensions();
+        let stats = self.frame.typography().cache_stats();
+        DiagnosticsInfo {
+            logical_width,
+            logical_height,
+            physical_width,
+            physical_height,
+            density: self.frame.density(),
+            framebuffer_bytes: physical_width
+                .saturating_mul(physical_height)
+                .saturating_mul(3),
+            glyph_entries: stats.entries,
+            glyph_used_bytes: stats.used_bytes,
+            glyph_hits: stats.hits,
+            glyph_misses: stats.misses,
+            pending_invalidation: format!("{:?}", self.pending),
+            lifecycle: format!("{:?}", self.lifecycle),
+            focused_widget: self
+                .focus
+                .focused()
+                .map(|key| format!("{}:{}", key.scope(), key.name())),
+            last_focus_from: self.focus.last_transition().and_then(|tr| {
+                tr.from
+                    .as_ref()
+                    .map(|key| format!("{}:{}", key.scope(), key.name()))
+            }),
+            last_focus_to: self.focus.last_transition().and_then(|tr| {
+                tr.to.as_ref()
+                    .map(|key| format!("{}:{}", key.scope(), key.name()))
+            }),
+            window_focused: self.focus.window_focused(),
+            retained_states: self.store.len(),
+        }
+    }
+
+    fn rebuild_root(&mut self) -> Result<(), StateError> {
+        // Como máximo dos pasadas: si la validación del foco
+        // libera el destino (ya no existe o está deshabilitado),
+        // se reconstruye una vez más para que la raíz aplicada
+        // ya refleje el foco liberado en este mismo frame.
+        for _pass in 0..2 {
+            let mut store = std::mem::take(&mut self.store);
+            let diagnostics = self.diagnostics_snapshot();
+            let scroll_offsets = self.frame.scroll_offsets_snapshot();
+            let focused = self.focus.focused().cloned();
+            let built = build_with_store(
+                &self.application,
+                self.config.theme(),
+                &mut store,
+                diagnostics,
+                scroll_offsets,
+                focused,
+            );
+            self.store = store;
+            let (root, outcome) = built?;
+            self.root = root;
+            for (name, layout) in &self.live_layouts {
+                if let Some(region) = self.root.find_live_region(name) {
+                    *region = layout.build(self.config.theme(), |key| self.application.live_value(key))
+                        .live_region(name);
+                }
+            }
+            for (before, after) in &self.live_text {
+                self.root.replace_live_text(before, after);
+            }
+            self.bindings = outcome.bindings;
+            self.pointer_bindings = outcome.pointer_bindings;
+            self.text_bindings = outcome.text_bindings;
+            self.virtual_windows = outcome.windows;
+            if !self.focus.apply_registry(outcome.destinations) {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    // --- Focus Manager (ver runtime::focus) ---
+
+    /// Destino enfocado actualmente, si lo hay.
+    pub fn focused_widget(&self) -> Option<&WidgetKey> {
+        self.focus.focused()
+    }
+
+    pub fn is_focused(&self, key: &WidgetKey) -> bool {
+        self.focus.is_focused(key)
+    }
+
+    /// Destinos registrados en la última construcción aplicada.
+    pub fn focus_destination_count(&self) -> usize {
+        self.focus.destination_count()
+    }
+
+    pub fn last_focus_transition(&self) -> Option<&FocusTransition> {
+        self.focus.last_transition()
+    }
+
+    /// Foco de ventana informado por el host (no altera el lógico).
+    pub fn window_focused(&self) -> bool {
+        self.focus.window_focused()
+    }
+
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.focus.set_window_focused(focused);
+    }
+
+    /// Recupera (y limpia) el error del último comando de foco
+    /// ejecutado tras un click vía `pointer_up`.
+    pub fn take_focus_error(&mut self) -> Option<FocusError> {
+        self.last_focus_error.take()
+    }
+
+    /// Solicita el foco para un destino registrado. Suspendido:
+    /// no-op que devuelve `false` (la identidad se conserva y
+    /// podrá solicitarse al reanudar). Sin cambio efectivo no
+    /// invalida.
+    pub fn request_focus(&mut self, key: &WidgetKey) -> Result<bool, FocusError> {
+        if self.lifecycle == LifecycleState::Terminated {
+            return Err(FocusError::Terminated);
+        }
+        if self.lifecycle == LifecycleState::Suspended {
+            return Ok(false);
+        }
+        let changed = self.focus.request(key)?;
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
+    }
+
+    pub fn clear_focus(&mut self) -> Result<bool, FocusError> {
+        if self.lifecycle == LifecycleState::Terminated {
+            return Err(FocusError::Terminated);
+        }
+        if self.lifecycle == LifecycleState::Suspended {
+            return Ok(false);
+        }
+        let changed = self.focus.clear();
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
+    }
+
+    /// Siguiente destino habilitado (sin circular).
+    pub fn focus_next(&mut self) -> Result<bool, FocusError> {
+        if self.lifecycle == LifecycleState::Terminated {
+            return Err(FocusError::Terminated);
+        }
+        if self.lifecycle == LifecycleState::Suspended {
+            return Ok(false);
+        }
+        let changed = self.focus.focus_next();
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
+    }
+
+    /// Anterior destino habilitado (sin circular).
+    pub fn focus_previous(&mut self) -> Result<bool, FocusError> {
+        if self.lifecycle == LifecycleState::Terminated {
+            return Err(FocusError::Terminated);
+        }
+        if self.lifecycle == LifecycleState::Suspended {
+            return Ok(false);
+        }
+        let changed = self.focus.focus_previous();
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
+    }
+
+    fn execute_focus_command(&mut self, command: FocusCommand) -> Result<bool, FocusError> {
+        match command {
+            FocusCommand::Request(key) => self.request_focus(&key),
+            FocusCommand::Next => self.focus_next(),
+            FocusCommand::Previous => self.focus_previous(),
+            FocusCommand::Clear => self.clear_focus(),
+        }
+    }
+
+    /// Ejecuta un comando de foco desde `dispatch`: si cambió,
+    /// reconstruye en el acto (mismo criterio que un click).
+    fn dispatch_focus(&mut self, command: FocusCommand) -> io::Result<EventOutcome> {
+        let changed = self
+            .execute_focus_command(command)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+        if !changed {
+            return Ok(EventOutcome::default());
+        }
+        let rebuilt = self.rebuild_after_click();
+        if let Some(error) = self.last_build_error.take() {
+            return Err(state_io(error));
+        }
+        Ok(EventOutcome::new(true, rebuilt))
+    }
+
+    /// Dirige un evento de edición al destino enfocado que
+    /// acepta texto, solo con foco lógico, foco de ventana y
+    /// runtime activo. Sin destino o sin binding: rechazado
+    /// sin efecto (outcome por defecto).
+    fn dispatch_edit(&mut self, event: crate::editing::EditEvent) -> io::Result<EventOutcome> {
+        if !self.focus.window_focused() {
+            return Ok(EventOutcome::default());
+        }
+        let Some(key) = self.focus.focused().cloned() else {
+            return Ok(EventOutcome::default());
+        };
+        let Some(position) = self
+            .text_bindings
+            .iter()
+            .position(|binding| binding.key() == &key)
+        else {
+            return Ok(EventOutcome::default());
+        };
+        if !self.text_bindings[position].invoke(&mut self.store, &event) {
+            return Ok(EventOutcome::default());
+        }
+        let rebuilt = self.rebuild_after_click();
+        if let Some(error) = self.last_build_error.take() {
+            return Err(state_io(error));
+        }
+        Ok(EventOutcome::new(true, rebuilt))
+    }
+
+    fn ime_target_valid(&self, session: u64, target_generation: u64) -> bool {
+        session == self.ime_session && target_generation == self.ime_target_generation
+    }
+
+    fn sync_ime_target(&mut self) {
+        let focused = self.focus.focused().cloned();
+        let has_binding = focused
+            .as_ref()
+            .and_then(|k| self.text_bindings.iter().find(|b| b.key() == k))
+            .is_some();
+        let next = if has_binding { focused } else { None };
+        if next != self.ime_last_editor {
+            self.ime_last_editor = next;
+            self.ime_target_generation = self.ime_target_generation.wrapping_add(1);
+        }
+    }
+
+    /// Snapshot inmutable del editor activo para consultas IME
+    /// (hilo del glue / JNI). (session, generation, text, sel_start_u16, sel_end_u16, composing_start_u16, composing_end_u16)
+    pub fn ime_snapshot(&mut self) -> (u64, u64, String, usize, usize, Option<(usize, usize)>) {
+        self.sync_ime_target();
+        let key = self.ime_last_editor.clone();
+        let mut text = String::new();
+        let mut ss = 0usize;
+        let mut se = 0usize;
+        let mut comp = None;
+        if let Some(key) = key {
+            if let Some(state) = self.store.get_ref::<crate::widgets::TextFieldState>(&key) {
+                let c = state.controller();
+                text = c.text().to_string();
+                let (a, f) = c.selection_utf16();
+                let (s0, e0) = if a <= f { (a, f) } else { (f, a) };
+                ss = s0; se = e0;
+                comp = c.composing_range().and_then(|r| {
+                    let s = crate::editing::utf8_offset_to_utf16(c.text(), r.start).ok()?;
+                    let e = crate::editing::utf8_offset_to_utf16(c.text(), r.end).ok()?;
+                    Some((s, e))
+                });
+            }
+        }
+        (self.ime_session, self.ime_target_generation, text, ss, se, comp)
+    }
+
+    pub fn ime_session(&self) -> u64 { self.ime_session }
+    pub fn ime_target_generation(&self) -> u64 { self.ime_target_generation }
+
+    pub fn has_active_text_editor(&self) -> bool {
+        if !self.focus.window_focused() { return false; }
+        let Some(key) = self.focus.focused() else { return false; };
+        if !self.text_bindings.iter().any(|b| b.key() == key) { return false; }
+        if let Some(state) = self.store.get_ref::<crate::widgets::TextFieldState>(key) {
+            return state.is_enabled() && !state.is_readonly();
+        }
+        true
+    }
+
+    fn dispatch_ime_mut<F>(&mut self, session: u64, target_generation: u64, f: F) -> io::Result<EventOutcome>
+    where
+        F: FnOnce(&mut crate::editing::TextEditingController) -> bool,
+    {
+        if !self.focus.window_focused() {
+            return Ok(EventOutcome::default());
+        }
+        self.sync_ime_target();
+        if !self.ime_target_valid(session, target_generation) {
+            return Ok(EventOutcome::default());
+        }
+        let Some(key) = self.ime_last_editor.clone() else {
+            return Ok(EventOutcome::default());
+        };
+        let changed = {
+            let Some(state) = self.store.get_any_mut(&key) else {
+                return Ok(EventOutcome::default());
+            };
+            let Some(tf) = state.downcast_mut::<crate::widgets::TextFieldState>() else {
+                return Ok(EventOutcome::default());
+            };
+            f(tf.controller_mut())
+        };
+        if !changed {
+            return Ok(EventOutcome::default());
+        }
+        let rebuilt = self.rebuild_after_click();
+        if let Some(error) = self.last_build_error.take() {
+            return Err(state_io(error));
+        }
+        Ok(EventOutcome::new(true, rebuilt))
+    }
+
+    /// Rebuild tras un click aceptado (app o widget): ante
+    /// error de estado conserva la raíz anterior, lo registra
+    /// en `last_build_error` y devuelve `false`.
+    fn rebuild_after_click(&mut self) -> bool {
+        match self.rebuild_root() {
+            Ok(()) => {
+                if self.pending == Invalidation::Rebuild {
+                    self.pending = Invalidation::Paint;
+                }
+                true
+            }
+            Err(error) => {
+                self.last_build_error = Some(error);
+                false
+            }
+        }
+    }
+
+    /// Estado local de un componente, si existe con ese tipo.
+    pub fn widget_state<S: 'static>(&self, key: &WidgetKey) -> Option<&S> {
+        self.store.get_ref(key)
+    }
+
+    /// Número de estados locales retenidos actualmente.
+    pub fn local_state_len(&self) -> usize {
+        self.store.len()
+    }
+
+    /// Recupera (y limpia) el error del último rebuild tras
+    /// click detectado vía `pointer_up` (API `bool`).
+    pub fn take_build_error(&mut self) -> Option<StateError> {
+        self.last_build_error.take()
+    }
+
+    /// Hay captura de puntero activa: el botón presionado tiene
+    /// un binding de puntero (control deslizante). Los hosts la
+    /// consultan para traducir movimientos a `PointerMove` en
+    /// vez de a gestos de scroll/cancelación.
+    pub fn pointer_capture_active(&self) -> bool {
+        match self.frame.pressed_button() {
+            Some(id) => self
+                .pointer_bindings
+                .iter()
+                .any(|binding| binding.id() == id),
+            None => false,
+        }
+    }
+
+    fn invoke_pointer_with_rect(
+        &mut self,
+        index: usize,
+        phase: PointerPhase,
+        x: usize,
+        y: usize,
+        rect: (usize, usize, usize, usize),
+    ) -> bool {
+        let text_offset = self
+            .frame
+            .text_hit_offset(self.pointer_bindings[index].id(), x, y);
+        let sample = PointerSample {
+            phase,
+            x,
+            y,
+            rect,
+            text_offset,
+        };
+        self.pointer_bindings[index].invoke(&mut self.store, &sample)
+    }
+
+    fn invoke_pointer(&mut self, index: usize, phase: PointerPhase, x: usize, y: usize) -> bool {
+        match self.frame.pressed_area() {
+            Some((_, rect)) => self.invoke_pointer_with_rect(index, phase, x, y, rect),
+            None => false,
+        }
+    }
+
+    /// Registra la pulsación; devuelve si cambió el botón
+    /// presionado o si un control con captura cambió de valor.
+    pub fn pointer_down(&mut self, x: usize, y: usize) -> bool {
+        self.pointer_down_inner(x, y).0
+    }
+
+    fn pointer_down_inner(&mut self, x: usize, y: usize) -> (bool, bool) {
+        if !self.is_active() {
+            return (false, false);
+        }
+        let changed = self.frame.pointer_down(x, y);
+        let mut render_needed = changed;
+        let mut rebuilt = false;
+        if let Some(id) = self.frame.pressed_button() {
+            if let Some(position) = self
+                .pointer_bindings
+                .iter()
+                .position(|binding| binding.id() == id)
+            {
+                // Sesión de captura ligada a (botón, clave): si un
+                // rebuild posterior cambia la clave bajo este
+                // botón, el gesto se cancelará, no se transferirá.
+                self.capture_session =
+                    Some((id, self.pointer_bindings[position].key().clone()));
+                if self.invoke_pointer(position, PointerPhase::Down, x, y) {
+                    rebuilt = self.rebuild_after_click();
+                    render_needed = true;
+                }
+            } else {
+                self.capture_session = None;
+            }
+            // Asociación puntero→foco: pulsar un botón asociado a
+            // un destino enfoca ese destino (sin consumir su
+            // binding de click, que sigue su camino en el Up).
+            // Se procesa también tras un binding de puntero: un
+            // campo de texto enfoca y posiciona el cursor a la vez.
+            if let Some(destination) = self.focus.destination_for_button(id).cloned()
+                && !self.focus.is_focused(&destination.key)
+                && let Ok(true) = self.request_focus(&destination.key)
+            {
+                rebuilt = self.rebuild_after_click();
+                render_needed = true;
+            }
+        }
+        (render_needed, rebuilt)
+    }
+
+    /// Movimiento con captura activa (control deslizante):
+    /// devuelve si el valor cambió y hubo que reconstruir.
+    pub fn pointer_move(&mut self, x: usize, y: usize) -> bool {
+        self.pointer_move_inner(x, y).0
+    }
+
+    fn pointer_move_inner(&mut self, x: usize, y: usize) -> (bool, bool) {
+        if !self.is_active() {
+            return (false, false);
+        }
+        let Some(id) = self.frame.pressed_button() else {
+            return (false, false);
+        };
+        let Some(position) = self
+            .pointer_bindings
+            .iter()
+            .position(|binding| binding.id() == id)
+        else {
+            self.capture_session = None;
+            return (false, false);
+        };
+        if let Some((session_id, session_key)) = &self.capture_session
+            && *session_id == id
+            && self.pointer_bindings[position].key() != session_key
+        {
+            // La fila cambió de identidad bajo el mismo botón
+            // (reordenado/eliminado durante la captura): se
+            // cancela la captura sin invocar al nuevo binding.
+            self.frame.pointer_cancel();
+            self.capture_session = None;
+            return (true, false);
+        }
+        if self.invoke_pointer(position, PointerPhase::Move, x, y) {
+            let rebuilt = self.rebuild_after_click();
+            (true, rebuilt)
+        } else {
+            (false, false)
+        }
+    }
+
+    /// Completa la pulsación en `(x, y)`. Si el botón coincide
+    /// con una asociación de estado local, muta ese estado (sin
+    /// pasar por `Application::on_click`); en caso contrario
+    /// aplica `Application::on_click`. Si hubo cambio efectivo,
+    /// reconstruye la raíz sin renderizarla. Devuelve si había
+    /// una pulsación activa, es decir, si el host debe repintar.
+    /// Un error de construcción se conserva para
+    /// `take_build_error` (esta API devuelve solo `bool`).
+    pub fn pointer_up(&mut self, x: usize, y: usize) -> bool {
+        self.pointer_up_inner(x, y).0
+    }
+
+    /// Como `pointer_up`, informando además si la raíz se reconstruyó.
+    /// Con captura de puntero activa, la liberación se entrega
+    /// al control (fase `Up`, incluso fuera de su rect) y nunca
+    /// se convierte en click ni en `on_click`.
+    fn pointer_up_inner(&mut self, x: usize, y: usize) -> (bool, bool) {
+        if !self.is_active() {
+            return (false, false);
+        }
+        let was_pressed = self.frame.pressed_button().is_some();
+        let pressed_before = self.frame.pressed_button();
+        let rect_before = self.frame.pressed_area().map(|(_, rect)| rect);
+        let clicked = self.frame.pointer_up(x, y);
+        if let Some(pid) = pressed_before
+            && let Some(position) = self
+                .pointer_bindings
+                .iter()
+                .position(|binding| binding.id() == pid)
+        {
+            let session_matches = match &self.capture_session {
+                Some((session_id, session_key)) => {
+                    *session_id == pid
+                        && self.pointer_bindings[position].key() == session_key
+                }
+                None => true,
+            };
+            self.capture_session = None;
+            if !session_matches {
+                return (was_pressed, false);
+            }
+            let changed = match rect_before {
+                Some(rect) => {
+                    self.invoke_pointer_with_rect(position, PointerPhase::Up, x, y, rect)
+                }
+                None => false,
+            };
+            let rebuilt = if changed {
+                self.rebuild_after_click()
+            } else {
+                false
+            };
+            return (was_pressed, rebuilt);
+        }
+        let mut rebuilt = false;
+        if let Some(id) = clicked {
+            let position = self.bindings.iter().position(|binding| binding.id() == id);
+            let widget_changed = match position {
+                Some(index) => self.bindings[index].invoke(&mut self.store),
+                None => {
+                    self.application.on_click(id);
+                    true
+                }
+            };
+            if position.is_none()
+                && let Some(command) = self.application.take_focus_command()
+            {
+                match self.execute_focus_command(command) {
+                    Ok(changed) if changed => {
+                        rebuilt = self.rebuild_after_click();
+                        return (was_pressed, rebuilt);
+                    }
+                    Ok(_) => {}
+                    Err(error) => self.last_focus_error = Some(error),
+                }
+            }
+            if widget_changed {
+                // La reconstrucción inmediata ya satisface una
+                // Rebuild pendiente: queda solo el render (Paint)
+                // para que flush no reconstruya dos veces.
+                rebuilt = self.rebuild_after_click();
+            }
+        }
+        (was_pressed, rebuilt)
+    }
+
+    /// Punto central de procesamiento de eventos tipados.
+    ///
+    /// Nunca renderiza: procesa el evento con los métodos
+    /// existentes y devuelve si el host debe repintar y si la
+    /// raíz se reconstruyó. Así hay como máximo un render por
+    /// evento, siempre posterior y a cargo del host. Los
+    /// errores de resize se propagan sin resultado. Un click
+    /// aceptado reconstruye de inmediato (compatibilidad con
+    /// `pointer_up`); si además había una invalidación
+    /// `Rebuild` pendiente, queda degradada a `Paint` para que
+    /// `flush` no reconstruya dos veces, sin prometer
+    /// coalescencia retroactiva de reconstrucciones ya hechas.
+    pub fn dispatch(&mut self, event: Event) -> io::Result<EventOutcome> {
+        self.ensure_not_terminated("procesar eventos")?;
+        let suspended = self.lifecycle == LifecycleState::Suspended;
+        let outcome = match event {
+            Event::Suspended => {
+                self.pause()?;
+                EventOutcome::default()
+            }
+            Event::Resumed => {
+                self.resume()?;
+                EventOutcome::new(self.pending != Invalidation::None, false)
+            }
+            Event::CloseRequested => {
+                self.terminate()?;
+                EventOutcome::default()
+            }
+            Event::Resize {
+                width,
+                height,
+                density,
+            } => self.resize_event(width, height, density)?,
+            Event::RedrawRequested if suspended => {
+                self.request_redraw();
+                EventOutcome::default()
+            }
+            Event::RedrawRequested => EventOutcome::new(true, false),
+            Event::PointerDown {
+                button: PointerButton::Primary,
+                x,
+                y,
+            } if !suspended => {
+                let (render_needed, rebuilt) = self.pointer_down_inner(x, y);
+                if let Some(error) = self.last_build_error.take() {
+                    return Err(state_io(error));
+                }
+                EventOutcome::new(render_needed, rebuilt)
+            }
+            Event::PointerMove {
+                button: PointerButton::Primary,
+                x,
+                y,
+            } if !suspended => {
+                let (render_needed, rebuilt) = self.pointer_move_inner(x, y);
+                if let Some(error) = self.last_build_error.take() {
+                    return Err(state_io(error));
+                }
+                EventOutcome::new(render_needed, rebuilt)
+            }
+            Event::PointerUp {
+                button: PointerButton::Primary,
+                x,
+                y,
+            } if !suspended => {
+                let (render_needed, rebuilt) = self.pointer_up_inner(x, y);
+                if let Some(error) = self.last_build_error.take() {
+                    // La raíz anterior se conserva; el error se
+                    // devuelve como Err de dispatch (y no queda
+                    // también en take_build_error).
+                    return Err(state_io(error));
+                }
+                EventOutcome::new(render_needed, rebuilt)
+            }
+            Event::FocusRequested { key } if !suspended => {
+                self.dispatch_focus(FocusCommand::Request(key))?
+            }
+            Event::FocusNext if !suspended => self.dispatch_focus(FocusCommand::Next)?,
+            Event::FocusPrevious if !suspended => {
+                self.dispatch_focus(FocusCommand::Previous)?
+            }
+            Event::FocusCleared if !suspended => {
+                self.dispatch_focus(FocusCommand::Clear)?
+            }
+            Event::TextInput(text) if !suspended => {
+                self.dispatch_edit(crate::editing::EditEvent::Text(text))?
+            }
+            Event::EditCommand(command) if !suspended => {
+                self.dispatch_edit(crate::editing::EditEvent::Command(command))?
+            }
+            Event::ImeCommitText { text, new_cursor_position, session, target_generation } if !suspended => {
+                self.dispatch_ime_mut(session, target_generation, |c| c.commit_text(&text, new_cursor_position))?
+            }
+            Event::ImeSetComposing { text, new_cursor_position, session, target_generation } if !suspended => {
+                self.dispatch_ime_mut(session, target_generation, |c| c.set_composing_text(&text, new_cursor_position))?
+            }
+            Event::ImeSetComposingRegion { start_utf16, end_utf16, session, target_generation } if !suspended => {
+                self.dispatch_ime_mut(session, target_generation, |c| c.set_composing_region_utf16(start_utf16, end_utf16).unwrap_or(false))?
+            }
+            Event::ImeFinishComposing { session, target_generation } if !suspended => {
+                self.dispatch_ime_mut(session, target_generation, |c| c.finish_composing_text())?
+            }
+            Event::ImeCancelComposing { session, target_generation } if !suspended => {
+                self.dispatch_ime_mut(session, target_generation, |c| c.cancel_composing_text())?
+            }
+            Event::ImeSetSelection { start_utf16, end_utf16, session, target_generation } if !suspended => {
+                self.dispatch_ime_mut(session, target_generation, |c| c.set_selection_utf16(start_utf16, end_utf16).unwrap_or(false))?
+            }
+            Event::ImeDeleteSurrounding { before_utf16, after_utf16, session, target_generation } if !suspended => {
+                self.dispatch_ime_mut(session, target_generation, |c| c.delete_surrounding_text_utf16(before_utf16, after_utf16))?
+            }
+            Event::ImeDeleteSurroundingCodePoints { before, after, session, target_generation } if !suspended => {
+                self.dispatch_ime_mut(session, target_generation, |c| c.delete_surrounding_text_in_code_points(before, after))?
+            }
+            Event::ImeEditorAction { .. } if !suspended => {
+                EventOutcome::default()
+            }
+            Event::PointerCancel if !suspended => EventOutcome::new(self.pointer_cancel(), false),
+            Event::Scroll { x, y, delta } if !suspended => {
+                let scrolled_id = self.frame.scroll_vertical_id(x, y, delta);
+                if let Some(id) = scrolled_id {
+                    self.keyboard_scroll.cancel_motion(id);
+                }
+                let changed = scrolled_id.is_some();
+                let mut rebuilt = false;
+                if let Some(scroll_id) = scrolled_id
+                    && self.root.contains_virtual_scroll(scroll_id)
+                {
+                    // Lista virtual: repoblar la ventana solo si
+                    // el nuevo offset exige filas no construidas.
+                    // Dentro de la ventana ya construida basta
+                    // repintar (el compositor traduce el contenido).
+                    let new_offset = self
+                        .frame
+                        .scroll_offsets_snapshot()
+                        .get(&scroll_id)
+                        .copied()
+                        .unwrap_or(0);
+                    let window_unchanged = self.virtual_windows.get(&scroll_id).is_some_and(
+                        |window| {
+                            visible_range(
+                                new_offset,
+                                window.row_height,
+                                window.viewport_height,
+                                window.overscan,
+                                window.item_count,
+                            ) == (window.first, window.end)
+                        },
+                    );
+                    if !window_unchanged {
+                        rebuilt = self.rebuild_after_click();
+                        if let Some(error) = self.last_build_error.take() {
+                            return Err(state_io(error));
+                        }
+                    }
+                }
+                EventOutcome::new(changed, rebuilt)
+            }
+            // Entrada en suspensión y RedrawRequested ya tratado:
+            // sin efecto y sin render, sin perder invalidaciones.
+            _ => EventOutcome::default(),
+        };
+        Ok(outcome)
+    }
+
+    fn resize_event(
+        &mut self,
+        width: usize,
+        height: usize,
+        density: f32,
+    ) -> io::Result<EventOutcome> {
+        let before = (
+            self.frame.dimensions(),
+            self.frame.pixel_dimensions(),
+            self.frame.density(),
+        );
+        self.resize_with_density_f32(width, height, density)?;
+        let after = (
+            self.frame.dimensions(),
+            self.frame.pixel_dimensions(),
+            self.frame.density(),
+        );
+        let changed = before != after && self.is_active();
+        if changed && !self.virtual_windows.is_empty() {
+            // Las ventanas virtuales se calcularon para el
+            // viewport anterior: reconstruir ya, no esperar a
+            // la siguiente interacción.
+            self.rebuild_root().map_err(state_io)?;
+            return Ok(EventOutcome::new(true, true));
+        }
+        Ok(EventOutcome::new(changed, false))
+    }
+
+    /// Cancela la pulsación en curso. Devuelve si había una.
+    pub fn pointer_cancel(&mut self) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        self.capture_session = None;
+        self.frame.pointer_cancel()
+    }
+
+    pub fn pressed_button(&self) -> Option<ButtonId> {
+        self.frame.pressed_button()
+    }
+
+    /// Desplaza el contenedor bajo el puntero. Un delta positivo baja.
+    pub fn scroll_vertical(&mut self, x: usize, y: usize, delta: isize) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        let Some(id) = self.frame.scroll_vertical_id(x, y, delta) else {
+            return false;
+        };
+        self.keyboard_scroll.cancel_motion(id);
+        true
+    }
+
+    pub fn resize(&mut self, width: usize, height: usize) -> io::Result<()> {
+        self.ensure_not_terminated("redimensionar")?;
+        let before = (
+            self.frame.dimensions(),
+            self.frame.pixel_dimensions(),
+            self.frame.density(),
+        );
+        self.frame.resize(width, height)?;
+        self.after_resize(before);
+        Ok(())
+    }
+
+    /// Densidad entera heredada (1× o 2×).
+    pub fn resize_with_density(
+        &mut self,
+        width: usize,
+        height: usize,
+        density: usize,
+    ) -> io::Result<()> {
+        self.ensure_not_terminated("redimensionar")?;
+        let before = (
+            self.frame.dimensions(),
+            self.frame.pixel_dimensions(),
+            self.frame.density(),
+        );
+        self.frame.resize_with_density(width, height, density)?;
+        self.after_resize(before);
+        Ok(())
+    }
+
+    /// Densidad fraccionaria (`0 < density ≤ 8`, finita).
+    pub fn resize_with_density_f32(
+        &mut self,
+        width: usize,
+        height: usize,
+        density: f32,
+    ) -> io::Result<()> {
+        self.ensure_not_terminated("redimensionar")?;
+        let before = (
+            self.frame.dimensions(),
+            self.frame.pixel_dimensions(),
+            self.frame.density(),
+        );
+        self.frame.resize_with_density_f32(width, height, density)?;
+        self.after_resize(before);
+        Ok(())
+    }
+
+    /// Dimensiones físicas exactas + densidad fraccionaria
+    /// (p. ej. 1080×2400 a 2.75× sin obligar lógicas enteras).
+    pub fn resize_physical_with_density(
+        &mut self,
+        physical_width: usize,
+        physical_height: usize,
+        density: f32,
+    ) -> io::Result<()> {
+        self.ensure_not_terminated("redimensionar")?;
+        let before = (
+            self.frame.dimensions(),
+            self.frame.pixel_dimensions(),
+            self.frame.density(),
+        );
+        self.frame
+            .resize_physical_with_density(physical_width, physical_height, density)?;
+        self.after_resize(before);
+        Ok(())
+    }
+
+    fn after_resize(&mut self, before: ((usize, usize), (usize, usize), f32)) {
+        let after = (
+            self.frame.dimensions(),
+            self.frame.pixel_dimensions(),
+            self.frame.density(),
+        );
+        if before != after && self.lifecycle == LifecycleState::Suspended {
+            self.pending = self.pending.merge(Invalidation::Paint);
+        }
+    }
+}

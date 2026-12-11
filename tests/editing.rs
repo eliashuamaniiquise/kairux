@@ -1,0 +1,622 @@
+//! Fase 8.7.2: TextEditingController, selección y conversiones
+//! UTF-8/UTF-16. Los offsets son bytes en fronteras `char`.
+
+use kairux::app::{AppConfig, Application};
+use kairux::editing::{
+    EditError, TextEditingController, clamp_to_boundary, is_valid_offset,
+    scalar_count, utf16_len, utf16_offset_to_utf8, utf8_offset_to_utf16,
+};
+use kairux::gallery::{GalleryApp, GalleryScreen};
+use kairux::material::MaterialTheme;
+use kairux::runtime::Runtime;
+use kairux::widgets::{BuildContext, Focusable, Text, WidgetKey};
+use kairux::{ButtonId, View};
+
+fn assert_invariants(c: &TextEditingController) {
+    let text = c.text();
+    let sel = c.selection();
+    assert!(is_valid_offset(text, sel.anchor()), "anchor en frontera");
+    assert!(is_valid_offset(text, sel.focus()), "focus en frontera");
+    assert!(sel.start() <= sel.end() && sel.end() <= text.len());
+    assert_eq!(c.selected_text(), &text[sel.start()..sel.end()]);
+}
+
+#[test]
+fn empty_and_ascii_basics() {
+    let mut c = TextEditingController::new();
+    assert!(c.is_empty());
+    assert_eq!(c.cursor(), 0);
+    assert!(!c.delete_backward());
+    assert!(!c.delete_forward());
+    assert!(!c.move_left());
+    assert!(c.insert_text("hola"));
+    assert_eq!(c.text(), "hola");
+    assert_eq!(c.cursor(), 4);
+    assert!(c.move_left());
+    assert_eq!(c.cursor(), 3);
+    assert!(c.delete_forward());
+    assert_eq!(c.text(), "hol");
+    assert_invariants(&c);
+}
+
+#[test]
+fn accents_multibyte_and_scalars_vs_graphemes() {
+    // "áé" = 2 escalares, 4 bytes. "e" + combinante U+0301 = 2 escalares
+    // pero 1 grafema: la API opera por escalares (documentado).
+    let mut c = TextEditingController::with_text("áé");
+    assert_eq!(c.len_bytes(), 4);
+    assert_eq!(scalar_count(c.text()), 2);
+    assert_eq!(c.cursor(), 4, "con cursor al final tras with_text");
+    assert!(c.delete_backward());
+    assert_eq!(c.text(), "á");
+    assert_eq!(c.cursor(), 2);
+
+    let combining = "e\u{301}";
+    assert_eq!(scalar_count(combining), 2, "2 escalares");
+    let mut c = TextEditingController::with_text(combining);
+    assert!(c.move_left());
+    assert_eq!(c.cursor(), 1, "el cursor se mueve por escalares, no grafemas");
+    assert!(c.delete_backward());
+    assert_eq!(c.text(), "\u{301}", "queda el combinante solo (válido UTF-8)");
+    assert_invariants(&c);
+}
+
+#[test]
+fn four_byte_and_emoji_sequences_by_scalar() {
+    // 😀 = U+1F600 (4 bytes, 2 unidades UTF-16, 1 escalar).
+    // Familia ZWJ: 👨‍👩‍👧 = 3 personas + 2 ZWJ = 5 escalares.
+    let mut c = TextEditingController::with_text("a😀b");
+    assert_eq!(c.len_bytes(), 6);
+    assert_eq!(scalar_count(c.text()), 3);
+    assert_eq!(utf16_len(c.text()), 4);
+    assert!(c.move_left());
+    assert_eq!(c.cursor(), 5);
+    assert!(c.move_left());
+    assert_eq!(c.cursor(), 1, "salta el escalar completo de 4 bytes");
+    assert!(c.delete_forward());
+    assert_eq!(c.text(), "ab");
+    assert_invariants(&c);
+
+    let family = "👨‍👩‍👧";
+    assert_eq!(scalar_count(family), 5);
+    let mut c = TextEditingController::with_text(family);
+    assert_eq!(c.cursor(), family.len());
+    let mut steps = 0;
+    while c.move_left() {
+        steps += 1;
+    }
+    assert_eq!(steps, 5);
+    assert_eq!(c.cursor(), 0);
+}
+
+#[test]
+fn selection_directions_and_replacement() {
+    let mut c = TextEditingController::with_text("abcdef");
+    // Selección hacia atrás (anchor > focus).
+    assert!(c.set_selection(4, 1).unwrap());
+    assert!(!c.selection().is_collapsed());
+    assert_eq!(c.selection().start(), 1);
+    assert_eq!(c.selection().end(), 4);
+    assert_eq!(c.cursor(), 1, "cursor en el extremo focus");
+    assert_eq!(c.selected_text(), "bcd");
+    // Insertar sustituye la selección completa.
+    assert!(c.insert_text("XY"));
+    assert_eq!(c.text(), "aXYef");
+    assert_eq!(c.cursor(), 3);
+    assert!(c.selection().is_collapsed());
+
+    // Backspace con selección borra la selección entera.
+    assert!(c.set_selection(0, 3).unwrap());
+    assert!(c.delete_backward());
+    assert_eq!(c.text(), "ef");
+    assert_eq!(c.cursor(), 0);
+
+    // Forward con selección también.
+    assert!(c.set_selection(0, 2).unwrap());
+    assert!(c.delete_forward());
+    assert!(c.is_empty());
+    assert_invariants(&c);
+}
+
+#[test]
+fn invalid_offsets_error_without_mutation() {
+    let mut c = TextEditingController::with_text("áé"); // bytes 0,2,4
+    let before = c.text().to_string();
+    assert_eq!(
+        c.set_cursor(1),
+        Err(EditError::NotCharBoundary { offset: 1 })
+    );
+    assert_eq!(
+        c.set_cursor(99),
+        Err(EditError::InvalidOffset { offset: 99 })
+    );
+    assert_eq!(
+        c.set_selection(0, 3),
+        Err(EditError::NotCharBoundary { offset: 3 })
+    );
+    assert_eq!(c.text(), before, "sin mutación tras errores");
+    assert_eq!(c.cursor(), 4, "cursor intacto");
+
+    // Variante clamped: baja a la frontera anterior.
+    assert!(c.set_cursor_clamped(3));
+    assert_eq!(c.cursor(), 2);
+    assert!(!c.set_cursor_clamped(2));
+    assert!(c.set_cursor_clamped(999));
+    assert_eq!(c.cursor(), 4);
+}
+
+#[test]
+fn no_op_operations_report_false() {
+    let mut c = TextEditingController::new();
+    assert!(!c.set_cursor(0).unwrap());
+    assert!(!c.select_all());
+    assert!(!c.clear());
+    assert!(!c.move_end());
+    assert!(c.insert_text("x"));
+    assert!(!c.move_end(), "ya al final");
+    assert!(!c.set_text("x"), "mismo contenido: sin cambio");
+    assert!(c.set_text("xy"));
+    assert_eq!(c.cursor(), 2, "set_text colapsa al final");
+    assert!(c.clear());
+    assert!(!c.clear());
+    assert_invariants(&c);
+}
+
+#[test]
+fn utf16_conversions_and_surrogate_split() {
+    let text = "aé😀b"; // bytes: a0 é1-2 😀3-6 b7 ; utf16: a0 é1 😀2-3 b4
+    assert_eq!(utf16_len(text), 5);
+    for (byte, u16pos) in [(0usize, 0usize), (1, 1), (3, 2), (7, 4), (8, 5)] {
+        assert_eq!(utf8_offset_to_utf16(text, byte).unwrap(), u16pos);
+        assert_eq!(utf16_offset_to_utf8(text, u16pos).unwrap(), byte);
+    }
+    // Dentro del par sustituto de 😀 (utf16 3): error explícito.
+    assert_eq!(
+        utf16_offset_to_utf8(text, 3),
+        Err(EditError::SurrogateSplit {
+            utf16_offset: 3,
+            byte_offset: 3
+        })
+    );
+    assert_eq!(
+        utf16_offset_to_utf8(text, 99),
+        Err(EditError::InvalidUtf16Offset {
+            offset: 99,
+            len_utf16: 5
+        })
+    );
+    assert_eq!(
+        utf8_offset_to_utf16(text, 4),
+        Err(EditError::NotCharBoundary { offset: 4 })
+    );
+    assert_eq!(
+        utf8_offset_to_utf16(text, 50),
+        Err(EditError::InvalidOffset { offset: 50 })
+    );
+    // Ida y vuelta en todas las fronteras.
+    for (byte, _) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        let u16pos = utf8_offset_to_utf16(text, byte).unwrap();
+        assert_eq!(utf16_offset_to_utf8(text, u16pos).unwrap(), byte);
+    }
+    assert_eq!(clamp_to_boundary(text, 5), 3);
+    assert_eq!(clamp_to_boundary(text, 999), 8);
+}
+
+#[test]
+fn deterministic_operation_sequence_keeps_invariants() {
+    // LCG simple y determinista sobre operaciones mixtas.
+    let pool = ["a", "á", "😀", "xy", "é", ""];
+    let mut c = TextEditingController::with_text("inicio");
+    let mut state: u64 = 0x853c49e6748fea9b;
+    let mut next = move || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 33) as usize
+    };
+    for _ in 0..600 {
+        match next() % 9 {
+            0 => {
+                let s = pool[next() % pool.len()];
+                let _ = c.insert_text(s);
+            }
+            1 => {
+                let _ = c.delete_backward();
+            }
+            2 => {
+                let _ = c.delete_forward();
+            }
+            3 => {
+                let _ = c.move_left();
+            }
+            4 => {
+                let _ = c.move_right();
+            }
+            5 => {
+                let _ = c.move_start();
+            }
+            6 => {
+                let _ = c.move_end();
+            }
+            7 => {
+                let _ = c.select_all();
+            }
+            _ => {
+                let len = c.len_bytes();
+                let a = clamp_to_boundary(c.text(), next() % (len + 2));
+                let b = clamp_to_boundary(c.text(), next() % (len + 2));
+                let _ = c.set_selection(a, b);
+            }
+        }
+        assert_invariants(&c);
+        // Toda conversión de fronteras debe ser ida y vuelta.
+        let cursor_u16 = utf8_offset_to_utf16(c.text(), c.cursor()).unwrap();
+        assert_eq!(utf16_offset_to_utf8(c.text(), cursor_u16).unwrap(), c.cursor());
+    }
+}
+
+#[test]
+fn composing_replaced_and_commit_no_duplication() {
+    let mut c = TextEditingController::new();
+    assert!(c.set_composing_text("Ho", 1));
+    assert_eq!(c.text(), "Ho");
+    assert_eq!(c.composing_text(), Some("Ho"));
+    assert_eq!(c.cursor(), 2);
+    // replace composition
+    assert!(c.set_composing_text("Hol", 1));
+    assert_eq!(c.text(), "Hol");
+    assert_eq!(c.composing_text(), Some("Hol"));
+    // commit replaces composition, no duplication
+    assert!(c.commit_text("Hola", 1));
+    assert_eq!(c.text(), "Hola");
+    assert_eq!(c.composing_range(), None);
+    assert_eq!(c.cursor(), 4);
+    // commit with no composition replaces selection
+    c.set_selection(0, 4).unwrap();
+    assert!(c.commit_text("á", 1));
+    assert_eq!(c.text(), "á");
+    assert_eq!(c.cursor(), "á".len());
+    assert_invariants(&c);
+}
+
+#[test]
+fn finish_vs_cancel_composing() {
+    let mut c = TextEditingController::with_text("Hola");
+    c.set_cursor(4).unwrap();
+    assert!(c.set_composing_text(" mundo", 1));
+    assert_eq!(c.text(), "Hola mundo");
+    assert!(c.finish_composing_text());
+    assert_eq!(c.text(), "Hola mundo");
+    assert!(c.composing_range().is_none());
+    // cancel removes composing content
+    assert!(c.set_composing_text(" X", 1));
+    assert_eq!(c.text(), "Hola mundo X");
+    assert!(c.cancel_composing_text());
+    assert_eq!(c.text(), "Hola mundo");
+    assert_eq!(c.cursor(), "Hola mundo".len());
+    assert_invariants(&c);
+}
+
+#[test]
+fn android_new_cursor_position_semantics() {
+    let mut c = TextEditingController::new();
+    // >0: 1 => justo después del texto insertado
+    c.commit_text("abc", 1);
+    assert_eq!(c.cursor(), 3);
+    c.clear();
+    // <=0: 0 => inicio del texto insertado, -1 => una unidad UTF-16 antes del inicio
+    c.commit_text("abc", 0);
+    assert_eq!(c.cursor(), 0);
+    c.clear();
+    c.commit_text("abc", -1);
+    assert_eq!(c.cursor(), 0); // clamp al inicio
+    c.clear();
+    // con carácter multibyte (é = 2 bytes, 1 utf16)
+    c.commit_text("aé😀b", 1);
+    assert_eq!(c.cursor(), c.text().len());
+    c.clear();
+    c.commit_text("aé😀b", 0);
+    assert_eq!(c.cursor(), 0);
+    assert_invariants(&c);
+}
+
+#[test]
+fn delete_surrounding_utf16_and_codepoints() {
+    let mut c = TextEditingController::with_text("aé😀b");
+    // cursor at end (after b), collapsed selection
+    assert_eq!(c.cursor(), c.text().len());
+    // delete 1 utf16 unit before selection start: 'b'
+    assert!(c.delete_surrounding_text_utf16(1, 0));
+    assert_eq!(c.text(), "aé😀");
+    // delete 😀 (2 utf16 units) before
+    assert!(c.delete_surrounding_text_utf16(2, 0));
+    assert_eq!(c.text(), "aé");
+    // deleting 1 unit inside surrogate pair should adjust (no divide scalar) => no-op
+    let mut c2 = TextEditingController::with_text("😀");
+    c2.set_cursor(c2.text().len()).unwrap();
+    let changed = c2.delete_surrounding_text_utf16(1, 0);
+    assert!(!changed);
+    assert_eq!(c2.text(), "😀");
+    assert_invariants(&c2);
+
+    // Semántica Android: no elimina la selección, solo el contorno.
+    let mut csel = TextEditingController::with_text("abcd");
+    csel.set_selection(1, 3).unwrap(); // selecciona "bc"
+    assert!(csel.delete_surrounding_text_utf16(1, 1)); // borra 'a' y 'd'
+    assert_eq!(csel.text(), "bc");
+    assert_eq!(csel.selected_text(), "bc");
+    assert_invariants(&csel);
+
+    let mut c3 = TextEditingController::with_text("a😀b");
+    c3.set_cursor(1).unwrap(); // after 'a'
+    assert!(c3.delete_surrounding_text_in_code_points(0, 1));
+    assert_eq!(c3.text(), "ab");
+    assert_invariants(&c3);
+}
+
+#[test]
+fn selection_utf16_roundtrip() {
+    let mut c = TextEditingController::with_text("aé😀");
+    c.set_selection_utf16(0, 2).unwrap(); // a + é
+    let (s,e) = c.selection_utf16();
+    assert_eq!((s,e), (0,2));
+    assert_eq!(c.selected_text(), "aé");
+    assert_invariants(&c);
+}
+
+// --- Integración StateStore + Focus ---
+
+fn config() -> AppConfig {
+    "width = 400\nheight = 400\ntheme = light\nfont = roboto"
+        .parse()
+        .unwrap()
+}
+
+struct EditorsApp {
+    show_b: bool,
+    reverse: bool,
+}
+
+impl Application for EditorsApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let mut column = kairux::widgets::Column::new().spacing(8);
+        let names: Vec<&str> = if self.reverse {
+            vec!["b", "a"]
+        } else {
+            vec!["a", "b"]
+        };
+        for name in names {
+            if name == "b" && !self.show_b {
+                continue;
+            }
+            let key = WidgetKey::new("editors", name);
+            let base = if name == "a" { 801 } else { 821 };
+            let text = ctx
+                .state::<TextEditingController>(&key, || {
+                    TextEditingController::with_text(format!("Hola {name}"))
+                })
+                .text()
+                .to_string();
+            ctx.bind_button(ButtonId(base), key.clone(), |c: &mut TextEditingController| {
+                c.insert_text("!")
+            });
+            ctx.bind_button(ButtonId(base + 1), key.clone(), |c: &mut TextEditingController| {
+                c.delete_backward()
+            });
+            column = column.child(
+                kairux::widgets::Column::new()
+                    .spacing(4)
+                    .child(Text::new(text))
+                    .child(
+                        kairux::widgets::Row::new()
+                            .spacing(6)
+                            .child(kairux::Button::new("Insertar !").id(ButtonId(base)))
+                            .child(kairux::Button::new("Borrar").id(ButtonId(base + 1))),
+                    ),
+            );
+        }
+        column
+            .child(
+                Focusable::new(WidgetKey::new("focus", "ed"))
+                    .child(Text::new("Zona enfocable"))
+                    .build(ctx),
+            )
+            .build()
+    }
+
+    fn on_click(&mut self, id: ButtonId) {
+        match id {
+            ButtonId(90) => self.show_b = !self.show_b,
+            ButtonId(91) => self.reverse = !self.reverse,
+            _ => {}
+        }
+    }
+}
+
+fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize, usize) {
+    let (width, height) = runtime.dimensions();
+    for y in 0..height {
+        for x in 0..width {
+            runtime.pointer_down(x, y);
+            if runtime.pressed_button() == Some(id) {
+                runtime.pointer_cancel();
+                return (x, y);
+            }
+        }
+    }
+    panic!("botón {id:?} no encontrado");
+}
+
+fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
+    let (x, y) = find_point(runtime, id);
+    runtime.pointer_down(x, y);
+    assert!(runtime.pointer_up(x, y));
+    runtime.render().unwrap();
+}
+
+fn editor_text(runtime: &Runtime<EditorsApp>, name: &str) -> Option<String> {
+    runtime
+        .widget_state::<TextEditingController>(&WidgetKey::new("editors", name))
+        .map(|c| c.text().to_string())
+}
+
+#[test]
+fn editors_persist_independently_and_follow_keys_on_reorder() {
+    let mut runtime = Runtime::new(
+        config(),
+        EditorsApp {
+            show_b: true,
+            reverse: false,
+        },
+    )
+    .unwrap();
+    click(&mut runtime, ButtonId(801));
+    assert_eq!(editor_text(&runtime, "a").as_deref(), Some("Hola a!"));
+    assert_eq!(editor_text(&runtime, "b"), Some("Hola b".to_string()));
+    assert_ne!(editor_text(&runtime, "a"), editor_text(&runtime, "b"));
+
+    // Reordenar por clave no intercambia contenidos.
+    runtime
+        .update(|app| {
+            app.reverse = true;
+            true
+        })
+        .unwrap();
+    runtime.flush().unwrap();
+    assert_eq!(editor_text(&runtime, "a").as_deref(), Some("Hola a!"));
+
+    // Suspensión conserva ambos.
+    runtime.pause().unwrap();
+    runtime.resume().unwrap();
+    assert_eq!(editor_text(&runtime, "a").as_deref(), Some("Hola a!"));
+}
+
+#[test]
+fn removing_editor_frees_state_and_focus_is_not_transferred() {
+    let mut runtime = Runtime::new(
+        config(),
+        EditorsApp {
+            show_b: true,
+            reverse: false,
+        },
+    )
+    .unwrap();
+    // Enfocar la zona y comprobar que pedir foco del editor b funciona.
+    assert!(runtime.request_focus(&WidgetKey::new("focus", "ed")).unwrap());
+    runtime.flush().unwrap();
+
+    // Ocultar el editor b: su estado se libera al reconstruir.
+    runtime
+        .update(|app| {
+            app.show_b = false;
+            true
+        })
+        .unwrap();
+    runtime.flush().unwrap();
+    assert_eq!(editor_text(&runtime, "b"), None);
+    // El foco lógico (en "ed", que sigue presente) no se transfiere.
+    assert_eq!(
+        runtime.focused_widget().map(|k| k.name()),
+        Some("ed")
+    );
+
+    // Reinsertar b: contenido fresco desde su inicial.
+    runtime
+        .update(|app| {
+            app.show_b = true;
+            true
+        })
+        .unwrap();
+    runtime.flush().unwrap();
+    assert_eq!(editor_text(&runtime, "b"), Some("Hola b".to_string()));
+}
+
+#[test]
+fn gallery_editors_are_real_and_independent() {
+    let config: AppConfig = "width = 640\nheight = 1100\ntheme = light\nfont = roboto"
+        .parse()
+        .unwrap();
+    let mut runtime = Runtime::new(config, GalleryApp::new()).unwrap();
+    click(&mut runtime, GalleryScreen::FocusInput.nav_id());
+    // Scroll de pantalla hasta los editores (están tras los
+    // destinos): progresivo, sin asumir la altura exacta de las
+    // secciones previas.
+    fn try_find<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> Option<(usize, usize)> {
+        let (width, height) = runtime.dimensions();
+        for y in 0..height {
+            for x in 0..width {
+                runtime.pointer_down(x, y);
+                if runtime.pressed_button() == Some(id) {
+                    runtime.pointer_cancel();
+                    return Some((x, y));
+                }
+            }
+        }
+        None
+    }
+    let mut point = None;
+    for _ in 0..10 {
+        if let Some(p) = try_find(&mut runtime, ButtonId(802)) {
+            point = Some(p);
+            break;
+        }
+        runtime
+            .dispatch(kairux::runtime::Event::Scroll {
+                x: 320,
+                y: 500,
+                delta: 350,
+            })
+            .unwrap();
+        runtime.render().unwrap();
+    }
+    let (x, y) = point.expect("botón 802 no encontrado tras desplazar la pantalla");
+    runtime.pointer_down(x, y);
+    assert!(runtime.pointer_up(x, y));
+    runtime.render().unwrap();
+    let key_a = WidgetKey::new("editors", "a");
+    let text_a = runtime
+        .widget_state::<TextEditingController>(&key_a)
+        .map(|c| c.text().to_string())
+        .unwrap_or_default();
+    assert!(text_a.contains('á'), "el editor A recibió el acento: {text_a}");
+    let text_b = runtime
+        .widget_state::<TextEditingController>(&WidgetKey::new("editors", "b"))
+        .map(|c| c.text().to_string())
+        .unwrap_or_default();
+    assert!(!text_b.contains('á'), "el editor B no se tocó: {text_b}");
+}
+
+#[test]
+fn extend_selection_start_and_end_keep_anchor() {
+    // Fase 8.7.4: Shift+Home/Shift+End vía el adaptador Linux.
+    let mut c = TextEditingController::with_text("áéíóú");
+    // Cursor al final (con with_text): extender al inicio selecciona todo.
+    assert!(c.extend_selection_start());
+    assert_eq!(c.selection().anchor(), c.text().len());
+    assert_eq!(c.selection().focus(), 0);
+    assert_eq!(c.selected_text(), "áéíóú");
+    // Sin cambio si el foco ya está en el inicio.
+    assert!(!c.extend_selection_start());
+    // Recoger de nuevo al final colapsa la extensión.
+    assert!(c.extend_selection_end());
+    assert!(c.selection().is_collapsed());
+    assert_eq!(c.cursor(), c.text().len());
+    assert_invariants(&c);
+
+    let mut c = TextEditingController::with_text("Hola");
+    assert!(c.move_start());
+    assert!(c.extend_selection_end());
+    assert_eq!(c.selection().anchor(), 0);
+    assert_eq!(c.selection().focus(), 4);
+    assert_eq!(c.selected_text(), "Hola");
+    assert!(!c.extend_selection_end(), "ya está en el final");
+    // Extender al inicio desde ahí deja selección vacía en 0.
+    assert!(c.extend_selection_start());
+    assert_eq!(c.selection().start(), 0);
+    assert_eq!(c.selection().end(), 0);
+    assert_invariants(&c);
+}

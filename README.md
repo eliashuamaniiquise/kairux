@@ -1,45 +1,238 @@
 # K A I R U X
 
-Primer prototipo de un framework de interfaces en Rust. Usa la biblioteca estándar y un rasterizador por CPU. El árbol de vistas y el búfer RGB son independientes de la salida.
+Framework de interfaces en Rust, con motor gráfico y tipográfico
+propios. Sin dependencias de crates externos: la librería y el CLI
+usan solo la biblioteca estándar de Rust y FFI manual contra las
+API del sistema operativo (X11, AppKit, Win32, Android NDK/JNI).
+No hay WebView ni motores de renderizado externos; todo se dibuja
+con un rasterizador por CPU sobre un búfer RGB propio.
 
-## Proyecto de ejemplo
+El árbol de vistas (`View`) y el búfer son independientes de la
+salida: el mismo `Application` corre en ventana de escritorio, en
+una imagen PPM (`--ppm`) y en el host Android. Kairux es un
+prototipo activo: tiene CLI de proyectos, catálogo de widgets con
+estado, foco y edición de texto con IME, y una batería de pruebas
+automatizadas (`cargo test`). Sigue sin host iOS y con hosts de
+escritorio de alcance desigual (ver [Plataformas](#plataformas)).
 
-La carpeta [proyecto-ejemplo](examples/proyecto-ejemplo) es la raíz de la app de prueba.
+## Inicio rápido
+
+Requisitos: un toolchain de Rust capaz del target usado (la
+librería declara `edition = "2024"`). En Linux hace falta el
+paquete de desarrollo de X11 y una sesión con `DISPLAY` (X11 o
+XWayland); en macOS, las herramientas de línea de comandos de
+Xcode; en Windows, un toolchain de Rust para Windows con su
+enlazador. Para Android, consulta la
+[guía de Android](platforms/android/README.md) (SDK, NDK y JDK).
+
+```bash
+# Contador de ejemplo (ventana nativa en Linux, macOS o Windows)
+cargo run --manifest-path examples/proyecto-ejemplo/Cargo.toml
+
+# El mismo ejemplo, exportado a imagen PPM sin ventana
+cargo run --example proyecto-ejemplo -- --ppm ejemplo.ppm
+
+# Widget Gallery: laboratorio interactivo de todos los widgets
+cargo run --release --example widget_gallery
+cargo run --release --example widget_gallery -- --ppm target/gallery-overview.ppm
+```
+
+Todas las aplicaciones de escritorio comparten `kairux::run_app`
+(alias de `app::launch`): sin argumentos abren su ventana; con
+`--ppm archivo.ppm` renderizan la primera vista y la exportan
+(binario PPM), lo que sirve para pruebas visuales sin sesión
+gráfica.
+
+## Ejemplos
+
+| Ejemplo | Qué muestra |
+|---|---|
+| `examples/proyecto-ejemplo/` | Contador mínimo: `MaterialApp`, `Scaffold`, `AppBar`, `Center`, tarjeta con estado `State<u32>`, botones sumar/restar/reiniciar. Es el proyecto histórico (sin `kairux.toml`), así que el CLI no lo restringe por plataformas. |
+| `examples/widget_gallery.rs` → `kairux::gallery::GalleryApp` | La **Widget Gallery**, laboratorio oficial: 63 demostraciones registradas en 11 categorías navegables (más la portada). Es también la app que empaqueta el host Android por defecto, así que una sola implementación se prueba en escritorio y en el teléfono. |
+| `examples/brasa-cine/` | Catálogo ficticio de cine: lista con scroll, `AppBar`, imágenes RGB propias (`RgbImage`/`Image` en cubrimiento), navegación lista↔ficha y animaciones por ticks. Proyecto generado con `kairux new` (`android` + `linux` en su `kairux.toml`). |
+| `examples/panel-escolar/` | Panel de asistencia: tarjetas expandibles con `Transition`+`reveal` por fila. También generado con `kairux new` (`android` + `linux`). |
+
+En la raíz del checkout convive además `pruebas/`, un proyecto
+generado con `kairux new` (contador mínimo) usado como banco de
+pruebas local del CLI; no forma parte de los ejemplos mantenidos.
 
 ```text
-proyecto-ejemplo/
-├── Cargo.toml
+examples/proyecto-ejemplo/
+├── Cargo.toml            # kairux = { path = "../.." } (relativo)
 ├── lib/
-│   ├── main.rs
-│   └── src/
-│       └── app.rs
+│   ├── main.rs           # #[path = "src/app.rs"]; run_app(App::new())
+│   └── src/app.rs        # la aplicación (estado, árbol, config)
 ├── android/
-├── desktop/
-│   ├── window.rc
-│   ├── linux/
-│   ├── mac/
-│   └── windows/
-└── ios/
+│   ├── AndroidManifest.xml
+│   └── res/drawable/ic_launcher.xml
+└── desktop/
+    └── window.rc         # width/height/scale iniciales de la ventana
 ```
 
-`lib/main.rs` importa `lib/src/app.rs` y llama a `kairux::run_app(App::new())`. Kairux prepara el host de escritorio y crea la primera vista. La app define su estado, su árbol y, si lo necesita, su configuración con `Application::config()`. En este proyecto, `desktop/window.rc` aporta el tamaño inicial de la ventana.
+`lib/main.rs` solo declara el módulo `app` y llama a
+`kairux::run_app(App::new())`. En `app.rs`, la app define su
+estado, su árbol y su configuración con `Application::config()`
+(que en la plantilla concatena su título con `desktop/window.rc`
+cuando hay plataforma de escritorio). Kairux prepara el host,
+crea el `Runtime` y compone la primera vista.
 
-```bash 
-cargo run --manifest-path examples/proyecto-ejemplo/Cargo.toml
-cargo run --example proyecto-ejemplo -- --ppm ejemplo.ppm
+## Crear una app con el CLI
+
+El binario `kairux` (en `cli/main.rs`) crea y construye proyectos:
+
+```bash
+cargo install --path "$KAIRUX_ROOT"
+kairux new mi-app --id com.ejemplo.mi_app --platforms android,linux
+cd mi-app
+kairux run android        # desarrollo sobre teléfono físico (ver abajo)
+kairux build android      # APK release firmado, sin tocar el teléfono
+kairux run linux          # desarrollo en el host actual
 ```
 
-El primer comando abre una ventana nativa en macOS, Windows o Linux. Los tres destinos usan el mismo ejemplo y el mismo motor de composición, rasterización y clics.
+`KAIRUX_ROOT` debe apuntar al checkout de Kairux (si se omite, el
+CLI conserva la ruta del checkout usado al instalarlo). Si mueves
+el checkout, actualiza `KAIRUX_ROOT` y la ruta de la dependencia
+`kairux` en el `Cargo.toml` de los proyectos existentes (los
+generados guardan esa ruta absoluta en `[packages]` de
+`kairux.toml`).
 
-- **macOS.** Usa AppKit para abrir la ventana y mostrar los píxeles del motor. Ejecuta el ejemplo desde una sesión gráfica con Rust y las herramientas de línea de comandos de Xcode.
-- **Windows.** Usa Win32 y GDI para presentar el búfer RGB. Compila y ejecuta el ejemplo con Cargo y un toolchain de Rust para Windows con su enlazador.
-- **Linux.** Usa `libX11` para presentar el búfer y recibir clics. Para compilar se necesita el paquete de desarrollo de X11 de la distribución. La sesión debe ofrecer X11 o XWayland a través de `DISPLAY`.
+### Qué genera `kairux new`
 
-La opción `--ppm` exporta los píxeles a una imagen PPM binaria.
+- **Opciones:** `--id` (identificador, por defecto
+  `org.kairux.<nombre>`), `--platforms` (defecto: Android + la
+  plataforma de escritorio de este host), `--description` y
+  `--app-version` (formato `X.Y.Z`, empieza en `0.0.0`).
+  Sin argumentos, `kairux new` en una terminal abre un asistente
+  que pide nombre, identificador, descripción, versión y
+  plataformas (lista numerada; Enter acepta los predeterminados).
+- **`kairux.toml`** (schema 2): la ficha editable del proyecto.
+  `[app]` (nombre, título, paquete, versión, descripción),
+  `platforms = [...]`, `[android] version_code`, `[packages]`
+  (la dependencia de Kairux usada) y `[assets]` (`assets/fonts`,
+  `assets/images`, `assets/icons` y logo, con los directorios ya
+  creados). En cada `build`/`run`, el CLI deriva desde ahí el
+  `Cargo.toml` (nombre, versión, binario y ruta de `kairux`) y el
+  empaquetado Android (paquete, `versionName`, etiqueta,
+  `version_code`): el usuario solo edita `kairux.toml` y no toca
+  esos ficheros derivados. Valores inválidos bloquean la
+  compilación con un mensaje claro.
+- **Solo los recursos de las plataformas pedidas.** Android:
+  `android/AndroidManifest.xml` (actividad
+  `org.kairux.host.ImeActivity`, biblioteca `kairux_android_host`)
+  + `android/res/drawable/ic_launcher.xml`. Escritorio:
+  `desktop/window.rc` (solo si hay plataforma de escritorio).
+  El dibujo, la lógica y el título inicial viven en el código de
+  la app (`lib/src/app.rs`).
+- **Restricción por plataformas:** `build`/`run` solo aceptan las
+  plataformas listadas en `kairux.toml`; en una no habilitada
+  fallan explicando cómo editar el fichero. Los proyectos
+  antiguos sin `kairux.toml` (p. ej. `proyecto-ejemplo`) no se
+  restringen.
+
+### Comandos `build`/`run` por plataforma
+
+Plataformas: `android`, `linux`, `ios`, `windows`, `macos`
+(alias `mac`).
+
+- **`kairux run android` (desarrollo).** Con un único teléfono
+  físico autorizado, compila en perfil **debug** (incremental,
+  APK *debuggable*), firma con la clave de desarrollo local,
+  instala y abre la app. Después vigila las fuentes y actualiza
+  en el **proceso activo** los cambios recargables guardados en
+  `app.rs` (ver [Hot reload en Android](#hot-reload-en-android)).
+  `--once` termina tras la instalación inicial; con varios
+  teléfonos, `--serial SERIAL` o `ANDROID_SERIAL`.
+- **`kairux build android` (release).** Deja el APK firmado en
+  `target/android/app.apk` sin tocar el teléfono.
+- **`kairux run/build linux|windows|macos`.** `build` deja el
+  binario release en `target/release/<app>`; `run` compila en
+  debug y ejecuta la ventana. Solo en un host de esa misma
+  plataforma (aún sin compilación cruzada); en otro host el
+  error lo explica.
+- **`ios`.** Reconocido como plataforma, pero pendiente: aún no
+  existe host iOS y el comando falla explicándolo.
+
+La firma de desarrollo Android se gestiona sola: clave y
+contraseña viven fuera del repo en `~/.config/kairux/`
+(`android-dev.keystore` / `android-dev.password`, esta con
+permisos 600) y se crean automáticamente en el primer uso. No
+hace falta definir `KAIRUX_ANDROID_KEYSTORE_PASSWORD`; si lo
+defines, tiene prioridad. Nunca instales el `app-aligned.apk`
+sin firmar. Los requisitos de SDK/NDK/JDK y las variables de
+firma están en la [guía de Android](platforms/android/README.md).
+
+## Hot reload en Android
+
+Con `kairux run android` en marcha, al guardar cambios en el
+cuerpo declarado de `Scaffold::new(...)` en `app.rs`, el CLI
+actualiza esa zona en el proceso activo, **sin recompilar**:
+también admite un literal visible y único de `theme.text("…")`,
+las regiones `live_region(...)`, la macro `live_view!(...)` y
+ficheros `.kui` junto a `app.rs`. Los `ButtonId` se conservan y
+`Application::live_value` entrega los valores actuales; guarda
+con Ctrl+S para aplicar. Cambios de lógica Rust o de
+configuración exigen reiniciar el comando.
+
+```rust,ignore
+let content = Center::new(
+    Container::new()
+        .background(Color(229, 238, 255))
+        .padding(24)
+        .rounded(20)
+        .child(Row::new().spacing(12)
+            .child(theme.text(self.live_value("count").unwrap_or_default()))
+            .child(theme.filled_tonal_button(ButtonId(1), "Sumar"))
+            .build())
+        .build(),
+).build();
+Scaffold::new(content)
+```
+
+La recarga admite `Center`, `Column`, `Row`, `Container`, `Text`,
+`theme.text` y `theme.filled_tonal_button` con sus parámetros
+compatibles. Durante la actualización el estado de la app sigue
+en memoria. Al reiniciar manualmente el comando, la plantilla
+conserva su contador con `Application::save_reload_state` y
+`Application::restore_reload_state`: el host Android de
+desarrollo guarda lo que la app elige tras una interacción que
+reconstruye la vista, lo restaura antes de componer de nuevo y
+lo conserva en el almacenamiento privado de la app entre
+instalaciones de desarrollo. Las compilaciones release omiten
+esta función.
+
+En **escritorio**, en cambio, `kairux run <plataforma>` no
+parchea la vista en vivo: al guardar un cambio **recompila en
+debug y reabre** la ventana (el estado en memoria se pierde).
+`--once` ejecuta una sola pasada sin vigilar.
+
+## Plataformas
+
+Todos los hosts comparten el `Runtime`: traducen los eventos del
+sistema operativo al contrato `runtime::Event` y presentan el
+búfer RGB del `Frame`. El alcance actual de cada uno difiere:
+
+| Plataforma | Host | Estado |
+|---|---|---|
+| **Linux** | X11 (`platforms/linux/`) | Ventana con **redimensionado real** (el layout y las áreas de clic se recalculan), ratón primario + rueda, y **teclado físico completo**: texto, comandos de edición y foco (siguiente/anterior/limpiar). Sin `DISPLAY`, no abre ventana (sí sirve `--ppm`). |
+| **macOS** | AppKit (`platforms/macos/`) | Ventana de **tamaño fijo** (su configuración × escala), puntero primario. El host actual aún no traduce rueda, teclado ni redimensionado. |
+| **Windows** | Win32/GDI (`platforms/windows/`) | Igual que macOS: tamaño fijo y puntero primario; sin rueda, teclado ni redimensionado en el host actual. |
+| **Android** | `NativeActivity` + glue Java de IME (`platforms/android/host/`) | APK ARM64 firmado; presentación RGBA respetando stride y rectángulo seguro; táctil primario con scroll vertical por arrastre y captura de `Slider`; IME completo (commit, composición, selección, borrado circundante) sobre `TextField`; ciclo de vida, suspensión y cuadros por `Choreographer`. Validación solo sobre **dispositivo físico** (ver la política en `AGENTS.md`). |
+| **iOS** | — | **Pendiente.** No existe host ni empaquetado; el CLI lo reconoce y falla explicándolo. |
 
 ## Componer vistas
 
-Las funciones Rust permiten reutilizar componentes. Un padre recibe un `View` construido por el llamador, que también puede ser una fila o columna con más hijos.
+Hay dos niveles compatibles sobre el mismo árbol `View`:
+
+1. **API funcional** (`kairux::column`, `row`, `button`,
+   `text`, …): funciones que devuelven un `View` construido por
+   el llamador.
+2. **Builders declarativos** (`widgets::Column`, `Row`,
+   `Container`, …): structs por valor conformes al trait
+   `Widget`; `child(...)` consume al hijo y `.build()` produce
+   el `View` final. Un `View` ya construido también es un
+   `Widget`, y la composición condicional es Rust ordinario
+   (`if`, iteradores, `Option`): no hay segundo árbol retenido,
+   ni reconciliación, ni `Box<dyn Widget>`.
 
 ```rust
 use kairux::{Color, View, column, row, text};
@@ -59,71 +252,151 @@ let interfaz = row([
 ]).gap(3);
 ```
 
-El layout mide los hijos por su contenido y aplica padding y separación en píxeles. La superficie recorta el dibujo a sus bordes. La fuente de mapa de bits cubre letras ASCII, dígitos, espacio y puntuación básica. Admite saltos de línea y muestra los glifos de las letras en mayúscula. Usa `text_scaled(valor, color, escala)` para ampliar el texto. El layout reserva espacio para la escala elegida.
+El layout mide los hijos por su contenido y aplica padding y
+separación en píxeles; la superficie recorta el dibujo (píxeles y
+clics) a sus bordes. `flex(peso)` reserva primero el tamaño
+intrínseco de cada hijo y reparte los píxeles restantes según el
+peso (en `row`, el ancho; en `column`, la altura); `stretch()`
+estira los hijos en el eje transversal; si la fila o columna es
+la raíz, puede tomar el espacio disponible del búfer.
+`row_or_column` coloca los hijos lado a lado si caben y los
+apila en orden si se reduce el ancho.
 
-## Botones
+Los modificadores de `View` (y de los builders) son `background`,
+`gradient`, `outline`, `elevation`, `pressed_overlay`, `rounded`,
+`content_max_width`, `padding`, `flex`, `stretch` y, en
+fila/columna, `gap`/`spacing`, `main_alignment` y
+`cross_alignment`. Las sombras quedan recortadas por el área de
+scroll y el relieve no forma parte del área de clic.
 
-`button(ButtonId(1), text("Sumar", INK))` crea un botón con un hijo reutilizable. Cada botón debe tener un identificador único en el árbol. El motor activa el control al presionar y soltar el botón primario sobre él. La app de prueba muestra un botón que incrementa un contador. `Application::on_click` actualiza el estado y `Application::build` construye la vista que se vuelve a dibujar.
+## Catálogo de widgets
 
-## Repartir el espacio
+La referencia viva es la **Widget Gallery**
+(`lib/src/gallery/`): 63 demostraciones inventariadas en
+`lib/src/gallery/registry.rs` (`GALLERY_REGISTRY`), agrupadas
+así:
 
-`flex(peso)` reserva primero el tamaño intrínseco de cada hijo y reparte los píxeles sobrantes según el peso. En `row` se reparte el ancho y en `column` se reparte la altura. Un hijo sin peso conserva su tamaño en ese eje. `stretch()` estira los hijos en el eje transversal. Si la fila o columna es la raíz, puede tomar el espacio disponible del búfer en esos ejes.
+- **Typography:** `Text`, `widgets::text`, `typography`,
+  `FontFamily`.
+- **Layout:** `Column`, `Row`, `Container`, `Center`, `Align`,
+  `Padding`, `SizedBox`, `ConstrainedBox`, `Spacer`, `Expanded`,
+  `BoxConstraints`, `MainAxisAlignment`, `CrossAxisAlignment` y
+  las funciones `column`/`row`, `sized_box`/`container`/
+  `expanded`, `center`.
+- **Basic Components:** `Image` (sobre `RgbImage`), `Card`,
+  `AppBar`, `ListTile`, `Divider`, `Chip`, `Badge`, `Avatar`,
+  `LinearProgressIndicator`.
+- **Interactive Widgets:** `Button` (+ función `button`), `State`
+  (de app), `Checkbox`, `Switch`, `RadioGroup`, `SelectableChip`,
+  `ExpandableTile`, `Slider`.
+- **Scrolling:** `VerticalScroll` (+ función `vertical_scroll`).
+- **Lists & Virtualization:** `VirtualList`.
+- **Focus & Input:** `Focusable`, `TextEditingController`,
+  `TextSelection`, `TextField`, el FocusManager del `Runtime` y
+  el `InputConnection` (IME) de Android.
+- **State & Identity:** `CounterWidget`, `StatefulWidget`,
+  `WidgetKey`, `BuildContext`.
+- **Animation:** `Transition`, `Reveal` (+ función `reveal`).
+- **Material:** `MaterialApp`, `Scaffold`,
+  `MaterialTheme.typography`, `MaterialTheme::card`, `::badge`,
+  `::primary_progress`, `::filled_tonal_button` y `surface`.
 
-```rust
-use kairux::{ButtonId, button, row_or_column, text_scaled};
+Los widgets **sin estado** se construyen con `.build()`; los
+**con estado local** (`Checkbox`, `Switch`, `RadioGroup`,
+`SelectableChip`, `Slider`, `ExpandableTile`, `Focusable`,
+`TextField`, `VirtualList`, `CounterWidget`) se construyen con
+`.build(ctx)` dentro de `Application::build_with_context` y
+necesitan una `WidgetKey` estable y un `ButtonId` propio. Se
+conserva además la demo temprana `component_gallery(theme, ctx)`.
 
-let vista = column([
-    text("Contador", INK),
-    text_scaled("42", INK, 2).flex(1),
-    row_or_column([
-        button(ButtonId(1), text("Sumar", INK)).flex(1),
-        button(ButtonId(2), text("Reiniciar", INK)).flex(1),
-    ]).gap(6).stretch(),
-]).gap(7).stretch();
-```
+> Regla permanente (`AGENTS.md`): todo widget o capacidad visual
+> nuevo debe incluir su demostración en la Widget Gallery, su
+> entrada en `GALLERY_REGISTRY` y pruebas automatizadas. La
+> galería es el laboratorio oficial: si una capacidad no está
+> demostrada allí, no se considera terminada.
 
-`row_or_column` mide el ancho de los hijos y la separación entre ellos. Los coloca lado a lado si caben y los apila en orden si se reduce el ancho. `stretch()` permite que los botones apilados ocupen todo el ancho del panel.
+### Botones
 
-En Linux, redimensionar la ventana vuelve a calcular el layout y las áreas de clic. El contador conserva su valor y el tamaño de los glifos se mantiene constante. El gestor de ventanas recibe el tamaño mínimo del contenido inicial. Si una superficie resulta menor que el contenido, el motor recorta en sus bordes. Las ventanas de macOS y Windows siguen usando un tamaño fijo.
+`button(ButtonId(1), text("Sumar", INK))` (o el builder
+`Button::new("Sumar").id(ButtonId(1))`) crea un botón con un hijo
+reutilizable. Cada botón debe tener un identificador único en el
+árbol. El motor activa el control al presionar y soltar el
+botón primario sobre él; en el caso simple,
+`Application::on_click` actualiza el estado y el `Runtime`
+reconstruye la vista. Los controles con estado local reciben
+sus gestos a través de bindings registrados en el `BuildContext`
+(por ejemplo, el arrastre de un `Slider` usa captura de puntero).
 
-## Desplazamiento vertical
+### Listas virtuales
 
-`vertical_scroll(ScrollId(1), contenido)` muestra un hijo dentro de un área visible y recorta los píxeles y los clics fuera de sus límites. Como raíz ocupa todo el búfer. Para darle espacio dentro de una columna, usa `.flex(1)`.
+`VirtualList` construye solo la ventana visible (más
+*overscan*) de una lista potencialmente enorme, con retención
+de estado por fila configurable (`StateRetention`: solo visible,
+visitadas o acotada). El desplazamiento dentro de la ventana ya
+construida no reconstruye la vista; al cambiar de ventana, sí.
 
-En Linux, la rueda del ratón puede desplazar el contenido. El desplazamiento se conserva al volver a dibujar y se ajusta si la ventana crece. El adaptador X11 entrega el delta al motor mediante `Frame::scroll_vertical`.
+## Estado
 
-## Panel escolar móvil
+Hay dos niveles, y conviene no confundirlos:
 
-Altavista muestra la asistencia familiar con datos ficticios. Sus vistas y su estado están en [mobile/src/school_ui.rs](mobile/src/school_ui.rs). Las tarjetas se apilan al reducir el ancho y **Ver registro** despliega el detalle del estudiante.
+- **Estado de la aplicación.** Vive en la struct que implementa
+  `Application` (p. ej. `count: State<u32>`). `State<T>` guarda
+  un valor y devuelve si cambió al actualizarlo;
+  `Runtime::update` convierte ese cambio en una invalidación
+  agrupada (varias peticiones se resuelven con una sola
+  reconstrucción en el siguiente `flush`).
+- **Estado local de componentes.** Vive en el `StateStore` del
+  `Runtime`, identificado por `WidgetKey`, y solo se accede a él
+  durante la construcción, a través de `BuildContext` (ver
+  `StatefulWidget`). Sobrevive a reconstrucciones y a la
+  suspensión; se libera por GC cuando una construcción aplicada
+  deja de reclamar la clave, y con el `Drop` del runtime. Una
+  construcción con error conserva la raíz anterior y no retiene
+  ni libera claves.
 
-Roboto es la familia predeterminada. Roboto y Noto se integran como atlas estáticos. [Licencia de Roboto](assets/type/Roboto-OFL.txt) · [Licencia de Noto](assets/type/OFL.txt).
+El contrato `Application` (`lib/src/runtime/mod.rs`) es:
 
-## Widgets, tema y estado
+- `config()` — `AppConfig` inicial (por defecto, título
+  «K A I R U X», 640×420, escala 1, tema claro). El formato de
+  texto admite `title`, `width`, `height`, `scale`,
+  `theme = light|dark` y `font = roboto` (única familia que el
+  arranque acepta; ver [Tipografía](#tipografía)).
+- `build(theme)` / `build_with_context(theme, ctx)` — el árbol.
+  El segundo delega en el primero por defecto; sobrescribelo
+  solo si usas componentes con estado local.
+- `on_click(id)` — reacción a un clic sin binding local.
+- `tick(elapsed)` — trabajo temporal (animaciones); devuelve
+  `TickOutcome` (si cambió la vista y si necesita más ticks).
+- `take_focus_command()` — comando de foco pendiente tras un
+  clic (`FocusCommand::Next`, `::Previous`, `::Clear`,
+  `::Request(key)`).
+- `save_reload_state()` / `restore_reload_state(bytes)` — estado
+  que el host Android de desarrollo conserva entre reinstalaciones.
+- `live_value(name)` — valor actual de un enlace declarado para
+  el hot reload.
+- `on_pause()` / `on_resume()` / `on_terminate()` — ciclo de vida
+  del `Runtime`.
 
-`kairux::widgets` ofrece `center`, `container`, `sized_box`, `expanded`, `row`, `column`, `text`, `button` y `vertical_scroll`. Los modificadores del árbol permiten ajustar fondos, padding, esquinas, separación y reparto del espacio.
+El `Runtime` (ver `lib/src/runtime/mod.rs`) posee la aplicación,
+el `Frame` persistente (y con él la caché tipográfica) y la raíz
+vigente. Los hosts solo traducen eventos y presentan
+`runtime.frame()`. Su API pública incluye `render`, `rebuild`,
+`flush`, `invalidate`, `dispatch(Event)`, el ciclo de vida
+(`pause`/`resume`/`terminate`, `lifecycle_state`), el scheduler
+(`tick`, `frame_wait`, `set_target_frame_rate`), el foco
+(`request_focus`, `focus_next`, `focus_previous`, `clear_focus`,
+`focused_widget`) y consultas de estado local (`widget_state`,
+`local_state_len`, `take_build_error`).
 
-```rust
-use kairux::{
-    material::MaterialTheme,
-    widgets::{center, column, container, sized_box},
-    ButtonId, State,
-};
+## Tema Material
 
-let theme = MaterialTheme::light();
-let mut count = State::new(0_u32);
-let changed = count.update(|value| value + 1);
-let view = center(container(column([
-    theme.text(format!("Clases: {}", count.get())),
-    sized_box(None, Some(12), None),
-    theme.filled_tonal_button(ButtonId(1), "Ver registro"),
-])).padding(20).background(theme.colors.elevated).rounded(16));
-```
-
-`MaterialTheme` reúne los roles de color y las familias de estilos tipográficos en paletas clara y oscura inspiradas en Material 3. Pásalo a los componentes para reutilizar el mismo tema. `State<T>` devuelve si el valor cambió. El ejemplo móvil vuelve a componer la vista al recibir un cambio y conserva el árbol durante el scroll.
-
-### Superficie de la aplicación
-
-`MaterialApp::new(theme).build(...)` entrega el tema a la vista raíz, que devuelve un `Scaffold`. El scaffold pinta el fondo de la pantalla, reserva el espacio de la barra superior si se proporciona y recorta el cuerpo a su área.
+`MaterialTheme` reúne roles de color y familias de estilos
+tipográficos en paletas clara y oscura inspiradas en Material 3
+(`MaterialTheme::light()` / `::dark()`). `MaterialApp::new(theme)
+.build(...)` entrega el tema a la vista raíz, que devuelve un
+`Scaffold`: pinta el fondo, reserva la barra superior si se
+proporciona y recorta el cuerpo a su área (un scroll dentro del
+cuerpo deja la barra fija).
 
 ```rust
 use kairux::{material::{MaterialApp, MaterialTheme, Scaffold}, widgets::center};
@@ -135,61 +408,189 @@ let vista = MaterialApp::new(&theme).build(|theme| {
 });
 ```
 
-Los widgets de composición y texto pintan solo su contenido. `theme.surface(child)` da un fondo a una tarjeta, y `.elevation(4)` añade una sombra del motor. [Ejemplo de aplicación](examples/proyecto-ejemplo/lib/src/app.rs)
+Helpers del tema: `text` (estilo body), `styled_text`, `surface`
+(fondo elevado para tarjetas), `card`, `badge`, `primary_progress`,
+`filled_tonal_button` y `tonal_button`. Los roles tipográficos
+del tema (`display`, `headline`, `title`, `body`, `label`,
+`supporting`) son `TextStyle` con tamaño, peso y altura de línea
+propios. Ejemplo completo:
+[proyecto-ejemplo](examples/proyecto-ejemplo/lib/src/app.rs).
 
-### Android
+## Foco, edición e IME
 
-En Linux, se requiere JDK 17 o superior, la plataforma Android 36, Build Tools 36.0.0 y NDK 28.2.13676358. Rust debe incluir el destino de la arquitectura seleccionada. El empaquetador emite un APK de depuración firmado, con Android 11 como mínimo.
+- **Foco lógico.** El `Runtime` mantiene un FocusManager sobre
+  los destinos registrados en la última construcción aplicada
+  (`Focusable`, `TextField` y los controles que exponen un
+  botón asociado). Pedir foco para un destino inexistente o
+  deshabilitado es un error tipado; pulsar un control enfocado
+  potencial lo enfoca sin consumir su clic.
+- **Edición.** `TextEditingController` (en `lib/src/editing/`)
+  es el modelo independiente de plataforma: el búfer es un
+  `String` UTF-8 y cursor/selección son offsets en **bytes**,
+  siempre en fronteras de carácter; el movimiento opera por
+  **valores escalares Unicode**, no por grafemas (una secuencia
+  con combinantes o un emoji ZWJ se recorre por escalares, sin
+  segmentación UAX #29). Incluye rango de composición IME.
+  `TextField` lo expone como estado local y acepta foco,
+  cursor visible, selección, composición, solo lectura y
+  deshabilitado; el desplazamiento del campo sigue al cursor.
+- **Puente IME.** En Android, el glue Java
+  (`ImeActivity`/`ImeConnection`/`ImeBridge`/`ImeEditorView`)
+  alimenta los eventos `Ime*` del `Runtime`, protegidos por
+  sesión y generación del editor enfocado para descartar
+  eventos obsoletos. En Linux, el host X11 traduce el teclado
+  físico a texto, comandos de edición y foco. Al abrirse el
+  teclado con un editor enfocado, el motor revela el campo en
+  los scroll que lo envuelven y recupera los offsets previos
+  al cerrarlo.
+
+Limitaciones honestas: sin roles ni nombres expuestos a
+accesibilidad (TalkBack y otros lectores aún no pueden recorrer
+el árbol), sin validación de formularios integrada (la app
+coordina valores y mensajes) y sin corrector ortográfico. El
+historial de navegación y la persistencia de datos entre
+cierres también son responsabilidad de la app: `Scaffold`
+delimita una pantalla, pero no hay pila de navegación incluida.
+
+## Tipografía
+
+El motor tipográfico es propio (`lib/src/typography/`):
+parsea TrueType/OpenType (incluidos glifos compuestos),
+aplica kerning por la característica `kern` de GPOS (con
+respaldo en la tabla `kern`), compone líneas (saltos, wrap por
+palabra o carácter, alineación, avances fraccionarios) y
+rasteriza con fases subpíxel, modos de hinting y mezcla de
+cobertura con corrección gamma. La caché de glifos persiste en
+el `Frame` entre renders, y el layout mide con las mismas
+métricas que el pintado.
+
+- **Familia integrada:** Roboto, con **5 variantes estáticas
+  embebidas** — Regular, Medium, Bold, Italic y Bold Italic
+  (`lib/assets/fonts/Roboto/static/`, licencia
+  [OFL](lib/assets/fonts/Roboto/OFL.txt)). El repositorio
+  también distribuye el conjunto Roboto completo (pesos
+  Thin…Black, Condensed y SemiCondensed, y fuentes variables),
+  pero esos ficheros **no** se embeben automáticamente: pedir
+  otro peso (`FontWeight::Thin`…`::Black`) o ancho
+  (`FontWidth::Condensed`/`SemiCondensed`) resuelve a la
+  variante embebida más cercana.
+- **Fuentes propias:** el módulo expone `FontManager` y `Font`;
+  `register` valida el formato al registrar. A través de un
+  `Frame`/`Runtime` puedes registrar una familia personalizada
+  (`FontFamily::custom(nombre)`) y usarla en `Text`. El
+  arranque declarativo, en cambio, solo admite `font = roboto`
+  en `AppConfig` (el tema sí acepta cualquier `FontFamily` con
+  `with_font_family`).
+
+Para texto rápido: `text(valor, color)` usa el estilo por
+defecto (14 px lógicos, Roboto regular); `typography(valor,
+estilo, color)` o `text_scaled(valor, color, escala)`
+(14 × escala px) eligen tamaño y estilo. El tamaño físico se
+aplica una sola vez en el layout, según la densidad del frame.
+En Linux, redimensionar la ventana recalcula layout y áreas de
+clic conservando estado y tamaño de glifo; el gestor de
+ventanas recibe el tamaño mínimo del contenido inicial, y una
+superficie menor que el contenido recorta en sus bordes.
+
+## Animación y densidad
+
+`Transition` interpola un valor normalizado que puede cambiar
+de dirección desde el punto que ya se está mostrando.
+`widgets::reveal` usa ese valor para recortar verticalmente un
+registro y recolocar las tarjetas que le siguen. El trabajo
+temporal avanza solo cuando hay algo pendiente: la app lo
+declara desde `Application::tick` y el host consulta
+`Runtime::frame_wait` para saber cuánto puede bloquearse (en
+Linux, con timeout sobre el descriptor X11; en Android, con
+callbacks de `Choreographer`); no hay animaciones automáticas
+sin trabajo.
+
+`Frame::resize_with_density` (1× o 2×, contrato heredado) y
+`resize_with_density_f32` conservan el layout lógico a
+cualquier densidad fraccionaria (0 < densidad ≤ 8);
+`resize_physical_with_density` acepta dimensiones físicas
+exactas de ventana y `Frame::pixel_dimensions` describe el
+búfer físico exacto. Los glifos se rasterizan al tamaño físico
+(lógico × densidad) con fase subpíxel.
+
+## Arquitectura del repositorio
+
+```text
+lib/src/
+├── lib.rs            # fachada pública (widgets, tema, texto, …)
+├── app.rs            # launch/run_app (--ppm + host de escritorio)
+├── core/             # Color, View/Content, geometría, IDs
+├── engine/           # Frame (superficie, layout, painter, compositor)
+├── runtime/          # Application, AppConfig, Runtime, foco, scheduler
+├── typography/       # parser, rasterizer, caché, FontManager
+├── widgets/          # builders declarativos + estado local
+├── material.rs       # MaterialTheme; scaffold en material/
+├── editing/          # TextEditingController (independiente de plataforma)
+├── gallery/          # Widget Gallery (GalleryApp + registro)
+├── live_layout.rs    # layouts declarativos recargables en vivo (+ inline/)
+├── motion.rs, state.rs
+└── assets/fonts/Roboto/   # fuentes distribuidas (5 embebidas)
+
+platforms/
+├── linux/            # host X11 (mod.rs, x11.rs, keyboard.rs)
+├── macos/            # host AppKit (mod.rs, objc.rs)
+├── windows/          # host Win32 (mod.rs, win32.rs)
+└── android/          # pipeline APK + host IME (probe/ diagnóstico, host/)
+
+cli/                  # binario kairux (new/build/run) + templates/
+examples/             # proyecto-ejemplo, brasa-cine, panel-escolar, widget_gallery.rs
+tests/                # integración: cli, components, editing, focus, gallery, …
+```
+
+Dirección de dependencias (declarada en los módulos): `core`
+depende solo de `typography` para los tipos de estilo;
+`engine` consume `core` y `typography`; `runtime` consume
+`engine`, `core`, `material` y `widgets`; los hosts de
+plataforma entran por `#[path]` desde `lib.rs` según el `target_os`
+y solo traducen eventos y presentan el `Frame`. El host Android
+es un crate aparte (`platforms/android/host`, cdylib
+`kairux_android_host`) cuyo `build.rs` selecciona la aplicación:
+por defecto la Widget Gallery, o el `app.rs` del proyecto cuando
+el pipeline define `KAIRUX_ANDROID_APP_RS`.
+
+## Pruebas
 
 ```bash
-rustup target add x86_64-linux-android aarch64-linux-android
-cargo run --manifest-path tools/Cargo.toml -- android x86_64
-cargo run --manifest-path tools/Cargo.toml -- android arm64-v8a
-adb -s SERIAL install -r target/android/x86_64/altavista.apk
-adb -s SERIAL shell am start -n org.lienzo.altavista/android.app.NativeActivity
+cargo test            # unitarias (lib, cli) + integración (tests/)
 ```
 
-La actividad usa `NativeActivity`, `ANativeWindow` y el NDK desde Rust. La app conserva el tema del sistema, y el motor maneja los píxeles, los toques, el scroll y los registros de demostración.
+- `tests/gallery.rs` compara el inventario esperado con
+  `GALLERY_REGISTRY` y navega/renderiza cada categoría: es la
+  red que impide que un widget nuevo quede sin demo.
+- `tests/typography/` ejercita el motor tipográfico (incluida
+  una prueba visual) y puede ejecutarse también sobre el
+  teléfono físico siguiendo
+  [la guía de Android](platforms/android/README.md#pruebas-en-el-teléfono-físico).
+- Por política (`AGENTS.md`), las pruebas móviles se ejecutan
+  **solo en dispositivos físicos** (nunca emuladores): `adb
+  devices -l`, serial explícito, APK instalado por ADB y
+  capturas/logcat reales. Si no hay dispositivo conectado o
+  autorizado, se documenta el bloqueo; el emulador no es
+  alternativa.
 
-### iOS Simulator
+## Limitaciones actuales
 
-En macOS con Xcode, inicia un simulador y ejecuta:
-
-```bash
-rustup target add aarch64-apple-ios-sim
-cargo run --manifest-path tools/Cargo.toml -- ios
-xcrun simctl install booted target/ios/Altavista.app
-xcrun simctl launch booted org.lienzo.altavista
-```
-
-En un Mac Intel, instala el destino `x86_64-apple-ios`. El adaptador UIKit conecta la zona segura, el tema del sistema y los gestos con la misma superficie de Rust. El empaquetador compila y firma para simulador.
-
-### Profundidad y respuesta al toque
-
-Los modificadores `.gradient()`, `.outline()`, `.elevation()` y `.pressed_overlay()` dibujan las capas de las superficies dentro del motor. Las sombras quedan recortadas por el área de scroll y el relieve queda fuera del área de clic. El ejemplo mantiene fija la cabecera y muestra las proporciones de asistencia con barras. En móvil, al soltar un gesto rápido, el desplazamiento desacelera en Rust y se detiene al tocar de nuevo o llegar al borde.
-
-### Animación y densidad
-
-`Transition` interpola un valor normalizado que puede cambiar de dirección desde el punto que ya se está mostrando. `widgets::reveal` usa ese valor para recortar un registro en vertical y recolocar las tarjetas que le siguen. Los adaptadores móviles avanzan la animación con su reloj de cuadros y respetan el ajuste del sistema para reducir animaciones.
-
-`Frame::resize_with_density` conserva el layout lógico al dibujar a 1× o 2×. `Frame::pixel_dimensions` describe el búfer físico. Los atlas de Roboto y Noto incluyen máscaras por densidad, avances fraccionarios y ajuste de pares. El motor Rust mezcla la cobertura al dibujar.
-
-
-## Crear widgets a mano
-
-`Center::new(hijo).build()` centra un `View` en el espacio disponible. [El app.rs de prueba](examples/proyecto-ejemplo/lib/src/app.rs) compone el contenido y usa `Center` como raíz.
-
-[Center](lib/src/widgets/center.rs) contiene la implementación y [Text](lib/src/widgets/text.rs) muestra un widget con parámetros encadenables. `Text::new("Hola")` usa Roboto. Para cambiar el estilo, color o familia:
-
-```rust
-use kairux::{Color, FontFamily, TextStyle, material::MaterialTheme, widgets::Text};
-
-let title = Text::new("Asistencia")
-    .style(TextStyle::Heading)
-    .color(Color(22, 47, 43))
-    .font_family(FontFamily::Noto)
-    .build();
-let theme = MaterialTheme::light().with_font_family(FontFamily::Noto);
-```
-
-`Text` admite las familias integradas Roboto y Noto. El tema propaga la familia a los componentes que usan `theme.text()` o `theme.styled_text()`.
+- **iOS:** sin host; solo el nombre de plataforma en el CLI.
+- **Escritorio:** solo el host de la plataforma actual (sin
+  compilación cruzada desde el CLI), y macOS/Windows aún no
+  traducen resize, rueda ni teclado (tamaño fijo).
+- **Android:** un único puntero seguido (sin multitouch),
+  desplazamiento vertical sin inercia/fling ni háptica; insets
+  parciales (solo el rectángulo de contenido de
+  `NativeActivity`, sin API de barras/gestos por separado); la
+  rotación tiene los caminos implementados, pero su validación
+  física (girar el teléfono) sigue pendiente de hacerse a mano.
+  El pipeline es directo a propósito (cargo + aapt2 + zipalign
+  + d8 para el glue IME + apksigner), sin Gradle.
+- **Accesibilidad y edición:** sin exposición de roles/nombres
+  a lectores de pantalla; edición por escalares Unicode (no
+  grafemas UAX #29); validación de formularios a cargo de la app.
+- **Fuentes:** solo Roboto con 5 variantes embebidas por
+  defecto; el resto de `.ttf` del repo no se embebe solo.
+- **Navegación y persistencia:** sin pila de navegación ni
+  almacenamiento incluidos; son responsabilidad de la app.

@@ -1,0 +1,30 @@
+# Configuración base del proyecto (generada por `kairux new`).
+# Datos de la app, plataformas habilitadas, paquetes usados y assets.
+# Edita este fichero para adaptarlos; `kairux build/run <plataforma>`
+# solo acepta las plataformas listadas en `platforms`.
+schema = 2
+platforms = ["android", "linux"]
+
+[app]
+name = "pruebas"
+title = "Pruebas"
+package = "org.kairux.pruebas"
+version = "0.0.0"
+description = ""
+
+[android]
+version_code = 1
+[packages]
+# Paquetes usados por el proyecto (la misma dependencia que declara
+# Cargo.toml; la ruta es la del checkout al crear el proyecto).
+kairux = { version = "0.1.0", path = "/home/andres/Desarrollo/kairux" }
+
+[assets]
+# Recursos propios de la app: fuentes, imágenes, iconos y logo.
+# Los directorios se crean con el proyecto; coloca ahí tus ficheros
+# (p. ej. una fuente en `fonts/`, el logo en `icons/logo.svg`).
+root = "assets"
+fonts = "assets/fonts"
+images = "assets/images"
+icons = "assets/icons"
+logo = "assets/icons/logo.svg"

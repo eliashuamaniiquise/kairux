@@ -1,4 +1,4 @@
-use kairux::{Color, Frame, View, column, row, text};
+use kairux::{Color, Frame, View, column, row, text, typography};
 
 #[test]
 fn nested_components_keep_intrinsic_size_and_clip_to_the_frame() {
@@ -17,17 +17,22 @@ fn nested_components_keep_intrinsic_size_and_clip_to_the_frame() {
     .gap(2)
     .padding(1);
 
-    let mut frame = Frame::new(13, 12, CLEAR).unwrap();
-    frame.render(&root);
-    let pixel = |x: usize, y: usize| frame.pixels()[y * 13 + x];
+    // Con el motor tipográfico actual el árbol intrínseco mide
+    // (28, 38): primera tarjeta x1..=12, separación x13..=14 y
+    // segunda tarjeta x15..=26.
+    let mut frame = Frame::new(28, 38, CLEAR).unwrap();
+    assert_eq!(frame.intrinsic_size(&root).unwrap(), (28, 38));
+    frame.render(&root).unwrap();
+    let pixel = |x: usize, y: usize| frame.pixels()[y * 28 + x];
     assert_eq!(pixel(1, 1), PANEL);
-    assert_eq!(pixel(3, 2), INK);
-    assert_eq!(pixel(8, 1), CLEAR);
-    assert_eq!(pixel(10, 1), PANEL);
-    assert_eq!(pixel(12, 9), INK);
-    assert_eq!(pixel(1, 10), CLEAR);
+    assert_eq!(pixel(6, 5), INK);
+    assert_eq!(pixel(13, 1), CLEAR);
+    assert_eq!(pixel(16, 1), PANEL);
+    assert_eq!(pixel(18, 14), INK);
+    assert_eq!(pixel(1, 10), PANEL);
+    assert_eq!(pixel(27, 1), CLEAR);
 
-    frame.render(&row([]));
+    frame.render(&row([])).unwrap();
     assert!(frame.pixels().iter().all(|&color| color == CLEAR));
 }
 
@@ -40,7 +45,7 @@ fn button_uses_the_visible_bounds_of_its_nested_content() {
 
     let root = column([row([button(ACTION, text("A", INK))]).padding(2)]).padding(3);
     let mut frame = Frame::new(14, 14, Color(0, 0, 0)).unwrap();
-    frame.render(&root);
+    frame.render(&root).unwrap();
 
     frame.pointer_down(4, 5);
     assert_eq!(frame.pointer_up(5, 5), None);
@@ -51,7 +56,7 @@ fn button_uses_the_visible_bounds_of_its_nested_content() {
     assert_eq!(frame.pointer_up(5, 5), None);
 
     frame.pointer_down(5, 5);
-    frame.render(&column([]));
+    frame.render(&column([])).unwrap();
     assert_eq!(frame.pointer_up(5, 5), None);
 }
 
@@ -63,15 +68,21 @@ fn scaled_text_reserves_its_rendered_size_in_layout() {
     const INK: Color = Color(255, 255, 255);
     const CLEAR: Color = Color(0, 0, 0);
     let root = row([text_scaled("A", INK, 2), button(NEXT, text("B", INK))]).gap(1);
-    let mut frame = Frame::new(12, 14, CLEAR).unwrap();
-    frame.render(&root);
+    // text_scaled(., 2) es Roboto a 28 px: el layout reserva
+    // (37, 33) y el botón ocupa x20..=36, y0..=24.
+    let mut frame = Frame::new(37, 33, CLEAR).unwrap();
+    assert_eq!(frame.intrinsic_size(&root).unwrap(), (37, 33));
+    frame.render(&root).unwrap();
 
-    assert_eq!(frame.pixels()[2..4], [INK; 2]);
-    assert_eq!(frame.pixels()[14..16], [INK; 2]);
-    frame.pointer_down(10, 0);
-    assert_eq!(frame.pointer_up(11, 0), None);
-    frame.pointer_down(11, 0);
-    assert_eq!(frame.pointer_up(11, 0), Some(NEXT));
+    // La «A» escalada pinta tinta en la zona izquierda (x < 19).
+    assert!(
+        (0..33).any(|y| (0..19).any(|x| frame.pixels()[y * 37 + x] == INK)),
+        "scaled glyph should paint full-coverage ink"
+    );
+    frame.pointer_down(19, 0);
+    assert_eq!(frame.pointer_up(20, 0), None);
+    frame.pointer_down(20, 0);
+    assert_eq!(frame.pointer_up(36, 24), Some(NEXT));
 }
 
 #[test]
@@ -88,31 +99,36 @@ fn weighted_layout_reflows_nested_buttons_when_the_surface_changes() {
     ])
     .gap(1);
     let root = column([text("A", INK).flex(1), controls]).gap(1).stretch();
-    let mut frame = Frame::new(18, 19, CLEAR).unwrap();
-    assert_eq!(Frame::intrinsic_size(&root), (11, 15));
-    frame.render(&root);
+    let mut frame = Frame::new(27, 35, CLEAR).unwrap();
+    assert_eq!(frame.intrinsic_size(&root).unwrap(), (20, 35));
+    frame.render(&root).unwrap();
 
-    // Sobran 7 píxeles de ancho: el primer botón recibe 2 y el segundo 5.
-    frame.pointer_down(6, 12);
-    assert_eq!(frame.pointer_up(6, 12), Some(FIRST));
-    frame.pointer_down(7, 12);
-    assert_eq!(frame.pointer_up(7, 12), None);
-    frame.pointer_down(8, 12);
-    assert_eq!(frame.pointer_up(17, 18), Some(SECOND));
+    // Sobran 7 píxeles de ancho: el primer botón recibe 2 y el
+    // segundo 5. La fila de controles ocupa y18..=34; en 27 px el
+    // primero llega a x11, la separación es x12 y el segundo
+    // empieza en x13.
+    frame.pointer_down(6, 26);
+    assert_eq!(frame.pointer_up(6, 26), Some(FIRST));
+    frame.pointer_down(12, 26);
+    assert_eq!(frame.pointer_up(12, 26), None);
+    frame.pointer_down(13, 26);
+    assert_eq!(frame.pointer_up(26, 34), Some(SECOND));
 
-    frame.pointer_down(6, 12);
+    frame.pointer_down(6, 26);
     assert!(frame.resize(0, 20).is_err());
-    assert_eq!(frame.dimensions(), (18, 19));
-    assert_eq!(frame.pointer_up(6, 12), Some(FIRST));
-    frame.pointer_down(6, 12);
-    frame.resize(11, 15).unwrap();
-    frame.render(&root);
-    assert_eq!(frame.pointer_up(4, 8), None);
+    assert_eq!(frame.dimensions(), (27, 35));
+    assert_eq!(frame.pointer_up(6, 26), Some(FIRST));
+    frame.pointer_down(6, 26);
+    frame.resize(20, 35).unwrap();
+    frame.render(&root).unwrap();
+    assert_eq!(frame.pointer_up(4, 10), None);
 
-    frame.pointer_down(4, 8);
-    assert_eq!(frame.pointer_up(4, 8), Some(FIRST));
-    frame.pointer_down(6, 8);
-    assert_eq!(frame.pointer_up(10, 14), Some(SECOND));
+    // Al tamaño intrínseco no sobra ancho: primero x0..=9,
+    // separación x10 y segundo x11..=19.
+    frame.pointer_down(4, 26);
+    assert_eq!(frame.pointer_up(9, 34), Some(FIRST));
+    frame.pointer_down(11, 26);
+    assert_eq!(frame.pointer_up(19, 34), Some(SECOND));
 }
 
 #[test]
@@ -130,28 +146,31 @@ fn responsive_buttons_stack_only_when_the_row_no_longer_fits() {
     .gap(2)
     .stretch();
     let root = column([actions]).padding(2).stretch();
-    let mut frame = Frame::new(26, 24, CLEAR).unwrap();
-    assert_eq!(Frame::intrinsic_size(&root), (17, 24));
-    frame.render(&root);
+    // Intrínseco (24, 44) ya apilado. En 40 px de ancho los
+    // botones caben en fila (primero x2..=14, segundo x17..=37,
+    // ambos y2..=20); al reducir a 26 px se apilan.
+    let mut frame = Frame::new(40, 44, CLEAR).unwrap();
+    assert_eq!(frame.intrinsic_size(&root).unwrap(), (24, 44));
+    frame.render(&root).unwrap();
 
     frame.pointer_down(2, 2);
     assert_eq!(frame.pointer_up(2, 2), Some(FIRST));
-    frame.pointer_down(11, 2);
-    assert_eq!(frame.pointer_up(11, 2), Some(SECOND));
+    frame.pointer_down(17, 2);
+    assert_eq!(frame.pointer_up(17, 2), Some(SECOND));
 
-    frame.resize(25, 24).unwrap();
-    frame.render(&root);
-    frame.pointer_down(11, 2);
-    assert_eq!(frame.pointer_up(11, 2), Some(FIRST));
-    frame.pointer_down(11, 13);
-    assert_eq!(frame.pointer_up(11, 13), Some(SECOND));
+    frame.resize(26, 44).unwrap();
+    frame.render(&root).unwrap();
+    frame.pointer_down(17, 2);
+    assert_eq!(frame.pointer_up(17, 2), Some(FIRST));
+    frame.pointer_down(17, 23);
+    assert_eq!(frame.pointer_up(17, 23), Some(SECOND));
 
-    frame.resize(26, 24).unwrap();
-    frame.render(&root);
-    frame.pointer_down(11, 13);
-    assert_eq!(frame.pointer_up(11, 13), None);
-    frame.pointer_down(11, 2);
-    assert_eq!(frame.pointer_up(11, 2), Some(SECOND));
+    frame.resize(40, 44).unwrap();
+    frame.render(&root).unwrap();
+    frame.pointer_down(17, 23);
+    assert_eq!(frame.pointer_up(17, 23), None);
+    frame.pointer_down(17, 2);
+    assert_eq!(frame.pointer_up(17, 2), Some(SECOND));
 }
 
 #[test]
@@ -179,31 +198,41 @@ fn vertical_scroll_clips_pixels_and_hit_areas_and_preserves_offset_on_render() {
         .flex(1),
         button(FOOTER, text("E", INK)).padding(0),
     ]);
-    let mut frame = Frame::new(10, 24, CLEAR).unwrap();
-    frame.render(&root);
+    // Con texto a 14 px el contenido scrollable (B, C y el botón
+    // D) mide más que el viewport y43.. en un frame de 24x60:
+    // cabecera A arriba, viewport en y18..=42 y pie fijo abajo.
+    let mut frame = Frame::new(24, 60, CLEAR).unwrap();
+    frame.render(&root).unwrap();
 
-    assert!(!frame.scroll_vertical(0, 17, 20));
+    assert!(!frame.scroll_vertical(0, 10, 20));
     frame.pointer_down(4, 14);
     assert_eq!(frame.pointer_up(4, 14), None);
-    assert!(frame.scroll_vertical(0, 7, 20));
-    frame.render(&root);
-    assert_eq!(frame.pixels()[10 * 10 + 4], ACTION);
-    assert_eq!(frame.pixels()[9 * 10 + 4], CLEAR);
-    assert!(!frame.scroll_vertical(0, 7, 20));
+    assert!(frame.scroll_vertical(0, 20, 20));
+    frame.render(&root).unwrap();
+    assert_eq!(frame.pixels()[31 * 24 + 4], ACTION);
+    assert_eq!(frame.pixels()[42 * 24], ACTION);
+    assert_ne!(frame.pixels()[43 * 24 + 4], ACTION);
+    // Segundo desplazamiento hasta el máximo y tercero sin efecto.
+    assert!(frame.scroll_vertical(0, 20, 20));
+    assert!(!frame.scroll_vertical(0, 20, 20));
+    // El scroll invalida las áreas de clic hasta recomponer.
+    frame.render(&root).unwrap();
 
-    frame.pointer_down(4, 10);
-    assert_eq!(frame.pointer_up(4, 17), None);
-    frame.pointer_down(4, 17);
-    assert_eq!(frame.pointer_up(4, 17), Some(FOOTER));
-    frame.render(&root);
-    frame.pointer_down(4, 16);
-    assert_eq!(frame.pointer_up(4, 16), Some(SCROLLED));
+    frame.pointer_down(4, 30);
+    assert_eq!(frame.pointer_up(4, 50), None);
+    frame.pointer_down(4, 50);
+    assert_eq!(frame.pointer_up(4, 50), Some(FOOTER));
+    frame.render(&root).unwrap();
+    frame.pointer_down(4, 30);
+    assert_eq!(frame.pointer_up(4, 30), Some(SCROLLED));
 
-    frame.resize(10, 40).unwrap();
-    frame.render(&root);
-    assert!(!frame.scroll_vertical(0, 7, -20));
-    frame.pointer_down(4, 21);
-    assert_eq!(frame.pointer_up(4, 21), Some(SCROLLED));
+    // Al crecer el alto, el viewport ya contiene todo el
+    // contenido: el offset se ajusta a cero y no hay scroll.
+    frame.resize(24, 100).unwrap();
+    frame.render(&root).unwrap();
+    assert!(!frame.scroll_vertical(0, 20, -20));
+    frame.pointer_down(4, 60);
+    assert_eq!(frame.pointer_up(4, 60), Some(SCROLLED));
 }
 
 #[test]
@@ -221,7 +250,7 @@ fn centered_sized_box_uses_the_assigned_space_for_paint_and_clicks() {
         .background(FILL);
     let root = center(child);
     let mut frame = Frame::new(12, 8, BACKGROUND).unwrap();
-    frame.render(&root);
+    frame.render(&root).unwrap();
 
     assert_eq!(frame.pixels()[2 * 12 + 3], FILL);
     frame.pointer_down(2, 2);
@@ -262,16 +291,16 @@ fn raised_button_shades_its_surface_and_keeps_its_click_bounds() {
             .pressed_overlay(PRESS, 55),
     );
     let mut frame = Frame::new(24, 24, BACK).unwrap();
-    frame.render(&root);
+    frame.render(&root).unwrap();
     assert_eq!(frame.pixels()[8 * 24 + 12], TOP);
     assert_eq!(frame.pixels()[15 * 24 + 12], BOTTOM);
     assert_ne!(frame.pixels()[17 * 24 + 12], BACK);
     assert!(!frame.pointer_down(12, 17));
     assert!(frame.pointer_down(12, 12));
-    frame.render(&root);
+    frame.render(&root).unwrap();
     assert_eq!(frame.pixels()[8 * 24 + 12], TOP.mix(PRESS, 55));
     assert!(frame.pointer_cancel());
-    frame.render(&root);
+    frame.render(&root).unwrap();
     assert_eq!(frame.pixels()[8 * 24 + 12], TOP);
     assert_eq!(frame.pointer_up(12, 12), None);
 }
@@ -289,7 +318,7 @@ fn reveal_changes_sibling_position_and_clips_hit_areas() {
     let tree = |progress| column([reveal(progress, box_view(INSIDE)), box_view(BELOW)]);
     let mut frame = Frame::new(16, 24, Color(240, 240, 240)).unwrap();
     for (progress, next_y) in [(0, 0), (u16::MAX / 2, 5), (u16::MAX, 10)] {
-        frame.render(&tree(progress));
+        frame.render(&tree(progress)).unwrap();
         frame.pointer_down(3, next_y);
         assert_eq!(frame.pointer_up(3, next_y), Some(BELOW));
         if next_y > 0 {
@@ -322,12 +351,15 @@ fn density_changes_coverage_without_changing_button_geometry() {
     use kairux::{ButtonId, TextStyle, button, typography};
 
     const ID: ButtonId = ButtonId(1);
-    let label = button(ID, typography("Ávale", TextStyle::Name, Color(16, 36, 24)));
+    let label = button(
+        ID,
+        typography("Ávale", TextStyle::new(20.0), Color(16, 36, 24)),
+    );
     let mut frame = Frame::new(120, 44, Color(255, 255, 255)).unwrap();
-    frame.render(&label);
+    frame.render(&label).unwrap();
     let base = frame.pixels().to_vec();
     frame.resize_with_density(120, 44, 2).unwrap();
-    frame.render(&label);
+    frame.render(&label).unwrap();
     assert_eq!(frame.dimensions(), (120, 44));
     assert_eq!(frame.pixel_dimensions(), (240, 88));
     assert!(
@@ -341,28 +373,42 @@ fn density_changes_coverage_without_changing_button_geometry() {
 
 #[test]
 fn text_defaults_to_roboto_and_supports_widget_and_theme_overrides() {
-    use kairux::{FontFamily, TextStyle, material::MaterialTheme, widgets::Text};
+    use kairux::{FontFamily, FontWeight, TextStyle, material::MaterialTheme, widgets::Text};
+
+    // Equivalente al antiguo rol Heading: 32 px en negrita.
+    let heading = TextStyle::new(32.0).weight(FontWeight::Bold);
 
     let mut frame = Frame::new(250, 70, Color(255, 255, 255)).unwrap();
-    frame.render(&Text::new("Asistencia").style(TextStyle::Heading).build());
+    frame
+        .render(&Text::new("Asistencia").style(heading).build())
+        .unwrap();
     let default = frame.pixels().to_vec();
-    frame.render(
-        &Text::new("Asistencia")
-            .style(TextStyle::Heading)
-            .font_family(FontFamily::Roboto)
-            .build(),
-    );
+    frame
+        .render(
+            &Text::new("Asistencia")
+                .style(heading)
+                .font_family(FontFamily::Roboto)
+                .build(),
+        )
+        .unwrap();
     assert_eq!(frame.pixels(), default);
-    let theme = MaterialTheme::light().with_font_family(FontFamily::Noto);
-    frame.render(&theme.styled_text("Asistencia", TextStyle::Heading, theme.colors.on_surface));
-    assert_ne!(frame.pixels(), default);
+
+    // Solo Roboto está integrada: una familia personalizada sin
+    // fuente registrada resuelve por el respaldo explícito del
+    // FontManager a la familia predeterminada (Roboto).
+    let theme = MaterialTheme::light().with_font_family(FontFamily::custom("Sin fuente"));
+    frame
+        .render(&theme.styled_text("Asistencia", heading, theme.colors.on_surface))
+        .unwrap();
     let themed = frame.pixels().to_vec();
-    frame.render(
-        &Text::new("Asistencia")
-            .style(TextStyle::Heading)
-            .font_family(FontFamily::Noto)
-            .build(),
-    );
+    frame
+        .render(
+            &Text::new("Asistencia")
+                .style(heading)
+                .font_family(FontFamily::custom("Sin fuente"))
+                .build(),
+        )
+        .unwrap();
     assert_eq!(frame.pixels(), themed);
 }
 
@@ -377,7 +423,7 @@ fn material_scaffold_paints_a_surface_and_leaves_the_body_below_the_app_bar() {
     let theme = MaterialTheme::light();
     let clear = Color(210, 11, 180);
     let mut frame = Frame::new(64, 64, clear).unwrap();
-    frame.render(&theme.text("Hola"));
+    frame.render(&theme.text("Hola")).unwrap();
     assert_eq!(frame.pixels()[63 * 64 + 63], clear);
 
     let id = ButtonId(18);
@@ -385,7 +431,7 @@ fn material_scaffold_paints_a_surface_and_leaves_the_body_below_the_app_bar() {
         let body = center(button(id, sized_box(Some(10), Some(8), None)).padding(0));
         Scaffold::new(body).app_bar(sized_box(Some(5), Some(4), None))
     });
-    frame.render(&root);
+    frame.render(&root).unwrap();
 
     assert_eq!(frame.pixels()[31 * 64 + 20], theme.colors.elevated);
     assert_ne!(frame.pixels()[32 * 64 + 20], theme.colors.surface);
@@ -395,4 +441,427 @@ fn material_scaffold_paints_a_surface_and_leaves_the_body_below_the_app_bar() {
     assert_eq!(frame.pointer_up(30, 18), None);
     frame.pointer_down(30, 48);
     assert_eq!(frame.pointer_up(30, 48), Some(id));
+}
+
+#[test]
+fn core_types_are_the_public_root_types() {
+    // La fachada de la raíz y `kairux::core` nombran los mismos
+    // tipos: construir con las rutas del núcleo y pintar con las
+    // de la raíz (y viceversa) es intercambiable.
+    use kairux::core::{Color as CoreColor, View as CoreView, column as core_column};
+
+    let ink: Color = CoreColor(255, 255, 255);
+    let view: View = core_column([text("A", ink)]);
+    let mut frame = Frame::new(40, 40, Color(0, 0, 0)).unwrap();
+    frame.render(&view).unwrap();
+    assert!(frame.pixels().iter().any(|&c| c == ink));
+
+    let root_view: CoreView = column([text("A", ink)]);
+    frame.render(&root_view).unwrap();
+    assert!(frame.pixels().iter().any(|&c| c == ink));
+    assert_eq!(ink, Color(255, 255, 255));
+}
+
+#[test]
+fn engine_frame_is_the_public_root_frame() {
+    // La ruta pública original (`kairux::Frame`) y la del motor
+    // (`kairux::engine::Frame`) nombran el mismo tipo.
+    use kairux::engine::Frame as EngineFrame;
+
+    let view = text("A", Color(255, 255, 255));
+    let mut frame: Frame = EngineFrame::new(40, 40, Color(0, 0, 0)).unwrap();
+    frame.render(&view).unwrap();
+    assert!(frame.pixels().iter().any(|&c| c == Color(255, 255, 255)));
+
+    let root_view: kairux::View = view;
+    let mut other = Frame::new(40, 40, Color(0, 0, 0)).unwrap();
+    other.render(&root_view).unwrap();
+    assert_eq!(frame.pixels(), other.pixels());
+}
+
+#[test]
+fn fractional_density_shares_edges_without_gaps() {
+    use kairux::widgets::sized_box;
+
+    const RED: Color = Color(255, 0, 0);
+    const BLUE: Color = Color(0, 0, 255);
+
+    let mut frame = Frame::new(60, 30, Color(255, 255, 255)).unwrap();
+    frame.resize_with_density_f32(60, 30, 2.75).unwrap();
+    assert_eq!(frame.pixel_dimensions(), (165, 83));
+
+    let view = row([
+        sized_box(Some(10), Some(10), None).background(RED),
+        sized_box(Some(10), Some(10), None).background(BLUE),
+    ]);
+    frame.render(&view).unwrap();
+
+    // Borde compartido en round(10 × 2.75) = 28: sin hueco ni solape.
+    let pixel = |x: usize, y: usize| frame.pixels()[y * 165 + x];
+    assert_eq!(pixel(27, 10), RED);
+    assert_eq!(pixel(28, 10), BLUE);
+    assert_eq!(pixel(54, 10), BLUE);
+    assert_eq!(pixel(55, 10), Color(255, 255, 255));
+}
+
+#[test]
+fn fractional_density_physical_resize_keeps_hit_testing_logical() {
+    use kairux::{ButtonId, button};
+
+    const ID: ButtonId = ButtonId(3);
+    let mut frame = Frame::new(44, 20, Color(255, 255, 255)).unwrap();
+    frame.resize_physical_with_density(220, 132, 2.75).unwrap();
+    assert_eq!(frame.dimensions(), (80, 48));
+    assert_eq!(frame.pixel_dimensions(), (220, 132));
+
+    let view = button(ID, text("Ávale", Color(16, 36, 24)));
+    frame.render(&view).unwrap();
+    assert!(
+        frame.pixels().iter().any(|&c| c == Color(16, 36, 24)),
+        "full-coverage text ink must paint at fractional density"
+    );
+
+    // Coordenadas de interacción: lógicas, como a densidad 1.
+    frame.pointer_down(5, 5);
+    assert_eq!(frame.pointer_up(5, 5), Some(ID));
+    frame.pointer_down(79, 47);
+    assert_eq!(frame.pointer_up(79, 47), None);
+}
+
+#[test]
+fn physical_phone_surface_at_275_density_renders_and_hits() {
+    use kairux::{ButtonId, button};
+
+    const ID: ButtonId = ButtonId(4);
+    let mut frame = Frame::new(10, 10, Color(255, 255, 255)).unwrap();
+    // Panel físico del teléfono de pruebas: 1080×2400 a 2.75×.
+    frame
+        .resize_physical_with_density(1080, 2400, 2.75)
+        .unwrap();
+    assert_eq!(frame.pixel_dimensions(), (1080, 2400));
+    assert_eq!(frame.dimensions(), (393, 873));
+
+    let view = button(ID, text("Ávale", Color(16, 36, 24)));
+    frame.render(&view).unwrap();
+    assert!(frame.pixels().iter().any(|&c| c == Color(16, 36, 24)));
+
+    // Hit-testing en coordenadas lógicas a densidad fraccionaria.
+    frame.pointer_down(10, 10);
+    assert_eq!(frame.pointer_up(10, 10), Some(ID));
+}
+
+#[test]
+fn full_frame_fill_at_non_divisible_physical_size_does_not_overflow() {
+    use kairux::widgets::sized_box;
+
+    // 2400 físicos a 2.75 son 873 lógicos; escalar el clip
+    // lógico redondea el borde inferior a 2401: debe recortarse
+    // a la superficie física en vez de escribir fuera del búfer.
+    let mut frame = Frame::new(10, 10, Color(255, 255, 255)).unwrap();
+    frame
+        .resize_physical_with_density(1080, 2400, 2.75)
+        .unwrap();
+    let view = sized_box(Some(393), Some(873), None).background(Color(200, 30, 30));
+    frame.render(&view).unwrap();
+
+    assert_eq!(
+        frame.pixels()[(2400 - 1) * 1080 + (1080 - 1)],
+        Color(200, 30, 30)
+    );
+    assert_eq!(frame.pixels()[0], Color(200, 30, 30));
+}
+
+#[test]
+fn measurement_matches_manager_layout_and_painting() {
+    use kairux::{
+        FontFamily, TextStyle,
+        typography::{LayoutConfig, TextWrap},
+    };
+
+    let style = TextStyle::new(20.0);
+    let view = typography("Kairux", style, Color(0, 0, 0));
+
+    let mut frame = Frame::new(200, 80, Color(255, 255, 255)).unwrap();
+    let managed = frame
+        .typography()
+        .layout(
+            &FontFamily::Roboto,
+            "Kairux",
+            &style,
+            &LayoutConfig::new().wrap(TextWrap::None),
+        )
+        .unwrap();
+    let expected = (
+        managed.layout.width.ceil() as usize,
+        managed.layout.height.ceil() as usize,
+    );
+    assert_eq!(frame.intrinsic_size(&view).unwrap(), expected);
+
+    // Pintar en una superficie exactamente del tamaño medido
+    // produce los mismos píxeles que pintar en una mayor: la
+    // medición no recorta ni desplaza el pintado.
+    frame.render(&view).unwrap();
+    let big = frame.pixels().to_vec();
+    frame.resize(expected.0, expected.1).unwrap();
+    frame.render(&view).unwrap();
+    for y in 0..expected.1 {
+        assert_eq!(
+            &frame.pixels()[y * expected.0..(y + 1) * expected.0],
+            &big[y * 200..y * 200 + expected.0]
+        );
+    }
+    assert!(frame.pixels().iter().any(|&c| c != Color(255, 255, 255)));
+}
+
+#[test]
+fn multiline_and_accented_text_render_with_new_engine() {
+    use kairux::{FontFamily, TextStyle};
+
+    let mut frame = Frame::new(220, 90, Color(255, 255, 255)).unwrap();
+    let view = typography("Hola\nmundo ágil", TextStyle::new(16.0), Color(10, 10, 10));
+    let (width, height) = frame.intrinsic_size(&view).unwrap();
+    assert!(width > 40 && height > 30, "two lines: {width}x{height}");
+    frame.render(&view).unwrap();
+
+    let ink_rows: Vec<usize> = (0..90)
+        .filter(|&y| (0..220).any(|x| frame.pixels()[y * 220 + x] != Color(255, 255, 255)))
+        .collect();
+    assert!(!ink_rows.is_empty());
+    // Hay tinta en la primera línea y también bajo la mitad.
+    assert!(ink_rows.iter().any(|&y| y < height / 2));
+    assert!(ink_rows.iter().any(|&y| y >= height / 2));
+
+    // La ñ compuesta es más alta que la n sencilla y ambas
+    // resuelven glifo a través del FontManager del frame.
+    let fonts = frame.typography_mut();
+    let font_id = fonts
+        .resolve(&FontFamily::Roboto, &TextStyle::new(24.0))
+        .unwrap();
+    let n = fonts.glyph_for_char(font_id, 'n', 24.0).unwrap();
+    let enye = fonts.glyph_for_char(font_id, 'ñ', 24.0).unwrap();
+    assert!(enye.height() > n.height());
+    assert!(
+        fonts
+            .layout(
+                &FontFamily::Roboto,
+                "Diseño ágil ñandú",
+                &TextStyle::new(16.0),
+                &kairux::typography::LayoutConfig::default(),
+            )
+            .unwrap()
+            .layout
+            .glyph_count()
+            == "Diseño ágil ñandú".chars().count()
+    );
+}
+
+#[test]
+fn density_keeps_logical_measurement_and_scales_painting_once() {
+    let view = typography("Kairux", kairux::TextStyle::new(16.0), Color(0, 0, 0));
+    let mut frame = Frame::new(160, 60, Color(255, 255, 255)).unwrap();
+    let logical = frame.intrinsic_size(&view).unwrap();
+    frame.render(&view).unwrap();
+    let bbox = |pixels: &[Color], w: usize, h: usize| {
+        let mut min_x = usize::MAX;
+        let mut max_x = 0;
+        let mut min_y = usize::MAX;
+        let mut max_y = 0;
+        for y in 0..h {
+            for x in 0..w {
+                if pixels[y * w + x] != Color(255, 255, 255) {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        (max_x - min_x + 1, max_y - min_y + 1)
+    };
+    let (w1, h1) = bbox(frame.pixels(), 160, 60);
+
+    frame.resize_with_density(160, 60, 2).unwrap();
+    assert_eq!(frame.intrinsic_size(&view).unwrap(), logical);
+    frame.render(&view).unwrap();
+    let (w2, h2) = bbox(frame.pixels(), 320, 120);
+    assert!(w2 as f32 > w1 as f32 * 1.8, "ink width {w1} -> {w2}");
+    assert!(h2 as f32 > h1 as f32 * 1.8, "ink height {h1} -> {h2}");
+}
+
+#[test]
+fn text_is_clipped_to_frame_and_container_bounds() {
+    let mut frame = Frame::new(24, 14, Color(255, 255, 255)).unwrap();
+    let view = typography(
+        "Kairux desbordado",
+        kairux::TextStyle::new(24.0),
+        Color(0, 0, 0),
+    );
+    frame.render(&view).unwrap();
+    // No hay escritura fuera del búfer y sí tinta recortada en
+    // los bordes derecho e inferior.
+    assert!(frame.pixels().iter().any(|&c| c != Color(255, 255, 255)));
+    assert!((0..14).any(|y| frame.pixels()[y * 24 + 23] != Color(255, 255, 255)));
+    assert!((0..24).any(|x| frame.pixels()[13 * 24 + x] != Color(255, 255, 255)));
+}
+
+#[test]
+fn glyph_cache_persists_between_frames() {
+    let view = typography("Kairux caché", kairux::TextStyle::new(16.0), Color(0, 0, 0));
+    let mut frame = Frame::new(180, 50, Color(255, 255, 255)).unwrap();
+
+    frame.render(&view).unwrap();
+    let first = frame.typography().cache_stats();
+    assert!(first.misses > 0);
+    assert!(first.entries > 0);
+
+    frame.render(&view).unwrap();
+    let second = frame.typography().cache_stats();
+    assert_eq!(second.misses, first.misses, "second frame must hit cache");
+    assert!(second.hits > first.hits);
+    assert_eq!(second.entries, first.entries);
+
+    // Redimensionar tampoco vacía la caché.
+    frame.resize(120, 50).unwrap();
+    frame.render(&view).unwrap();
+    let third = frame.typography().cache_stats();
+    assert_eq!(third.misses, first.misses);
+    assert_eq!(third.entries, first.entries);
+}
+
+#[test]
+fn weights_and_styles_change_layout_and_painting() {
+    use kairux::{
+        FontFamily, FontStyle, FontWeight, TextStyle,
+        typography::{LayoutConfig, TextWrap},
+    };
+
+    let mut frame = Frame::new(220, 60, Color(255, 255, 255)).unwrap();
+    let width = |style: TextStyle, frame: &mut Frame| {
+        frame
+            .typography()
+            .layout(
+                &FontFamily::Roboto,
+                "Kairux",
+                &style,
+                &LayoutConfig::new().wrap(TextWrap::None),
+            )
+            .unwrap()
+            .layout
+            .width
+    };
+    let regular = width(TextStyle::new(20.0), &mut frame);
+    let bold = width(TextStyle::new(20.0).weight(FontWeight::Bold), &mut frame);
+    let italic = width(TextStyle::new(20.0).style(FontStyle::Italic), &mut frame);
+    assert!(
+        bold > regular,
+        "bold {bold} should exceed regular {regular}"
+    );
+    assert_ne!(italic, regular);
+
+    frame
+        .render(&typography("Kairux", TextStyle::new(20.0), Color(0, 0, 0)))
+        .unwrap();
+    let plain = frame.pixels().to_vec();
+    frame
+        .render(&typography(
+            "Kairux",
+            TextStyle::new(20.0).weight(FontWeight::Bold),
+            Color(0, 0, 0),
+        ))
+        .unwrap();
+    assert_ne!(frame.pixels(), plain);
+}
+
+#[test]
+fn subpixel_phase_is_applied_once_when_painting() {
+    use kairux::{
+        FontFamily, TextStyle,
+        typography::{Gamma, LayoutConfig, TextWrap},
+    };
+
+    const W: usize = 60;
+    const H: usize = 36;
+    let style = TextStyle::new(17.0);
+    let view = typography("AV", style, Color(0, 0, 0));
+    let mut frame = Frame::new(W, H, Color(255, 255, 255)).unwrap();
+    frame.render(&view).unwrap();
+
+    // Oráculo independiente: misma composición que el motor,
+    // dibujando en la posición entera cuantizada con la fase ya
+    // horneada en la máscara. Si el frame sumara la fracción
+    // otra vez, los píxeles no coincidirían.
+    let mut expected = vec![Color(255, 255, 255); W * H];
+    {
+        let fonts = frame.typography_mut();
+        let managed = fonts
+            .layout(
+                &FontFamily::Roboto,
+                "AV",
+                &style,
+                &LayoutConfig::new().wrap(TextWrap::None),
+            )
+            .unwrap();
+        let gamma = fonts.gamma_mode();
+        for line in &managed.layout.lines {
+            for positioned in &line.glyphs {
+                assert!(
+                    positioned.position.offset.x_index() > 0
+                        || positioned.position.offset.y_index() > 0
+                );
+                let glyph = fonts
+                    .glyph_at(
+                        managed.font_id,
+                        positioned.id,
+                        managed.layout.font_size,
+                        positioned.position.offset,
+                    )
+                    .unwrap();
+                let left = positioned.position.x + glyph.metrics().bearing_x;
+                let top = positioned.position.y - glyph.metrics().bearing_y;
+                for row in 0..glyph.height() {
+                    for column in 0..glyph.width() {
+                        let x = left + column as i32;
+                        let y = top + row as i32;
+                        if x < 0 || y < 0 || x as usize >= W || y as usize >= H {
+                            continue;
+                        }
+                        let index = y as usize * W + x as usize;
+                        let bg = expected[index];
+                        let [r, g, b] = Gamma::blend_rgb(
+                            [bg.0, bg.1, bg.2],
+                            [0, 0, 0],
+                            glyph.coverage()[row * glyph.width() + column],
+                            gamma,
+                        );
+                        expected[index] = Color(r, g, b);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(frame.pixels(), expected);
+}
+
+#[test]
+fn typography_inside_button_paints_and_hits() {
+    use kairux::{ButtonId, TextStyle, button};
+
+    const ID: ButtonId = ButtonId(7);
+    let view = button(
+        ID,
+        typography("Ávale", TextStyle::new(20.0), Color(16, 36, 24)),
+    );
+    let mut frame = Frame::new(160, 60, Color(255, 255, 255)).unwrap();
+    frame.render(&view).unwrap();
+
+    // Hay tinta del texto sobre el fondo del botón y el
+    // interior responde al clic.
+    assert!(
+        frame
+            .pixels()
+            .iter()
+            .any(|&c| c != Color(255, 255, 255) && c != Color(90, 224, 190))
+    );
+    frame.pointer_down(10, 10);
+    assert_eq!(frame.pointer_up(10, 10), Some(ID));
 }

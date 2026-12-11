@@ -5,6 +5,8 @@ use crate::{
 
 use super::MaterialTheme;
 
+pub(crate) const SCAFFOLD_BODY_REGION: &str = "__kairux_scaffold_body";
+
 /// Construye la superficie principal de la app con su tema.
 pub struct MaterialApp<'a> {
     theme: &'a MaterialTheme,
@@ -51,7 +53,8 @@ impl Scaffold {
     pub fn build(self, theme: &MaterialTheme) -> View {
         // Altura intrínseca cero para que la barra reserve su espacio primero.
         // SizedBox también recorta el cuerpo a su área.
-        let body = expanded(sized_box(None, Some(0), Some(self.body)));
+        let content = self.body.default_live_region(SCAFFOLD_BODY_REGION);
+        let body = expanded(sized_box(None, Some(0), Some(content)));
         let bar = self
             .app_bar
             .map(|bar| theme.surface(bar).padding(14).elevation(2));

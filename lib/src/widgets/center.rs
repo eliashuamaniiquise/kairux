@@ -1,4 +1,5 @@
-use crate::{Content, View};
+use super::Widget;
+use crate::{Content, HorizontalAlignment, VerticalAlignment, View};
 
 /// Centra un hijo dentro del espacio que le asigna su padre.
 pub struct Center {
@@ -15,7 +16,12 @@ impl Center {
             child: Box::new(self.child),
             width: None,
             height: None,
-            center: true,
+            min_width: None,
+            max_width: None,
+            min_height: None,
+            max_height: None,
+            halign: HorizontalAlignment::Center,
+            valign: VerticalAlignment::Center,
         })
     }
 }
@@ -23,6 +29,12 @@ impl Center {
 impl From<Center> for View {
     fn from(widget: Center) -> Self {
         widget.build()
+    }
+}
+
+impl Widget for Center {
+    fn build(self) -> View {
+        Center::build(self)
     }
 }
 

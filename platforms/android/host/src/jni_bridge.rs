@@ -1,0 +1,497 @@
+//! JNI mínimo para el puente IME. Sin dependencias externas.
+//! SUPOSICIÓN A VERIFICAR EN DISPOSITIVO: callbacks InputConnection
+//! y NativeActivity en este host corren en hilo principal. Se evita
+//! aliasing mutable (acceso secuencial) y se protege tras destroy.
+#![allow(non_snake_case, dead_code)]
+
+use std::ffi::{c_char, c_void};
+use std::ptr;
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+use crate::activity::HostState;
+use crate::ffi::log_info;
+
+type JNIEnv = *mut *const JNINativeInterface;
+type JClass = *mut c_void;
+type JObject = *mut c_void;
+type JString = *mut c_void;
+type JIntArray = *mut c_void;
+type JLongArray = *mut c_void;
+type JBoolean = u8;
+type JInt = i32;
+type JLong = i64;
+type JSize = i32;
+type JChar = u16;
+
+const JNI_FALSE: JBoolean = 0;
+const JNI_TRUE: JBoolean = 1;
+
+#[repr(C)]
+pub(crate) struct JNINativeInterface {
+    reserved0: *mut c_void,
+    reserved1: *mut c_void,
+    reserved2: *mut c_void,
+    reserved3: *mut c_void,
+    GetVersion: unsafe extern "system" fn(JNIEnv) -> i32,
+    DefineClass: *mut c_void,
+    FindClass: *mut c_void,
+    FromReflectedMethod: *mut c_void,
+    FromReflectedField: *mut c_void,
+    ToReflectedMethod: *mut c_void,
+    GetSuperclass: *mut c_void,
+    IsAssignableFrom: *mut c_void,
+    ToReflectedField: *mut c_void,
+    Throw: *mut c_void,
+    ThrowNew: *mut c_void,
+    ExceptionOccurred: *mut c_void,
+    ExceptionDescribe: *mut c_void,
+    ExceptionClear: unsafe extern "system" fn(JNIEnv),
+    FatalError: *mut c_void,
+    PushLocalFrame: *mut c_void,
+    PopLocalFrame: *mut c_void,
+    NewGlobalRef: *mut c_void,
+    DeleteGlobalRef: *mut c_void,
+    DeleteLocalRef: unsafe extern "system" fn(JNIEnv, JObject),
+    IsSameObject: *mut c_void,
+    NewLocalRef: *mut c_void,
+    EnsureLocalCapacity: *mut c_void,
+    AllocObject: *mut c_void,
+    NewObject: *mut c_void,
+    NewObjectV: *mut c_void,
+    NewObjectA: *mut c_void,
+    GetObjectClass: unsafe extern "system" fn(JNIEnv, JObject) -> JClass,
+    IsInstanceOf: *mut c_void,
+    GetMethodID: unsafe extern "system" fn(JNIEnv, JClass, *const c_char, *const c_char) -> *mut c_void,
+    CallObjectMethod: *mut c_void,
+    CallObjectMethodV: *mut c_void,
+    CallObjectMethodA: *mut c_void,
+    CallBooleanMethod: *mut c_void,
+    CallBooleanMethodV: *mut c_void,
+    CallBooleanMethodA: *mut c_void,
+    CallByteMethod: *mut c_void,
+    CallByteMethodV: *mut c_void,
+    CallByteMethodA: *mut c_void,
+    CallCharMethod: *mut c_void,
+    CallCharMethodV: *mut c_void,
+    CallCharMethodA: *mut c_void,
+    CallShortMethod: *mut c_void,
+    CallShortMethodV: *mut c_void,
+    CallShortMethodA: *mut c_void,
+    CallIntMethod: *mut c_void,
+    CallIntMethodV: *mut c_void,
+    CallIntMethodA: *mut c_void,
+    CallLongMethod: *mut c_void,
+    CallLongMethodV: *mut c_void,
+    CallLongMethodA: *mut c_void,
+    CallFloatMethod: *mut c_void,
+    CallFloatMethodV: *mut c_void,
+    CallFloatMethodA: *mut c_void,
+    CallDoubleMethod: *mut c_void,
+    CallDoubleMethodV: *mut c_void,
+    CallDoubleMethodA: *mut c_void,
+    CallVoidMethod: *mut c_void,
+    CallVoidMethodV: *mut c_void,
+    CallVoidMethodA: unsafe extern "system" fn(JNIEnv, JObject, *mut c_void, *const c_void),
+    CallNonvirtualObjectMethod: *mut c_void,
+    CallNonvirtualObjectMethodV: *mut c_void,
+    CallNonvirtualObjectMethodA: *mut c_void,
+    CallNonvirtualBooleanMethod: *mut c_void,
+    CallNonvirtualBooleanMethodV: *mut c_void,
+    CallNonvirtualBooleanMethodA: *mut c_void,
+    CallNonvirtualByteMethod: *mut c_void,
+    CallNonvirtualByteMethodV: *mut c_void,
+    CallNonvirtualByteMethodA: *mut c_void,
+    CallNonvirtualCharMethod: *mut c_void,
+    CallNonvirtualCharMethodV: *mut c_void,
+    CallNonvirtualCharMethodA: *mut c_void,
+    CallNonvirtualShortMethod: *mut c_void,
+    CallNonvirtualShortMethodV: *mut c_void,
+    CallNonvirtualShortMethodA: *mut c_void,
+    CallNonvirtualIntMethod: *mut c_void,
+    CallNonvirtualIntMethodV: *mut c_void,
+    CallNonvirtualIntMethodA: *mut c_void,
+    CallNonvirtualLongMethod: *mut c_void,
+    CallNonvirtualLongMethodV: *mut c_void,
+    CallNonvirtualLongMethodA: *mut c_void,
+    CallNonvirtualFloatMethod: *mut c_void,
+    CallNonvirtualFloatMethodV: *mut c_void,
+    CallNonvirtualFloatMethodA: *mut c_void,
+    CallNonvirtualDoubleMethod: *mut c_void,
+    CallNonvirtualDoubleMethodV: *mut c_void,
+    CallNonvirtualDoubleMethodA: *mut c_void,
+    CallNonvirtualVoidMethod: *mut c_void,
+    CallNonvirtualVoidMethodV: *mut c_void,
+    CallNonvirtualVoidMethodA: *mut c_void,
+    GetFieldID: *mut c_void,
+    GetObjectField: *mut c_void,
+    GetBooleanField: *mut c_void,
+    GetByteField: *mut c_void,
+    GetCharField: *mut c_void,
+    GetShortField: *mut c_void,
+    GetIntField: *mut c_void,
+    GetLongField: *mut c_void,
+    GetFloatField: *mut c_void,
+    GetDoubleField: *mut c_void,
+    SetObjectField: *mut c_void,
+    SetBooleanField: *mut c_void,
+    SetByteField: *mut c_void,
+    SetCharField: *mut c_void,
+    SetShortField: *mut c_void,
+    SetIntField: *mut c_void,
+    SetLongField: *mut c_void,
+    SetFloatField: *mut c_void,
+    SetDoubleField: *mut c_void,
+    GetStaticMethodID: *mut c_void,
+    CallStaticObjectMethod: *mut c_void,
+    CallStaticObjectMethodV: *mut c_void,
+    CallStaticObjectMethodA: *mut c_void,
+    CallStaticBooleanMethod: *mut c_void,
+    CallStaticBooleanMethodV: *mut c_void,
+    CallStaticBooleanMethodA: *mut c_void,
+    CallStaticByteMethod: *mut c_void,
+    CallStaticByteMethodV: *mut c_void,
+    CallStaticByteMethodA: *mut c_void,
+    CallStaticCharMethod: *mut c_void,
+    CallStaticCharMethodV: *mut c_void,
+    CallStaticCharMethodA: *mut c_void,
+    CallStaticShortMethod: *mut c_void,
+    CallStaticShortMethodV: *mut c_void,
+    CallStaticShortMethodA: *mut c_void,
+    CallStaticIntMethod: *mut c_void,
+    CallStaticIntMethodV: *mut c_void,
+    CallStaticIntMethodA: *mut c_void,
+    CallStaticLongMethod: *mut c_void,
+    CallStaticLongMethodV: *mut c_void,
+    CallStaticLongMethodA: *mut c_void,
+    CallStaticFloatMethod: *mut c_void,
+    CallStaticFloatMethodV: *mut c_void,
+    CallStaticFloatMethodA: *mut c_void,
+    CallStaticDoubleMethod: *mut c_void,
+    CallStaticDoubleMethodV: *mut c_void,
+    CallStaticDoubleMethodA: *mut c_void,
+    CallStaticVoidMethod: *mut c_void,
+    CallStaticVoidMethodV: *mut c_void,
+    CallStaticVoidMethodA: *mut c_void,
+    GetStaticFieldID: *mut c_void,
+    GetStaticObjectField: *mut c_void,
+    GetStaticBooleanField: *mut c_void,
+    GetStaticByteField: *mut c_void,
+    GetStaticCharField: *mut c_void,
+    GetStaticShortField: *mut c_void,
+    GetStaticIntField: *mut c_void,
+    GetStaticLongField: *mut c_void,
+    GetStaticFloatField: *mut c_void,
+    GetStaticDoubleField: *mut c_void,
+    SetStaticObjectField: *mut c_void,
+    SetStaticBooleanField: *mut c_void,
+    SetStaticByteField: *mut c_void,
+    SetStaticCharField: *mut c_void,
+    SetStaticShortField: *mut c_void,
+    SetStaticIntField: *mut c_void,
+    SetStaticLongField: *mut c_void,
+    SetStaticFloatField: *mut c_void,
+    SetStaticDoubleField: *mut c_void,
+    NewString: unsafe extern "system" fn(JNIEnv, *const JChar, JSize) -> JString,
+    GetStringLength: unsafe extern "system" fn(JNIEnv, JString) -> JSize,
+    GetStringChars: unsafe extern "system" fn(JNIEnv, JString, *mut JBoolean) -> *const JChar,
+    ReleaseStringChars: unsafe extern "system" fn(JNIEnv, JString, *const JChar),
+    NewStringUTF: unsafe extern "system" fn(JNIEnv, *const u8) -> JString,
+    GetStringUTFLength: *mut c_void,
+    GetStringUTFChars: *mut c_void,
+    ReleaseStringUTFChars: *mut c_void,
+    GetArrayLength: unsafe extern "system" fn(JNIEnv, *mut c_void) -> JSize,
+    NewObjectArray: *mut c_void,
+    GetObjectArrayElement: *mut c_void,
+    SetObjectArrayElement: *mut c_void,
+    NewBooleanArray: *mut c_void,
+    NewByteArray: *mut c_void,
+    NewCharArray: *mut c_void,
+    NewShortArray: *mut c_void,
+    NewIntArray: unsafe extern "system" fn(JNIEnv, JSize) -> JIntArray,
+    NewLongArray: unsafe extern "system" fn(JNIEnv, JSize) -> JLongArray,
+    NewFloatArray: *mut c_void,
+    NewDoubleArray: *mut c_void,
+    GetBooleanArrayElements: *mut c_void,
+    GetByteArrayElements: *mut c_void,
+    GetCharArrayElements: *mut c_void,
+    GetShortArrayElements: *mut c_void,
+    GetIntArrayElements: *mut c_void,
+    GetLongArrayElements: *mut c_void,
+    GetFloatArrayElements: *mut c_void,
+    GetDoubleArrayElements: *mut c_void,
+    ReleaseBooleanArrayElements: *mut c_void,
+    ReleaseByteArrayElements: *mut c_void,
+    ReleaseCharArrayElements: *mut c_void,
+    ReleaseShortArrayElements: *mut c_void,
+    ReleaseIntArrayElements: *mut c_void,
+    ReleaseLongArrayElements: *mut c_void,
+    ReleaseFloatArrayElements: *mut c_void,
+    ReleaseDoubleArrayElements: *mut c_void,
+    GetBooleanArrayRegion: *mut c_void,
+    GetByteArrayRegion: *mut c_void,
+    GetCharArrayRegion: *mut c_void,
+    GetShortArrayRegion: *mut c_void,
+    GetIntArrayRegion: *mut c_void,
+    GetLongArrayRegion: *mut c_void,
+    GetFloatArrayRegion: *mut c_void,
+    GetDoubleArrayRegion: *mut c_void,
+    SetBooleanArrayRegion: *mut c_void,
+    SetByteArrayRegion: *mut c_void,
+    SetCharArrayRegion: *mut c_void,
+    SetShortArrayRegion: *mut c_void,
+    SetIntArrayRegion: unsafe extern "system" fn(JNIEnv, JIntArray, JSize, JSize, *const JInt),
+    SetLongArrayRegion: unsafe extern "system" fn(JNIEnv, JLongArray, JSize, JSize, *const JLong),
+}
+
+static HOST_STATE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static HOST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(super) fn register_host_state_raw(state: *mut c_void) {
+    HOST_STATE.store(state, Ordering::SeqCst);
+    log_info("ime: host state registered for JNI");
+}
+pub(super) fn clear_host_state() {
+    HOST_STATE.store(ptr::null_mut(), Ordering::SeqCst);
+    log_info("ime: host state cleared");
+}
+
+fn with_state_mut<R>(f: impl FnOnce(&mut HostState<crate::HostApp>) -> R) -> Option<R> {
+    let _guard = HOST_LOCK.lock().ok()?;
+    let p = HOST_STATE.load(Ordering::SeqCst);
+    if p.is_null() { return None; }
+    // SAFETY: puntero instalado por install y limpiado en onDestroy antes de drop.
+    // El mutex serializa accesos JNI/callbacks; no se mantiene referencia a través de reentrada.
+    let state = unsafe { &mut *(p as *mut HostState<crate::HostApp>) };
+    Some(f(state))
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeActivity_nativePollLiveText(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    #[cfg(debug_assertions)]
+    let _ = std::panic::catch_unwind(|| with_state_mut(|state| state.poll_live_text()));
+}
+
+pub(super) fn call_activity_void(_method: &'static [u8]) {
+    // No-op: NDK show/hide soft input is used from activity.rs.
+    // Java side polls editor activity state for restartInput.
+}
+
+#[cfg(target_os = "android")]
+pub(super) unsafe fn request_frame(activity: *mut crate::ffi::ANativeActivity) {
+    // SAFETY: el callback corre en el hilo principal con la actividad viva.
+    // Java solo publica un callback, sin entrar a Rust en esta llamada.
+    unsafe {
+        let env = (*activity).env as JNIEnv;
+        let object = (*activity).clazz;
+        let fns = jni(env);
+        let class = (fns.GetObjectClass)(env, object);
+        let method = (fns.GetMethodID)(
+            env, class, c"requestKairuxFrame".as_ptr(), c"()V".as_ptr(),
+        );
+        if method.is_null() {
+            (fns.ExceptionClear)(env);
+            log_info("no se encontró el callback de cuadros de Android");
+        } else {
+            (fns.CallVoidMethodA)(env, object, method, ptr::null());
+        }
+        (fns.DeleteLocalRef)(env, class);
+    }
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeActivity_nativeFrame(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let _ = std::panic::catch_unwind(|| {
+        with_state_mut(|state| state.on_frame());
+    });
+}
+
+unsafe fn jni(env: JNIEnv) -> &'static JNINativeInterface {
+    unsafe { &**env }
+}
+
+unsafe fn read_jstring(env: JNIEnv, s: JString) -> String {
+    if s.is_null() { return String::new(); }
+    let fns = unsafe { jni(env) };
+    let len = unsafe { (fns.GetStringLength)(env, s) };
+    let chars = unsafe { (fns.GetStringChars)(env, s, ptr::null_mut()) };
+    if chars.is_null() { return String::new(); }
+    let slice = unsafe { std::slice::from_raw_parts(chars, len as usize) };
+    let out = String::from_utf16_lossy(slice);
+    unsafe { (fns.ReleaseStringChars)(env, s, chars) };
+    out
+}
+
+unsafe fn new_jstring(env: JNIEnv, s: &str) -> JString {
+    let utf16: Vec<u16> = s.encode_utf16().collect();
+    let fns = unsafe { jni(env) };
+    unsafe { (fns.NewString)(env, utf16.as_ptr(), utf16.len() as JSize) }
+}
+
+unsafe fn new_int_array2(env: JNIEnv, a: i32, b: i32) -> JIntArray {
+    let fns = unsafe { jni(env) };
+    let arr = unsafe { (fns.NewIntArray)(env, 2) };
+    if arr.is_null() { return ptr::null_mut(); }
+    let vals = [a as JInt, b as JInt];
+    unsafe { (fns.SetIntArrayRegion)(env, arr, 0, 2, vals.as_ptr()) };
+    arr
+}
+
+unsafe fn new_long_array2(env: JNIEnv, a: i64, b: i64) -> JLongArray {
+    let fns = unsafe { jni(env) };
+    let arr = unsafe { (fns.NewLongArray)(env, 2) };
+    if arr.is_null() { return ptr::null_mut(); }
+    let vals = [a as JLong, b as JLong];
+    unsafe { (fns.SetLongArrayRegion)(env, arr, 0, 2, vals.as_ptr()) };
+    arr
+}
+
+fn snapshot() -> (u64, u64, String, usize, usize, Option<(usize, usize)>) {
+    with_state_mut(|state| state.runtime.ime_snapshot()).unwrap_or((0, 0, String::new(), 0, 0, None))
+}
+
+fn active() -> bool {
+    with_state_mut(|state| {
+        let (s,g,_,_,_,_) = state.runtime.ime_snapshot();
+        let _ = (s,g);
+        state.runtime.focused_widget().is_some()
+    }).unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeIsTextEditorActive(_env: JNIEnv, _class: JClass) -> JBoolean {
+    let ok = with_state_mut(|state| state.runtime.has_active_text_editor()).unwrap_or(false);
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSelectionUtf16(env: JNIEnv, _class: JClass) -> JIntArray {
+    let (_s,_g,_t, ss, se, _c) = snapshot();
+    unsafe { new_int_array2(env, ss as i32, se as i32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetImeSession(env: JNIEnv, _class: JClass) -> JLongArray {
+    let (s,g,_t,_ss,_se,_c) = snapshot();
+    unsafe { new_long_array2(env, s as i64, g as i64) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetTextBeforeCursor(env: JNIEnv, _class: JClass, n: JInt, _flags: JInt) -> JString {
+    let (_s,_g,text, ss, _se, _c) = snapshot();
+    let n = (n.max(0)) as usize;
+    let chars: Vec<u16> = text.encode_utf16().collect();
+    let start = ss.saturating_sub(n);
+    let slice: String = String::from_utf16_lossy(&chars[start.min(chars.len())..ss.min(chars.len())]);
+    unsafe { new_jstring(env, &slice) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetTextAfterCursor(env: JNIEnv, _class: JClass, n: JInt, _flags: JInt) -> JString {
+    let (_s,_g,text, _ss, se, _c) = snapshot();
+    let n = (n.max(0)) as usize;
+    let chars: Vec<u16> = text.encode_utf16().collect();
+    let end = (se + n).min(chars.len());
+    let slice: String = String::from_utf16_lossy(&chars[se.min(chars.len())..end]);
+    unsafe { new_jstring(env, &slice) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSelectedText(env: JNIEnv, _class: JClass, _flags: JInt) -> JString {
+    let (_s,_g,text, ss, se, _c) = snapshot();
+    if ss == se { return ptr::null_mut(); }
+    let chars: Vec<u16> = text.encode_utf16().collect();
+    let slice: String = String::from_utf16_lossy(&chars[ss.min(chars.len())..se.min(chars.len())]);
+    unsafe { new_jstring(env, &slice) }
+}
+
+fn dispatch_ime(event: kairux::runtime::Event) -> bool {
+    with_state_mut(|state| {
+        match state.runtime.dispatch(event) {
+            Ok(outcome) => { state.after_outcome(outcome); true }
+            Err(err) => { log_info(&format!("ime dispatch: {err}")); false }
+        }
+    }).unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeCommitText(env: JNIEnv, _class: JClass, text: JString, new_cursor_position: JInt) -> JBoolean {
+    let (session, target_generation, _, _, _, _) = snapshot();
+    let text = unsafe { read_jstring(env, text) };
+    let ok = dispatch_ime(kairux::runtime::Event::ImeCommitText { text, new_cursor_position, session, target_generation });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetComposingText(env: JNIEnv, _class: JClass, text: JString, new_cursor_position: JInt) -> JBoolean {
+    let (session, target_generation, _, _, _, _) = snapshot();
+    let text = unsafe { read_jstring(env, text) };
+    let ok = dispatch_ime(kairux::runtime::Event::ImeSetComposing { text, new_cursor_position, session, target_generation });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetComposingRegion(_env: JNIEnv, _class: JClass, start: JInt, end: JInt) -> JBoolean {
+    let (session, target_generation, _, _, _, _) = snapshot();
+    let ok = dispatch_ime(kairux::runtime::Event::ImeSetComposingRegion { start_utf16: start.max(0) as usize, end_utf16: end.max(0) as usize, session, target_generation });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeFinishComposingText(_env: JNIEnv, _class: JClass) -> JBoolean {
+    let (session, target_generation, _, _, _, _) = snapshot();
+    let ok = dispatch_ime(kairux::runtime::Event::ImeFinishComposing { session, target_generation });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetSelection(_env: JNIEnv, _class: JClass, start: JInt, end: JInt) -> JBoolean {
+    let (session, target_generation, _, _, _, _) = snapshot();
+    let ok = dispatch_ime(kairux::runtime::Event::ImeSetSelection { start_utf16: start.max(0) as usize, end_utf16: end.max(0) as usize, session, target_generation });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeDeleteSurroundingText(_env: JNIEnv, _class: JClass, before_length: JInt, after_length: JInt) -> JBoolean {
+    let (session, target_generation, _, _, _, _) = snapshot();
+    let ok = dispatch_ime(kairux::runtime::Event::ImeDeleteSurrounding { before_utf16: before_length.max(0) as usize, after_utf16: after_length.max(0) as usize, session, target_generation });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeDeleteSurroundingTextInCodePoints(_env: JNIEnv, _class: JClass, before_length: JInt, after_length: JInt) -> JBoolean {
+    let (session, target_generation, _, _, _, _) = snapshot();
+    let ok = dispatch_ime(kairux::runtime::Event::ImeDeleteSurroundingCodePoints { before: before_length.max(0) as usize, after: after_length.max(0) as usize, session, target_generation });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSendKeyEvent(_env: JNIEnv, _class: JClass, action: JInt, key_code: JInt) -> JBoolean {
+    // Solo acciones de DOWN/UP simples de borrado/enter; evita doble ruta compleja.
+    let ok = with_state_mut(|state| {
+        if action == 0 { // ACTION_DOWN
+            match key_code {
+                67 => { let _ = state.runtime.dispatch(kairux::runtime::Event::EditCommand(kairux::editing::EditCommand::Backspace)).map(|o| state.after_outcome(o)); true }
+                112 => { let _ = state.runtime.dispatch(kairux::runtime::Event::EditCommand(kairux::editing::EditCommand::Delete)).map(|o| state.after_outcome(o)); true }
+                66 => { let _ = state.runtime.dispatch(kairux::runtime::Event::EditCommand(kairux::editing::EditCommand::MoveEnd)).map(|o| state.after_outcome(o)); true } // Enter: no-op visible, keep safe
+                _ => false,
+            }
+        } else { false }
+    }).unwrap_or(false);
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformEditorAction(_env: JNIEnv, _class: JClass, _action: JInt) -> JBoolean { JNI_FALSE }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeCloseConnection(_env: JNIEnv, _class: JClass) {
+    // No liberar estado; solo marcador de cierre de conexión.
+}

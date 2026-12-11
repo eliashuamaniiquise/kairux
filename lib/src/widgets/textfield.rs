@@ -1,0 +1,374 @@
+use super::modifiers::{ViewModifiers, box_modifiers};
+use super::state::{BuildContext, PointerPhase, PointerSample, StatefulWidget};
+use super::WidgetKey;
+use crate::editing::{EditCommand, EditEvent, TextEditingController};
+use crate::{ButtonId, Color, Content, FontFamily, TextStyle, View};
+
+const TEXT_INK: Color = Color(40, 40, 40);
+const PLACEHOLDER: Color = Color(150, 150, 155);
+const SELECTION: Color = Color(170, 205, 255);
+const CURSOR: Color = Color(30, 100, 220);
+const DISABLED: Color = Color(170, 170, 175);
+
+/// Estado local de un `TextField`: el controlador (fuente
+/// única del contenido) más el desplazamiento horizontal
+/// propio del campo y el ancla de arrastre en curso.
+#[derive(Debug, Clone, Default)]
+pub struct TextFieldState {
+    controller: TextEditingController,
+    scroll_x: usize,
+    drag_anchor: Option<usize>,
+    /// Etiqueta de la última operación de edición aplicada
+    /// (diagnóstico de galería; sin contenido del buffer).
+    last_action: Option<&'static str>,
+    enabled: bool,
+    readonly: bool,
+}
+
+impl TextFieldState {
+    pub fn new_enabled(initial: String, enabled: bool, readonly: bool) -> Self {
+        Self {
+            controller: TextEditingController::with_text(initial),
+            scroll_x: 0,
+            drag_anchor: None,
+            last_action: None,
+            enabled,
+            readonly,
+        }
+    }
+
+    pub fn controller(&self) -> &TextEditingController {
+        &self.controller
+    }
+
+    pub fn controller_mut(&mut self) -> &mut TextEditingController {
+        &mut self.controller
+    }
+
+    pub fn scroll_x(&self) -> usize {
+        self.scroll_x
+    }
+
+    /// Última operación de edición aplicada (etiqueta fija,
+    /// nunca contenido del usuario).
+    pub fn last_action(&self) -> Option<&'static str> {
+        self.last_action
+    }
+
+    /// Registra la última operación (diagnóstico).
+    pub fn note_action(&mut self, label: &'static str) {
+        self.last_action = Some(label);
+    }
+
+    pub fn is_enabled(&self) -> bool { self.enabled }
+    pub fn is_readonly(&self) -> bool { self.readonly }
+    pub fn sync_flags(&mut self, enabled: bool, readonly: bool) { self.enabled = enabled; self.readonly = readonly; }
+}
+
+/// Campo de edición de una sola línea.
+///
+/// - Registra el destino de foco con su `WidgetKey` (la misma
+///   identidad que su estado): tap sobre el campo lo enfoca y
+///   posiciona el cursor por geometría tipográfica real.
+/// - Arrastre horizontal selecciona (ancla en el Down);
+///   arrastrar fuera del campo no desplaza el scroll exterior
+///   (captura de puntero de 8.5) ni transfiere el gesto a otro
+///   editor si la identidad cambia (guarda de sesión del Runtime).
+/// - Los eventos de edición (`TextInput`/`EditCommand`) solo
+///   llegan con foco lógico + foco de ventana; sin foco se
+///   rechazan sin efecto. Solo lectura: foco y selección sí,
+///   mutaciones no. Deshabilitado: ni foco ni edición.
+/// - Entrada de una línea: los saltos de línea, retornos,
+///   tabulaciones y controles insertados por cualquier vía se
+///   sustituyen por un espacio al mostrar (el controlador
+///   general conserva su contrato; ver `sanitize`).
+/// - Cursor fijo visible con foco (sin parpadeo en esta fase).
+pub struct TextField {
+    key: WidgetKey,
+    button_id: ButtonId,
+    initial: String,
+    placeholder: Option<String>,
+    enabled: bool,
+    readonly: bool,
+    style: TextStyle,
+    family: FontFamily,
+    text_color: Color,
+    placeholder_color: Color,
+    selection_color: Color,
+    cursor_color: Color,
+    modifiers: ViewModifiers,
+}
+
+impl TextField {
+    pub fn new(key: WidgetKey, button_id: ButtonId) -> Self {
+        Self {
+            key,
+            button_id,
+            initial: String::new(),
+            placeholder: None,
+            enabled: true,
+            readonly: false,
+            style: TextStyle::default(),
+            family: FontFamily::default(),
+            text_color: TEXT_INK,
+            placeholder_color: PLACEHOLDER,
+            selection_color: SELECTION,
+            cursor_color: CURSOR,
+            modifiers: ViewModifiers::with_surface(None, 8, 6),
+        }
+    }
+
+    pub fn initial(mut self, text: impl Into<String>) -> Self {
+        self.initial = text.into();
+        self
+    }
+
+    pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
+        self
+    }
+
+    pub fn style(mut self, style: TextStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.family = family;
+        self
+    }
+
+    pub fn text_color(mut self, color: Color) -> Self {
+        self.text_color = color;
+        self
+    }
+
+    pub fn placeholder_color(mut self, color: Color) -> Self {
+        self.placeholder_color = color;
+        self
+    }
+
+    pub fn selection_color(mut self, color: Color) -> Self {
+        self.selection_color = color;
+        self
+    }
+
+    pub fn cursor_color(mut self, color: Color) -> Self {
+        self.cursor_color = color;
+        self
+    }
+
+    box_modifiers!();
+
+    pub fn build(self, ctx: &mut BuildContext) -> View {
+        let key = self.key.clone();
+        let initial = self.initial.clone();
+        let init_enabled = self.enabled;
+        let init_readonly = self.readonly;
+        let state = ctx.state::<TextFieldState>(&key, || TextFieldState::new_enabled(initial, init_enabled, init_readonly));
+        let (text, selection, cursor_offset, scroll_x) = {
+            let controller = &state.controller;
+            (
+                controller.text().to_string(),
+                (
+                    controller.selection().start(),
+                    controller.selection().end(),
+                ),
+                controller.cursor(),
+                state.scroll_x,
+            )
+        };
+        ctx.register_focus(&key, self.enabled, Some(self.button_id));
+
+        let padding = self.modifiers.padding_value();
+        let readonly = self.readonly;
+        let enabled = self.enabled;
+        if enabled {
+            let handler_key = key.clone();
+            ctx.bind_pointer(
+                self.button_id,
+                handler_key,
+                move |state: &mut TextFieldState, sample: &PointerSample| {
+                    pointer_edit(state, sample, readonly, padding)
+                },
+            );
+            let text_key = key.clone();
+            ctx.bind_text(text_key, move |state: &mut TextFieldState, event: &EditEvent| {
+                state.sync_flags(enabled, readonly);
+                apply_edit_event(state, event, readonly)
+            });
+        }
+
+        let focused = self.enabled && ctx.is_focused(&key);
+        let display = sanitize(&text);
+        let content = Content::TextField {
+            text: display,
+            placeholder: self.placeholder.clone(),
+            style: self.style,
+            family: self.family,
+            selection,
+            cursor: if focused { Some(cursor_offset) } else { None },
+            scroll_x,
+            placeholder_color: if self.enabled {
+                self.placeholder_color
+            } else {
+                DISABLED
+            },
+            selection_color: if self.enabled {
+                self.selection_color
+            } else {
+                Color(220, 220, 225)
+            },
+            cursor_color: self.cursor_color,
+            color: if self.enabled {
+                self.text_color
+            } else {
+                DISABLED
+            },
+        };
+        let mut view = View::new(content);
+        view.button = Some(self.button_id);
+        // El padding preset (8) entra por modifiers en apply().
+        self.modifiers.apply(view)
+    }
+}
+
+impl StatefulWidget for TextField {
+    type State = TextFieldState;
+
+    fn key(&self) -> &WidgetKey {
+        &self.key
+    }
+
+    fn initial_state(&self) -> TextFieldState {
+        TextFieldState::new_enabled(self.initial.clone(), self.enabled, self.readonly)
+    }
+
+    fn build(self, ctx: &mut BuildContext) -> View {
+        TextField::build(self, ctx)
+    }
+}
+
+/// Política de una línea: saltos, retornos, tabulaciones y
+/// controles se muestran como un espacio (1 byte → 1 byte,
+/// offsets preservados).
+pub fn sanitize(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn pointer_edit(
+    state: &mut TextFieldState,
+    sample: &PointerSample,
+    readonly: bool,
+    padding: usize,
+) -> bool {
+    let Some(offset) = sample.text_offset else {
+        return false;
+    };
+    let mut changed = false;
+    match sample.phase {
+        PointerPhase::Down => {
+            state.drag_anchor = Some(offset);
+            changed |= state.controller.set_cursor(offset).unwrap_or(false);
+        }
+        PointerPhase::Move => {
+            if let Some(anchor) = state.drag_anchor {
+                changed |= state
+                    .controller
+                    .set_selection(anchor, offset)
+                    .unwrap_or(false);
+            } else {
+                changed |= state.controller.set_cursor(offset).unwrap_or(false);
+            }
+        }
+        PointerPhase::Up => {
+            state.drag_anchor = None;
+        }
+    }
+    if changed {
+        state.last_action = Some(match sample.phase {
+            PointerPhase::Down => "cursor con puntero",
+            PointerPhase::Move => "selección con puntero",
+            PointerPhase::Up => "cursor con puntero",
+        });
+        adjust_scroll(state, sample, padding);
+    }
+    let _ = readonly; // la selección/cursor sí se permiten en solo lectura
+    changed
+}
+
+fn adjust_scroll(state: &mut TextFieldState, sample: &PointerSample, padding: usize) {
+    let (_rx, _ry, rw, _rh) = sample.rect;
+    let inner = rw.saturating_sub(padding.saturating_mul(2));
+    if inner == 0 {
+        return;
+    }
+    let rel = sample.x.saturating_sub(sample.rect.0);
+    if rel < state.scroll_x {
+        state.scroll_x = rel;
+    } else if rel >= state.scroll_x + inner {
+        state.scroll_x = rel - inner + 1;
+    }
+}
+
+fn apply_edit_event(
+    state: &mut TextFieldState,
+    event: &EditEvent,
+    readonly: bool,
+) -> bool {
+    let (changed, label) = match event {
+        EditEvent::Text(inserted) => {
+            if readonly {
+                return false;
+            }
+            let cleaned: String = sanitize(inserted);
+            (
+                state.controller.insert_text(&cleaned),
+                "texto insertado",
+            )
+        }
+        EditEvent::Command(command) => match command {
+            EditCommand::Backspace => (
+                !readonly && state.controller.delete_backward(),
+                "borrar atrás",
+            ),
+            EditCommand::Delete => (
+                !readonly && state.controller.delete_forward(),
+                "borrar adelante",
+            ),
+            EditCommand::MoveLeft => (state.controller.move_left(), "izquierda"),
+            EditCommand::MoveRight => (state.controller.move_right(), "derecha"),
+            EditCommand::MoveStart => (state.controller.move_start(), "inicio"),
+            EditCommand::MoveEnd => (state.controller.move_end(), "fin"),
+            EditCommand::SelectAll => (state.controller.select_all(), "seleccionar todo"),
+            EditCommand::ExtendSelectionLeft => {
+                (state.controller.extend_selection_left(), "extender selección ←")
+            }
+            EditCommand::ExtendSelectionRight => {
+                (state.controller.extend_selection_right(), "extender selección →")
+            }
+            EditCommand::ExtendSelectionStart => {
+                (state.controller.extend_selection_start(), "extender al inicio")
+            }
+            EditCommand::ExtendSelectionEnd => {
+                (state.controller.extend_selection_end(), "extender al final")
+            }
+        },
+    };
+    if changed {
+        state.last_action = Some(label);
+    }
+    changed
+}
