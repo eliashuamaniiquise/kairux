@@ -17,7 +17,7 @@ use std::ptr;
 use super::ffi::*;
 use super::instance::VulkanContext;
 use super::loader::{GpuError, GpuResult, check};
-use super::pipeline::create_framebuffer;
+use super::pipeline::{GpuRenderPasses, create_framebuffer};
 
 /// Preferred surface format: BGRA over RGBA (both UNORM, the
 /// sRGB variants are used only if nothing else is offered —
@@ -196,12 +196,13 @@ pub(crate) struct Swapchain {
     pub(crate) swapchain: VkSwapchainKHR,
     pub(crate) images: Vec<VkImage>,
     pub(crate) views: Vec<VkImageView>,
-    pub(crate) framebuffers: Vec<VkFramebuffer>,
+    /// Per image: [clear, load, text] framebuffers.
+    pub(crate) framebuffers: Vec<[VkFramebuffer; 3]>,
     pub(crate) render_semaphores: Vec<VkSemaphore>,
     pub(crate) format: u32,
     pub(crate) present_mode: u32,
     pub(crate) extent: VkExtent2D,
-    caps: VkSurfaceCapabilitiesKHR,
+    pub(crate) caps: VkSurfaceCapabilitiesKHR,
     device: VkDevice,
     instance: VkInstance,
     fns: SwapFns,
@@ -225,7 +226,8 @@ impl Swapchain {
     pub(crate) fn create(
         ctx: &VulkanContext,
         query: SurfaceQuery,
-        render_pass: VkRenderPass,
+        passes: &GpuRenderPasses,
+        depth_view: VkImageView,
         old: Option<&mut Swapchain>,
         desired: (u32, u32),
     ) -> GpuResult<Self> {
@@ -308,7 +310,7 @@ impl Swapchain {
             // failure, destroy what was made (and the old
             // swapchain stays alive for the caller to retry).
             let mut views: Vec<VkImageView> = Vec::new();
-            let mut framebuffers: Vec<VkFramebuffer> = Vec::new();
+            let mut framebuffers: Vec<[VkFramebuffer; 3]> = Vec::new();
             let mut render_semaphores: Vec<VkSemaphore> = Vec::new();
             let build_result = (|| -> GpuResult<()> {
                 let create_view = lib.dev(&lib.create_image_view, "vkCreateImageView")?;
@@ -340,9 +342,12 @@ impl Swapchain {
                         "vkCreateImageView(swapchain)",
                     )?;
                     views.push(view);
-                    let framebuffer =
-                        create_framebuffer(ctx, render_pass, view, extent.0, extent.1)?;
-                    framebuffers.push(framebuffer);
+                    let mut triple = [VK_NULL_HANDLE; 3];
+                    for (slot, rp) in [passes.clear, passes.load, passes.text].iter().enumerate() {
+                        triple[slot] =
+                            create_framebuffer(ctx, *rp, &[view, depth_view], extent.0, extent.1)?;
+                    }
+                    framebuffers.push(triple);
                     let create_sem = lib.dev(&lib.create_semaphore, "vkCreateSemaphore")?;
                     let sem_info = VkSemaphoreCreateInfo {
                         s_type: VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
@@ -404,7 +409,8 @@ impl Swapchain {
     pub(crate) fn recreate(
         &mut self,
         ctx: &VulkanContext,
-        render_pass: VkRenderPass,
+        passes: &GpuRenderPasses,
+        depth_view: VkImageView,
         desired: (u32, u32),
     ) -> GpuResult<()> {
         let query = SurfaceQuery {
@@ -413,7 +419,7 @@ impl Swapchain {
             present_mode: self.present_mode,
             caps: self.caps,
         };
-        let mut fresh = Self::create(ctx, query, render_pass, Some(self), desired)?;
+        let mut fresh = Self::create(ctx, query, passes, depth_view, Some(self), desired)?;
         // Adopt fresh resources; old surface handle moved.
         let old_views = std::mem::take(&mut self.views);
         let old_fbs = std::mem::take(&mut self.framebuffers);
@@ -476,16 +482,18 @@ fn destroy_parts(
     device: VkDevice,
     fns: &SwapFns,
     views: &mut Vec<VkImageView>,
-    framebuffers: &mut Vec<VkFramebuffer>,
+    framebuffers: &mut Vec<[VkFramebuffer; 3]>,
     semaphores: &mut Vec<VkSemaphore>,
 ) {
     // SAFETY: device idled by the owning backend before any
     // destruction path reaches here.
     unsafe {
         if let Some(destroy) = fns.destroy_framebuffer {
-            for framebuffer in framebuffers.drain(..) {
-                if !framebuffer.is_null() {
-                    destroy(device, framebuffer, ptr::null());
+            for triple in framebuffers.drain(..) {
+                for framebuffer in triple {
+                    if !framebuffer.is_null() {
+                        destroy(device, framebuffer, ptr::null());
+                    }
                 }
             }
         }

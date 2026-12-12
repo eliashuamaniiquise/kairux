@@ -714,6 +714,90 @@ fn bench_gpu_rects() {
         info.texture_misses,
         checksum(&frame),
     );
+
+    // Glyphs (atlas cold upload vs warm cache hits).
+    frame
+        .resize_with_density_f32(1280, 720, 1.0)
+        .expect("resize");
+    let mut text_rows = Vec::new();
+    for row in 0..12 {
+        text_rows.push(
+            kairux::widgets::Text::new(format!("Fila {row} — texto GPU 0123456789 ñandú rápido"))
+                .size(20.0)
+                .color(Color(240, 240, 240))
+                .build(),
+        );
+    }
+    let text_view = Column::new().children(text_rows).build();
+    let cold_start = Instant::now();
+    frame.render(&text_view).expect("cold glyph render");
+    let cold = cold_start.elapsed();
+    let mut times = Vec::new();
+    for _ in 0..15 {
+        let start = Instant::now();
+        frame.render(&text_view).expect("render glyphs");
+        times.push(start.elapsed());
+    }
+    let (median, p95) = median_p95(times);
+    let info = frame.gpu_info();
+    println!(
+        "gpu glyphs: cold={:.3} ms warm mediana={:.3} ms p95={:.3} ms pages={} glyphs={} hits={} misses={} uploads={} upload_bytes={} text_draws={} checksum={}",
+        cold.as_secs_f64() * 1e3,
+        median.as_secs_f64() * 1e3,
+        p95.as_secs_f64() * 1e3,
+        info.atlas_pages,
+        info.atlas_glyphs,
+        info.atlas_hits,
+        info.atlas_misses,
+        info.atlas_uploads,
+        info.atlas_upload_bytes,
+        info.text_draw_calls,
+        checksum(&frame),
+    );
+
+    // Vector paths (mask rasterization cold vs cache-warm).
+    for (name, scene) in [
+        (
+            "circles-1000",
+            PrimScene {
+                count: 1000,
+                kind: PrimKind::Circles,
+            },
+        ),
+        (
+            "beziers-1000",
+            PrimScene {
+                count: 1000,
+                kind: PrimKind::Beziers,
+            },
+        ),
+    ] {
+        let view = Custom::from_paint(scene).build();
+        let cold_start = Instant::now();
+        frame.render(&view).expect("cold path render");
+        let cold = cold_start.elapsed();
+        let cold_info = frame.gpu_info();
+        let mut times = Vec::new();
+        for _ in 0..15 {
+            let start = Instant::now();
+            frame.render(&view).expect("render paths");
+            times.push(start.elapsed());
+        }
+        let (median, p95) = median_p95(times);
+        let info = frame.gpu_info();
+        println!(
+            "gpu paths-{name}: cold={:.3} ms (tess {:.3} ms) warm mediana={:.3} ms p95={:.3} ms masks={} hits={} misses={} tris={} checksum={}",
+            cold.as_secs_f64() * 1e3,
+            cold_info.tessellation_duration.as_secs_f64() * 1e3,
+            median.as_secs_f64() * 1e3,
+            p95.as_secs_f64() * 1e3,
+            info.path_masks,
+            info.mask_hits,
+            info.mask_misses,
+            info.vector_triangles,
+            checksum(&frame),
+        );
+    }
 }
 
 fn main() {

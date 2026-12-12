@@ -218,6 +218,67 @@ impl GpuImage {
             height,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+        )
+    }
+
+    /// Depth/stencil target shared by all framebuffers of a
+    /// given size (transformed-clip stencil lives here).
+    pub(crate) fn create_depth_target(
+        ctx: &VulkanContext,
+        width: u32,
+        height: u32,
+    ) -> GpuResult<Self> {
+        Self::create_with_usage(
+            ctx,
+            width,
+            height,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            VK_FORMAT_D24_UNORM_S8_UINT,
+            VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+        )
+    }
+
+    /// Color scratch copy of the current target: holds a
+    /// snapshot of the destination while a text segment
+    /// blends glyphs into the target (an input attachment
+    /// must not alias the color attachment written by the
+    /// same subpass).
+    pub(crate) fn create_color_scratch(
+        ctx: &VulkanContext,
+        width: u32,
+        height: u32,
+        format: u32,
+    ) -> GpuResult<Self> {
+        Self::create_with_usage(
+            ctx,
+            width,
+            height,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            format,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+        )
+    }
+
+    /// R8 coverage page for the glyph atlas.
+    pub(crate) fn create_atlas_page(
+        ctx: &VulkanContext,
+        width: u32,
+        height: u32,
+    ) -> GpuResult<Self> {
+        Self::create_with_usage(
+            ctx,
+            width,
+            height,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            VK_FORMAT_R8_UNORM,
+            VK_IMAGE_ASPECT_COLOR_BIT,
         )
     }
 
@@ -229,6 +290,8 @@ impl GpuImage {
             height,
             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_ASPECT_COLOR_BIT,
         )
     }
 
@@ -238,6 +301,8 @@ impl GpuImage {
         height: u32,
         usage: VkFlags,
         memory_flags: VkFlags,
+        format: u32,
+        aspect_mask: VkFlags,
     ) -> GpuResult<Self> {
         // SAFETY: as GpuBuffer::create; partial failures
         // destroy in reverse order.
@@ -249,7 +314,7 @@ impl GpuImage {
                 p_next: ptr::null(),
                 flags: 0,
                 image_type: VK_IMAGE_TYPE_2D,
-                format: VK_FORMAT_R8G8B8A8_UNORM,
+                format,
                 extent: VkExtent3D {
                     width,
                     height,
@@ -320,7 +385,7 @@ impl GpuImage {
                 flags: 0,
                 image,
                 view_type: VK_IMAGE_VIEW_TYPE_2D,
-                format: VK_FORMAT_R8G8B8A8_UNORM,
+                format,
                 components: VkComponentMapping {
                     r: VK_COMPONENT_SWIZZLE_IDENTITY,
                     g: VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -328,7 +393,7 @@ impl GpuImage {
                     a: VK_COMPONENT_SWIZZLE_IDENTITY,
                 },
                 subresource_range: VkImageSubresourceRange {
-                    aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+                    aspect_mask,
                     base_mip_level: 0,
                     level_count: 1,
                     base_array_layer: 0,

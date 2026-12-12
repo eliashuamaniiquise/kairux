@@ -44,6 +44,7 @@ pub(crate) enum GpuError {
     Vk(VkResult, &'static str),
     NoSuitableDevice,
     Unsupported(String),
+    Font(crate::typography::FontManagerError),
 }
 
 impl fmt::Display for GpuError {
@@ -56,6 +57,7 @@ impl fmt::Display for GpuError {
             }
             GpuError::NoSuitableDevice => write!(f, "no compatible Vulkan device"),
             GpuError::Unsupported(what) => write!(f, "unsupported: {what}"),
+            GpuError::Font(error) => write!(f, "font: {error}"),
         }
     }
 }
@@ -281,6 +283,7 @@ pub(crate) type PFN_vkEndCommandBuffer = unsafe extern "system" fn(VkCommandBuff
 pub(crate) type PFN_vkCmdBeginRenderPass =
     unsafe extern "system" fn(VkCommandBuffer, *const VkRenderPassBeginInfo, u32);
 pub(crate) type PFN_vkCmdEndRenderPass = unsafe extern "system" fn(VkCommandBuffer);
+pub(crate) type PFN_vkCmdNextSubpass = unsafe extern "system" fn(VkCommandBuffer, u32);
 pub(crate) type PFN_vkCmdBindPipeline = unsafe extern "system" fn(VkCommandBuffer, u32, VkPipeline);
 pub(crate) type PFN_vkCmdBindVertexBuffers =
     unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkBuffer, *const VkDeviceSize);
@@ -290,6 +293,8 @@ pub(crate) type PFN_vkCmdSetViewport =
     unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkViewport);
 pub(crate) type PFN_vkCmdSetScissor =
     unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkRect2D);
+pub(crate) type PFN_vkCmdSetStencilReference =
+    unsafe extern "system" fn(VkCommandBuffer, VkFlags, u32);
 pub(crate) type PFN_vkCmdPushConstants =
     unsafe extern "system" fn(VkCommandBuffer, VkFlags, u32, u32, *const c_void);
 pub(crate) type PFN_vkCmdDrawIndexed =
@@ -310,6 +315,8 @@ pub(crate) type PFN_vkCmdCopyImageToBuffer = unsafe extern "system" fn(
     u32,
     *const VkBufferImageCopy,
 );
+pub(crate) type PFN_vkCmdCopyImage =
+    unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkImage, u32, u32, *const VkImageCopy);
 pub(crate) type PFN_vkCreateFence = unsafe extern "system" fn(
     VkDevice,
     *const VkFenceCreateInfo,
@@ -530,14 +537,17 @@ pub(crate) struct VulkanLib {
     pub(crate) end_command_buffer: Option<PFN_vkEndCommandBuffer>,
     pub(crate) cmd_begin_render_pass: Option<PFN_vkCmdBeginRenderPass>,
     pub(crate) cmd_end_render_pass: Option<PFN_vkCmdEndRenderPass>,
+    pub(crate) cmd_next_subpass: Option<PFN_vkCmdNextSubpass>,
     pub(crate) cmd_bind_pipeline: Option<PFN_vkCmdBindPipeline>,
     pub(crate) cmd_bind_vertex_buffers: Option<PFN_vkCmdBindVertexBuffers>,
     pub(crate) cmd_bind_index_buffer: Option<PFN_vkCmdBindIndexBuffer>,
     pub(crate) cmd_set_viewport: Option<PFN_vkCmdSetViewport>,
     pub(crate) cmd_set_scissor: Option<PFN_vkCmdSetScissor>,
+    pub(crate) cmd_set_stencil_reference: Option<PFN_vkCmdSetStencilReference>,
     pub(crate) cmd_push_constants: Option<PFN_vkCmdPushConstants>,
     pub(crate) cmd_draw_indexed: Option<PFN_vkCmdDrawIndexed>,
     pub(crate) cmd_copy_image_to_buffer: Option<PFN_vkCmdCopyImageToBuffer>,
+    pub(crate) cmd_copy_image: Option<PFN_vkCmdCopyImage>,
     pub(crate) cmd_copy_buffer_to_image: Option<PFN_vkCmdCopyBufferToImage>,
     pub(crate) create_fence: Option<PFN_vkCreateFence>,
     pub(crate) destroy_fence: Option<PFN_vkDestroyFence>,
@@ -653,14 +663,17 @@ impl VulkanLib {
                 end_command_buffer: None,
                 cmd_begin_render_pass: None,
                 cmd_end_render_pass: None,
+                cmd_next_subpass: None,
                 cmd_bind_pipeline: None,
                 cmd_bind_vertex_buffers: None,
                 cmd_bind_index_buffer: None,
                 cmd_set_viewport: None,
                 cmd_set_scissor: None,
+                cmd_set_stencil_reference: None,
                 cmd_push_constants: None,
                 cmd_draw_indexed: None,
                 cmd_copy_image_to_buffer: None,
+                cmd_copy_image: None,
                 cmd_copy_buffer_to_image: None,
                 create_fence: None,
                 destroy_fence: None,
@@ -863,18 +876,22 @@ impl VulkanLib {
             self.end_command_buffer = dev!("vkEndCommandBuffer", PFN_vkEndCommandBuffer);
             self.cmd_begin_render_pass = dev!("vkCmdBeginRenderPass", PFN_vkCmdBeginRenderPass);
             self.cmd_end_render_pass = dev!("vkCmdEndRenderPass", PFN_vkCmdEndRenderPass);
+            self.cmd_next_subpass = dev!("vkCmdNextSubpass", PFN_vkCmdNextSubpass);
             self.cmd_bind_pipeline = dev!("vkCmdBindPipeline", PFN_vkCmdBindPipeline);
             self.cmd_bind_vertex_buffers =
                 dev!("vkCmdBindVertexBuffers", PFN_vkCmdBindVertexBuffers);
             self.cmd_bind_index_buffer = dev!("vkCmdBindIndexBuffer", PFN_vkCmdBindIndexBuffer);
             self.cmd_set_viewport = dev!("vkCmdSetViewport", PFN_vkCmdSetViewport);
             self.cmd_set_scissor = dev!("vkCmdSetScissor", PFN_vkCmdSetScissor);
+            self.cmd_set_stencil_reference =
+                dev!("vkCmdSetStencilReference", PFN_vkCmdSetStencilReference);
             self.cmd_push_constants = dev!("vkCmdPushConstants", PFN_vkCmdPushConstants);
             self.cmd_draw_indexed = dev!("vkCmdDrawIndexed", PFN_vkCmdDrawIndexed);
             self.cmd_copy_image_to_buffer =
                 dev!("vkCmdCopyImageToBuffer", PFN_vkCmdCopyImageToBuffer);
             self.cmd_copy_buffer_to_image =
                 dev!("vkCmdCopyBufferToImage", PFN_vkCmdCopyBufferToImage);
+            self.cmd_copy_image = dev!("vkCmdCopyImage", PFN_vkCmdCopyImage);
             self.create_fence = dev!("vkCreateFence", PFN_vkCreateFence);
             self.destroy_fence = dev!("vkDestroyFence", PFN_vkDestroyFence);
             self.wait_for_fences = dev!("vkWaitForFences", PFN_vkWaitForFences);

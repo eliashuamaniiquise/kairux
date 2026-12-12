@@ -85,6 +85,61 @@ pub(super) fn draw_path(
     }
 }
 
+/// Rasterizes a path's coverage mask in device physical
+/// pixels (fill: the paint's fill rule; stroke: outlines
+/// filled NonZero) bounded to the full physical surface.
+/// Returns (x, y, width, height, coverage 0.0..=1.0
+/// row-major). Used by the GPU backend to upload the exact
+/// CPU coverage as a texture and composite it on device.
+#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+pub(super) fn rasterize_path_mask(
+    path: &Path,
+    transform: Transform2D,
+    paint: &Paint,
+    density: f32,
+    physical: (usize, usize),
+) -> (usize, usize, usize, usize, Vec<f32>) {
+    let (width, height) = physical;
+    let clip = Clip {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    if paint.opacity == 0 || !paint.is_finite() || width == 0 || height == 0 {
+        return (0, 0, 0, 0, Vec::new());
+    }
+    let (total, _) = total_mapping(transform, density);
+    let contours = curves::flatten(path, total, 1.0);
+    match paint.style {
+        PaintStyle::Fill => {
+            let mask = scanline::rasterize_union(&contours, clip, paint.fill_rule);
+            (mask.x, mask.y, mask.width, mask.height, mask.values)
+        }
+        PaintStyle::Stroke => {
+            let det = transform.determinant().abs();
+            let linear_scale = det.sqrt();
+            let linear_scale = if linear_scale.is_finite() && linear_scale > 0.0 {
+                linear_scale
+            } else {
+                1.0
+            };
+            let outlines = stroke::stroke_outlines(
+                &contours,
+                paint.stroke_width * density * linear_scale,
+                paint.cap,
+                paint.join,
+                paint.miter_limit,
+            );
+            if outlines.is_empty() {
+                return (0, 0, 0, 0, Vec::new());
+            }
+            let mask = scanline::rasterize_union(&outlines, clip, FillRule::NonZero);
+            (mask.x, mask.y, mask.width, mask.height, mask.values)
+        }
+    }
+}
+
 fn translate_contours(
     contours: &[curves::FlatContour],
     dx: f32,

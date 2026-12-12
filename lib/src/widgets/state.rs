@@ -354,6 +354,32 @@ pub struct DiagnosticsInfo {
     pub gpu_texture_hits: u64,
     /// Texture cache misses/uploads (lifetime).
     pub gpu_texture_misses: u64,
+    /// Glyph atlas pages alive.
+    pub gpu_atlas_pages: usize,
+    /// Glyphs in the atlas.
+    pub gpu_atlas_glyphs: usize,
+    /// Atlas cache hits (lifetime).
+    pub gpu_atlas_hits: u64,
+    /// Atlas cache misses (lifetime).
+    pub gpu_atlas_misses: u64,
+    /// Atlas upload batches (lifetime).
+    pub gpu_atlas_uploads: u64,
+    /// Atlas upload bytes (lifetime).
+    pub gpu_atlas_upload_bytes: u64,
+    /// Glyphs evicted by atlas flushes (lifetime).
+    pub gpu_atlas_evictions: u64,
+    /// Text draw calls in the last frame.
+    pub gpu_text_draw_calls: usize,
+    /// Coverage masks currently in the path-mask cache.
+    pub gpu_path_masks: usize,
+    /// Path-mask cache hits (lifetime).
+    pub gpu_mask_hits: u64,
+    /// Path-mask cache misses (lifetime).
+    pub gpu_mask_misses: u64,
+    /// Vector triangles drawn in the last frame.
+    pub gpu_vector_triangles: usize,
+    /// CPU mask rasterization time in the last frame.
+    pub gpu_tessellation_duration: std::time::Duration,
     /// Active backend name (e.g. `"cpu"`).
     pub backend: String,
     /// Estados locales retenidos *antes* de esta construcción

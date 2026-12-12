@@ -62,9 +62,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
             theme,
             "GPU (Vulkan, experimental)",
             if d.gpu_available {
-                "Backend Vulkan activo: renderizado offscreen en GPU con readback explícito (presentación nativa pendiente). Tiempo de envío = CPU en vkQueueSubmit, no tiempo de ejecución GPU."
+                "Backend Vulkan activo: primitivas, gradientes, imágenes, texto (atlas de glifos) y vectores (máscaras de cobertura) en GPU; presentación nativa Xlib cuando la ventana la acepta y readback explícito en modo espejo. Tiempo de envío = CPU en vkQueueSubmit, no tiempo de ejecución GPU."
             } else {
-                "El backend activo es CPU. El backend Vulkan (feature `vulkan`) renderiza offscreen con readback; Auto selecciona CPU hasta alcanzar paridad."
+                "El backend activo es CPU. El backend Vulkan (feature `vulkan`) renderiza en GPU con readback o presentación nativa; Auto selecciona CPU hasta alcanzar paridad."
             },
             Column::new()
                 .spacing(4)
@@ -81,6 +81,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Batches (último frame)", d.gpu_batches.to_string()))
                 .child(row("Texturas en caché", d.gpu_textures.to_string()))
                 .child(row("Aciertos/fallos de caché", format!("{}/{}", d.gpu_texture_hits, d.gpu_texture_misses)))
+                .child(row("Páginas del atlas de glifos", d.gpu_atlas_pages.to_string()))
+                .child(row("Glifos en el atlas", d.gpu_atlas_glyphs.to_string()))
+                .child(row("Aciertos/fallos del atlas", format!("{}/{}", d.gpu_atlas_hits, d.gpu_atlas_misses)))
+                .child(row("Draws de texto (último frame)", d.gpu_text_draw_calls.to_string()))
+                .child(row("Máscaras vectoriales en caché", d.gpu_path_masks.to_string()))
+                .child(row("Aciertos/fallos de máscaras", format!("{}/{}", d.gpu_mask_hits, d.gpu_mask_misses)))
+                .child(row("Triángulos vectoriales (último frame)", d.gpu_vector_triangles.to_string()))
+                .child(row("Rasterización de máscaras", format!("{:.3} ms", d.gpu_tessellation_duration.as_secs_f64() * 1e3)))
                 .child(row("Ops. no soportadas (GPU)", if d.gpu_unsupported_ops.is_empty() { "—".to_string() } else { d.gpu_unsupported_ops.clone() })),
         ))
         .child(section(

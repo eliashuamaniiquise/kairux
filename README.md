@@ -629,15 +629,28 @@ off by default, zero external crates — hand-written FFI
 loaded at runtime) renders on real hardware: clears,
 batched solid/gradient (linear, multi-stop premultiplied
 and radial) rounded rects with hardware blending and
-analytic (SDF) antialiasing, and images through a bounded
-GPU texture cache. On Linux it can present natively via an
-Xlib swapchain (2 frames in flight, no per-frame readback;
-readback stays available on demand for `pixels()`/PPM).
+analytic (SDF) antialiasing, images through a bounded
+GPU texture cache, text through a shelf-packed R8 glyph
+atlas (CPU-rasterized masks uploaded once; gamma-correct
+blending via a per-segment destination snapshot read as
+an input attachment), vector paths through bounded cached
+coverage masks (the shared CPU rasterizer's exact
+semantics — fill rules, stroke outlines, one blend per
+pixel) with per-fragment brush evaluation, and
+transformed clips through the stencil attachment
+(increment/decrement writers plus stencil-tested reader
+variants of every pipeline). On Linux it can present
+natively via an Xlib swapchain (2 frames in flight, no
+per-frame readback; readback stays available on demand
+for `pixels()`/PPM).
 `Frame::with_backend_preference(..., BackendPreference::Gpu)`
 selects it strictly — scenes with unsupported operations
-(text, arbitrary paths, layers/effects) are rejected with
-an explicit error instead of being partially rendered —
-and `Auto` stays on CPU until GPU parity is sufficient.
+(layers/effects, shadows, backdrop blur, opacity masks,
+non-SourceOver path blends, more than 8 gradient stops,
+non-finite geometry, or more than 200 nested transformed
+clips) are rejected with an explicit error instead of
+being partially rendered — and `Auto` stays on CPU until
+GPU parity is sufficient.
 Unsupported operations are always counted in the
 diagnostics, never silently approximated. The CLI is
 a separate repo (`../kairux-cli`, package `kairux-cli`) that

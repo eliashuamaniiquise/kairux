@@ -24,6 +24,9 @@ pub(crate) type TextureKey = (usize, usize, u32, u32);
 pub(crate) struct GpuTexture {
     pub(crate) image: GpuImage,
     pub(crate) set: VkDescriptorSet,
+    /// Same texture bound through the stencil-test image
+    /// pipeline's layout (transformed-clip draws).
+    pub(crate) set_stencil: VkDescriptorSet,
     pub(crate) bytes: usize,
     pub(crate) last_used: u64,
 }
@@ -78,6 +81,30 @@ impl TextureCache {
         self.entries.get(key).map(|texture| texture.set)
     }
 
+    /// (plain set, stencil-variant set) for one texture.
+    pub(crate) fn peek_sets(&self, key: &TextureKey) -> Option<(VkDescriptorSet, VkDescriptorSet)> {
+        self.entries
+            .get(key)
+            .map(|texture| (texture.set, texture.set_stencil))
+    }
+
+    /// Drains every entry and retirement, returning all
+    /// descriptor sets (caller frees them; images drop).
+    /// Used when the image pipeline layouts are replaced.
+    pub(crate) fn drain_sets(&mut self) -> Vec<VkDescriptorSet> {
+        let mut sets: Vec<VkDescriptorSet> = Vec::new();
+        for (_, texture) in self.entries.drain() {
+            sets.push(texture.set);
+            sets.push(texture.set_stencil);
+        }
+        for (_, texture) in self.retired.drain(..) {
+            sets.push(texture.set);
+            sets.push(texture.set_stencil);
+        }
+        self.bytes = 0;
+        sets
+    }
+
     pub(crate) fn peek(&self, key: &TextureKey) -> bool {
         self.entries.contains_key(key)
     }
@@ -113,6 +140,15 @@ impl TextureCache {
         }
     }
 
+    /// Takes every retired texture regardless of frame
+    /// (caller idles the device first, then frees sets).
+    pub(crate) fn take_all_retired(&mut self) -> Vec<GpuTexture> {
+        std::mem::take(&mut self.retired)
+            .into_iter()
+            .map(|(_, texture)| texture)
+            .collect()
+    }
+
     /// Takes textures whose deferred-destruction frame has
     /// arrived (caller frees their descriptor sets, then drops).
     pub(crate) fn take_ready(&mut self, frame: u64) -> Vec<GpuTexture> {
@@ -141,6 +177,7 @@ mod tests {
         GpuTexture {
             image: GpuImage::null_for_test(),
             set: VK_NULL_HANDLE,
+            set_stencil: VK_NULL_HANDLE,
             bytes,
             last_used,
         }

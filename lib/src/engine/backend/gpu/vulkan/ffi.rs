@@ -126,6 +126,27 @@ pub(crate) const VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT: VkFlags = 0x
 pub(crate) const VK_ACCESS_SHADER_READ_BIT: VkFlags = 0x0000_0020;
 pub(crate) const VK_ACCESS_TRANSFER_WRITE_BIT: VkFlags = 0x0000_1000;
 pub(crate) const VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: u32 = 7;
+pub(crate) const VK_FORMAT_D24_UNORM_S8_UINT: u32 = 129;
+pub(crate) const VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x0000_0020;
+pub(crate) const VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: u32 = 3;
+pub(crate) const VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL: u32 = 4;
+pub(crate) const VK_IMAGE_ASPECT_DEPTH_BIT: VkFlags = 0x0000_0002;
+pub(crate) const VK_IMAGE_ASPECT_STENCIL_BIT: VkFlags = 0x0000_0004;
+pub(crate) const VK_STENCIL_OP_KEEP: u32 = 0;
+pub(crate) const VK_STENCIL_OP_REPLACE: u32 = 2;
+pub(crate) const VK_STENCIL_OP_INCREMENT_AND_CLAMP: u32 = 3;
+pub(crate) const VK_STENCIL_OP_DECREMENT_AND_CLAMP: u32 = 4;
+pub(crate) const VK_COMPARE_OP_NEVER: u32 = 0;
+pub(crate) const VK_COMPARE_OP_EQUAL: u32 = 2;
+pub(crate) const VK_COMPARE_OP_LESS_OR_EQUAL: u32 = 3;
+pub(crate) const VK_COMPARE_OP_GREATER_OR_EQUAL: u32 = 6;
+pub(crate) const VK_STENCIL_FACE_FRONT_AND_BACK_BIT: VkFlags = 0x3;
+pub(crate) const VK_COMPARE_OP_ALWAYS: u32 = 7;
+pub(crate) const VK_DYNAMIC_STATE_STENCIL_REFERENCE: u32 = 8;
+pub(crate) const VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT: VkFlags = 0x0000_0100;
+pub(crate) const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT: VkFlags = 0x0000_0400;
+pub(crate) const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT: VkFlags = 0x0000_0200;
+pub(crate) const VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO: c_int = 25;
 pub(crate) const VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT: VkFlags = 0x0000_0080;
 pub(crate) const VK_PIPELINE_STAGE_ALL_COMMANDS_BIT: VkFlags = 0x0001_0000;
 pub(crate) const VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: u32 = 5;
@@ -135,9 +156,13 @@ pub(crate) const VK_QUEUE_FAMILY_IGNORED: u32 = 0xFFFF_FFFF;
 pub(crate) const VK_FORMAT_UNDEFINED: u32 = 0;
 pub(crate) const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
 pub(crate) const VK_FORMAT_R32G32_SFLOAT: u32 = 103;
+pub(crate) const VK_FORMAT_R8_UNORM: u32 = 9;
+pub(crate) const VK_FORMAT_R32G32B32_SFLOAT: u32 = 107;
+pub(crate) const VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: u32 = 10;
 pub(crate) const VK_FORMAT_R32_SFLOAT: u32 = 100;
 pub(crate) const VK_FORMAT_R32G32B32A32_SFLOAT: u32 = 109;
 pub(crate) const VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT: VkFlags = 0x0000_0080;
+pub(crate) const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: VkFlags = 0x0000_0001;
 
 pub(crate) const VK_IMAGE_TYPE_2D: u32 = 1;
 pub(crate) const VK_IMAGE_TILING_OPTIMAL: u32 = 0;
@@ -158,6 +183,7 @@ pub(crate) const VK_IMAGE_LAYOUT_UNDEFINED: u32 = 0;
 pub(crate) const VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: u32 = 2;
 pub(crate) const VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: u32 = 6;
 pub(crate) const VK_ATTACHMENT_LOAD_OP_CLEAR: u32 = 1;
+pub(crate) const VK_ATTACHMENT_LOAD_OP_LOAD: u32 = 0;
 pub(crate) const VK_ATTACHMENT_STORE_OP_STORE: u32 = 0;
 pub(crate) const VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT: VkFlags = 0x0000_0100;
 pub(crate) const VK_ACCESS_TRANSFER_READ_BIT: VkFlags = 0x0000_0800;
@@ -181,6 +207,7 @@ pub(crate) const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: u32 = 3;
 pub(crate) const VK_POLYGON_MODE_FILL: u32 = 0;
 pub(crate) const VK_FRONT_FACE_COUNTER_CLOCKWISE: u32 = 0;
 pub(crate) const VK_CULL_MODE_NONE: VkFlags = 0;
+pub(crate) const VK_BLEND_FACTOR_ZERO: u32 = 0;
 pub(crate) const VK_BLEND_FACTOR_ONE: u32 = 1;
 pub(crate) const VK_BLEND_FACTOR_SRC_ALPHA: u32 = 6;
 pub(crate) const VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: u32 = 7;
@@ -599,7 +626,7 @@ pub(crate) struct VkGraphicsPipelineCreateInfo {
     pub p_viewport_state: *const VkPipelineViewportStateCreateInfo,
     pub p_rasterization_state: *const VkPipelineRasterizationStateCreateInfo,
     pub p_multisample_state: *const VkPipelineMultisampleStateCreateInfo,
-    pub p_depth_stencil_state: *const c_void,
+    pub p_depth_stencil_state: *const VkPipelineDepthStencilStateCreateInfo,
     pub p_color_blend_state: *const VkPipelineColorBlendStateCreateInfo,
     pub p_dynamic_state: *const VkPipelineDynamicStateCreateInfo,
     pub layout: VkPipelineLayout,
@@ -777,6 +804,16 @@ pub(crate) struct VkBufferImageCopy {
     pub image_subresource: VkImageSubresourceLayers,
     pub image_offset: VkOffset3D,
     pub image_extent: VkExtent3D,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VkImageCopy {
+    pub src_subresource: VkImageSubresourceLayers,
+    pub src_offset: VkOffset3D,
+    pub dst_subresource: VkImageSubresourceLayers,
+    pub dst_offset: VkOffset3D,
+    pub extent: VkExtent3D,
 }
 
 #[repr(C)]
@@ -1011,6 +1048,35 @@ pub(crate) struct VkImageMemoryBarrier {
     pub subresource_range: VkImageSubresourceRange,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VkStencilOpState {
+    pub fail_op: u32,
+    pub pass_op: u32,
+    pub depth_fail_op: u32,
+    pub compare_op: u32,
+    pub compare_mask: u32,
+    pub write_mask: u32,
+    pub reference: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkPipelineDepthStencilStateCreateInfo {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub depth_test_enable: VkBool32,
+    pub depth_write_enable: VkBool32,
+    pub depth_compare_op: u32,
+    pub depth_bounds_test_enable: VkBool32,
+    pub stencil_test_enable: VkBool32,
+    pub front: VkStencilOpState,
+    pub back: VkStencilOpState,
+    pub min_depth_bounds: f32,
+    pub max_depth_bounds: f32,
+}
+
 #[cfg(test)]
 mod abi_tests {
     use super::*;
@@ -1041,5 +1107,7 @@ mod abi_tests {
         assert_eq!(size_of::<VkDescriptorSetLayoutBinding>(), 24);
         assert_eq!(size_of::<VkWriteDescriptorSet>(), 64);
         assert_eq!(size_of::<VkImageMemoryBarrier>(), 72);
+        assert_eq!(size_of::<VkStencilOpState>(), 28);
+        assert_eq!(size_of::<VkPipelineDepthStencilStateCreateInfo>(), 104);
     }
 }

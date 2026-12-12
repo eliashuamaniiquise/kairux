@@ -82,6 +82,14 @@ pub struct FrameStats {
     pub gpu_batches: usize,
     /// Textures held in the GPU cache.
     pub gpu_textures: usize,
+    /// Text draw calls in the last frame.
+    pub gpu_text_draw_calls: usize,
+    /// Glyphs in the GPU atlas.
+    pub gpu_atlas_glyphs: usize,
+    /// Vector triangles drawn in the last frame.
+    pub gpu_vector_triangles: usize,
+    /// CPU mask rasterization time in the last frame.
+    pub gpu_tessellation_duration: Duration,
 }
 
 /// Real GPU facts of the active backend (diagnostics).
@@ -136,6 +144,32 @@ pub struct GpuInfo {
     pub skipped_frames: u64,
     /// Textures currently in the GPU texture cache.
     pub textures: usize,
+    /// Glyph atlas pages alive.
+    pub atlas_pages: usize,
+    /// Glyphs in the atlas.
+    pub atlas_glyphs: usize,
+    /// Atlas cache hits (lifetime).
+    pub atlas_hits: u64,
+    /// Atlas cache misses (lifetime).
+    pub atlas_misses: u64,
+    /// Atlas upload batches (lifetime).
+    pub atlas_uploads: u64,
+    /// Bytes uploaded to the atlas (lifetime).
+    pub atlas_upload_bytes: u64,
+    /// Glyphs evicted by atlas flushes (lifetime).
+    pub atlas_evictions: u64,
+    /// Text draw calls in the last frame.
+    pub text_draw_calls: usize,
+    /// Coverage masks currently in the path-mask cache.
+    pub path_masks: usize,
+    /// Path-mask cache hits (lifetime).
+    pub mask_hits: u64,
+    /// Path-mask cache misses (lifetime).
+    pub mask_misses: u64,
+    /// Vector triangles drawn in the last frame.
+    pub vector_triangles: usize,
+    /// CPU mask rasterization time in the last frame.
+    pub tessellation_duration: Duration,
     /// Texture cache hits (lifetime).
     pub texture_hits: u64,
     /// Texture cache misses / uploads (lifetime).
@@ -481,6 +515,10 @@ impl Frame {
             gpu_time_ns: gpu.gpu_time_ns,
             gpu_batches: gpu.batches,
             gpu_textures: gpu.textures,
+            gpu_text_draw_calls: gpu.text_draw_calls,
+            gpu_atlas_glyphs: gpu.atlas_glyphs,
+            gpu_vector_triangles: gpu.vector_triangles,
+            gpu_tessellation_duration: gpu.tessellation_duration,
         };
         result
     }
