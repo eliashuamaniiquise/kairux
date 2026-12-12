@@ -33,6 +33,8 @@ pub(crate) struct DeviceInfo {
     pub(crate) queue_family: u32,
     pub(crate) max_image_dimension_2d: u32,
     pub(crate) max_push_constants_size: u32,
+    /// GPU timestamp tick period in nanoseconds.
+    pub(crate) timestamp_period: f32,
 }
 
 impl DeviceInfo {
@@ -84,6 +86,10 @@ pub(crate) struct VulkanContext {
     pub(crate) info: DeviceInfo,
     pub(crate) memory_props: VkPhysicalDeviceMemoryProperties,
     pub(crate) validation_enabled: bool,
+    /// VK_KHR_surface + xlib surface were available/enabled.
+    pub(crate) surface_supported: bool,
+    /// VK_KHR_swapchain was available/enabled on the device.
+    pub(crate) swapchain_supported: bool,
 }
 
 /// Reads physical-device properties through a generously
@@ -93,7 +99,7 @@ pub(crate) struct VulkanContext {
 fn read_properties(
     get_props: PFN_vkGetPhysicalDeviceProperties,
     physical: VkPhysicalDevice,
-) -> (u32, u32, i32, String, u32, u32) {
+) -> (u32, u32, i32, String, u32, u32, f32) {
     let mut buffer = vec![0u8; 1024];
     // SAFETY: buffer is sized well above the spec-fixed
     // VkPhysicalDeviceProperties; only offsets < 512 read.
@@ -116,6 +122,9 @@ fn read_properties(
     // padded to the struct's 8-byte alignment.
     let max_image_dimension_2d = read_u32(296 + 4);
     let max_push_constants_size = read_u32(296 + 32);
+    // timestampPeriod at limits+424 (offsetof-verified;
+    // limits starts at 296 inside the properties struct).
+    let timestamp_period = f32::from_le_bytes(buffer[720..724].try_into().unwrap_or([0; 4]));
     (
         api_version,
         vendor_id,
@@ -123,6 +132,7 @@ fn read_properties(
         name,
         max_image_dimension_2d,
         max_push_constants_size,
+        timestamp_period,
     )
 }
 
@@ -187,6 +197,50 @@ impl VulkanContext {
             let layer_ptrs: Vec<*const std::os::raw::c_char> =
                 layer_names.iter().map(|n| n.as_ptr()).collect();
 
+            // Surface extensions (WSI) when the loader offers
+            // them; absent ones simply leave native
+            // presentation unavailable (offscreen still works).
+            let mut ext_names: Vec<CString> = Vec::new();
+            let mut surface_supported = false;
+            {
+                let c_name = CString::new("vkEnumerateInstanceExtensionProperties").unwrap();
+                let pointer = (lib.get_instance_proc_addr)(VK_NULL_HANDLE, c_name.as_ptr());
+                if !pointer.is_null() {
+                    let enumerate: super::loader::PFN_vkEnumerateInstanceExtensionProperties =
+                        std::mem::transmute_copy(&pointer);
+                    let mut count = 0u32;
+                    if enumerate(ptr::null(), &mut count, ptr::null_mut()) == VK_SUCCESS
+                        && count > 0
+                    {
+                        let mut props = vec![VkExtensionProperties::default(); count as usize];
+                        if enumerate(ptr::null(), &mut count, props.as_mut_ptr()) == VK_SUCCESS {
+                            let has = |target: &[u8]| {
+                                props.iter().any(|prop| {
+                                    prop.extension_name[..target.len()]
+                                        .iter()
+                                        .zip(target.iter())
+                                        .all(|(a, b)| *a as u8 == *b)
+                                })
+                            };
+                            let has_surface = has(b"VK_KHR_surface\0");
+                            #[cfg(target_os = "linux")]
+                            let has_xlib = has(b"VK_KHR_xlib_surface\0");
+                            #[cfg(not(target_os = "linux"))]
+                            let has_xlib = false;
+                            if has_surface {
+                                ext_names.push(CString::new("VK_KHR_surface").unwrap());
+                                if has_xlib {
+                                    ext_names.push(CString::new("VK_KHR_xlib_surface").unwrap());
+                                    surface_supported = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let ext_ptrs: Vec<*const std::os::raw::c_char> =
+                ext_names.iter().map(|n| n.as_ptr()).collect();
+
             let app_name = CString::new("Kairux").unwrap();
             let engine_name = CString::new("Kairux").unwrap();
             let app_info = VkApplicationInfo {
@@ -205,8 +259,8 @@ impl VulkanContext {
                 p_application_info: &app_info,
                 enabled_layer_count: layer_ptrs.len() as u32,
                 pp_enabled_layer_names: layer_ptrs.as_ptr(),
-                enabled_extension_count: 0,
-                pp_enabled_extension_names: ptr::null(),
+                enabled_extension_count: ext_ptrs.len() as u32,
+                pp_enabled_extension_names: ext_ptrs.as_ptr(),
             };
             let mut instance: VkInstance = VK_NULL_HANDLE;
             check(
@@ -221,7 +275,8 @@ impl VulkanContext {
                 return Err(error);
             }
             let destroy_instance = lib.destroy_instance;
-            let chosen = Self::choose_and_create(lib, instance, validation_enabled);
+            let chosen =
+                Self::choose_and_create(lib, instance, validation_enabled, surface_supported);
             match chosen {
                 Ok(context) => Ok(context),
                 Err(error) => {
@@ -241,6 +296,7 @@ impl VulkanContext {
         mut lib: VulkanLib,
         instance: VkInstance,
         validation_enabled: bool,
+        surface_supported: bool,
     ) -> GpuResult<VulkanContext> {
         let enumerate_devices = lib.dev(
             &lib.enumerate_physical_devices,
@@ -282,7 +338,7 @@ impl VulkanContext {
             if physical.is_null() {
                 continue;
             }
-            let (api_version, vendor_id, device_type, name, max_dim_2d, max_push) =
+            let (api_version, vendor_id, device_type, name, max_dim_2d, max_push, timestamp_period) =
                 read_properties(get_props, physical);
             if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
                 eprintln!(
@@ -329,6 +385,7 @@ impl VulkanContext {
                 queue_family: queue_family as u32,
                 max_image_dimension_2d: max_dim_2d,
                 max_push_constants_size: max_push,
+                timestamp_period,
             };
             if best
                 .as_ref()
@@ -338,6 +395,38 @@ impl VulkanContext {
             }
         }
         let (_, physical, info) = best.ok_or(GpuError::NoSuitableDevice)?;
+
+        // VK_KHR_swapchain when the device offers it.
+        let mut device_ext_names: Vec<CString> = Vec::new();
+        let mut swapchain_supported = false;
+        if let Ok(enumerate_exts) = lib.dev(
+            &lib.enumerate_device_extension_properties,
+            "vkEnumerateDeviceExtensionProperties",
+        ) {
+            let mut count = 0u32;
+            if enumerate_exts(physical, ptr::null(), &mut count, ptr::null_mut()) == VK_SUCCESS
+                && count > 0
+            {
+                let mut props = vec![VkExtensionProperties::default(); count as usize];
+                if enumerate_exts(physical, ptr::null(), &mut count, props.as_mut_ptr())
+                    == VK_SUCCESS
+                {
+                    let target = b"VK_KHR_swapchain\0";
+                    let present = props.iter().any(|prop| {
+                        prop.extension_name[..target.len()]
+                            .iter()
+                            .zip(target.iter())
+                            .all(|(a, b)| *a as u8 == *b)
+                    });
+                    if present {
+                        device_ext_names.push(CString::new("VK_KHR_swapchain").unwrap());
+                        swapchain_supported = true;
+                    }
+                }
+            }
+        }
+        let device_ext_ptrs: Vec<*const std::os::raw::c_char> =
+            device_ext_names.iter().map(|n| n.as_ptr()).collect();
 
         let priority = 1.0f32;
         let queue_info = VkDeviceQueueCreateInfo {
@@ -356,8 +445,8 @@ impl VulkanContext {
             p_queue_create_infos: &queue_info,
             enabled_layer_count: 0,
             pp_enabled_layer_names: ptr::null(),
-            enabled_extension_count: 0,
-            pp_enabled_extension_names: ptr::null(),
+            enabled_extension_count: device_ext_ptrs.len() as u32,
+            pp_enabled_extension_names: device_ext_ptrs.as_ptr(),
             p_enabled_features: ptr::null(),
         };
         let mut device: VkDevice = VK_NULL_HANDLE;
@@ -392,6 +481,8 @@ impl VulkanContext {
             info,
             memory_props,
             validation_enabled,
+            surface_supported,
+            swapchain_supported,
         })
     }
 

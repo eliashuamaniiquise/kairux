@@ -16,9 +16,9 @@ pub(super) const MAX_DEPTH: u32 = 10;
 
 /// One flattened contour in physical pixels.
 #[derive(Clone, Debug, Default)]
-pub(super) struct FlatContour {
-    pub(super) points: Vec<(f32, f32)>,
-    pub(super) closed: bool,
+pub(crate) struct FlatContour {
+    pub(crate) points: Vec<(f32, f32)>,
+    pub(crate) closed: bool,
 }
 
 fn to_physical(point: Point, transform: Transform2D, density: f32) -> (f32, f32) {
@@ -91,7 +91,7 @@ fn flatten_cubic(
 /// Flattens `path` under `transform` at `density` into physical
 /// polylines. Fill closes open contours implicitly (standard
 /// scanline semantics); `closed` only matters for stroking.
-pub(super) fn flatten(path: &Path, transform: Transform2D, density: f32) -> Vec<FlatContour> {
+pub(crate) fn flatten(path: &Path, transform: Transform2D, density: f32) -> Vec<FlatContour> {
     let mut contours: Vec<FlatContour> = Vec::new();
     let mut current: Option<FlatContour> = None;
     let mut pen: Option<(f32, f32)> = None;

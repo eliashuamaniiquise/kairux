@@ -140,10 +140,20 @@ impl CommandResources {
         }
     }
 
-    /// Ends and submits with the fence (no semaphores: the
-    /// single queue serializes against the previous frame via
-    /// the fence wait above).
     pub(crate) fn submit(&mut self, ctx: &VulkanContext) -> GpuResult<()> {
+        self.submit_with(ctx, None, 0, None)
+    }
+
+    /// Ends and submits with optional binary semaphores
+    /// (swapchain acquire/render signaling). The fence still
+    /// tracks completion for this slot.
+    pub(crate) fn submit_with(
+        &mut self,
+        ctx: &VulkanContext,
+        wait_semaphore: Option<VkSemaphore>,
+        wait_stage: VkFlags,
+        signal_semaphore: Option<VkSemaphore>,
+    ) -> GpuResult<()> {
         // SAFETY: recording is balanced by the caller.
         unsafe {
             let end = ctx
@@ -153,13 +163,13 @@ impl CommandResources {
             let submit_info = VkSubmitInfo {
                 s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO,
                 p_next: ptr::null(),
-                wait_semaphore_count: 0,
-                p_wait_semaphores: ptr::null(),
-                p_wait_dst_stage_mask: ptr::null(),
+                wait_semaphore_count: wait_semaphore.is_some() as u32,
+                p_wait_semaphores: wait_semaphore.as_ref().map_or(ptr::null(), |sem| sem),
+                p_wait_dst_stage_mask: &wait_stage,
                 command_buffer_count: 1,
                 p_command_buffers: &self.buffer,
-                signal_semaphore_count: 0,
-                p_signal_semaphores: ptr::null(),
+                signal_semaphore_count: signal_semaphore.is_some() as u32,
+                p_signal_semaphores: signal_semaphore.as_ref().map_or(ptr::null(), |sem| sem),
             };
             let submit = ctx.lib.dev(&ctx.lib.queue_submit, "vkQueueSubmit")?;
             check(

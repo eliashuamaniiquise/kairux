@@ -93,15 +93,15 @@ fn gpu_offscreen_render_matches_cpu_within_tolerance() {
         Color(0, 220, 0),
         "center rect"
     );
-    assert_eq!(
-        gpu.pixels()[16 * 200 + 16],
-        Color(255, 255, 255),
-        "white square"
+    let square = gpu.pixels()[16 * 200 + 16];
+    assert!(
+        square.0 >= 250 && square.1 >= 250 && square.2 >= 250,
+        "white square (SDF AA): {square:?}"
     );
     let stats = gpu.frame_stats();
     assert!(
-        stats.gpu_draw_calls >= 3,
-        "rects drawn on GPU: {}",
+        stats.gpu_draw_calls >= 1,
+        "rects drawn on GPU (batched): {}",
         stats.gpu_draw_calls
     );
     assert!(stats.gpu_memory_bytes > 0, "GPU resources accounted");

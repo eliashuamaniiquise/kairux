@@ -336,6 +336,24 @@ pub struct DiagnosticsInfo {
     pub gpu_unsupported_ops: String,
     /// CPU milliseconds inside vkQueueSubmit (last submit).
     pub gpu_submit_ms: f64,
+    /// GPU execution milliseconds (timestamp queries; 0 = n/a).
+    pub gpu_time_ms: f64,
+    /// Explicit GPU readbacks performed (lifetime).
+    pub gpu_readbacks: u64,
+    /// Presentation mode ("native" swapchain / "cpu-mirror").
+    pub gpu_present_mode: String,
+    /// Swapchain images alive (0 in mirror mode).
+    pub gpu_swapchain_images: usize,
+    /// Frames in flight (2 native, 1 mirror).
+    pub gpu_frames_in_flight: usize,
+    /// Rect batches submitted in the last frame.
+    pub gpu_batches: usize,
+    /// Textures held in the GPU cache.
+    pub gpu_textures: usize,
+    /// Texture cache hits (lifetime).
+    pub gpu_texture_hits: u64,
+    /// Texture cache misses/uploads (lifetime).
+    pub gpu_texture_misses: u64,
     /// Active backend name (e.g. `"cpu"`).
     pub backend: String,
     /// Estados locales retenidos *antes* de esta construcción

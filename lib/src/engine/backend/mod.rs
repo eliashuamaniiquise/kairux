@@ -28,6 +28,30 @@ pub(super) use cpu::CpuBackend;
 #[cfg(feature = "vulkan")]
 pub(super) use gpu::GpuBackend;
 
+/// A native window surface the backend may present to
+/// directly (as opposed to the CPU mirror). Populated by
+/// the platform host after window creation.
+#[derive(Clone, Copy, Debug)]
+pub enum NativeSurface {
+    /// X11 window via Xlib (`VK_KHR_xlib_surface`).
+    Xlib {
+        display: *mut std::os::raw::c_void,
+        window: u64,
+    },
+}
+
+/// How finished frames reach the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresentMode {
+    /// Backend renders into a CPU-visible mirror; the host
+    /// presents those pixels (CPU backend, GPU offscreen).
+    #[default]
+    CpuMirror,
+    /// Backend presents natively (swapchain); no per-frame
+    /// readback on the normal path.
+    Native,
+}
+
 /// Which backend a frame should use. `Auto` currently means
 /// CPU: the Phase-05A GPU backend only supports a subset of
 /// operations, and Auto must never silently degrade a frame,
@@ -67,6 +91,39 @@ pub(super) trait RenderBackend {
     /// GPU facts for diagnostics (all-default on CPU).
     fn gpu_info(&self) -> GpuInfo {
         GpuInfo::default()
+    }
+
+    /// Attaches a native window surface for direct
+    /// presentation. Returns whether attachment succeeded;
+    /// false keeps the CPU-mirror presentation path.
+    fn set_native_surface(&mut self, _surface: &NativeSurface) -> bool {
+        false
+    }
+
+    /// Current presentation mode (see `PresentMode`).
+    fn present_mode(&self) -> PresentMode {
+        PresentMode::CpuMirror
+    }
+
+    /// Explicit readback of the last rendered frame into
+    /// the CPU mirror (PPM/tests). No-op on CPU.
+    fn readback(&mut self) {}
+
+    /// Enables/disables the automatic per-frame readback
+    /// (offscreen GPU mode). Disabled = mirror goes stale
+    /// until `readback()` is called explicitly (bench A).
+    fn set_readback_enabled(&mut self, _enabled: bool) {}
+
+    /// Whether this backend can execute every command in
+    /// the scene (strict GPU preference rejects otherwise).
+    fn supports_scene(&self, commands: &[DrawCommand<'_>]) -> bool {
+        self.unsupported_op(commands).is_none()
+    }
+
+    /// First unsupported operation in the scene, if any
+    /// (diagnostics + strict-mode error messages).
+    fn unsupported_op(&self, _commands: &[DrawCommand<'_>]) -> Option<&'static str> {
+        None
     }
 
     /// Layer/compositing counters of the last frame

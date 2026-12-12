@@ -294,6 +294,14 @@ pub(crate) type PFN_vkCmdPushConstants =
     unsafe extern "system" fn(VkCommandBuffer, VkFlags, u32, u32, *const c_void);
 pub(crate) type PFN_vkCmdDrawIndexed =
     unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32, i32, u32);
+pub(crate) type PFN_vkCmdCopyBufferToImage = unsafe extern "system" fn(
+    VkCommandBuffer,
+    VkBuffer,
+    VkImage,
+    u32,
+    u32,
+    *const VkBufferImageCopy,
+);
 pub(crate) type PFN_vkCmdCopyImageToBuffer = unsafe extern "system" fn(
     VkCommandBuffer,
     VkImage,
@@ -313,6 +321,141 @@ pub(crate) type PFN_vkWaitForFences =
     unsafe extern "system" fn(VkDevice, u32, *const VkFence, VkBool32, u64) -> VkResult;
 pub(crate) type PFN_vkResetFences =
     unsafe extern "system" fn(VkDevice, u32, *const VkFence) -> VkResult;
+pub(crate) type PFN_vkCreateQueryPool = unsafe extern "system" fn(
+    VkDevice,
+    *const VkQueryPoolCreateInfo,
+    *const c_void,
+    *mut VkQueryPool,
+) -> VkResult;
+pub(crate) type PFN_vkDestroyQueryPool =
+    unsafe extern "system" fn(VkDevice, VkQueryPool, *const c_void);
+pub(crate) type PFN_vkCmdResetQueryPool =
+    unsafe extern "system" fn(VkCommandBuffer, VkQueryPool, u32, u32);
+pub(crate) type PFN_vkCmdWriteTimestamp =
+    unsafe extern "system" fn(VkCommandBuffer, VkFlags, VkQueryPool, u32);
+pub(crate) type PFN_vkEnumerateDeviceExtensionProperties = unsafe extern "system" fn(
+    VkPhysicalDevice,
+    *const c_char,
+    *mut u32,
+    *mut VkExtensionProperties,
+) -> VkResult;
+pub(crate) type PFN_vkCreateXlibSurfaceKHR = unsafe extern "system" fn(
+    VkInstance,
+    *const VkXlibSurfaceCreateInfoKHR,
+    *const c_void,
+    *mut VkSurfaceKHR,
+) -> VkResult;
+pub(crate) type PFN_vkDestroySurfaceKHR =
+    unsafe extern "system" fn(VkInstance, VkSurfaceKHR, *const c_void);
+pub(crate) type PFN_vkGetPhysicalDeviceSurfaceSupportKHR =
+    unsafe extern "system" fn(VkPhysicalDevice, u32, VkSurfaceKHR, *mut VkBool32) -> VkResult;
+pub(crate) type PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR =
+    unsafe extern "system" fn(
+        VkPhysicalDevice,
+        VkSurfaceKHR,
+        *mut VkSurfaceCapabilitiesKHR,
+    ) -> VkResult;
+pub(crate) type PFN_vkGetPhysicalDeviceSurfaceFormatsKHR = unsafe extern "system" fn(
+    VkPhysicalDevice,
+    VkSurfaceKHR,
+    *mut u32,
+    *mut VkSurfaceFormatKHR,
+) -> VkResult;
+pub(crate) type PFN_vkGetPhysicalDeviceSurfacePresentModesKHR =
+    unsafe extern "system" fn(VkPhysicalDevice, VkSurfaceKHR, *mut u32, *mut u32) -> VkResult;
+pub(crate) type PFN_vkCreateSwapchainKHR = unsafe extern "system" fn(
+    VkDevice,
+    *const VkSwapchainCreateInfoKHR,
+    *const c_void,
+    *mut VkSwapchainKHR,
+) -> VkResult;
+pub(crate) type PFN_vkDestroySwapchainKHR =
+    unsafe extern "system" fn(VkDevice, VkSwapchainKHR, *const c_void);
+pub(crate) type PFN_vkGetSwapchainImagesKHR =
+    unsafe extern "system" fn(VkDevice, VkSwapchainKHR, *mut u32, *mut VkImage) -> VkResult;
+pub(crate) type PFN_vkAcquireNextImageKHR = unsafe extern "system" fn(
+    VkDevice,
+    VkSwapchainKHR,
+    u64,
+    VkSemaphore,
+    VkFence,
+    *mut u32,
+) -> VkResult;
+pub(crate) type PFN_vkQueuePresentKHR =
+    unsafe extern "system" fn(VkQueue, *const VkPresentInfoKHR) -> VkResult;
+pub(crate) type PFN_vkCreateSemaphore = unsafe extern "system" fn(
+    VkDevice,
+    *const VkSemaphoreCreateInfo,
+    *const c_void,
+    *mut VkSemaphore,
+) -> VkResult;
+pub(crate) type PFN_vkDestroySemaphore =
+    unsafe extern "system" fn(VkDevice, VkSemaphore, *const c_void);
+pub(crate) type PFN_vkCreateSampler = unsafe extern "system" fn(
+    VkDevice,
+    *const VkSamplerCreateInfo,
+    *const c_void,
+    *mut VkSampler,
+) -> VkResult;
+pub(crate) type PFN_vkDestroySampler =
+    unsafe extern "system" fn(VkDevice, VkSampler, *const c_void);
+pub(crate) type PFN_vkCreateDescriptorSetLayout = unsafe extern "system" fn(
+    VkDevice,
+    *const VkDescriptorSetLayoutCreateInfo,
+    *const c_void,
+    *mut VkDescriptorSetLayout,
+) -> VkResult;
+pub(crate) type PFN_vkDestroyDescriptorSetLayout =
+    unsafe extern "system" fn(VkDevice, VkDescriptorSetLayout, *const c_void);
+pub(crate) type PFN_vkCreateDescriptorPool = unsafe extern "system" fn(
+    VkDevice,
+    *const VkDescriptorPoolCreateInfo,
+    *const c_void,
+    *mut VkDescriptorPool,
+) -> VkResult;
+pub(crate) type PFN_vkDestroyDescriptorPool =
+    unsafe extern "system" fn(VkDevice, VkDescriptorPool, *const c_void);
+pub(crate) type PFN_vkAllocateDescriptorSets = unsafe extern "system" fn(
+    VkDevice,
+    *const VkDescriptorSetAllocateInfo,
+    *mut VkDescriptorSet,
+) -> VkResult;
+pub(crate) type PFN_vkFreeDescriptorSets =
+    unsafe extern "system" fn(VkDevice, VkDescriptorPool, u32, *const VkDescriptorSet) -> VkResult;
+pub(crate) type PFN_vkUpdateDescriptorSets =
+    unsafe extern "system" fn(VkDevice, u32, *const VkWriteDescriptorSet, u32, *const c_void);
+pub(crate) type PFN_vkCmdBindDescriptorSets = unsafe extern "system" fn(
+    VkCommandBuffer,
+    u32,
+    VkPipelineLayout,
+    u32,
+    u32,
+    *const VkDescriptorSet,
+    u32,
+    *const u32,
+);
+pub(crate) type PFN_vkCmdPipelineBarrier = unsafe extern "system" fn(
+    VkCommandBuffer,
+    VkFlags,
+    VkFlags,
+    VkFlags,
+    u32,
+    *const c_void,
+    u32,
+    *const c_void,
+    u32,
+    *const VkImageMemoryBarrier,
+);
+pub(crate) type PFN_vkGetQueryPoolResults = unsafe extern "system" fn(
+    VkDevice,
+    VkQueryPool,
+    u32,
+    u32,
+    usize,
+    *mut c_void,
+    VkDeviceSize,
+    VkFlags,
+) -> VkResult;
 
 /// All entry points the 05A pipeline calls, resolved once.
 /// Instance-level functions load at `load()`; device-level
@@ -336,6 +479,18 @@ pub(crate) struct VulkanLib {
         Option<PFN_vkGetPhysicalDeviceFormatProperties>,
     pub(crate) create_device: Option<PFN_vkCreateDevice>,
     pub(crate) get_device_proc_addr: Option<PFN_vkGetDeviceProcAddr>,
+    pub(crate) enumerate_device_extension_properties:
+        Option<PFN_vkEnumerateDeviceExtensionProperties>,
+    pub(crate) create_xlib_surface: Option<PFN_vkCreateXlibSurfaceKHR>,
+    pub(crate) destroy_surface: Option<PFN_vkDestroySurfaceKHR>,
+    pub(crate) get_physical_device_surface_support:
+        Option<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>,
+    pub(crate) get_physical_device_surface_capabilities:
+        Option<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>,
+    pub(crate) get_physical_device_surface_formats:
+        Option<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>,
+    pub(crate) get_physical_device_surface_present_modes:
+        Option<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>,
     // Device-level (filled by load_device).
     pub(crate) destroy_device: Option<PFN_vkDestroyDevice>,
     pub(crate) get_device_queue: Option<PFN_vkGetDeviceQueue>,
@@ -383,10 +538,34 @@ pub(crate) struct VulkanLib {
     pub(crate) cmd_push_constants: Option<PFN_vkCmdPushConstants>,
     pub(crate) cmd_draw_indexed: Option<PFN_vkCmdDrawIndexed>,
     pub(crate) cmd_copy_image_to_buffer: Option<PFN_vkCmdCopyImageToBuffer>,
+    pub(crate) cmd_copy_buffer_to_image: Option<PFN_vkCmdCopyBufferToImage>,
     pub(crate) create_fence: Option<PFN_vkCreateFence>,
     pub(crate) destroy_fence: Option<PFN_vkDestroyFence>,
     pub(crate) wait_for_fences: Option<PFN_vkWaitForFences>,
     pub(crate) reset_fences: Option<PFN_vkResetFences>,
+    pub(crate) create_query_pool: Option<PFN_vkCreateQueryPool>,
+    pub(crate) destroy_query_pool: Option<PFN_vkDestroyQueryPool>,
+    pub(crate) cmd_reset_query_pool: Option<PFN_vkCmdResetQueryPool>,
+    pub(crate) cmd_write_timestamp: Option<PFN_vkCmdWriteTimestamp>,
+    pub(crate) get_query_pool_results: Option<PFN_vkGetQueryPoolResults>,
+    pub(crate) create_swapchain: Option<PFN_vkCreateSwapchainKHR>,
+    pub(crate) destroy_swapchain: Option<PFN_vkDestroySwapchainKHR>,
+    pub(crate) get_swapchain_images: Option<PFN_vkGetSwapchainImagesKHR>,
+    pub(crate) acquire_next_image: Option<PFN_vkAcquireNextImageKHR>,
+    pub(crate) queue_present: Option<PFN_vkQueuePresentKHR>,
+    pub(crate) create_semaphore: Option<PFN_vkCreateSemaphore>,
+    pub(crate) destroy_semaphore: Option<PFN_vkDestroySemaphore>,
+    pub(crate) create_sampler: Option<PFN_vkCreateSampler>,
+    pub(crate) destroy_sampler: Option<PFN_vkDestroySampler>,
+    pub(crate) create_descriptor_set_layout: Option<PFN_vkCreateDescriptorSetLayout>,
+    pub(crate) destroy_descriptor_set_layout: Option<PFN_vkDestroyDescriptorSetLayout>,
+    pub(crate) create_descriptor_pool: Option<PFN_vkCreateDescriptorPool>,
+    pub(crate) destroy_descriptor_pool: Option<PFN_vkDestroyDescriptorPool>,
+    pub(crate) allocate_descriptor_sets: Option<PFN_vkAllocateDescriptorSets>,
+    pub(crate) free_descriptor_sets: Option<PFN_vkFreeDescriptorSets>,
+    pub(crate) update_descriptor_sets: Option<PFN_vkUpdateDescriptorSets>,
+    pub(crate) cmd_bind_descriptor_sets: Option<PFN_vkCmdBindDescriptorSets>,
+    pub(crate) cmd_pipeline_barrier: Option<PFN_vkCmdPipelineBarrier>,
 }
 
 impl VulkanLib {
@@ -429,6 +608,13 @@ impl VulkanLib {
                 get_physical_device_format_properties: None,
                 create_device: None,
                 get_device_proc_addr: None,
+                enumerate_device_extension_properties: None,
+                create_xlib_surface: None,
+                destroy_surface: None,
+                get_physical_device_surface_support: None,
+                get_physical_device_surface_capabilities: None,
+                get_physical_device_surface_formats: None,
+                get_physical_device_surface_present_modes: None,
                 destroy_device: None,
                 get_device_queue: None,
                 device_wait_idle: None,
@@ -475,10 +661,34 @@ impl VulkanLib {
                 cmd_push_constants: None,
                 cmd_draw_indexed: None,
                 cmd_copy_image_to_buffer: None,
+                cmd_copy_buffer_to_image: None,
                 create_fence: None,
                 destroy_fence: None,
                 wait_for_fences: None,
                 reset_fences: None,
+                create_query_pool: None,
+                destroy_query_pool: None,
+                cmd_reset_query_pool: None,
+                cmd_write_timestamp: None,
+                get_query_pool_results: None,
+                create_swapchain: None,
+                destroy_swapchain: None,
+                get_swapchain_images: None,
+                acquire_next_image: None,
+                queue_present: None,
+                create_semaphore: None,
+                destroy_semaphore: None,
+                create_sampler: None,
+                destroy_sampler: None,
+                create_descriptor_set_layout: None,
+                destroy_descriptor_set_layout: None,
+                create_descriptor_pool: None,
+                destroy_descriptor_pool: None,
+                allocate_descriptor_sets: None,
+                free_descriptor_sets: None,
+                update_descriptor_sets: None,
+                cmd_bind_descriptor_sets: None,
+                cmd_pipeline_barrier: None,
             })
         }
     }
@@ -544,6 +754,41 @@ impl VulkanLib {
                 get_device_proc_addr,
                 "vkGetDeviceProcAddr",
                 PFN_vkGetDeviceProcAddr
+            );
+            inst!(
+                enumerate_device_extension_properties,
+                "vkEnumerateDeviceExtensionProperties",
+                PFN_vkEnumerateDeviceExtensionProperties
+            );
+            inst!(
+                create_xlib_surface,
+                "vkCreateXlibSurfaceKHR",
+                PFN_vkCreateXlibSurfaceKHR
+            );
+            inst!(
+                destroy_surface,
+                "vkDestroySurfaceKHR",
+                PFN_vkDestroySurfaceKHR
+            );
+            inst!(
+                get_physical_device_surface_support,
+                "vkGetPhysicalDeviceSurfaceSupportKHR",
+                PFN_vkGetPhysicalDeviceSurfaceSupportKHR
+            );
+            inst!(
+                get_physical_device_surface_capabilities,
+                "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+                PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR
+            );
+            inst!(
+                get_physical_device_surface_formats,
+                "vkGetPhysicalDeviceSurfaceFormatsKHR",
+                PFN_vkGetPhysicalDeviceSurfaceFormatsKHR
+            );
+            inst!(
+                get_physical_device_surface_present_modes,
+                "vkGetPhysicalDeviceSurfacePresentModesKHR",
+                PFN_vkGetPhysicalDeviceSurfacePresentModesKHR
             );
             Ok(())
         }
@@ -628,10 +873,47 @@ impl VulkanLib {
             self.cmd_draw_indexed = dev!("vkCmdDrawIndexed", PFN_vkCmdDrawIndexed);
             self.cmd_copy_image_to_buffer =
                 dev!("vkCmdCopyImageToBuffer", PFN_vkCmdCopyImageToBuffer);
+            self.cmd_copy_buffer_to_image =
+                dev!("vkCmdCopyBufferToImage", PFN_vkCmdCopyBufferToImage);
             self.create_fence = dev!("vkCreateFence", PFN_vkCreateFence);
             self.destroy_fence = dev!("vkDestroyFence", PFN_vkDestroyFence);
             self.wait_for_fences = dev!("vkWaitForFences", PFN_vkWaitForFences);
             self.reset_fences = dev!("vkResetFences", PFN_vkResetFences);
+            self.create_query_pool = dev!("vkCreateQueryPool", PFN_vkCreateQueryPool);
+            self.destroy_query_pool = dev!("vkDestroyQueryPool", PFN_vkDestroyQueryPool);
+            self.cmd_reset_query_pool = dev!("vkCmdResetQueryPool", PFN_vkCmdResetQueryPool);
+            self.cmd_write_timestamp = dev!("vkCmdWriteTimestamp", PFN_vkCmdWriteTimestamp);
+            self.get_query_pool_results = dev!("vkGetQueryPoolResults", PFN_vkGetQueryPoolResults);
+            self.create_swapchain = dev!("vkCreateSwapchainKHR", PFN_vkCreateSwapchainKHR);
+            self.destroy_swapchain = dev!("vkDestroySwapchainKHR", PFN_vkDestroySwapchainKHR);
+            self.get_swapchain_images =
+                dev!("vkGetSwapchainImagesKHR", PFN_vkGetSwapchainImagesKHR);
+            self.acquire_next_image = dev!("vkAcquireNextImageKHR", PFN_vkAcquireNextImageKHR);
+            self.queue_present = dev!("vkQueuePresentKHR", PFN_vkQueuePresentKHR);
+            self.create_semaphore = dev!("vkCreateSemaphore", PFN_vkCreateSemaphore);
+            self.destroy_semaphore = dev!("vkDestroySemaphore", PFN_vkDestroySemaphore);
+            self.create_sampler = dev!("vkCreateSampler", PFN_vkCreateSampler);
+            self.destroy_sampler = dev!("vkDestroySampler", PFN_vkDestroySampler);
+            self.create_descriptor_set_layout = dev!(
+                "vkCreateDescriptorSetLayout",
+                PFN_vkCreateDescriptorSetLayout
+            );
+            self.destroy_descriptor_set_layout = dev!(
+                "vkDestroyDescriptorSetLayout",
+                PFN_vkDestroyDescriptorSetLayout
+            );
+            self.create_descriptor_pool =
+                dev!("vkCreateDescriptorPool", PFN_vkCreateDescriptorPool);
+            self.destroy_descriptor_pool =
+                dev!("vkDestroyDescriptorPool", PFN_vkDestroyDescriptorPool);
+            self.allocate_descriptor_sets =
+                dev!("vkAllocateDescriptorSets", PFN_vkAllocateDescriptorSets);
+            self.free_descriptor_sets = dev!("vkFreeDescriptorSets", PFN_vkFreeDescriptorSets);
+            self.update_descriptor_sets =
+                dev!("vkUpdateDescriptorSets", PFN_vkUpdateDescriptorSets);
+            self.cmd_bind_descriptor_sets =
+                dev!("vkCmdBindDescriptorSets", PFN_vkCmdBindDescriptorSets);
+            self.cmd_pipeline_barrier = dev!("vkCmdPipelineBarrier", PFN_vkCmdPipelineBarrier);
             Ok(())
         }
     }

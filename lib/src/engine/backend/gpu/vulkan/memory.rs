@@ -212,6 +212,33 @@ impl GpuImage {
         width: u32,
         height: u32,
     ) -> GpuResult<Self> {
+        Self::create_with_usage(
+            ctx,
+            width,
+            height,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        )
+    }
+
+    /// Sampled texture image (upload target for DrawImage).
+    pub(crate) fn create_texture(ctx: &VulkanContext, width: u32, height: u32) -> GpuResult<Self> {
+        Self::create_with_usage(
+            ctx,
+            width,
+            height,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        )
+    }
+
+    fn create_with_usage(
+        ctx: &VulkanContext,
+        width: u32,
+        height: u32,
+        usage: VkFlags,
+        memory_flags: VkFlags,
+    ) -> GpuResult<Self> {
         // SAFETY: as GpuBuffer::create; partial failures
         // destroy in reverse order.
         unsafe {
@@ -232,7 +259,7 @@ impl GpuImage {
                 array_layers: 1,
                 samples: VK_SAMPLE_COUNT_1_BIT,
                 tiling: VK_IMAGE_TILING_OPTIMAL,
-                usage: VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                usage,
                 sharing_mode: 0,
                 queue_family_index_count: 0,
                 p_queue_family_indices: ptr::null(),
@@ -252,7 +279,7 @@ impl GpuImage {
             let Some(memory_type) = find_memory_type(
                 &ctx.memory_props,
                 requirements.memory_type_bits,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                memory_flags,
             ) else {
                 if let Some(destroy) = destroy_image {
                     destroy(ctx.device, image, ptr::null());
@@ -332,6 +359,20 @@ impl GpuImage {
                 memory,
                 bytes: requirements.size as usize,
             })
+        }
+    }
+}
+
+impl GpuImage {
+    #[cfg(test)]
+    pub(crate) fn null_for_test() -> Self {
+        Self {
+            device: VK_NULL_HANDLE,
+            env: None,
+            image: VK_NULL_HANDLE,
+            view: VK_NULL_HANDLE,
+            memory: VK_NULL_HANDLE,
+            bytes: 0,
         }
     }
 }

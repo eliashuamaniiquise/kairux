@@ -363,19 +363,28 @@ impl<A: Application> Runtime<A> {
                 gpu_memory_bytes: gpu.memory_bytes,
                 gpu_unsupported_ops: gpu.unsupported_ops.clone(),
                 gpu_submit_ms: gpu.submit_duration.as_secs_f64() * 1e3,
+                gpu_time_ms: gpu.gpu_time_ns as f64 / 1e6,
+                gpu_readbacks: gpu.readbacks,
+                gpu_present_mode: gpu.present_mode.clone(),
+                gpu_swapchain_images: gpu.swapchain_images,
+                gpu_frames_in_flight: gpu.frames_in_flight,
+                gpu_batches: gpu.batches,
+                gpu_textures: gpu.textures,
+                gpu_texture_hits: gpu.texture_hits,
+                gpu_texture_misses: gpu.texture_misses,
                 backend: frame.backend_name().to_string(),
             }
         };
         let scroll_offsets = frame.scroll_offsets_snapshot();
         let (root, outcome) = build_with_store(
-                &application,
-                config.theme(),
-                &mut store,
-                diagnostics,
-                scroll_offsets,
-                None,
-            )
-            .map_err(state_io)?;
+            &application,
+            config.theme(),
+            &mut store,
+            diagnostics,
+            scroll_offsets,
+            None,
+        )
+        .map_err(state_io)?;
         frame.render(&root).map_err(io::Error::other)?;
         let mut focus = focus::FocusManager::new();
         focus.apply_registry(outcome.destinations);
@@ -429,6 +438,12 @@ impl<A: Application> Runtime<A> {
     /// entre renders mientras viva el runtime.
     pub fn frame(&self) -> &Frame {
         &self.frame
+    }
+
+    /// Mutable frame access (e.g. attaching a native GPU
+    /// surface from the platform host after window creation).
+    pub fn frame_mut(&mut self) -> &mut Frame {
+        &mut self.frame
     }
 
     /// Libera la caché de glifos (p. ej. ante `onLowMemory` de
@@ -502,9 +517,15 @@ impl<A: Application> Runtime<A> {
         self.render_revealing(at, None)
     }
 
-    fn render_revealing(&mut self, at: Option<Instant>, target: Option<ButtonId>) -> io::Result<()> {
+    fn render_revealing(
+        &mut self,
+        at: Option<Instant>,
+        target: Option<ButtonId>,
+    ) -> io::Result<()> {
         self.ensure_active("renderizar")?;
-        self.frame.render_revealing(&self.root, target).map_err(io::Error::other)?;
+        self.frame
+            .render_revealing(&self.root, target)
+            .map_err(io::Error::other)?;
         if self.pending == Invalidation::Paint {
             self.pending = Invalidation::None;
         }
@@ -534,7 +555,9 @@ impl<A: Application> Runtime<A> {
             return None;
         }
         let key = self.focus.focused()?;
-        self.focus.destinations().iter()
+        self.focus
+            .destinations()
+            .iter()
             .find(|destination| &destination.key == key)?
             .button_id
     }
@@ -547,14 +570,18 @@ impl<A: Application> Runtime<A> {
         if open {
             self.keyboard_scroll.begin_reveal();
             if let Some(target) = self.active_editor_button() {
-                let offsets = self.frame.scroll_offsets_to_reveal(&self.root, target)
+                let offsets = self
+                    .frame
+                    .scroll_offsets_to_reveal(&self.root, target)
                     .map_err(io::Error::other)?;
                 for (id, offset) in offsets {
-                    self.keyboard_scroll.reveal(id, self.frame.scroll_offset(id), offset, now);
+                    self.keyboard_scroll
+                        .reveal(id, self.frame.scroll_offset(id), offset, now);
                 }
             }
         } else {
-            self.keyboard_scroll.restore(|id| self.frame.scroll_offset(id), now);
+            self.keyboard_scroll
+                .restore(|id| self.frame.scroll_offset(id), now);
         }
         self.render_at(Some(now))?;
         self.pending = Invalidation::None;
@@ -665,9 +692,12 @@ impl<A: Application> Runtime<A> {
     /// Replaces one declared region while retaining the application and runtime.
     pub fn patch_live_layout(&mut self, name: &str, source: &str) -> Result<(), String> {
         let layout = crate::live_layout::LiveLayout::parse(source)?;
-        let region = self.root.find_live_region(name)
+        let region = self
+            .root
+            .find_live_region(name)
             .ok_or_else(|| format!("la región {name} no está en la vista activa"))?;
-        *region = layout.build(self.config.theme(), |key| self.application.live_value(key))
+        *region = layout
+            .build(self.config.theme(), |key| self.application.live_value(key))
             .live_region(name);
         self.frame.pointer_cancel();
         self.capture_session = None;
@@ -776,7 +806,8 @@ impl<A: Application> Runtime<A> {
             return Ok(FrameOutcome::new(
                 false,
                 false,
-                step.needs_next_frame || self.keyboard_scroll.is_active()
+                step.needs_next_frame
+                    || self.keyboard_scroll.is_active()
                     || self.pending != Invalidation::None,
             ));
         }
@@ -799,7 +830,8 @@ impl<A: Application> Runtime<A> {
         Ok(FrameOutcome::new(
             rendered,
             rendered && was_rebuild,
-            step.needs_next_frame || self.keyboard_scroll.is_active()
+            step.needs_next_frame
+                || self.keyboard_scroll.is_active()
                 || self.pending != Invalidation::None,
         ))
     }
@@ -857,7 +889,8 @@ impl<A: Application> Runtime<A> {
                     .map(|key| format!("{}:{}", key.scope(), key.name()))
             }),
             last_focus_to: self.focus.last_transition().and_then(|tr| {
-                tr.to.as_ref()
+                tr.to
+                    .as_ref()
                     .map(|key| format!("{}:{}", key.scope(), key.name()))
             }),
             window_focused: self.focus.window_focused(),
@@ -876,14 +909,23 @@ impl<A: Application> Runtime<A> {
             layer_composite_ms: frame_stats.layer_composite_duration.as_secs_f64() * 1e3,
             filter_ms: frame_stats.filter_duration.as_secs_f64() * 1e3,
             pixels_processed: frame_stats.pixels_processed,
-                gpu_available: gpu.available,
-                gpu_device_name: gpu.device_name.clone(),
-                gpu_device_type: gpu.device_type.clone(),
-                gpu_api_version: gpu.api_version.clone(),
-                gpu_draw_calls: gpu.draw_calls,
-                gpu_memory_bytes: gpu.memory_bytes,
-                gpu_unsupported_ops: gpu.unsupported_ops.clone(),
-                gpu_submit_ms: gpu.submit_duration.as_secs_f64() * 1e3,
+            gpu_available: gpu.available,
+            gpu_device_name: gpu.device_name.clone(),
+            gpu_device_type: gpu.device_type.clone(),
+            gpu_api_version: gpu.api_version.clone(),
+            gpu_draw_calls: gpu.draw_calls,
+            gpu_memory_bytes: gpu.memory_bytes,
+            gpu_unsupported_ops: gpu.unsupported_ops.clone(),
+            gpu_submit_ms: gpu.submit_duration.as_secs_f64() * 1e3,
+            gpu_time_ms: gpu.gpu_time_ns as f64 / 1e6,
+            gpu_readbacks: gpu.readbacks,
+            gpu_present_mode: gpu.present_mode.clone(),
+            gpu_swapchain_images: gpu.swapchain_images,
+            gpu_frames_in_flight: gpu.frames_in_flight,
+            gpu_batches: gpu.batches,
+            gpu_textures: gpu.textures,
+            gpu_texture_hits: gpu.texture_hits,
+            gpu_texture_misses: gpu.texture_misses,
             backend: self.frame.backend_name().to_string(),
         }
     }
@@ -911,7 +953,8 @@ impl<A: Application> Runtime<A> {
             self.root = root;
             for (name, layout) in &self.live_layouts {
                 if let Some(region) = self.root.find_live_region(name) {
-                    *region = layout.build(self.config.theme(), |key| self.application.live_value(key))
+                    *region = layout
+                        .build(self.config.theme(), |key| self.application.live_value(key))
                         .live_region(name);
                 }
             }
@@ -1111,7 +1154,8 @@ impl<A: Application> Runtime<A> {
                 text = c.text().to_string();
                 let (a, f) = c.selection_utf16();
                 let (s0, e0) = if a <= f { (a, f) } else { (f, a) };
-                ss = s0; se = e0;
+                ss = s0;
+                se = e0;
                 comp = c.composing_range().and_then(|r| {
                     let s = crate::editing::utf8_offset_to_utf16(c.text(), r.start).ok()?;
                     let e = crate::editing::utf8_offset_to_utf16(c.text(), r.end).ok()?;
@@ -1119,23 +1163,45 @@ impl<A: Application> Runtime<A> {
                 });
             }
         }
-        (self.ime_session, self.ime_target_generation, text, ss, se, comp)
+        (
+            self.ime_session,
+            self.ime_target_generation,
+            text,
+            ss,
+            se,
+            comp,
+        )
     }
 
-    pub fn ime_session(&self) -> u64 { self.ime_session }
-    pub fn ime_target_generation(&self) -> u64 { self.ime_target_generation }
+    pub fn ime_session(&self) -> u64 {
+        self.ime_session
+    }
+    pub fn ime_target_generation(&self) -> u64 {
+        self.ime_target_generation
+    }
 
     pub fn has_active_text_editor(&self) -> bool {
-        if !self.focus.window_focused() { return false; }
-        let Some(key) = self.focus.focused() else { return false; };
-        if !self.text_bindings.iter().any(|b| b.key() == key) { return false; }
+        if !self.focus.window_focused() {
+            return false;
+        }
+        let Some(key) = self.focus.focused() else {
+            return false;
+        };
+        if !self.text_bindings.iter().any(|b| b.key() == key) {
+            return false;
+        }
         if let Some(state) = self.store.get_ref::<crate::widgets::TextFieldState>(key) {
             return state.is_enabled() && !state.is_readonly();
         }
         true
     }
 
-    fn dispatch_ime_mut<F>(&mut self, session: u64, target_generation: u64, f: F) -> io::Result<EventOutcome>
+    fn dispatch_ime_mut<F>(
+        &mut self,
+        session: u64,
+        target_generation: u64,
+        f: F,
+    ) -> io::Result<EventOutcome>
     where
         F: FnOnce(&mut crate::editing::TextEditingController) -> bool,
     {
@@ -1266,8 +1332,7 @@ impl<A: Application> Runtime<A> {
                 // Sesión de captura ligada a (botón, clave): si un
                 // rebuild posterior cambia la clave bajo este
                 // botón, el gesto se cancelará, no se transferirá.
-                self.capture_session =
-                    Some((id, self.pointer_bindings[position].key().clone()));
+                self.capture_session = Some((id, self.pointer_bindings[position].key().clone()));
                 if self.invoke_pointer(position, PointerPhase::Down, x, y) {
                     rebuilt = self.rebuild_after_click();
                     render_needed = true;
@@ -1363,8 +1428,7 @@ impl<A: Application> Runtime<A> {
         {
             let session_matches = match &self.capture_session {
                 Some((session_id, session_key)) => {
-                    *session_id == pid
-                        && self.pointer_bindings[position].key() == session_key
+                    *session_id == pid && self.pointer_bindings[position].key() == session_key
                 }
                 None => true,
             };
@@ -1373,9 +1437,7 @@ impl<A: Application> Runtime<A> {
                 return (was_pressed, false);
             }
             let changed = match rect_before {
-                Some(rect) => {
-                    self.invoke_pointer_with_rect(position, PointerPhase::Up, x, y, rect)
-                }
+                Some(rect) => self.invoke_pointer_with_rect(position, PointerPhase::Up, x, y, rect),
                 None => false,
             };
             let rebuilt = if changed {
@@ -1495,45 +1557,77 @@ impl<A: Application> Runtime<A> {
                 self.dispatch_focus(FocusCommand::Request(key))?
             }
             Event::FocusNext if !suspended => self.dispatch_focus(FocusCommand::Next)?,
-            Event::FocusPrevious if !suspended => {
-                self.dispatch_focus(FocusCommand::Previous)?
-            }
-            Event::FocusCleared if !suspended => {
-                self.dispatch_focus(FocusCommand::Clear)?
-            }
+            Event::FocusPrevious if !suspended => self.dispatch_focus(FocusCommand::Previous)?,
+            Event::FocusCleared if !suspended => self.dispatch_focus(FocusCommand::Clear)?,
             Event::TextInput(text) if !suspended => {
                 self.dispatch_edit(crate::editing::EditEvent::Text(text))?
             }
             Event::EditCommand(command) if !suspended => {
                 self.dispatch_edit(crate::editing::EditEvent::Command(command))?
             }
-            Event::ImeCommitText { text, new_cursor_position, session, target_generation } if !suspended => {
-                self.dispatch_ime_mut(session, target_generation, |c| c.commit_text(&text, new_cursor_position))?
-            }
-            Event::ImeSetComposing { text, new_cursor_position, session, target_generation } if !suspended => {
-                self.dispatch_ime_mut(session, target_generation, |c| c.set_composing_text(&text, new_cursor_position))?
-            }
-            Event::ImeSetComposingRegion { start_utf16, end_utf16, session, target_generation } if !suspended => {
-                self.dispatch_ime_mut(session, target_generation, |c| c.set_composing_region_utf16(start_utf16, end_utf16).unwrap_or(false))?
-            }
-            Event::ImeFinishComposing { session, target_generation } if !suspended => {
+            Event::ImeCommitText {
+                text,
+                new_cursor_position,
+                session,
+                target_generation,
+            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
+                c.commit_text(&text, new_cursor_position)
+            })?,
+            Event::ImeSetComposing {
+                text,
+                new_cursor_position,
+                session,
+                target_generation,
+            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
+                c.set_composing_text(&text, new_cursor_position)
+            })?,
+            Event::ImeSetComposingRegion {
+                start_utf16,
+                end_utf16,
+                session,
+                target_generation,
+            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
+                c.set_composing_region_utf16(start_utf16, end_utf16)
+                    .unwrap_or(false)
+            })?,
+            Event::ImeFinishComposing {
+                session,
+                target_generation,
+            } if !suspended => {
                 self.dispatch_ime_mut(session, target_generation, |c| c.finish_composing_text())?
             }
-            Event::ImeCancelComposing { session, target_generation } if !suspended => {
+            Event::ImeCancelComposing {
+                session,
+                target_generation,
+            } if !suspended => {
                 self.dispatch_ime_mut(session, target_generation, |c| c.cancel_composing_text())?
             }
-            Event::ImeSetSelection { start_utf16, end_utf16, session, target_generation } if !suspended => {
-                self.dispatch_ime_mut(session, target_generation, |c| c.set_selection_utf16(start_utf16, end_utf16).unwrap_or(false))?
-            }
-            Event::ImeDeleteSurrounding { before_utf16, after_utf16, session, target_generation } if !suspended => {
-                self.dispatch_ime_mut(session, target_generation, |c| c.delete_surrounding_text_utf16(before_utf16, after_utf16))?
-            }
-            Event::ImeDeleteSurroundingCodePoints { before, after, session, target_generation } if !suspended => {
-                self.dispatch_ime_mut(session, target_generation, |c| c.delete_surrounding_text_in_code_points(before, after))?
-            }
-            Event::ImeEditorAction { .. } if !suspended => {
-                EventOutcome::default()
-            }
+            Event::ImeSetSelection {
+                start_utf16,
+                end_utf16,
+                session,
+                target_generation,
+            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
+                c.set_selection_utf16(start_utf16, end_utf16)
+                    .unwrap_or(false)
+            })?,
+            Event::ImeDeleteSurrounding {
+                before_utf16,
+                after_utf16,
+                session,
+                target_generation,
+            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
+                c.delete_surrounding_text_utf16(before_utf16, after_utf16)
+            })?,
+            Event::ImeDeleteSurroundingCodePoints {
+                before,
+                after,
+                session,
+                target_generation,
+            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
+                c.delete_surrounding_text_in_code_points(before, after)
+            })?,
+            Event::ImeEditorAction { .. } if !suspended => EventOutcome::default(),
             Event::PointerCancel if !suspended => EventOutcome::new(self.pointer_cancel(), false),
             Event::Scroll { x, y, delta } if !suspended => {
                 let scrolled_id = self.frame.scroll_vertical_id(x, y, delta);
@@ -1555,8 +1649,8 @@ impl<A: Application> Runtime<A> {
                         .get(&scroll_id)
                         .copied()
                         .unwrap_or(0);
-                    let window_unchanged = self.virtual_windows.get(&scroll_id).is_some_and(
-                        |window| {
+                    let window_unchanged =
+                        self.virtual_windows.get(&scroll_id).is_some_and(|window| {
                             visible_range(
                                 new_offset,
                                 window.row_height,
@@ -1564,8 +1658,7 @@ impl<A: Application> Runtime<A> {
                                 window.overscan,
                                 window.item_count,
                             ) == (window.first, window.end)
-                        },
-                    );
+                        });
                     if !window_unchanged {
                         rebuilt = self.rebuild_after_click();
                         if let Some(error) = self.last_build_error.take() {

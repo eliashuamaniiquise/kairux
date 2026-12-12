@@ -128,7 +128,6 @@ impl Image {
     }
 }
 
-
 /// Espera hasta que la conexión X11 tenga actividad o venza
 /// el timeout (`None` = bloqueo indefinido). Reintenta tras
 /// EINTR recalculando el tiempo restante.
@@ -198,7 +197,9 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
     let protocols = unsafe { XInternAtom(display, c"WM_PROTOCOLS".as_ptr(), 0) };
 
     let mut image = Image::new(display, visual_ptr, depth, width, height)?;
-    image.update(runtime.frame(), scale, visual);
+    if !runtime.frame().presents_natively() {
+        image.update(runtime.frame(), scale, visual);
+    }
     let window = unsafe {
         XCreateSimpleWindow(
             display,
@@ -213,7 +214,14 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         )
     };
 
-    let present = |image: &Image| unsafe {
+    let present = |image: &Image, native: bool| unsafe {
+        if native {
+            // The GPU backend already presented via swapchain
+            // in finish_frame; nothing to blit (and the CPU
+            // mirror is intentionally stale in this mode).
+            XFlush(display);
+            return;
+        }
         XPutImage(
             display,
             window,
@@ -229,8 +237,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         XFlush(display);
     };
 
-    let (natural_width, natural_height) =
-        runtime.intrinsic_size().map_err(io::Error::other)?;
+    let (natural_width, natural_height) = runtime.intrinsic_size().map_err(io::Error::other)?;
     let mut size_hints = SizeHints::minimum(
         natural_width.saturating_mul(scale).clamp(1, width as usize) as c_int,
         natural_height
@@ -253,6 +260,26 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
     // destruirse antes de cerrar el display al salir de `run`.
     let keyboard = KeyboardInput::new(display, window);
 
+    // Native GPU presentation when the backend accepts the
+    // window (Vulkan/Xlib surface + swapchain). On any
+    // failure the host keeps the CPU mirror path below.
+    let mut native_size = (0u32, 0u32);
+    if runtime
+        .frame_mut()
+        .set_native_surface(&crate::NativeSurface::Xlib {
+            display: display.cast(),
+            window,
+        })
+    {
+        native_size = (width, height);
+        runtime.dispatch(Event::Resize {
+            width: (width as usize).div_ceil(scale),
+            height: (height as usize).div_ceil(scale),
+            density: scale as f32,
+        })?;
+        runtime.render()?;
+    }
+
     let mut event = XEvent { pad: [0; 24] };
     loop {
         // Primero, eventos ya bufferizados por Xlib; si no hay,
@@ -264,8 +291,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
             if runtime.is_active() {
                 let outcome = runtime.tick(Instant::now())?;
                 if outcome.rendered {
-                    image.update(runtime.frame(), scale, visual);
-                    present(&image);
+                    if !runtime.frame().presents_natively() {
+                        image.update(runtime.frame(), scale, visual);
+                    }
+                    present(&image, runtime.frame().presents_natively());
                 }
             }
             continue;
@@ -274,7 +303,13 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         unsafe { XNextEvent(display, &mut event) };
         let kind = unsafe { event.kind };
         match kind {
-            EXPOSE => present(&image),
+            EXPOSE => {
+                if runtime.frame().presents_natively() {
+                    runtime.render()?;
+                } else {
+                    present(&image, false);
+                }
+            }
             CONFIGURE_NOTIFY => {
                 let config = unsafe { event.configure };
                 if config.window != window
@@ -285,6 +320,18 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 }
                 let width = config.width as c_uint;
                 let height = config.height as c_uint;
+                if runtime.frame().presents_natively() {
+                    if (width, height) != native_size {
+                        native_size = (width, height);
+                        runtime.dispatch(Event::Resize {
+                            width: (width as usize).div_ceil(scale),
+                            height: (height as usize).div_ceil(scale),
+                            density: scale as f32,
+                        })?;
+                        runtime.render()?;
+                    }
+                    continue;
+                }
                 if (width, height) == (image.width, image.height) {
                     continue;
                 }
@@ -297,7 +344,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 runtime.render()?;
                 next_image.update(runtime.frame(), scale, visual);
                 image = next_image;
-                present(&image);
+                present(&image, runtime.frame().presents_natively());
             }
             KEY_PRESS => {
                 // Una pulsación ⇒ como máximo una acción del
@@ -306,9 +353,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 // dispatch: outcome por defecto).
                 let key_outcome = match keyboard.translate(&mut event, window) {
                     KeyAction::Text(text) => runtime.dispatch(Event::TextInput(text))?,
-                    KeyAction::Command(command) => {
-                        runtime.dispatch(Event::EditCommand(command))?
-                    }
+                    KeyAction::Command(command) => runtime.dispatch(Event::EditCommand(command))?,
                     KeyAction::FocusNext => runtime.dispatch(Event::FocusNext)?,
                     KeyAction::FocusPrevious => runtime.dispatch(Event::FocusPrevious)?,
                     KeyAction::ClearFocus => runtime.dispatch(Event::FocusCleared)?,
@@ -316,8 +361,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 };
                 if key_outcome.render_needed {
                     runtime.render()?;
-                    image.update(runtime.frame(), scale, visual);
-                    present(&image);
+                    if !runtime.frame().presents_natively() {
+                        image.update(runtime.frame(), scale, visual);
+                    }
+                    present(&image, runtime.frame().presents_natively());
                 }
             }
             BUTTON_PRESS | BUTTON_RELEASE => {
@@ -355,8 +402,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 let repaint = outcome.render_needed;
                 if repaint {
                     runtime.render()?;
-                    image.update(runtime.frame(), scale, visual);
-                    present(&image);
+                    if !runtime.frame().presents_natively() {
+                        image.update(runtime.frame(), scale, visual);
+                    }
+                    present(&image, runtime.frame().presents_natively());
                 }
             }
             MOTION_NOTIFY => {
@@ -382,8 +431,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                         .render_needed
                 {
                     runtime.render()?;
-                    image.update(runtime.frame(), scale, visual);
-                    present(&image);
+                    if !runtime.frame().presents_natively() {
+                        image.update(runtime.frame(), scale, visual);
+                    }
+                    present(&image, runtime.frame().presents_natively());
                 }
             }
             FOCUS_IN => {
@@ -397,8 +448,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 // ventana: la pulsación se cancela de verdad.
                 if runtime.dispatch(Event::PointerCancel)?.render_needed {
                     runtime.render()?;
-                    image.update(runtime.frame(), scale, visual);
-                    present(&image);
+                    if !runtime.frame().presents_natively() {
+                        image.update(runtime.frame(), scale, visual);
+                    }
+                    present(&image, runtime.frame().presents_natively());
                 }
             }
             CLIENT_MESSAGE => {
@@ -425,8 +478,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         if runtime.is_active() {
             let outcome = runtime.tick(Instant::now())?;
             if outcome.rendered {
-                image.update(runtime.frame(), scale, visual);
-                present(&image);
+                if !runtime.frame().presents_natively() {
+                    image.update(runtime.frame(), scale, visual);
+                }
+                present(&image, runtime.frame().presents_natively());
             }
         }
     }

@@ -41,6 +41,14 @@ pub(crate) type VkFramebuffer = *mut c_void;
 pub(crate) type VkCommandPool = *mut c_void;
 pub(crate) type VkCommandBuffer = *mut c_void;
 pub(crate) type VkFence = *mut c_void;
+pub(crate) type VkQueryPool = *mut c_void;
+pub(crate) type VkSurfaceKHR = *mut c_void;
+pub(crate) type VkSwapchainKHR = *mut c_void;
+pub(crate) type VkSemaphore = *mut c_void;
+pub(crate) type VkSampler = *mut c_void;
+pub(crate) type VkDescriptorSetLayout = *mut c_void;
+pub(crate) type VkDescriptorPool = *mut c_void;
+pub(crate) type VkDescriptorSet = *mut c_void;
 
 pub(crate) const VK_NULL_HANDLE: *mut c_void = std::ptr::null_mut();
 pub(crate) const VK_TRUE: VkBool32 = 1;
@@ -83,6 +91,46 @@ pub(crate) const VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: c_int = 39;
 pub(crate) const VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: c_int = 40;
 pub(crate) const VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: c_int = 42;
 pub(crate) const VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO: c_int = 43;
+pub(crate) const VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO: c_int = 11;
+pub(crate) const VK_QUERY_TYPE_TIMESTAMP: u32 = 2;
+pub(crate) const VK_QUERY_RESULT_64_BIT: VkFlags = 0x0000_0001;
+pub(crate) const VK_QUERY_RESULT_WAIT_BIT: VkFlags = 0x0000_0002;
+pub(crate) const VK_QUERY_RESULT_WITH_AVAILABILITY_BIT: VkFlags = 0x0000_0004;
+pub(crate) const VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT: VkFlags = 0x0000_0001;
+pub(crate) const VK_TIMEOUT_RESULT: VkResult = 2;
+pub(crate) const VK_SUBOPTIMAL_KHR_RESULT: VkResult = 1000001003;
+pub(crate) const VK_ERROR_OUT_OF_DATE_KHR_RESULT: VkResult = -1000001004;
+pub(crate) const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: c_int = 1000001000;
+pub(crate) const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: c_int = 1000001001;
+pub(crate) const VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR: c_int = 1000004000;
+pub(crate) const VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: c_int = 9;
+pub(crate) const VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO: c_int = 31;
+pub(crate) const VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO: c_int = 32;
+pub(crate) const VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO: c_int = 33;
+pub(crate) const VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO: c_int = 34;
+pub(crate) const VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET: c_int = 35;
+pub(crate) const VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER: c_int = 45;
+pub(crate) const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
+pub(crate) const VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: u32 = 0;
+pub(crate) const VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR: VkFlags = 0x1;
+pub(crate) const VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR: VkFlags = 0x1;
+pub(crate) const VK_FORMAT_B8G8R8A8_UNORM: u32 = 44;
+pub(crate) const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
+pub(crate) const VK_FORMAT_B8G8R8A8_SRGB: u32 = 50;
+pub(crate) const VK_FILTER_LINEAR: u32 = 1;
+pub(crate) const VK_FILTER_NEAREST: u32 = 0;
+pub(crate) const VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE: u32 = 2;
+pub(crate) const VK_SAMPLER_MIPMAP_MODE_LINEAR: u32 = 1;
+pub(crate) const VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: u32 = 1;
+pub(crate) const VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT: VkFlags = 0x1;
+pub(crate) const VK_ACCESS_SHADER_READ_BIT: VkFlags = 0x0000_0020;
+pub(crate) const VK_ACCESS_TRANSFER_WRITE_BIT: VkFlags = 0x0000_1000;
+pub(crate) const VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: u32 = 7;
+pub(crate) const VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT: VkFlags = 0x0000_0080;
+pub(crate) const VK_PIPELINE_STAGE_ALL_COMMANDS_BIT: VkFlags = 0x0001_0000;
+pub(crate) const VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: u32 = 5;
+pub(crate) const VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: u32 = 1000001002;
+pub(crate) const VK_QUEUE_FAMILY_IGNORED: u32 = 0xFFFF_FFFF;
 
 pub(crate) const VK_FORMAT_UNDEFINED: u32 = 0;
 pub(crate) const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
@@ -100,6 +148,7 @@ pub(crate) const VK_SAMPLE_COUNT_1_BIT: u32 = 0x0000_0001;
 pub(crate) const VK_IMAGE_USAGE_TRANSFER_SRC_BIT: VkFlags = 0x0000_0001;
 pub(crate) const VK_IMAGE_USAGE_TRANSFER_DST_BIT: VkFlags = 0x0000_0002;
 pub(crate) const VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT: VkFlags = 0x0000_0010;
+pub(crate) const VK_IMAGE_USAGE_SAMPLED_BIT: VkFlags = 0x0000_0004;
 pub(crate) const VK_BUFFER_USAGE_TRANSFER_SRC_BIT: VkFlags = 0x0000_0001;
 pub(crate) const VK_BUFFER_USAGE_TRANSFER_DST_BIT: VkFlags = 0x0000_0002;
 pub(crate) const VK_BUFFER_USAGE_VERTEX_BUFFER_BIT: VkFlags = 0x0000_0080;
@@ -146,6 +195,7 @@ pub(crate) const VK_DYNAMIC_STATE_VIEWPORT: u32 = 0;
 pub(crate) const VK_DYNAMIC_STATE_SCISSOR: u32 = 1;
 pub(crate) const VK_VERTEX_INPUT_RATE_VERTEX: u32 = 0;
 pub(crate) const VK_INDEX_TYPE_UINT16: u32 = 0;
+pub(crate) const VK_INDEX_TYPE_UINT32: u32 = 1;
 pub(crate) const VK_PIPELINE_BIND_POINT_GRAPHICS: u32 = 0;
 pub(crate) const VK_SUBPASS_CONTENTS_INLINE: u32 = 0;
 pub(crate) const VK_COMMAND_BUFFER_LEVEL_PRIMARY: u32 = 0;
@@ -154,7 +204,7 @@ pub(crate) const VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT: VkFlags = 0x0000_0
 pub(crate) const VK_COMPONENT_SWIZZLE_IDENTITY: u32 = 0;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VkExtent2D {
     pub width: u32,
     pub height: u32,
@@ -169,7 +219,7 @@ pub(crate) struct VkExtent3D {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VkOffset2D {
     pub x: i32,
     pub y: i32,
@@ -184,7 +234,7 @@ pub(crate) struct VkOffset3D {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VkRect2D {
     pub offset: VkOffset2D,
     pub extent: VkExtent2D,
@@ -765,6 +815,202 @@ impl Default for VkExtensionProperties {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkQueryPoolCreateInfo {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub query_type: u32,
+    pub query_count: u32,
+    pub pipeline_statistics: VkFlags,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkXlibSurfaceCreateInfoKHR {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub display: *mut c_void,
+    pub window: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VkSurfaceCapabilitiesKHR {
+    pub min_image_count: u32,
+    pub max_image_count: u32,
+    pub current_extent: VkExtent2D,
+    pub min_image_extent: VkExtent2D,
+    pub max_image_extent: VkExtent2D,
+    pub max_image_array_layers: u32,
+    pub supported_transforms: VkFlags,
+    pub current_transform: VkFlags,
+    pub supported_composite_alpha: VkFlags,
+    pub supported_usage_flags: VkFlags,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VkSurfaceFormatKHR {
+    pub format: u32,
+    pub color_space: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkSwapchainCreateInfoKHR {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub surface: VkSurfaceKHR,
+    pub min_image_count: u32,
+    pub image_format: u32,
+    pub image_color_space: u32,
+    pub image_extent: VkExtent2D,
+    pub image_array_layers: u32,
+    pub image_usage: VkFlags,
+    pub image_sharing_mode: u32,
+    pub queue_family_index_count: u32,
+    pub p_queue_family_indices: *const u32,
+    pub pre_transform: VkFlags,
+    pub composite_alpha: VkFlags,
+    pub present_mode: u32,
+    pub clipped: VkBool32,
+    pub old_swapchain: VkSwapchainKHR,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkPresentInfoKHR {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub wait_semaphore_count: u32,
+    pub p_wait_semaphores: *const VkSemaphore,
+    pub swapchain_count: u32,
+    pub p_swapchains: *const VkSwapchainKHR,
+    pub p_image_indices: *const u32,
+    pub p_results: *mut VkResult,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkSemaphoreCreateInfo {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkSamplerCreateInfo {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub mag_filter: u32,
+    pub min_filter: u32,
+    pub mipmap_mode: u32,
+    pub address_mode_u: u32,
+    pub address_mode_v: u32,
+    pub address_mode_w: u32,
+    pub mip_lod_bias: f32,
+    pub anisotropy_enable: VkBool32,
+    pub max_anisotropy: f32,
+    pub compare_enable: VkBool32,
+    pub compare_op: u32,
+    pub min_lod: f32,
+    pub max_lod: f32,
+    pub border_color: u32,
+    pub unnormalized_coordinates: VkBool32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkDescriptorSetLayoutBinding {
+    pub binding: u32,
+    pub descriptor_type: u32,
+    pub descriptor_count: u32,
+    pub stage_flags: VkFlags,
+    pub p_immutable_samplers: *const VkSampler,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkDescriptorSetLayoutCreateInfo {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub binding_count: u32,
+    pub p_bindings: *const VkDescriptorSetLayoutBinding,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VkDescriptorPoolSize {
+    pub ty: u32,
+    pub descriptor_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkDescriptorPoolCreateInfo {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub max_sets: u32,
+    pub pool_size_count: u32,
+    pub p_pool_sizes: *const VkDescriptorPoolSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkDescriptorSetAllocateInfo {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub descriptor_pool: VkDescriptorPool,
+    pub descriptor_set_count: u32,
+    pub p_set_layouts: *const VkDescriptorSetLayout,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkDescriptorImageInfo {
+    pub sampler: VkSampler,
+    pub image_view: VkImageView,
+    pub image_layout: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkWriteDescriptorSet {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub dst_set: VkDescriptorSet,
+    pub dst_binding: u32,
+    pub dst_array_element: u32,
+    pub descriptor_count: u32,
+    pub descriptor_type: u32,
+    pub p_image_info: *const VkDescriptorImageInfo,
+    pub p_buffer_info: *const c_void,
+    pub p_texel_buffer_view: *const VkImageView,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkImageMemoryBarrier {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub src_access_mask: VkFlags,
+    pub dst_access_mask: VkFlags,
+    pub old_layout: u32,
+    pub new_layout: u32,
+    pub src_queue_family_index: u32,
+    pub dst_queue_family_index: u32,
+    pub image: VkImage,
+    pub subresource_range: VkImageSubresourceRange,
+}
+
 #[cfg(test)]
 mod abi_tests {
     use super::*;
@@ -785,5 +1031,15 @@ mod abi_tests {
         assert_eq!(size_of::<VkPushConstantRange>(), 12);
         assert_eq!(align_of::<VkMemoryRequirements>(), 8);
         assert_eq!(align_of::<VkPhysicalDeviceMemoryProperties>(), 8);
+        // Sizes verified against vulkan_core.h offsetof probe:
+        assert_eq!(size_of::<VkPipelineLayoutCreateInfo>(), 48);
+        assert_eq!(size_of::<VkGraphicsPipelineCreateInfo>(), 144);
+        assert_eq!(size_of::<VkQueryPoolCreateInfo>(), 32);
+        assert_eq!(size_of::<VkSurfaceCapabilitiesKHR>(), 52);
+        assert_eq!(size_of::<VkSwapchainCreateInfoKHR>(), 104);
+        assert_eq!(size_of::<VkPresentInfoKHR>(), 64);
+        assert_eq!(size_of::<VkDescriptorSetLayoutBinding>(), 24);
+        assert_eq!(size_of::<VkWriteDescriptorSet>(), 64);
+        assert_eq!(size_of::<VkImageMemoryBarrier>(), 72);
     }
 }

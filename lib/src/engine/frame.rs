@@ -70,6 +70,18 @@ pub struct FrameStats {
     /// Time spent inside `vkQueueSubmit` (submission only,
     /// not GPU execution time).
     pub gpu_submit_duration: Duration,
+    /// CPU time waiting on the previous frame's fence.
+    pub gpu_fence_wait_duration: Duration,
+    /// Explicit readback time in finish_frame (0 when the
+    /// frame was presented natively without readback).
+    pub gpu_readback_duration: Duration,
+    /// GPU execution time from timestamp queries (ns; 0 when
+    /// unavailable). Device time, not submission time.
+    pub gpu_time_ns: u64,
+    /// Rect batches submitted in the last frame.
+    pub gpu_batches: usize,
+    /// Textures held in the GPU cache.
+    pub gpu_textures: usize,
 }
 
 /// Real GPU facts of the active backend (diagnostics).
@@ -97,6 +109,39 @@ pub struct GpuInfo {
     pub unsupported_count: u64,
     /// CPU time inside `vkQueueSubmit` at the last submit.
     pub submit_duration: Duration,
+    /// Command preparation time (pre-scan/capacity/upload).
+    pub prep_duration: Duration,
+    /// Command recording time (begin..end of recording).
+    pub record_duration: Duration,
+    /// Time waiting on the previous frame's fence.
+    pub fence_wait_duration: Duration,
+    /// Explicit readback time (finish_frame).
+    pub readback_duration: Duration,
+    /// GPU execution nanoseconds from timestamp queries
+    /// (0 = unavailable on this device/queue).
+    pub gpu_time_ns: u64,
+    /// Explicit readbacks performed (backend lifetime).
+    pub readbacks: u64,
+    /// Bytes transferred GPU->CPU by the last readback.
+    pub transfer_bytes: u64,
+    /// CPU time inside `vkQueuePresentKHR` (native mode).
+    pub present_duration: Duration,
+    /// "native" (swapchain) or "cpu-mirror" (readback).
+    pub present_mode: String,
+    /// Swapchain images alive (0 in mirror mode).
+    pub swapchain_images: usize,
+    /// Frames in flight (2 native, 1 mirror).
+    pub frames_in_flight: usize,
+    /// Frames skipped at acquire (timeout/hidden window).
+    pub skipped_frames: u64,
+    /// Textures currently in the GPU texture cache.
+    pub textures: usize,
+    /// Texture cache hits (lifetime).
+    pub texture_hits: u64,
+    /// Texture cache misses / uploads (lifetime).
+    pub texture_misses: u64,
+    /// Rect batches submitted in the last frame.
+    pub batches: usize,
     /// GPU errors observed (backend lifetime).
     pub errors: u64,
     /// Most recent GPU error message, when any.
@@ -120,12 +165,16 @@ pub struct Frame {
     pressed: Option<ButtonId>,
     typography: FontManager,
     last_stats: FrameStats,
+    /// Strict GPU: reject scenes with unsupported operations
+    /// instead of rendering them partially (see
+    /// `with_backend_preference`).
+    strict_gpu: bool,
 }
 
 impl Frame {
     pub fn new(width: usize, height: usize, background: Color) -> io::Result<Self> {
         let surface = Surface::new(width, height, background)?;
-        Self::from_backend(Box::new(CpuBackend::new(surface)))
+        Self::from_backend(Box::new(CpuBackend::new(surface)), false)
     }
 
     /// Creates a frame with an explicit backend preference.
@@ -149,7 +198,7 @@ impl Frame {
                 {
                     let backend = super::backend::GpuBackend::new(width, height, background, 1.0)
                         .map_err(io::Error::from)?;
-                    Self::from_backend(Box::new(backend))
+                    Self::from_backend(Box::new(backend), true)
                 }
                 #[cfg(not(feature = "vulkan"))]
                 {
@@ -163,7 +212,10 @@ impl Frame {
         }
     }
 
-    fn from_backend(backend: Box<dyn super::backend::RenderBackend>) -> io::Result<Self> {
+    fn from_backend(
+        backend: Box<dyn super::backend::RenderBackend>,
+        strict_gpu: bool,
+    ) -> io::Result<Self> {
         let typography = FontManager::with_builtin_fonts().map_err(io::Error::other)?;
         Ok(Self {
             backend,
@@ -174,6 +226,7 @@ impl Frame {
             pressed: None,
             typography,
             last_stats: FrameStats::default(),
+            strict_gpu,
         })
     }
 
@@ -300,6 +353,31 @@ impl Frame {
         self.backend.gpu_info()
     }
 
+    /// Attaches a native window surface for direct GPU
+    /// presentation (Linux/X11). Returns whether the
+    /// backend accepted it; false keeps mirror presenting.
+    pub fn set_native_surface(&mut self, surface: &crate::NativeSurface) -> bool {
+        self.backend.set_native_surface(surface)
+    }
+
+    /// True when the backend presents natively (swapchain):
+    /// hosts must not also present the CPU mirror.
+    pub fn presents_natively(&self) -> bool {
+        self.backend.present_mode() == crate::PresentMode::Native
+    }
+
+    /// Explicit GPU->CPU readback of the last frame into
+    /// the mirror used by `pixels()`/`write_ppm`.
+    pub fn readback(&mut self) {
+        self.backend.readback();
+    }
+
+    /// Enables/disables automatic GPU readback per frame
+    /// (offscreen mode; diagnostics/benchmarks).
+    pub fn set_gpu_readback(&mut self, enabled: bool) {
+        self.backend.set_readback_enabled(enabled);
+    }
+
     /// Measurements of the last render (zero before the first).
     pub fn frame_stats(&self) -> FrameStats {
         self.last_stats
@@ -353,6 +431,24 @@ impl Frame {
         }
         list.push(DrawCommand::PopClip);
         let composition_duration = composition_started.elapsed();
+        if self.strict_gpu && !self.backend.supports_scene(list.commands()) {
+            let gpu = self.backend.gpu_info();
+            self.last_stats = FrameStats {
+                layout_duration,
+                composition_duration,
+                draw_commands: list.len(),
+                display_list_bytes: list.estimated_bytes(),
+                gpu_unsupported_count: gpu.unsupported_count + 1,
+                ..FrameStats::default()
+            };
+            let op = self
+                .backend
+                .unsupported_op(list.commands())
+                .unwrap_or("unknown");
+            return Err(FontManagerError::Unsupported(format!(
+                "GPU backend cannot execute this scene: unsupported operation {op} (see Graphics Diagnostics)"
+            )));
+        }
         self.backend.begin_frame();
         let result = self.backend.execute(list.commands(), &mut self.typography);
         // Rasterization duration is measured by the backend
@@ -380,6 +476,11 @@ impl Frame {
             gpu_memory_bytes: gpu.memory_bytes,
             gpu_unsupported_count: gpu.unsupported_count,
             gpu_submit_duration: gpu.submit_duration,
+            gpu_fence_wait_duration: gpu.fence_wait_duration,
+            gpu_readback_duration: gpu.readback_duration,
+            gpu_time_ns: gpu.gpu_time_ns,
+            gpu_batches: gpu.batches,
+            gpu_textures: gpu.textures,
         };
         result
     }

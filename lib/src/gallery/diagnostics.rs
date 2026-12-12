@@ -74,6 +74,13 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Draw calls GPU", d.gpu_draw_calls.to_string()))
                 .child(row("Memoria GPU", format!("{} B", d.gpu_memory_bytes)))
                 .child(row("Envío GPU (submit)", format!("{:.3} ms", d.gpu_submit_ms)))
+                .child(row("Tiempo GPU (timestamps)", format!("{:.3} ms", d.gpu_time_ms)))
+                .child(row("Presentación", if d.gpu_present_mode.is_empty() { "—".to_string() } else { d.gpu_present_mode.clone() }))
+                .child(row("Imágenes de swapchain", d.gpu_swapchain_images.to_string()))
+                .child(row("Frames in flight", d.gpu_frames_in_flight.to_string()))
+                .child(row("Batches (último frame)", d.gpu_batches.to_string()))
+                .child(row("Texturas en caché", d.gpu_textures.to_string()))
+                .child(row("Aciertos/fallos de caché", format!("{}/{}", d.gpu_texture_hits, d.gpu_texture_misses)))
                 .child(row("Ops. no soportadas (GPU)", if d.gpu_unsupported_ops.is_empty() { "—".to_string() } else { d.gpu_unsupported_ops.clone() })),
         ))
         .child(section(

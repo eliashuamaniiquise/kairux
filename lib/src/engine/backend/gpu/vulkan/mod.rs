@@ -9,3 +9,4 @@ pub(crate) mod instance;
 pub(crate) mod loader;
 pub(crate) mod memory;
 pub(crate) mod pipeline;
+pub(crate) mod swapchain;

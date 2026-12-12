@@ -43,6 +43,10 @@ pub enum FontManagerError {
     GlyphNotFound(char),
     InvalidSize,
     IdExhausted,
+    /// An operation the active backend cannot execute
+    /// (e.g. strict GPU preference with an unsupported
+    /// scene). Carries a human-readable reason.
+    Unsupported(String),
 }
 
 impl fmt::Display for FontManagerError {
@@ -59,6 +63,7 @@ impl fmt::Display for FontManagerError {
             }
             Self::InvalidSize => write!(f, "Invalid font size"),
             Self::IdExhausted => write!(f, "Font identifiers exhausted"),
+        Self::Unsupported(message) => write!(f, "{message}"),
         }
     }
 }

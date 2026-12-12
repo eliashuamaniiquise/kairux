@@ -529,40 +529,191 @@ fn bench_gpu_rects() {
             }
         }
     }
+    // One context reused across sizes via resize (also
+    // exercises the resize path). A = offscreen without
+    // per-frame readback; B = with the explicit readback.
+    let mut frame = match Frame::with_backend_preference(
+        2560,
+        1440,
+        Color(10, 16, 24),
+        kairux::BackendPreference::Gpu,
+    ) {
+        Ok(frame) => frame,
+        Err(error) => {
+            println!("gpu rects: unavailable ({error})");
+            return;
+        }
+    };
     for count in [100usize, 1000, 10000] {
+        frame
+            .resize_with_density_f32(1280, 720, 1.0)
+            .expect("resize");
         let view = Custom::from_paint(RectScene { count }).build();
-        let mut frame = match Frame::with_backend_preference(
-            1280,
-            720,
-            Color(10, 16, 24),
-            kairux::BackendPreference::Gpu,
-        ) {
-            Ok(frame) => frame,
-            Err(error) => {
-                println!("gpu rects-{count}: unavailable ({error})");
-                continue;
-            }
-        };
+        frame.set_gpu_readback(false);
+        for _ in 0..3 {
+            frame.render(&view).expect("warmup A");
+        }
+        let mut a_times = Vec::new();
+        for _ in 0..15 {
+            let start = Instant::now();
+            frame.render(&view).expect("render A");
+            a_times.push(start.elapsed());
+        }
+        frame.set_gpu_readback(true);
+        frame.render(&view).expect("checksum render");
+        let checksum_a = checksum(&frame);
+        let mut b_times = Vec::new();
+        for _ in 0..15 {
+            let start = Instant::now();
+            frame.render(&view).expect("render B");
+            b_times.push(start.elapsed());
+        }
+        let (a_med, a_p95) = median_p95(a_times);
+        let (b_med, b_p95) = median_p95(b_times);
+        let stats = frame.frame_stats();
+        println!(
+            "gpu rects-{count} A(sin-readback): mediana={:.3} ms p95={:.3} ms | B(con-readback): mediana={:.3} ms p95={:.3} ms | draws={} batches={} submit={:.3} ms checksum={}",
+            a_med.as_secs_f64() * 1e3,
+            a_p95.as_secs_f64() * 1e3,
+            b_med.as_secs_f64() * 1e3,
+            b_p95.as_secs_f64() * 1e3,
+            stats.gpu_draw_calls,
+            stats.gpu_batches,
+            stats.gpu_submit_duration.as_secs_f64() * 1e3,
+            checksum_a,
+        );
+    }
+
+    // Resolution scaling at 1000 rects (mode B).
+    let view = Custom::from_paint(RectScene { count: 1000 }).build();
+    for (w, h) in [(640, 420), (1280, 720), (1920, 1080), (2560, 1440)] {
+        frame.resize_with_density_f32(w, h, 1.0).expect("resize");
         for _ in 0..3 {
             frame.render(&view).expect("warmup");
         }
-        let mut samples = Vec::new();
-        for _ in 0..15 {
+        let mut times = Vec::new();
+        for _ in 0..7 {
             let start = Instant::now();
             frame.render(&view).expect("render");
-            samples.push(start.elapsed());
+            times.push(start.elapsed());
         }
-        let (median, p95) = median_p95(samples);
-        let stats = frame.frame_stats();
+        let (median, p95) = median_p95(times);
         println!(
-            "gpu rects-{count}: mediana={:.3} ms p95={:.3} ms draw_calls={} submit={:.3} ms checksum={}",
+            "gpu rects-1000@{w}x{h}: mediana={:.3} ms p95={:.3} ms checksum={}",
             median.as_secs_f64() * 1e3,
             p95.as_secs_f64() * 1e3,
-            stats.gpu_draw_calls,
-            stats.gpu_submit_duration.as_secs_f64() * 1e3,
             checksum(&frame),
         );
     }
+
+    // Gradients (radial + multi-stop diagonal rects via DrawPath).
+    struct GradScene;
+    impl kairux::CustomPaint for GradScene {
+        fn measure(&self) -> (usize, usize) {
+            (1280, 720)
+        }
+        fn paint(&self, canvas: &mut dyn kairux::PaintSink) {
+            for i in 0..100 {
+                let x = 20.0 + ((i * 73) % 1120) as f32;
+                let y = 20.0 + ((i * 151) % 580) as f32;
+                if i % 2 == 0 {
+                    canvas.draw_rect(
+                        Rect::new(x, y, 90.0, 60.0),
+                        &Paint {
+                            brush: kairux::Brush::radial(
+                                Point::new(x + 45.0, y + 30.0),
+                                55.0,
+                                vec![
+                                    kairux::GradientStop::new(0.0, Color(255, 255, 255)),
+                                    kairux::GradientStop::new(1.0, prim_color(i)),
+                                ],
+                            ),
+                            ..Paint::default()
+                        },
+                    );
+                } else {
+                    canvas.draw_rect(
+                        Rect::new(x, y, 90.0, 60.0),
+                        &Paint {
+                            brush: kairux::Brush::linear_multi(
+                                Point::new(x, y),
+                                Point::new(x + 90.0, y + 60.0),
+                                vec![
+                                    kairux::GradientStop::new(0.0, prim_color(i)),
+                                    kairux::GradientStop::new(0.5, Color(255, 255, 255)),
+                                    kairux::GradientStop::new(1.0, Color(20, 20, 30)),
+                                ],
+                            ),
+                            ..Paint::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+    frame
+        .resize_with_density_f32(1280, 720, 1.0)
+        .expect("resize");
+    let grad_view = Custom::from_paint(GradScene).build();
+    for _ in 0..3 {
+        frame.render(&grad_view).expect("warmup grad");
+    }
+    let mut times = Vec::new();
+    for _ in 0..15 {
+        let start = Instant::now();
+        frame.render(&grad_view).expect("render grad");
+        times.push(start.elapsed());
+    }
+    let (median, p95) = median_p95(times);
+    println!(
+        "gpu gradients-100: mediana={:.3} ms p95={:.3} ms checksum={}",
+        median.as_secs_f64() * 1e3,
+        p95.as_secs_f64() * 1e3,
+        checksum(&frame),
+    );
+
+    // Images (texture cache: 100 thumbs of one static image).
+    let mut pixels = vec![0u8; 16 * 16 * 3];
+    for y in 0..16 {
+        for x in 0..16 {
+            let i = (y * 16 + x) * 3;
+            pixels[i] = (x * 16) as u8;
+            pixels[i + 1] = (y * 16) as u8;
+            pixels[i + 2] = 200;
+        }
+    }
+    let leaked: &'static [u8] = Box::leak(pixels.into_boxed_slice());
+    let image = kairux::widgets::RgbImage::new(leaked, 16, 16).expect("image");
+    let mut rows = Vec::new();
+    for _ in 0..10 {
+        let mut cells = Vec::new();
+        for _ in 0..10 {
+            cells.push(image.cover(96, 64));
+        }
+        rows.push(Row::new().children(cells).build());
+    }
+    let img_view = Column::new().children(rows).build();
+    for _ in 0..3 {
+        frame.render(&img_view).expect("warmup img");
+    }
+    let mut times = Vec::new();
+    for _ in 0..15 {
+        let start = Instant::now();
+        frame.render(&img_view).expect("render img");
+        times.push(start.elapsed());
+    }
+    let (median, p95) = median_p95(times);
+    let info = frame.gpu_info();
+    println!(
+        "gpu images-100: mediana={:.3} ms p95={:.3} ms draws={} textures={} hits={} misses={} checksum={}",
+        median.as_secs_f64() * 1e3,
+        p95.as_secs_f64() * 1e3,
+        info.draw_calls,
+        info.textures,
+        info.texture_hits,
+        info.texture_misses,
+        checksum(&frame),
+    );
 }
 
 fn main() {
