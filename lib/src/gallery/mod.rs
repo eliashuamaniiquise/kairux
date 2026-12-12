@@ -1,7 +1,7 @@
 //! Kairux Widget Gallery: aplicación de pruebas compartida
-//! entre el ejemplo de escritorio (`examples/widget_gallery.rs`)
-//! y el host Android. Vive en la librería porque ambos hosts
-//! consumen la misma `Application`; no forma parte del catálogo
+//! entre el ejemplo de escritorio (crate `widget-gallery` del repo
+//! hermano `kairux-ejemplos`) y el host Android. Vive aquí porque
+//! ambos hosts consumen la misma `Application`; no forma parte del catálogo
 //! de widgets (es su consumidor de demostración permanente).
 //!
 //! Navegación: estado `State<GalleryScreen>` + `ButtonId`s de

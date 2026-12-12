@@ -170,8 +170,9 @@ platforms/android/install.sh target/android/kairux-android-host.apk e552b01b422a
 ```
 
 `platforms/android/build.sh counter` reutiliza el host y empaqueta
-`examples/proyecto-ejemplo/lib/src/app.rs` como `org.kairux.counter`
-en `target/android/kairux-android-counter.apk`.
+el `app.rs` del contador del repo hermano `kairux-ejemplos`
+(`../kairux-ejemplos/proyecto-ejemplo/lib/src/app.rs`) como
+`org.kairux.counter` en `target/android/kairux-android-counter.apk`.
 
 Desde la raíz de una app nueva, usa `build.sh project`. El modo
 `project` también acepta una ruta explícita. Toma `lib/src/app.rs`,

@@ -25,17 +25,35 @@ Xcode; en Windows, un toolchain de Rust para Windows con su
 enlazador. Para Android, consulta la
 [guía de Android](platforms/android/README.md) (SDK, NDK y JDK).
 
+Kairux se reparte en tres repositorios hermanos (ver
+[Arquitectura del repositorio](#arquitectura-del-repositorio)): este
+repo es la librería; el CLI vive en `../kairux-cli`, los ejemplos en
+`../kairux-ejemplos` y la página oficial (Vue, [kairux.dev](https://kairux.dev))
+en `../kairux-web`.
+
+Para usar Kairux no hace falta clonar ningún repo: se instala el CLI
+y él se encarga de la librería (la descarga la primera vez). La
+secuencia completa, en orden:
+
 ```bash
-# Contador de ejemplo (ventana nativa en Linux, macOS o Windows)
-cargo run --manifest-path examples/proyecto-ejemplo/Cargo.toml
+# 1. Instala el CLI — el mismo comando en Linux, macOS y Windows
+#    (terminal en Linux/macOS, PowerShell en Windows)
+cargo install --git https://github.com/kairuxdev/kairux-cli.git
 
-# El mismo ejemplo, exportado a imagen PPM sin ventana
-cargo run --example proyecto-ejemplo -- --ppm ejemplo.ppm
+# 2. Crea tu primera app (la primera vez, el CLI descarga la librería solo)
+kairux new mi-app --id com.ejemplo.mi_app --platforms android,linux
+cd mi-app
 
-# Widget Gallery: laboratorio interactivo de todos los widgets
-cargo run --release --example widget_gallery
-cargo run --release --example widget_gallery -- --ppm target/gallery-overview.ppm
+# 3. Ejecuta
+kairux run linux       # escritorio (hot reload al guardar)
+kairux run android     # teléfono físico (hot reload en vivo)
+kairux build android   # APK release firmado, sin tocar el teléfono
 ```
+
+El detalle por plataforma y comando está en el README del CLI
+(`../kairux-cli/README.md`) y en [Crear una app con el CLI](#crear-una-app-con-el-cli)
+más abajo. Los repos hermanos de esta carpeta son el layout de
+**desarrollo** de Kairux, no un requisito para usarlo.
 
 Todas las aplicaciones de escritorio comparten `kairux::run_app`
 (alias de `app::launch`): sin argumentos abren su ventana; con
@@ -45,20 +63,42 @@ gráfica.
 
 ## Ejemplos
 
+Los ejemplos viven en el repo hermano `../kairux-ejemplos` (cada uno
+es un crate que depende de esta librería por path, `../../kairux`).
+En la [página oficial](https://kairux.dev) se ven renderizados tal
+cual, sin descargarlos —el contador además funciona ahí mismo como
+demo interactiva—; el código está en ese repo para quien quiera
+modificarlos:
+
 | Ejemplo | Qué muestra |
 |---|---|
-| `examples/proyecto-ejemplo/` | Contador mínimo: `MaterialApp`, `Scaffold`, `AppBar`, `Center`, tarjeta con estado `State<u32>`, botones sumar/restar/reiniciar. Es el proyecto histórico (sin `kairux.toml`), así que el CLI no lo restringe por plataformas. |
-| `examples/widget_gallery.rs` → `kairux::gallery::GalleryApp` | La **Widget Gallery**, laboratorio oficial: 63 demostraciones registradas en 11 categorías navegables (más la portada). Es también la app que empaqueta el host Android por defecto, así que una sola implementación se prueba en escritorio y en el teléfono. |
-| `examples/brasa-cine/` | Catálogo ficticio de cine: lista con scroll, `AppBar`, imágenes RGB propias (`RgbImage`/`Image` en cubrimiento), navegación lista↔ficha y animaciones por ticks. Proyecto generado con `kairux new` (`android` + `linux` en su `kairux.toml`). |
-| `examples/panel-escolar/` | Panel de asistencia: tarjetas expandibles con `Transition`+`reveal` por fila. También generado con `kairux new` (`android` + `linux`). |
+| `../kairux-ejemplos/proyecto-ejemplo/` | Contador mínimo: `MaterialApp`, `Scaffold`, `AppBar`, `Center`, tarjeta con estado `State<u32>`, botones sumar/restar/reiniciar. Es el proyecto histórico (sin `kairux.toml`), así que el CLI no lo restringe por plataformas. |
+| `../kairux-ejemplos/widget-gallery/` → `kairux::gallery::GalleryApp` | La **Widget Gallery**, laboratorio oficial: 63 demostraciones registradas en 11 categorías navegables (más la portada). La app vive en esta librería (`lib/src/gallery/`); ese crate es solo el lanzador de escritorio. Es también la app que empaqueta el host Android por defecto, así que una sola implementación se prueba en escritorio y en el teléfono. |
+| `../kairux-ejemplos/brasa-cine/` | Catálogo ficticio de cine: lista con scroll, `AppBar`, imágenes RGB propias (`RgbImage`/`Image` en cubrimiento), navegación lista↔ficha y animaciones por ticks. Proyecto generado con `kairux new` (`android` + `linux` en su `kairux.toml`). |
+| `../kairux-ejemplos/panel-escolar/` | Panel de asistencia: tarjetas expandibles con `Transition`+`reveal` por fila. También generado con `kairux new` (`android` + `linux`). |
 
-En la raíz del checkout convive además `pruebas/`, un proyecto
-generado con `kairux new` (contador mínimo) usado como banco de
-pruebas local del CLI; no forma parte de los ejemplos mantenidos.
+En ese mismo repo convive además `pruebas/`, un proyecto generado
+con `kairux new` (contador mínimo) usado como banco de pruebas local
+del CLI; no forma parte de los ejemplos mantenidos.
+
+Con los repos clonados en layout de desarrollo, los ejemplos se abren
+así (desde la raíz de este repo):
+
+```bash
+# Contador de ejemplo (ventana nativa en Linux, macOS o Windows)
+cargo run --manifest-path ../kairux-ejemplos/proyecto-ejemplo/Cargo.toml
+
+# El mismo ejemplo, exportado a imagen PPM sin ventana
+cargo run --manifest-path ../kairux-ejemplos/proyecto-ejemplo/Cargo.toml -- --ppm ejemplo.ppm
+
+# Widget Gallery: laboratorio interactivo de todos los widgets
+cargo run --release --manifest-path ../kairux-ejemplos/widget-gallery/Cargo.toml
+cargo run --release --manifest-path ../kairux-ejemplos/widget-gallery/Cargo.toml -- --ppm target/gallery-overview.ppm
+```
 
 ```text
-examples/proyecto-ejemplo/
-├── Cargo.toml            # kairux = { path = "../.." } (relativo)
+../kairux-ejemplos/proyecto-ejemplo/
+├── Cargo.toml            # kairux = { path = "../../kairux" } (relativo)
 ├── lib/
 │   ├── main.rs           # #[path = "src/app.rs"]; run_app(App::new())
 │   └── src/app.rs        # la aplicación (estado, árbol, config)
@@ -78,10 +118,15 @@ crea el `Runtime` y compone la primera vista.
 
 ## Crear una app con el CLI
 
-El binario `kairux` (en `cli/main.rs`) crea y construye proyectos:
+El CLI es un repositorio propio (`../kairux-cli`, paquete
+`kairux-cli`; este repo `kairux` es solo la librería) y su binario
+`kairux` crea y construye proyectos:
 
 ```bash
-cargo install --path "$KAIRUX_ROOT"
+# Instala el CLI (Linux/macOS/Windows, una sola vez)
+cargo install --git https://github.com/kairuxdev/kairux-cli.git
+# En desarrollo (repos hermanos), en su lugar:
+# cargo run --manifest-path ../kairux-cli/Cargo.toml -- --help
 kairux new mi-app --id com.ejemplo.mi_app --platforms android,linux
 cd mi-app
 kairux run android        # desarrollo sobre teléfono físico (ver abajo)
@@ -89,12 +134,16 @@ kairux build android      # APK release firmado, sin tocar el teléfono
 kairux run linux          # desarrollo en el host actual
 ```
 
-`KAIRUX_ROOT` debe apuntar al checkout de Kairux (si se omite, el
-CLI conserva la ruta del checkout usado al instalarlo). Si mueves
-el checkout, actualiza `KAIRUX_ROOT` y la ruta de la dependencia
-`kairux` en el `Cargo.toml` de los proyectos existentes (los
-generados guardan esa ruta absoluta en `[packages]` de
-`kairux.toml`).
+El CLI localiza la librería en este orden: `$KAIRUX_ROOT` si está
+definido; el checkout horneado al compilar (layout de desarrollo con
+repos hermanos); y su caché de datos. Si no hay ninguno a la vista,
+la descarga solo la primera vez (`git clone` superficial del repo
+`kairux`), así que instalar el binario es todo lo que hace falta.
+Define `KAIRUX_ROOT` solo para usar tu propio checkout en vez del
+descargado — y actualiza entonces también la ruta de la dependencia
+`kairux` en los proyectos ya generados (guardan esa ruta absoluta en
+`[packages]` de `kairux.toml`). El detalle completo está en el
+README del CLI (`../kairux-cli/README.md`, sección «`KAIRUX_ROOT`»).
 
 ### Qué genera `kairux new`
 
@@ -413,8 +462,8 @@ Helpers del tema: `text` (estilo body), `styled_text`, `surface`
 `filled_tonal_button` y `tonal_button`. Los roles tipográficos
 del tema (`display`, `headline`, `title`, `body`, `label`,
 `supporting`) son `TextStyle` con tamaño, peso y altura de línea
-propios. Ejemplo completo:
-[proyecto-ejemplo](examples/proyecto-ejemplo/lib/src/app.rs).
+propios. Ejemplo completo: `proyecto-ejemplo` del repo hermano
+`kairux-ejemplos` (`../kairux-ejemplos/proyecto-ejemplo/lib/src/app.rs`).
 
 ## Foco, edición e IME
 
@@ -520,7 +569,7 @@ lib/src/
 ├── lib.rs            # fachada pública (widgets, tema, texto, …)
 ├── app.rs            # launch/run_app (--ppm + host de escritorio)
 ├── core/             # Color, View/Content, geometría, IDs
-├── engine/           # Frame (superficie, layout, painter, compositor)
+├── engine/           # Frame: Layout → DisplayList/DrawCommand → RenderBackend CPU (painter/surface)
 ├── runtime/          # Application, AppConfig, Runtime, foco, scheduler
 ├── typography/       # parser, rasterizer, caché, FontManager
 ├── widgets/          # builders declarativos + estado local
@@ -537,9 +586,15 @@ platforms/
 ├── windows/          # host Win32 (mod.rs, win32.rs)
 └── android/          # pipeline APK + host IME (probe/ diagnóstico, host/)
 
-cli/                  # binario kairux (new/build/run) + templates/
-examples/             # proyecto-ejemplo, brasa-cine, panel-escolar, widget_gallery.rs
-tests/                # integración: cli, components, editing, focus, gallery, …
+tests/                # integración de la librería: components, editing, focus, gallery, …
+```
+
+Fuera de este repo, como repositorios hermanos:
+
+```text
+../kairux-cli/        # CLI (binario kairux: new/build/run), templates/ y tests/
+../kairux-ejemplos/   # proyecto-ejemplo, brasa-cine, panel-escolar, widget-gallery, pruebas/
+../kairux-web/        # página oficial (Vue 3 + Vite): documentación y generador de proyectos
 ```
 
 Dirección de dependencias (declarada en los módulos): `core`
@@ -547,16 +602,41 @@ depende solo de `typography` para los tipos de estilo;
 `engine` consume `core` y `typography`; `runtime` consume
 `engine`, `core`, `material` y `widgets`; los hosts de
 plataforma entran por `#[path]` desde `lib.rs` según el `target_os`
-y solo traducen eventos y presentan el `Frame`. El host Android
+y solo traducen eventos y presentan el `Frame`. El pipeline de
+pintado es `Layout → Compositor → DisplayList → RenderBackend`:
+el compositor emite `DrawCommand` agnósticos (rellenos, sombra,
+imagen, texto, clips) sin escribir píxeles —el hit-testing se
+registra aparte en `Frame`— y el backend CPU los ejecuta con los
+algoritmos de siempre; `Frame::frame_stats()` mide las tres fases.
+El CLI es un repo
+aparte (`../kairux-cli`, paquete `kairux-cli`) que depende de
+`kairux` por git —así `cargo install --git` funciona sin clones; en
+desarrollo local se sobrescribe con `paths` en
+`~/.cargo/config.toml`— solo por `live_layout` (el parcheo en vivo de
+`run android`); la librería no depende del CLI. Los
+ejemplos (`../kairux-ejemplos`) y el host/probe de Android
+(`platforms/android/host|probe`) son crates sueltos con su propio
+`Cargo.lock`, compilados con `--manifest-path`. El host Android
 es un crate aparte (`platforms/android/host`, cdylib
 `kairux_android_host`) cuyo `build.rs` selecciona la aplicación:
 por defecto la Widget Gallery, o el `app.rs` del proyecto cuando
-el pipeline define `KAIRUX_ANDROID_APP_RS`.
+el pipeline define `KAIRUX_ANDROID_APP_RS`. La página oficial
+(`../kairux-web`, Vue 3 + Vite, en inglés por defecto con español
+latinoamericano secundario) es un repo hermano más: refleja esta
+documentación y su generador interactivo espeja las reglas de
+`kairux new` (validaciones y plantillas de `kairux-cli/templates/`);
+no participa en la compilación de ninguno de los otros repos.
 
 ## Pruebas
 
 ```bash
-cargo test            # unitarias (lib, cli) + integración (tests/)
+cargo test            # este repo: unitarias de la librería + integración (tests/)
+cargo bench --bench pipeline_bench   # tiempos del pipeline por resolución (mediana/p95)
+cargo test --manifest-path ../kairux-cli/Cargo.toml   # el CLI, en su repo
+# Los ejemplos (repo hermano) no tienen tests propios: deben compilar
+for app in proyecto-ejemplo brasa-cine panel-escolar pruebas widget-gallery; do
+  cargo check --manifest-path "../kairux-ejemplos/$app/Cargo.toml" || exit 1
+done
 ```
 
 - `tests/gallery.rs` compara el inventario esperado con

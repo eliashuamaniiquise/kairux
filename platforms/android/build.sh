@@ -59,7 +59,9 @@ case "$MODE" in
         CRATE_DIR="$SCRIPT_DIR/host"
         SO_NAME="libkairux_android_host.so"
         if [ "$MODE" = "counter" ]; then
-            PROJECT_ROOT="$REPO_ROOT/examples/proyecto-ejemplo"
+            # El contador vive en el repo hermano kairux-ejemplos.
+            PROJECT_ROOT="$REPO_ROOT/../kairux-ejemplos/proyecto-ejemplo"
+            [ -d "$PROJECT_ROOT" ] || die "falta el repo hermano kairux-ejemplos junto a kairux (se espera en $PROJECT_ROOT): clónalo junto a este checkout o usa 'build.sh project <ruta>'"
             PREFIX="kairux-android-counter"
         else
             PROJECT_PATH="."

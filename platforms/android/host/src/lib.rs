@@ -3,8 +3,8 @@
 //! `NativeActivity` carga esta biblioteca y llama a
 //! `ANativeActivity_onCreate`, que instala un
 //! `HostState<GalleryApp>` con la **Kairux Widget Gallery**
-//! compartida (la misma aplicación que corre en Linux con
-//! `cargo run --release --example widget_gallery`). La ventana,
+//! compartida (la misma aplicación que corre en Linux con el crate
+//! `widget-gallery` del repo hermano `kairux-ejemplos`). La ventana,
 //! la entrada táctica, el ciclo de vida y el scheduler viven en
 //! los módulos `activity`/`window`/`input`; este
 //! archivo solo aporta el punto de entrada. Otras aplicaciones
