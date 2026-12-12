@@ -268,7 +268,8 @@ impl GpuBackend {
     /// pass instance ended on it (pool passes end in
     /// TRANSFER_SRC).
     pub(crate) fn track_entry_pass_end(&mut self, entry_idx: usize) {
-        self.target_pool.get_mut(entry_idx).color_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        let entry = self.target_pool.get_mut(entry_idx);
+        entry.color_layout = entry.final_layout;
     }
 
     /// NDC corners of a device-physical rect inside a
@@ -298,5 +299,14 @@ impl GpuBackend {
     pub(super) const FULL_NDC: [(f32, f32); 4] =
         [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
     pub(super) const FULL_UV: [(f32, f32); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+
+    /// UV rect for content occupying the top-left
+    /// sub-rectangle (plan_w x plan_h) of a bucketed
+    /// entry allocation (06C.3 sub-rect targets).
+    pub(crate) fn sub_uv(plan_w: u32, plan_h: u32, entry_w: u32, entry_h: u32) -> [(f32, f32); 4] {
+        let su = plan_w as f32 / entry_w.max(1) as f32;
+        let sv = plan_h as f32 / entry_h.max(1) as f32;
+        [(0.0, 0.0), (su, 0.0), (su, sv), (0.0, sv)]
+    }
     pub(super) const ZERO_LOGICAL: [(f32, f32); 4] = [(0.0, 0.0); 4];
 }

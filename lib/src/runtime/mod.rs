@@ -506,6 +506,14 @@ impl<A: Application> Runtime<A> {
                 damage_area_percent: frame_stats.damage_area_percent,
                 damage_full: frame_stats.damage_full,
                 partial_raster: frame_stats.partial_raster,
+                reused_frame: frame_stats.reused_frame,
+                commands_reused: frame_stats.commands_reused,
+                commands_executed: frame_stats.commands_executed,
+                retained_commands: frame_stats.retained_commands,
+                retained_bytes: frame_stats.retained_bytes,
+                layer_cache_hits: frame_stats.layer_cache_hits,
+                layer_cache_misses: frame_stats.layer_cache_misses,
+                retained_layers: gpu.retained_layers,
                 backend: frame.backend_name().to_string(),
             }
         };
@@ -1161,6 +1169,14 @@ impl<A: Application> Runtime<A> {
             damage_area_percent: frame_stats.damage_area_percent,
             damage_full: frame_stats.damage_full,
             partial_raster: frame_stats.partial_raster,
+            reused_frame: frame_stats.reused_frame,
+            commands_reused: frame_stats.commands_reused,
+            commands_executed: frame_stats.commands_executed,
+            retained_commands: frame_stats.retained_commands,
+            retained_bytes: frame_stats.retained_bytes,
+            layer_cache_hits: frame_stats.layer_cache_hits,
+            layer_cache_misses: frame_stats.layer_cache_misses,
+            retained_layers: gpu.retained_layers,
             backend: self.frame.backend_name().to_string(),
         }
     }

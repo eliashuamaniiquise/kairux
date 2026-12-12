@@ -12,7 +12,7 @@
 
 use crate::core::{ImageFilter, LayerOptions, Rect};
 
-use super::render_target::{MAX_POOL_BYTES, TargetCreateParams, TargetPool};
+use super::render_target::{MAX_POOL_BYTES, TargetCreateParams, TargetPool, TargetState};
 use crate::engine::commands::DrawCommand;
 use crate::engine::surface::Clip;
 
@@ -24,6 +24,91 @@ pub(crate) const MAX_LAYER_PIXELS: usize = 16_777_216;
 /// its content is skipped, compositing is a no-op —
 /// exactly the CPU behavior for a zero-size surface.
 pub(crate) const NO_ENTRY: usize = usize::MAX;
+
+/// Retained rasterized layers (06C.3): maps a content
+/// hash (see `hash_commands`) + size + format to a pool
+/// entry kept InUse across frames. Only filterless,
+/// backdrop-free layer contents are eligible (blur/shadow
+/// filters rewrite the entry in place; backdrop reads
+/// the destination). Bounded to 32 entries.
+#[derive(Default)]
+pub(crate) struct RetainedLayers {
+    map: std::collections::HashMap<(u64, u32, u32, u32), usize>,
+    pub(crate) hits: u64,
+    pub(crate) misses: u64,
+}
+
+impl RetainedLayers {
+    pub(crate) fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn lookup(
+        &mut self,
+        pool: &mut TargetPool,
+        hash: u64,
+        w: u32,
+        h: u32,
+        format: u32,
+        frame: u64,
+    ) -> Option<usize> {
+        let idx = *self.map.get(&(hash, w, h, format))?;
+        if idx >= pool.entry_count() {
+            return None;
+        }
+        let entry = pool.get(idx);
+        if entry.width != w || entry.height != h || entry.format != format {
+            return None;
+        }
+        // Pin the entry: a mapped retained target must stay
+        // checked out of the pool until eviction/clear. A
+        // Free/Retired mapped entry could be re-acquired by
+        // an unrelated layer later in the same frame and
+        // overwritten before its composite runs.
+        let entry = pool.get_mut(idx);
+        entry.state = TargetState::InUse;
+        entry.last_used = frame;
+        self.hits += 1;
+        Some(idx)
+    }
+
+    #[allow(clippy::too_many_arguments)] // one internal call site; grouping would hide the key parts
+    fn register(
+        &mut self,
+        pool: &mut TargetPool,
+        hash: u64,
+        w: u32,
+        h: u32,
+        format: u32,
+        entry_idx: usize,
+        frame: u64,
+        in_use_now: &[usize],
+    ) {
+        let key = (hash, w, h, format);
+        if let Some(&old) = self.map.get(&key)
+            && old != entry_idx
+            && !in_use_now.contains(&old)
+        {
+            pool.release(old, frame);
+        }
+        self.map.insert(key, entry_idx);
+        while self.map.len() > 32 {
+            let victim = self
+                .map
+                .iter()
+                .filter(|(_, idx)| !in_use_now.contains(idx))
+                .min_by_key(|(_, idx)| (pool.get(**idx).last_used, **idx))
+                .map(|(k, idx)| (*k, *idx));
+            let Some((victim_key, victim_idx)) = victim else { break };
+            self.map.remove(&victim_key);
+            pool.release(victim_idx, frame);
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct LayerPlan {
@@ -43,6 +128,9 @@ pub(crate) struct LayerPlan {
     /// Global index of the matching `EndLayer`
     /// (`commands.len()` when unclosed).
     pub(crate) end_idx: usize,
+    /// True when this layer reuses a retained surface
+    /// (content recording skipped; composite only).
+    pub(crate) retained: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -167,6 +255,12 @@ fn entry_est_bytes(width: u32, height: u32) -> u64 {
 struct OpenLayer {
     begin_idx: usize,
     entry: usize,
+    /// Recording was skipped: content came from the cache.
+    retained: bool,
+    /// Pool entry is pinned by the retained-layer map
+    /// (cache hit or fresh registration): `finish_layer`
+    /// must not release it back to the pool.
+    pinned: bool,
     origin_x: i64,
     origin_y: i64,
     width: u32,
@@ -268,6 +362,7 @@ pub(crate) fn layer_compat_error(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_layers(
     pool: &mut TargetPool,
+    retained: &mut RetainedLayers,
     params: &TargetCreateParams<'_>,
     commands: &[DrawCommand<'_>],
     density: f32,
@@ -286,6 +381,13 @@ pub(crate) fn plan_layers(
     let mut axis_stack: Vec<Clip> = Vec::new();
     let mut mask_stack: Vec<usize> = Vec::new();
     let mut open: Vec<OpenLayer> = Vec::new();
+    // Retained entries already consumed by this frame's plan
+    // (hits and fresh registrations). Eviction during a later
+    // registration must never release-and-recycle one of them:
+    // its composite is still scheduled in this frame, and
+    // victim tie-breaking by HashMap order would otherwise
+    // make pixels depend on per-process hash seeds.
+    let mut retained_active: Vec<usize> = Vec::new();
 
     let mut acquire = |pool: &mut TargetPool, w: u32, h: u32| -> usize {
         if w == 0 || h == 0 {
@@ -323,11 +425,77 @@ pub(crate) fn plan_layers(
                     || h == 0
                     || (w as u64) * (h as u64) > MAX_LAYER_PIXELS as u64
                     || open.len() >= MAX_LAYER_DEPTH;
+                // Retained layer lookup (06C.3): eligible
+                // only without a rewrite-in-place filter,
+                // without backdrop reads inside, and not
+                // nested inside an already-retained layer
+                // (whose recording is skipped wholesale).
+                let ancestor_retained = open.iter().any(|l| l.retained);
+                let (layer_hash, hash_eligible) = if degenerate || ancestor_retained {
+                    (0u64, false)
+                } else {
+                    let mut depth = 0usize;
+                    let mut end = commands.len();
+                    for (j, c) in commands.iter().enumerate().skip(idx + 1) {
+                        match c {
+                            DrawCommand::BeginLayer { .. } => depth += 1,
+                            DrawCommand::EndLayer => {
+                                if depth == 0 {
+                                    end = j;
+                                    break;
+                                }
+                                depth -= 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    crate::engine::commands::hash_commands(&commands[idx + 1..end])
+                };
+                let eligible = hash_eligible && options.filter.is_none();
+                let mut retained_hit = false;
+                let mut registered = false;
                 let entry = if degenerate {
                     NO_ENTRY
+                } else if eligible {
+                    match retained.lookup(
+                        pool,
+                        layer_hash,
+                        super::render_target::bucket_dim(w),
+                        super::render_target::bucket_dim(h),
+                        params.format,
+                        frame,
+                    ) {
+                        Some(idx) => {
+                            retained_hit = true;
+                            retained_active.push(idx);
+                            idx
+                        }
+                        None => {
+                            retained.misses += 1;
+                            acquire(pool, w, h)
+                        }
+                    }
                 } else {
                     acquire(pool, w, h)
                 };
+                if eligible && !retained_hit && entry != NO_ENTRY {
+                    let mut in_use: Vec<usize> = retained_active.clone();
+                    in_use.extend(
+                        open.iter().map(|l| l.entry).filter(|e| *e != NO_ENTRY),
+                    );
+                    retained.register(
+                        pool,
+                        layer_hash,
+                        super::render_target::bucket_dim(w),
+                        super::render_target::bucket_dim(h),
+                        params.format,
+                        entry,
+                        frame,
+                        &in_use,
+                    );
+                    registered = true;
+                    retained_active.push(entry);
+                }
                 if entry == NO_ENTRY && w > 0 && h > 0 && out.unsupported.is_none() {
                     out.unsupported = Some("BeginLayer");
                 }
@@ -345,6 +513,8 @@ pub(crate) fn plan_layers(
                 open.push(OpenLayer {
                     begin_idx: idx,
                     entry,
+                    retained: retained_hit,
+                    pinned: retained_hit || registered,
                     origin_x: ox,
                     origin_y: oy,
                     width: w,
@@ -476,6 +646,7 @@ fn finish_layer(
     let incomplete = layer.entry != NO_ENTRY
         && (filter_tmps.len() < needed_tmps || (layer.mask_cmd.is_some() && mask_tmp.is_none()));
     out.layers[layer.begin_idx] = Some(LayerPlan {
+        retained: layer.retained && !incomplete,
         entry: if incomplete { NO_ENTRY } else { layer.entry },
         filter_tmps: filter_tmps.clone(),
         mask_tmp,
@@ -493,7 +664,7 @@ fn finish_layer(
     if let Some(tmp) = mask_tmp {
         pool.release(tmp, frame);
     }
-    if layer.entry != NO_ENTRY {
+    if layer.entry != NO_ENTRY && !layer.pinned {
         pool.release(layer.entry, frame);
     }
 }

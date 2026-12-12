@@ -12,13 +12,21 @@ use super::display_list::DisplayList;
 use super::layout::Layout;
 use super::surface::{Clip, Surface};
 
+/// Axis-aligned damage rectangle `(x0, y0, x1, y1)`.
+type DamageRect = (i32, i32, i32, i32);
+/// Stored per-node bounds entry: expanded rect, shallow
+/// paint fingerprint, and whether the node paints itself.
+type NodeBoundsEntry = (DamageRect, u64, bool);
+/// Previous-frame node bounds by structural identity.
+type NodeBoundsMap = HashMap<u64, NodeBoundsEntry>;
+
 pub(super) struct HitArea {
     pub(super) id: ButtonId,
     pub(super) clip: Clip,
 }
 
-/// Áreas de hit-testing tipográfico registradas al pintar un
-/// campo de texto: `(byte_offset, x_absoluta)` por frontera.
+/// Typographic hit areas recorded when painting a text
+/// field: `(byte_offset, absolute_x)` per boundary.
 pub(super) struct TextHitArea {
     pub(super) id: ButtonId,
     pub(super) positions: Vec<(usize, i128)>,
@@ -129,6 +137,21 @@ pub struct FrameStats {
     /// (06B: always false — damage is tracked, rasterization
     /// stays complete until 06C retains pixels).
     pub partial_raster: bool,
+    /// True when the previous frame's pixels were reused
+    /// wholesale (no backend execution this frame).
+    pub reused_frame: bool,
+    /// Commands avoided by retention/partial execution.
+    pub commands_reused: usize,
+    /// Commands actually executed by the backend.
+    pub commands_executed: usize,
+    /// Retained owned commands currently held.
+    pub retained_commands: usize,
+    /// Approximate retained owned-command bytes.
+    pub retained_bytes: usize,
+    /// Layer-cache hits (backend lifetime cumulative).
+    pub layer_cache_hits: u64,
+    /// Layer-cache misses (backend lifetime cumulative).
+    pub layer_cache_misses: u64,
 }
 
 /// Real GPU facts of the active backend (diagnostics).
@@ -209,6 +232,12 @@ pub struct GpuInfo {
     pub memory_peak_bytes: usize,
     /// Pool acquisitions that missed exact-size reuse.
     pub pool_reuse_misses: u64,
+    /// Retained-layer cache hits (lifetime).
+    pub layer_cache_hits: u64,
+    /// Retained-layer cache misses (lifetime).
+    pub layer_cache_misses: u64,
+    /// Retained layer entries currently held.
+    pub retained_layers: usize,
     /// Swapchain format name (e.g. "B8G8R8A8_UNORM"; empty in mirror mode).
     pub surface_format: String,
     /// Surface pre-transform name (e.g. "IDENTITY"; empty in mirror mode).
@@ -323,7 +352,13 @@ pub struct Frame {
     layout_cache_enabled: bool,
     /// Previous frame's absolute node bounds by identity
     /// path (damage tracking baseline).
-    prev_bounds: std::collections::HashMap<u64, (i32, i32, i32, i32)>,
+    prev_bounds: NodeBoundsMap,
+    /// Retained owned DisplayList + its plan key (06C):
+    /// (layout hash, paint hash, font generation,
+    /// pressed hash, scroll hash) of the last executed frame.
+    prev_owned: Vec<super::commands::OwnedDrawCommand>,
+    prev_paint_key: Option<(u64, u64, u64, u64, u64)>,
+    prev_scroll_offsets: HashMap<ScrollId, usize>,
 }
 
 impl Frame {
@@ -386,6 +421,9 @@ impl Frame {
             layout_cache: super::layout_cache::LayoutCache::default(),
             layout_cache_enabled: true,
             prev_bounds: std::collections::HashMap::new(),
+            prev_owned: Vec::new(),
+            prev_paint_key: None,
+            prev_scroll_offsets: HashMap::new(),
         })
     }
 
@@ -553,6 +591,9 @@ impl Frame {
     pub fn invalidate_incremental_caches(&mut self) {
         self.layout_cache.clear();
         self.prev_bounds.clear();
+        self.prev_owned.clear();
+        self.prev_paint_key = None;
+        self.prev_scroll_offsets.clear();
     }
 
     /// True when the backend presents natively (swapchain):
@@ -623,7 +664,7 @@ impl Frame {
         // Damage vs previous frame (06B): computed from the
         // arranged tree; rasterization stays complete in
         // 06B (partial raster needs retained pixels, 06C).
-        let (damage_regions, damage_area_percent, damage_full) =
+        let (damage_regions, damage_area_percent, damage_full, damage_rects) =
             self.compute_damage(&layout, width, height);
         let clip = Clip {
             left: 0,
@@ -668,12 +709,112 @@ impl Frame {
                 "GPU backend cannot execute this scene: unsupported operation {op} (see Graphics Diagnostics)"
             )));
         }
-        self.backend.begin_frame();
-        let result = self.backend.execute(list.commands(), &mut self.typography);
+        // Frame plan (06C): ReusePrevious when the whole
+        // visual state is unchanged and the backend
+        // retains pixels; Partial when only damage regions
+        // repaint (CPU); otherwise Full (reference path).
+        let (paint_key, has_custom) = {
+            let (layout_hash, layout_custom) = root.layout_hash();
+            let (paint_hash, paint_custom) = root.paint_hash();
+            // Custom paint closures cannot be fingerprinted:
+            // their internal state may change without any View
+            // field changing (same policy as the 06B layout
+            // cache). Such scenes always execute in full.
+            let has_custom = layout_custom || paint_custom;
+            use std::hash::{Hash, Hasher};
+            let mut scroll_hasher = std::collections::hash_map::DefaultHasher::new();
+            let mut folded = 0u64;
+            for (id, offset) in &self.scroll_offsets {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                id.0.hash(&mut h);
+                offset.hash(&mut h);
+                folded ^= h.finish();
+            }
+            folded.hash(&mut scroll_hasher);
+            (
+                (
+                    layout_hash,
+                    paint_hash,
+                    self.typography.generation(),
+                    self.pressed.map(|b| b.0).unwrap_or(0),
+                    scroll_hasher.finish(),
+                ),
+                has_custom,
+            )
+        };
+        let has_backdrop = list
+            .commands()
+            .iter()
+            .any(|c| matches!(c, DrawCommand::DrawBackdropBlur { .. }));
+        // Transformed clips rely on stencil state rebuilt
+        // per frame; partial replay would inherit stale
+        // stencil counts outside the damage region.
+        let has_transformed_clip = list
+            .commands()
+            .iter()
+            .any(|c| matches!(c, DrawCommand::PushTransformedClip { .. }));
+        let can_reuse = self.prev_paint_key == Some(paint_key)
+            && damage_regions == 0
+            && !has_custom
+            && self.backend.retains_frame();
+        let can_partial = !can_reuse
+            && !has_custom
+            && !damage_full
+            && damage_regions > 0
+            && self.prev_paint_key.is_some()
+            && !has_backdrop
+            && !has_transformed_clip
+            && self.backend.supports_partial();
+        let mut reused_frame = false;
+        let mut partial_raster = false;
+        let mut commands_executed = list.len();
+        let result = if can_reuse {
+            reused_frame = true;
+            commands_executed = 0;
+            Ok(())
+        } else if can_partial {
+            partial_raster = true;
+            self.backend.begin_frame();
+            let rects: Vec<crate::core::Rect> = damage_rects
+                .iter()
+                .map(|r| {
+                    crate::core::Rect::new(
+                        r.0 as f32,
+                        r.1 as f32,
+                        (r.2 - r.0).max(0) as f32,
+                        (r.3 - r.1).max(0) as f32,
+                    )
+                })
+                .collect();
+            let r = self
+                .backend
+                .execute_partial(list.commands(), &rects, &mut self.typography);
+            self.backend.finish_frame();
+            r
+        } else {
+            self.backend.begin_frame();
+            let r = self.backend.execute(list.commands(), &mut self.typography);
+            self.backend.finish_frame();
+            r
+        };
+        if result.is_ok() && !reused_frame {
+            // Retain an owned copy of what was executed
+            // (bounded: oversized lists are not retained).
+            if list.len() <= 100_000 {
+                self.prev_owned = list
+                    .commands()
+                    .iter()
+                    .map(super::commands::OwnedDrawCommand::from_borrowed)
+                    .collect();
+                self.prev_paint_key = Some(paint_key);
+            } else {
+                self.prev_owned.clear();
+                self.prev_paint_key = None;
+            }
+        }
         // Rasterization duration is measured by the backend
         // itself (inside `execute`), not by this orchestrator.
         let raster_duration = self.backend.last_raster_duration();
-        self.backend.finish_frame();
         let layers = self.backend.layer_stats();
         let gpu = self.backend.gpu_info();
         self.last_stats = FrameStats {
@@ -719,7 +860,18 @@ impl Frame {
             damage_regions,
             damage_area_percent,
             damage_full,
-            partial_raster: false,
+            partial_raster,
+            reused_frame,
+            commands_reused: if reused_frame { list.len() } else { 0 },
+            commands_executed,
+            retained_commands: self.prev_owned.len(),
+            retained_bytes: self
+                .prev_owned
+                .iter()
+                .map(super::commands::OwnedDrawCommand::retained_bytes)
+                .sum(),
+            layer_cache_hits: gpu.layer_cache_hits,
+            layer_cache_misses: gpu.layer_cache_misses,
         };
         result
     }
@@ -908,15 +1060,35 @@ fn effect_margin(view: &View) -> i32 {
     if let Some(sigma) = view.backdrop_blur {
         margin += (sigma * 3.0).ceil() as i32;
     }
-    margin.min(128)
+    margin.min(256)
 }
 
 fn bounds_identity(path: &[usize], kind_tag: u8) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    path.hash(&mut hasher);
-    kind_tag.hash(&mut hasher);
-    hasher.finish()
+    crate::core::View::node_id(path, kind_tag).0
+}
+
+/// Whether the node paints pixels itself (background,
+/// outline, elevation, pressed overlay, layer/backdrop
+/// effects, or leaf content). Transparent containers
+/// contribute damage only through their descendants.
+fn paints_self(view: &View) -> bool {
+    if view.background.is_some()
+        || view.gradient_end.is_some()
+        || view.outline.is_some()
+        || view.elevation > 0
+        || view.pressed_overlay.is_some()
+        || view.backdrop_blur.is_some()
+        || view.layer_options.is_some_and(|o| !o.is_identity())
+    {
+        return true;
+    }
+    matches!(
+        view.content,
+        crate::Content::Image(..)
+            | crate::Content::Typography { .. }
+            | crate::Content::TextField { .. }
+            | crate::Content::Custom(_)
+    )
 }
 
 fn collect_bounds(
@@ -924,16 +1096,32 @@ fn collect_bounds(
     abs_x: i32,
     abs_y: i32,
     path: &mut Vec<usize>,
-    out: &mut HashMap<u64, (i32, i32, i32, i32)>,
+    out: &mut NodeBoundsMap,
 ) {
-    let margin = effect_margin(layout.view);
+    let mut margin = effect_margin(layout.view);
+    // Glyph rasterization can paint a few pixels outside
+    // the measured text bounds (AA fringe, overhang);
+    // expand text damage so stale fringe is repainted.
+    if matches!(
+        layout.view.content,
+        crate::Content::Typography { .. } | crate::Content::TextField { .. }
+    ) {
+        margin += 6;
+    }
     let rect = (
         abs_x - margin,
         abs_y - margin,
         abs_x + layout.width as i32 + margin,
         abs_y + layout.height as i32 + margin,
     );
-    out.insert(bounds_identity(path, layout.view.kind_tag()), rect);
+    out.insert(
+        bounds_identity(path, layout.view.kind_tag()),
+        (
+            rect,
+            layout.view.paint_fingerprint_shallow(),
+            paints_self(layout.view),
+        ),
+    );
     let pad = layout.view.padding as i32;
     for (index, (dx, dy, child)) in layout.children.iter().enumerate() {
         path.push(index);
@@ -959,12 +1147,22 @@ impl Frame {
         layout: &Layout<'_>,
         width: usize,
         height: usize,
-    ) -> (usize, f64, bool) {
-        let mut new_bounds: HashMap<u64, (i32, i32, i32, i32)> = HashMap::new();
+    ) -> (usize, f64, bool, Vec<DamageRect>) {
+        // Scroll changes move content we do not track per
+        // node: conservative full damage (06C.2).
+        if self.prev_scroll_offsets != self.scroll_offsets {
+            let mut new_bounds: NodeBoundsMap = HashMap::new();
+            let mut path = Vec::new();
+            collect_bounds(layout, 0, 0, &mut path, &mut new_bounds);
+            self.prev_bounds = new_bounds;
+            self.prev_scroll_offsets = self.scroll_offsets.clone();
+            return (1, 100.0, true, Vec::new());
+        }
+        let mut new_bounds: NodeBoundsMap = HashMap::new();
         let mut path = Vec::new();
         collect_bounds(layout, 0, 0, &mut path, &mut new_bounds);
         let (vw, vh) = (width as i64, height as i64);
-        let clip_rect = |r: (i32, i32, i32, i32)| {
+        let clip_rect = |r: DamageRect| {
             let x0 = (r.0 as i64).clamp(0, vw);
             let y0 = (r.1 as i64).clamp(0, vh);
             let x1 = (r.2 as i64).clamp(0, vw);
@@ -972,22 +1170,57 @@ impl Frame {
             (x0, y0, x1.max(x0), y1.max(y0))
         };
         let mut rects: Vec<(i64, i64, i64, i64)> = Vec::new();
-        for (id, rect) in &new_bounds {
+        for (id, (rect, shallow, paints)) in &new_bounds {
             match self.prev_bounds.get(id) {
-                None => rects.push(clip_rect(*rect)),
-                Some(old) if old != rect => {
-                    rects.push(clip_rect(*old));
-                    rects.push(clip_rect(*rect));
+                None => {
+                    if *paints {
+                        rects.push(clip_rect(*rect));
+                    }
                 }
-                _ => {}
+                Some((old, old_shallow, _)) => {
+                    let (new_clipped, old_clipped) = (clip_rect(*rect), clip_rect(*old));
+                    // Transparent containers (no own paint)
+                    // do not damage by bounds alone: their
+                    // painted descendants already contributed
+                    // their own rects above/below.
+                    if *paints && (new_clipped != old_clipped || old_shallow != shallow) {
+                        rects.push(old_clipped);
+                        rects.push(new_clipped);
+                    }
+                }
             }
         }
-        for (id, rect) in &self.prev_bounds {
-            if !new_bounds.contains_key(id) {
+        for (id, (rect, _, paints)) in &self.prev_bounds {
+            if *paints && !new_bounds.contains_key(id) {
                 rects.push(clip_rect(*rect));
             }
         }
         self.prev_bounds = new_bounds;
+        self.prev_scroll_offsets = self.scroll_offsets.clone();
+        // Merge overlapping/touching regions (bounded
+        // passes): ancestors and descendants of a changed
+        // node otherwise inflate the count past the
+        // full-damage threshold for purely local changes.
+        let mut merged: Vec<(i64, i64, i64, i64)> = Vec::new();
+        for rect in rects {
+            let mut cur = rect;
+            let mut rest: Vec<(i64, i64, i64, i64)> = Vec::new();
+            for other in merged {
+                if cur.0 <= other.2 && other.0 <= cur.2 && cur.1 <= other.3 && other.1 <= cur.3 {
+                    cur = (
+                        cur.0.min(other.0),
+                        cur.1.min(other.1),
+                        cur.2.max(other.2),
+                        cur.3.max(other.3),
+                    );
+                } else {
+                    rest.push(other);
+                }
+            }
+            rest.push(cur);
+            merged = rest;
+        }
+        let rects = merged;
         let viewport_area = (vw * vh).max(1) as f64;
         let area: f64 = rects
             .iter()
@@ -995,9 +1228,14 @@ impl Frame {
             .sum();
         let percent = (area / viewport_area * 100.0).min(100.0);
         if rects.len() > 8 || percent > 50.0 {
-            (1, 100.0, true)
+            (1, 100.0, true, Vec::new())
         } else {
-            (rects.len(), percent, false)
+            let regions = rects.len();
+            let clipped: Vec<DamageRect> = rects
+                .iter()
+                .map(|r| (r.0 as i32, r.1 as i32, r.2 as i32, r.3 as i32))
+                .collect();
+            (regions, percent, false, clipped)
         }
     }
 }

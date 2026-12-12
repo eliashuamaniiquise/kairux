@@ -69,6 +69,8 @@ pub(crate) struct PoolTarget {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) format: u32,
+    /// Renderpass final layout for this entry's targets.
+    pub(crate) final_layout: u32,
     pub(crate) bytes: usize,
     /// Tracked layout of the scratch (+snapshot) image.
     pub(crate) scratch_layout: u32,
@@ -110,6 +112,7 @@ pub(crate) struct TargetCreateParams<'a> {
     pub(crate) rp_text: VkRenderPass,
     pub(crate) format: u32,
     pub(crate) destroy_fb: Option<PFN_vkDestroyFramebuffer>,
+    pub(crate) final_layout: u32,
 }
 
 pub(crate) struct TargetPool {
@@ -232,6 +235,7 @@ impl TargetPool {
         frame: u64,
     ) -> GpuResult<usize> {
         self.sweep(frame);
+        let (width, height) = (bucket_dim(width), bucket_dim(height));
         let want_bytes = entry_bytes(width, height);
         if let Some(idx) = self.entries.iter().position(|e| {
             e.state == TargetState::Free
@@ -305,6 +309,16 @@ impl TargetPool {
     }
 }
 
+/// Size bucket for pool reuse (06C.3 sub-rect): requests
+/// round up to 64px multiples (min 64) so near-equal layer
+/// sizes share entries. Content occupies the top-left
+/// `valid_rect`; composite/mask/backdrop passes sample
+/// with scaled UVs and margins are cleared transparent,
+/// matching CPU layer-bounds semantics.
+pub(crate) fn bucket_dim(v: u32) -> u32 {
+    v.div_ceil(64) * 64
+}
+
 fn entry_bytes(width: u32, height: u32) -> usize {
     // color RGBA8 + scratch RGBA8 + depth D24S8 (4 bytes/px each).
     (width as usize) * (height as usize) * 12
@@ -357,6 +371,7 @@ fn create_entry(
         rp_clear: params.rp_clear,
         rp_load: params.rp_load,
         rp_text: params.rp_text,
+        final_layout: params.final_layout,
         width,
         height,
         format: params.format,
@@ -424,6 +439,7 @@ mod tests {
             fb_load: VK_NULL_HANDLE,
             fb_text: VK_NULL_HANDLE,
             rp_clear: VK_NULL_HANDLE,
+        final_layout: 0,
             rp_load: VK_NULL_HANDLE,
             rp_text: VK_NULL_HANDLE,
             width: 4,

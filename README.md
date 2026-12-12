@@ -625,8 +625,28 @@ typography manager, structural reconciliation counters
 (reused/updated/inserted/removed/replaced/reordered +
 duplicate-key detection), and damage tracking against
 the previous frame's bounds with effect margins.
-Rasterization is still complete in 06B (partial raster
-needs retained pixels — 06C), and diagnostics say so.
+Phase 06C makes rasterization retained: every frame is
+planned Full, ReusePrevious or Partial. An identical frame
+(same layout/paint hashes, font generation, pressed and
+scroll state — Custom-paint scenes are excluded because
+closures cannot be fingerprinted) reuses retained pixels
+with zero executed commands on CPU and GPU. Changed frames
+repaint only the damaged rectangles on CPU, and on GPU
+present (which renders into a persistent target and copies
+to the swapchain; swapchain contents are never assumed).
+Backdrop-blur and transformed-clip scenes stay on the full
+path. Filterless GPU layers are cached in a 32-entry
+content-addressed retained-layer cache over pinned,
+64px-bucketed pool targets sampled as sub-rectangles, and
+backdrop snapshots are cleared before use so pooled texels
+cannot leak between frames (GPU backdrop checksums are now
+stable across runs). Diagnostics and the Performance Lab
+report reused/executed commands, retained commands/bytes
+and layer-cache hits/misses. Android Vulkan presentation
+also now requests an identity pre-transform when offered:
+the previous `ROTATE_90` current transform presented
+frames sideways on physical Adreno hardware (found and
+fixed during 06C device validation).
 `Frame::set_layout_cache_enabled(false)` restores the
 full reference measure path for differential testing;
 incremental and full renders are pixel- and hit-area-

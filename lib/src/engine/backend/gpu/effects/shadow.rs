@@ -146,11 +146,13 @@ impl GpuBackend {
         // SAFETY: cmd recording; vector pipeline + sets from
         // the prepared mask cache entry.
         unsafe {
-            let (rp, fb, w, h) = {
+            let (rp, fb, _w, _h) = {
                 let e = self.target_pool.get(tmp_entry);
                 (e.rp_clear, e.fb_clear, e.width, e.height)
             };
-            self.begin_pass_raw(cmd, rp, fb, w, h, Some([0.0; 4]))?;
+            // Render area = mask rect (quad space), not the
+            // bucketed entry extent (sub-rect targets, 06C).
+            self.begin_pass_raw(cmd, rp, fb, pp.w.max(1), pp.h.max(1), Some([0.0; 4]))?;
             let pipe = self.vector_pipeline.as_ref().expect("created in new");
             self.bind_pipeline_only(cmd, pipe.pipeline)?;
             self.bind_set_only(cmd, pipe.layout, pp.set)?;

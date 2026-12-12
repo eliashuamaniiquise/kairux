@@ -84,6 +84,7 @@ impl GpuBackend {
                 cmd,
                 parent,
                 plan,
+                cur,
                 sets,
                 parent_clip_depth,
                 parent_first,
@@ -112,6 +113,7 @@ impl GpuBackend {
         cmd: VkCommandBuffer,
         parent: &RecordTarget,
         plan: &LayerPlan,
+        cur_entry: usize,
         sets: &LayerSets,
         parent_clip_depth: u32,
         parent_first: bool,
@@ -168,9 +170,13 @@ impl GpuBackend {
                 plan.width as f32,
                 plan.height as f32,
             );
+            let entry_dims = {
+                let e = self.target_pool.get(cur_entry);
+                (e.width, e.height)
+            };
             let first = self.append_effect_quad(
                 ndc,
-                Self::FULL_UV,
+                Self::sub_uv(plan.width, plan.height, entry_dims.0, entry_dims.1),
                 Self::ZERO_LOGICAL,
                 [opacity, 0.0, 0.0, 0.0],
                 [0.0; 4],
@@ -274,9 +280,13 @@ impl GpuBackend {
                 plan.height as f32,
             );
             let bg = self.background;
+            let entry_dims = {
+                let e = self.target_pool.get(cur_entry);
+                (e.width, e.height)
+            };
             let first = self.append_effect_quad(
                 ndc,
-                Self::FULL_UV,
+                Self::sub_uv(plan.width, plan.height, entry_dims.0, entry_dims.1),
                 Self::ZERO_LOGICAL,
                 [
                     opacity,

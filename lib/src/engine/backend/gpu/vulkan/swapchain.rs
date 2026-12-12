@@ -75,6 +75,21 @@ pub(crate) fn clamp_extent(
     )
 }
 
+/// Pre-transform: identity preferred when the surface
+/// supports it. Android surfaces typically report
+/// `ROTATE_90` as current (native buffers are landscape);
+/// presenting upright content with that transform makes
+/// the compositor rotate the frame (verified sideways on
+/// physical Adreno hardware). Fall back to the surface's
+/// current transform only when identity is not offered.
+pub(crate) fn select_pre_transform(supported: u32, current: u32) -> u32 {
+    if supported & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR != 0 {
+        VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+    } else {
+        current
+    }
+}
+
 /// Composite alpha: opaque preferred (the backend
 /// never needs the window contents outside its frames);
 /// otherwise the first supported bit in spec order.
@@ -101,6 +116,11 @@ pub(crate) fn select_image_usage(supported: u32) -> u32 {
     let mut usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if supported & VK_IMAGE_USAGE_TRANSFER_SRC_BIT != 0 {
         usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    }
+    // Persistent-target presentation (06C.5) copies into
+    // the swapchain image; request dst when offered.
+    if supported & VK_IMAGE_USAGE_TRANSFER_DST_BIT != 0 {
+        usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     }
     usage
 }
@@ -189,7 +209,10 @@ impl Swapchain {
                 image_sharing_mode: 0,
                 queue_family_index_count: 0,
                 p_queue_family_indices: ptr::null(),
-                pre_transform: query.caps.current_transform,
+                pre_transform: select_pre_transform(
+                    query.caps.supported_transforms,
+                    query.caps.current_transform,
+                ),
                 composite_alpha: select_composite_alpha(query.caps.supported_composite_alpha),
                 present_mode: query.present_mode,
                 clipped: VK_TRUE,
@@ -471,6 +494,21 @@ mod tests {
             select_surface_format(&[(VK_FORMAT_R8G8B8A8_UNORM, 0)]),
             Some((VK_FORMAT_R8G8B8A8_UNORM, 0))
         );
+    }
+
+    #[test]
+    fn pre_transform_prefers_identity_when_supported() {
+        const ROTATE_90: u32 = 0x2;
+        // Android reports current=ROTATE_90 with identity offered:
+        // identity wins so the compositor does not rotate frames.
+        assert_eq!(
+            select_pre_transform(
+                VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR | ROTATE_90,
+                ROTATE_90
+            ),
+            VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+        );
+        assert_eq!(select_pre_transform(ROTATE_90, ROTATE_90), ROTATE_90);
     }
 
     #[test]

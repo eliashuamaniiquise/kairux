@@ -552,3 +552,313 @@ pub fn button(id: ButtonId, child: View) -> View {
     view.button = Some(id);
     view
 }
+
+/// Persistent structural node identity (06C.0), computed
+/// from the child-index path from the root plus the
+/// content kind. Independent of content: the same node
+/// keeps its id when its properties change; two siblings
+/// with identical content still differ by position.
+/// (Reordering moves ids with positions — explicit keys
+/// via `live_region`/`button`/`ScrollId` remain the
+/// identity for state/bindings, as before.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct NodeId(pub u64);
+
+impl View {
+    pub(crate) fn node_id(path: &[usize], kind_tag: u8) -> NodeId {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        path.hash(&mut hasher);
+        kind_tag.hash(&mut hasher);
+        NodeId(hasher.finish())
+    }
+
+    /// Visual fingerprint (06C.0): everything that can
+    /// change the painted result *without* changing the
+    /// layout hash — colors, gradients, outlines,
+    /// elevation, radius, pressed overlay, layer options,
+    /// backdrop sigma, button presence, text color,
+    /// TextField editing state, and image identity
+    /// (data pointer + length + dimensions, matching the
+    /// texture-cache identity policy). Custom subtrees
+    /// report `has_custom = true` (never reused).
+    /// Resource changes that alter painting without
+    /// touching the View (font registration) are covered
+    /// by including the FontManager generation at the
+    /// call site, not here.
+    /// Shallow paint fingerprint (06C): only this node's
+    /// own paint fields + leaf content, no children.
+    /// Used by damage tracking to detect visual changes
+    /// that do not move bounds.
+    pub(crate) fn paint_fingerprint_shallow(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
+            value.hash(hasher);
+        }
+        fn color<H: Hasher>(hasher: &mut H, c: Option<Color>) {
+            match c {
+                None => 0u8.hash(hasher),
+                Some(c) => {
+                    1u8.hash(hasher);
+                    c.0.hash(hasher);
+                    c.1.hash(hasher);
+                    c.2.hash(hasher);
+                }
+            }
+        }
+        color(&mut hasher, self.background);
+        color(&mut hasher, self.gradient_end);
+        color(&mut hasher, self.outline);
+        mix(&mut hasher, self.elevation);
+        mix(&mut hasher, self.radius);
+        mix(&mut hasher, self.button.map(|b| b.0));
+        match &self.pressed_overlay {
+            None => 0u8.hash(&mut hasher),
+            Some((c, coverage)) => {
+                1u8.hash(&mut hasher);
+                color(&mut hasher, Some(*c));
+                mix(&mut hasher, coverage);
+            }
+        }
+        match &self.layer_options {
+            None => 0u8.hash(&mut hasher),
+            Some(options) => {
+                1u8.hash(&mut hasher);
+                mix(&mut hasher, options.opacity);
+                mix(&mut hasher, std::mem::discriminant(&options.blend_mode));
+                match &options.filter {
+                    None => 0u8.hash(&mut hasher),
+                    Some(ImageFilter::GaussianBlur { sigma }) => {
+                        1u8.hash(&mut hasher);
+                        mix(&mut hasher, sigma.to_bits());
+                    }
+                    Some(ImageFilter::DropShadow {
+                        color: dc,
+                        offset,
+                        blur_sigma,
+                        spread,
+                    }) => {
+                        2u8.hash(&mut hasher);
+                        mix(&mut hasher, (dc.r, dc.g, dc.b, dc.a));
+                        mix(&mut hasher, offset.x.to_bits());
+                        mix(&mut hasher, offset.y.to_bits());
+                        mix(&mut hasher, blur_sigma.to_bits());
+                        mix(&mut hasher, spread.to_bits());
+                    }
+                }
+            }
+        }
+        match self.backdrop_blur {
+            None => 0u8.hash(&mut hasher),
+            Some(sigma) => {
+                1u8.hash(&mut hasher);
+                mix(&mut hasher, sigma.to_bits());
+            }
+        }
+        fn style_mix<H: Hasher>(hasher: &mut H, style: &crate::typography::TextStyle) {
+            style.size.to_bits().hash(hasher);
+            style.weight.value().hash(hasher);
+            std::mem::discriminant(&style.style).hash(hasher);
+            std::mem::discriminant(&style.width).hash(hasher);
+            style.letter_spacing.to_bits().hash(hasher);
+            style.line_height.map(|v| v.to_bits()).hash(hasher);
+        }
+        fn family_mix<H: Hasher>(hasher: &mut H, family: &FontFamily) {
+            match family {
+                FontFamily::Roboto => 0u8.hash(hasher),
+                FontFamily::Custom(name) => {
+                    1u8.hash(hasher);
+                    name.as_ref().hash(hasher);
+                }
+            }
+        }
+        match &self.content {
+            Content::Image(image, w, h, _) => {
+                mix(&mut hasher, 1u8);
+                mix(&mut hasher, image.pixels.as_ptr() as usize);
+                mix(&mut hasher, image.pixels.len());
+                mix(&mut hasher, w);
+                mix(&mut hasher, h);
+            }
+            Content::Stack(_, _) => mix(&mut hasher, 2u8),
+            Content::Scroll(_, _) => mix(&mut hasher, 3u8),
+            Content::Box { .. } => mix(&mut hasher, 4u8),
+            Content::Typography {
+                value,
+                color: c,
+                style,
+                family,
+                wrap,
+                align,
+                ..
+            } => {
+                mix(&mut hasher, 5u8);
+                color(&mut hasher, Some(*c));
+                value.as_str().hash(&mut hasher);
+                style_mix(&mut hasher, style);
+                family_mix(&mut hasher, family);
+                std::mem::discriminant(wrap).hash(&mut hasher);
+                std::mem::discriminant(align).hash(&mut hasher);
+            }
+            Content::TextField {
+                text,
+                placeholder,
+                style,
+                family,
+                color: c,
+                selection,
+                cursor,
+                scroll_x,
+                placeholder_color,
+                selection_color,
+                cursor_color,
+                ..
+            } => {
+                mix(&mut hasher, 6u8);
+                let shown: &str = if text.is_empty() {
+                    placeholder.as_deref().unwrap_or("")
+                } else {
+                    text
+                };
+                shown.hash(&mut hasher);
+                style_mix(&mut hasher, style);
+                family_mix(&mut hasher, family);
+                color(&mut hasher, Some(*c));
+                mix(&mut hasher, selection);
+                mix(&mut hasher, cursor);
+                mix(&mut hasher, scroll_x);
+                color(&mut hasher, Some(*placeholder_color));
+                color(&mut hasher, Some(*selection_color));
+                color(&mut hasher, Some(*cursor_color));
+            }
+            Content::Reveal(..) => mix(&mut hasher, 7u8),
+            Content::Custom(_) => mix(&mut hasher, 8u8),
+        }
+        hasher.finish()
+    }
+
+    pub(crate) fn paint_hash(&self) -> (u64, bool) {
+        use std::hash::{Hash, Hasher};
+        fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
+            value.hash(hasher);
+        }
+        fn color<H: Hasher>(hasher: &mut H, c: Option<Color>) {
+            match c {
+                None => 0u8.hash(hasher),
+                Some(c) => {
+                    1u8.hash(hasher);
+                    c.0.hash(hasher);
+                    c.1.hash(hasher);
+                    c.2.hash(hasher);
+                }
+            }
+        }
+        fn hash_node(view: &View, hasher: &mut impl Hasher) -> bool {
+            let mut has_custom = false;
+            color(hasher, view.background);
+            color(hasher, view.gradient_end);
+            color(hasher, view.outline);
+            mix(hasher, view.elevation);
+            mix(hasher, view.radius);
+            mix(hasher, view.button.map(|b| b.0));
+            match &view.pressed_overlay {
+                None => 0u8.hash(hasher),
+                Some((c, coverage)) => {
+                    1u8.hash(hasher);
+                    color(hasher, Some(*c));
+                    mix(hasher, *coverage);
+                }
+            }
+            match &view.layer_options {
+                None => 0u8.hash(hasher),
+                Some(options) => {
+                    1u8.hash(hasher);
+                    mix(hasher, options.opacity);
+                    mix(hasher, std::mem::discriminant(&options.blend_mode));
+                    match &options.filter {
+                        None => 0u8.hash(hasher),
+                        Some(ImageFilter::GaussianBlur { sigma }) => {
+                            1u8.hash(hasher);
+                            mix(hasher, sigma.to_bits());
+                        }
+                        Some(ImageFilter::DropShadow {
+                            color,
+                            offset,
+                            blur_sigma,
+                            spread,
+                        }) => {
+                            2u8.hash(hasher);
+                            mix(hasher, (color.r, color.g, color.b, color.a));
+                            mix(hasher, offset.x.to_bits());
+                            mix(hasher, offset.y.to_bits());
+                            mix(hasher, blur_sigma.to_bits());
+                            mix(hasher, spread.to_bits());
+                        }
+                    }
+                }
+            }
+            match view.backdrop_blur {
+                None => 0u8.hash(hasher),
+                Some(sigma) => {
+                    1u8.hash(hasher);
+                    mix(hasher, sigma.to_bits());
+                }
+            }
+            match &view.content {
+                Content::Image(image, w, h, _) => {
+                    mix(hasher, 1u8);
+                    mix(hasher, image.pixels.as_ptr() as usize);
+                    mix(hasher, image.pixels.len());
+                    mix(hasher, *w);
+                    mix(hasher, *h);
+                }
+                Content::Stack(_, children) => {
+                    mix(hasher, 2u8);
+                    for child in children {
+                        has_custom |= hash_node(child, hasher);
+                    }
+                }
+                Content::Scroll(_, child) | Content::Reveal(_, child) => {
+                    mix(hasher, 3u8);
+                    has_custom |= hash_node(child, hasher);
+                }
+                Content::Box { child, .. } => {
+                    mix(hasher, 4u8);
+                    has_custom |= hash_node(child, hasher);
+                }
+                Content::Typography { color: c, .. } => {
+                    mix(hasher, 5u8);
+                    color(hasher, Some(*c));
+                }
+                Content::TextField {
+                    color: c,
+                    selection,
+                    cursor,
+                    scroll_x,
+                    placeholder_color,
+                    selection_color,
+                    cursor_color,
+                    ..
+                } => {
+                    mix(hasher, 6u8);
+                    color(hasher, Some(*c));
+                    mix(hasher, *selection);
+                    mix(hasher, *cursor);
+                    mix(hasher, *scroll_x);
+                    color(hasher, Some(*placeholder_color));
+                    color(hasher, Some(*selection_color));
+                    color(hasher, Some(*cursor_color));
+                }
+                Content::Custom(_) => {
+                    mix(hasher, 8u8);
+                    has_custom = true;
+                }
+            }
+            has_custom
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let has_custom = hash_node(self, &mut hasher);
+        (hasher.finish(), has_custom)
+    }
+}

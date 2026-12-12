@@ -82,6 +82,35 @@ impl GpuBackend {
                     VK_ACCESS_TRANSFER_READ_BIT,
                 )?;
             }
+            // Determinism (06C.0): texels of the snapshot
+            // outside the copied intersection (region
+            // clipped by target/clip edges) must be
+            // defined — clear the whole snapshot to
+            // transparent first, so blur samples there
+            // never read stale pooled contents.
+            {
+                let snap_image = self.target_pool.get(plan.entry).color.image;
+                let clear_color = VkClearColorValue {
+                    float32: [0.0, 0.0, 0.0, 0.0],
+                };
+                let range = VkImageSubresourceRange {
+                    aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                };
+                self.ctx
+                    .lib
+                    .dev(&self.ctx.lib.cmd_clear_color_image, "vkCmdClearColorImage")?(
+                    cmd,
+                    snap_image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    &clear_color,
+                    1,
+                    &range,
+                );
+            }
             self.copy_image_region(
                 cmd,
                 target.color_image,
@@ -185,13 +214,14 @@ impl GpuBackend {
                 extent.0 as f32,
                 extent.1 as f32,
             );
-            let uv0 = (
-                dst_off.0 as f32 / plan.width.max(1) as f32,
-                dst_off.1 as f32 / plan.height.max(1) as f32,
-            );
+            let (snap_w, snap_h) = {
+                let e = self.target_pool.get(plan.entry);
+                (e.width.max(1) as f32, e.height.max(1) as f32)
+            };
+            let uv0 = (dst_off.0 as f32 / snap_w, dst_off.1 as f32 / snap_h);
             let uv1 = (
-                (dst_off.0 as u32 + extent.0) as f32 / plan.width.max(1) as f32,
-                (dst_off.1 as u32 + extent.1) as f32 / plan.height.max(1) as f32,
+                (dst_off.0 as u32 + extent.0) as f32 / snap_w,
+                (dst_off.1 as u32 + extent.1) as f32 / snap_h,
             );
             let uv = [
                 (uv0.0, uv0.1),

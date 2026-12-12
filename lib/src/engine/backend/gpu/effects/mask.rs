@@ -47,7 +47,10 @@ impl GpuBackend {
         };
         match mask {
             PreparedMask::Gradient(paint) => {
-                self.begin_pass_raw(cmd, rp, fb, w, h, Some([0.0; 4]))?;
+                // Render area = plan rect (the vector quad
+                // is built in plan space; the bucketed entry
+                // may be larger — see sub-rect targets).
+                self.begin_pass_raw(cmd, rp, fb, plan.width, plan.height, Some([0.0; 4]))?;
                 let pipe = self.mask_grad_pipeline.as_ref().expect("created in new");
                 self.bind_pipeline_only(cmd, pipe.pipeline)?;
                 self.bind_set_only(cmd, pipe.layout, sets.set_cur_mask_grad)?;
@@ -104,6 +107,24 @@ impl GpuBackend {
                     h: plan.height,
                 };
                 let first = self.append_vector_quad(&pp, &grad);
+                // Sub-rect (06C.3): scale the quad UVs to the
+                // plan sub-rectangle of the bucketed entry.
+                {
+                    let (su, sv) = (
+                        plan.width as f32 / w.max(1) as f32,
+                        plan.height as f32 / h.max(1) as f32,
+                    );
+                    if su != 1.0 || sv != 1.0 {
+                        // append_vector_quad returns the first
+                        // *index* (6 per quad, 4 vertices).
+                        let vbase = (first as usize / 6) * 4;
+                        for v in 0..4usize {
+                            let base = (vbase + v) * 56;
+                            self.vector_vertices[base + 4] *= su;
+                            self.vector_vertices[base + 5] *= sv;
+                        }
+                    }
+                }
                 self.rec_origin_x = saved.0;
                 self.rec_origin_y = saved.1;
                 self.rec_width = saved.2;
@@ -112,7 +133,10 @@ impl GpuBackend {
                 self.end_pass_raw(cmd)?;
             }
             PreparedMask::Raster(pp) => {
-                self.begin_pass_raw(cmd, rp, fb, w, h, Some([0.0; 4]))?;
+                // Render area = plan rect: v_logical must
+                // interpolate over the plan area, not the
+                // bucketed entry (sub-rect targets, 06C).
+                self.begin_pass_raw(cmd, rp, fb, plan.width, plan.height, Some([0.0; 4]))?;
                 let pipe = self.mask_raster_pipeline.as_ref().expect("created in new");
                 self.bind_pipeline_only(cmd, pipe.pipeline)?;
                 self.bind_set_only(cmd, pipe.layout, sets.set_cur_mask_raster)?;
@@ -138,7 +162,7 @@ impl GpuBackend {
                 ];
                 let first = self.append_effect_quad(
                     Self::FULL_NDC,
-                    Self::FULL_UV,
+                    Self::sub_uv(plan.width, plan.height, w, h),
                     logical,
                     [density, 0.0, 0.0, 0.0],
                     [pp.x as f32, pp.y as f32, pp.w as f32, pp.h as f32],

@@ -25,7 +25,7 @@ impl Application for MutApp {
         // (the test pokes the field between renders).
         let mut column = Column::new().spacing(6).padding(10);
         for i in 0..12usize {
-            let moved = self.step % 3 == 1 && i == 3;
+            let moved = (self.step % 3 == 1 && i == 3) || (self.step == 20 && i == 11);
             let label = if self.step % 4 == 2 && i == 5 {
                 format!("CHANGED {i}")
             } else {
@@ -162,4 +162,137 @@ fn duplicate_live_regions_are_detected_by_reconcile() {
     assert!(stats.layout_cache_hits > 0 || stats.frame_id >= 2);
     let _ = WidgetKey::new("t", "x");
     let _ = Color(0, 0, 0);
+}
+
+#[test]
+fn reuse_previous_skips_execution_on_static_frame() {
+    let mut runtime = Runtime::new(config(), MutApp { step: 0 }).unwrap();
+    // Runtime::new already rendered once; the next explicit
+    // render of the identical tree must reuse the pixels.
+    let pixels = runtime.frame().pixels().to_vec();
+    runtime.render().unwrap();
+    let stats = runtime.frame().frame_stats();
+    assert!(
+        stats.reused_frame,
+        "identical frame must reuse previous pixels: damage={} regions={} retained={} executed={}",
+        stats.damage_area_percent,
+        stats.damage_regions,
+        stats.retained_commands,
+        stats.commands_executed
+    );
+    assert_eq!(stats.commands_executed, 0);
+    assert!(stats.commands_reused > 0);
+    assert_eq!(runtime.frame().pixels(), pixels.as_slice());
+    assert!(stats.retained_commands > 0);
+    assert!(stats.retained_bytes > 0);
+}
+
+#[test]
+fn cpu_partial_matches_full_render_after_mutations() {
+    let mut runtime = Runtime::new(config(), MutApp { step: 0 }).unwrap();
+    runtime.render().unwrap();
+    // Last-row-only change (step 20): damage stays local.
+    runtime.application_mut().step = 20;
+    runtime.rebuild().unwrap();
+    let stats = runtime.frame().frame_stats();
+    assert!(
+        stats.partial_raster,
+        "last-row change must use partial raster (full={} regions={} area={:.1}%)",
+        stats.damage_full, stats.damage_regions, stats.damage_area_percent
+    );
+    for step in 1..6usize {
+        runtime.application_mut().step = step;
+        runtime.rebuild().unwrap();
+        // Fresh full render of the same final state must match exactly.
+        let mut reference = Runtime::new(config(), MutApp { step }).unwrap();
+        reference.render().unwrap();
+        {
+            let a = runtime.frame().pixels();
+            let b = reference.frame().pixels();
+            if a != b {
+                let (w, _) = runtime.dimensions();
+                let idx = a.iter().zip(b.iter()).position(|(x, y)| x != y).unwrap();
+                panic!(
+                    "step {step}: first diff at ({}, {}) partial={:?} full={:?} damage_regions={} area={:.1} full={}",
+                    idx % w,
+                    idx / w,
+                    a[idx],
+                    b[idx],
+                    runtime.frame().frame_stats().damage_regions,
+                    runtime.frame().frame_stats().damage_area_percent,
+                    runtime.frame().frame_stats().damage_full
+                );
+            }
+        }
+    }
+}
+
+struct SolidCustom(Color);
+
+impl kairux::CustomPaint for SolidCustom {
+    fn measure(&self) -> (usize, usize) {
+        (40, 30)
+    }
+    fn paint(&self, canvas: &mut dyn kairux::PaintSink) {
+        canvas.draw_rect(
+            kairux::Rect::new(0.0, 0.0, 40.0, 30.0),
+            &kairux::Paint::solid(self.0),
+        );
+    }
+}
+
+#[test]
+fn custom_paint_change_is_never_reused() {
+    // Custom closures are unfingerprintable: two scenes with
+    // the same size but different painting must both execute.
+    use kairux::widgets::{Custom, Widget};
+    use kairux::Frame;
+    let mut frame = Frame::new(60, 50, Color(9, 9, 12)).unwrap();
+    let red = Custom::from_paint(SolidCustom(Color(220, 20, 20))).build();
+    let blue = Custom::from_paint(SolidCustom(Color(20, 20, 220))).build();
+    frame.render(&red).unwrap();
+    let first = frame.pixels().to_vec();
+    frame.render(&blue).unwrap();
+    let stats = frame.frame_stats();
+    assert!(
+        !stats.reused_frame && !stats.partial_raster,
+        "custom scenes must execute in full"
+    );
+    assert_eq!(stats.commands_executed, stats.draw_commands);
+    assert_ne!(
+        frame.pixels(),
+        first.as_slice(),
+        "second custom scene must repaint"
+    );
+    frame.render(&blue).unwrap();
+    assert!(
+        !frame.frame_stats().reused_frame,
+        "even an identical custom scene is not fingerprinted"
+    );
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_offscreen_reuse_previous() {
+    use kairux::{BackendPreference, Frame};
+    let view = {
+        use kairux::widgets::{Column, Text};
+        Column::new()
+            .child(Text::new("hello retained world").build())
+            .build()
+    };
+    let mut gpu =
+        match Frame::with_backend_preference(240, 200, Color(12, 12, 16), BackendPreference::Gpu) {
+            Ok(f) => f,
+            Err(_) => return,
+        };
+    gpu.render(&view).unwrap();
+    let first = gpu.pixels().to_vec();
+    gpu.render(&view).unwrap();
+    let stats = gpu.frame_stats();
+    assert!(
+        stats.reused_frame,
+        "offscreen GPU must reuse identical frame"
+    );
+    assert_eq!(gpu.pixels(), first.as_slice());
 }

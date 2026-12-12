@@ -177,3 +177,551 @@ impl core::fmt::Debug for DrawCommand<'_> {
         }
     }
 }
+
+/// Owned counterpart of `DrawCommand` (06C.1): every
+/// borrowed reference (`&str`, `&FontFamily`) becomes an
+/// owned `String`/`FontFamily`; everything else already
+/// owned (`Path`, `Paint`, `RgbImage` over static bytes)
+/// is cloned cheaply. A retained list built from these
+/// outlives the View tree that produced it — no unsafe,
+/// no self-referential storage.
+#[derive(Clone)]
+#[allow(dead_code)] // retained execution arrives with segment reuse (06C follow-up); the store itself is live (retention + accounting).
+pub(super) enum OwnedDrawCommand {
+    Clear(Color),
+    FillRoundedRect {
+        rect: RoundedRect,
+        top: Color,
+        bottom: Color,
+    },
+    DrawShadow {
+        rect: RoundedRect,
+        depth: u8,
+    },
+    DrawImage {
+        image: RgbImage,
+        rect: RoundedRect,
+        opacity: u8,
+    },
+    DrawText {
+        x: i128,
+        y: i128,
+        value: String,
+        color: Color,
+        family: FontFamily,
+        style: TextStyle,
+        wrap: TextWrap,
+        align: TextAlign,
+        max_width: Option<f32>,
+    },
+    DrawPath {
+        path: Path,
+        transform: Transform2D,
+        paint: Paint,
+    },
+    PushClip(Clip),
+    PushTransformedClip {
+        rect: crate::core::Rect,
+        transform: Transform2D,
+    },
+    PopClip,
+    BeginLayer {
+        options: LayerOptions,
+        bounds: Option<Rect>,
+    },
+    EndLayer,
+    DrawBackdropBlur {
+        rect: Rect,
+        sigma: f32,
+        opacity: u8,
+    },
+    PushOpacityMask(OpacityMask),
+    PopOpacityMask,
+}
+
+#[allow(dead_code)]
+impl OwnedDrawCommand {
+    pub(super) fn from_borrowed(command: &DrawCommand<'_>) -> Self {
+        match command {
+            DrawCommand::Clear(color) => Self::Clear(*color),
+            DrawCommand::FillRoundedRect { rect, top, bottom } => Self::FillRoundedRect {
+                rect: *rect,
+                top: *top,
+                bottom: *bottom,
+            },
+            DrawCommand::DrawShadow { rect, depth } => Self::DrawShadow {
+                rect: *rect,
+                depth: *depth,
+            },
+            DrawCommand::DrawImage {
+                image,
+                rect,
+                opacity,
+            } => Self::DrawImage {
+                image: *image,
+                rect: *rect,
+                opacity: *opacity,
+            },
+            DrawCommand::DrawText {
+                x,
+                y,
+                value,
+                color,
+                family,
+                style,
+                wrap,
+                align,
+                max_width,
+            } => Self::DrawText {
+                x: *x,
+                y: *y,
+                value: (*value).to_string(),
+                color: *color,
+                family: (*family).clone(),
+                style: *style,
+                wrap: *wrap,
+                align: *align,
+                max_width: *max_width,
+            },
+            DrawCommand::DrawPath {
+                path,
+                transform,
+                paint,
+            } => Self::DrawPath {
+                path: path.clone(),
+                transform: *transform,
+                paint: paint.clone(),
+            },
+            DrawCommand::PushClip(clip) => Self::PushClip(*clip),
+            DrawCommand::PushTransformedClip { rect, transform } => Self::PushTransformedClip {
+                rect: *rect,
+                transform: *transform,
+            },
+            DrawCommand::PopClip => Self::PopClip,
+            DrawCommand::BeginLayer { options, bounds } => Self::BeginLayer {
+                options: *options,
+                bounds: *bounds,
+            },
+            DrawCommand::EndLayer => Self::EndLayer,
+            DrawCommand::DrawBackdropBlur {
+                rect,
+                sigma,
+                opacity,
+            } => Self::DrawBackdropBlur {
+                rect: *rect,
+                sigma: *sigma,
+                opacity: *opacity,
+            },
+            DrawCommand::PushOpacityMask(mask) => Self::PushOpacityMask(mask.clone()),
+            DrawCommand::PopOpacityMask => Self::PopOpacityMask,
+        }
+    }
+
+    /// Borrowing view for backend execution (zero-copy).
+    pub(super) fn as_borrowed(&self) -> DrawCommand<'_> {
+        match self {
+            Self::Clear(color) => DrawCommand::Clear(*color),
+            Self::FillRoundedRect { rect, top, bottom } => DrawCommand::FillRoundedRect {
+                rect: *rect,
+                top: *top,
+                bottom: *bottom,
+            },
+            Self::DrawShadow { rect, depth } => DrawCommand::DrawShadow {
+                rect: *rect,
+                depth: *depth,
+            },
+            Self::DrawImage {
+                image,
+                rect,
+                opacity,
+            } => DrawCommand::DrawImage {
+                image: *image,
+                rect: *rect,
+                opacity: *opacity,
+            },
+            Self::DrawText {
+                x,
+                y,
+                value,
+                color,
+                family,
+                style,
+                wrap,
+                align,
+                max_width,
+            } => DrawCommand::DrawText {
+                x: *x,
+                y: *y,
+                value,
+                color: *color,
+                family,
+                style: *style,
+                wrap: *wrap,
+                align: *align,
+                max_width: *max_width,
+            },
+            Self::DrawPath {
+                path,
+                transform,
+                paint,
+            } => DrawCommand::DrawPath {
+                path: path.clone(),
+                transform: *transform,
+                paint: paint.clone(),
+            },
+            Self::PushClip(clip) => DrawCommand::PushClip(*clip),
+            Self::PushTransformedClip { rect, transform } => DrawCommand::PushTransformedClip {
+                rect: *rect,
+                transform: *transform,
+            },
+            Self::PopClip => DrawCommand::PopClip,
+            Self::BeginLayer { options, bounds } => DrawCommand::BeginLayer {
+                options: *options,
+                bounds: *bounds,
+            },
+            Self::EndLayer => DrawCommand::EndLayer,
+            Self::DrawBackdropBlur {
+                rect,
+                sigma,
+                opacity,
+            } => DrawCommand::DrawBackdropBlur {
+                rect: *rect,
+                sigma: *sigma,
+                opacity: *opacity,
+            },
+            Self::PushOpacityMask(mask) => DrawCommand::PushOpacityMask(mask.clone()),
+            Self::PopOpacityMask => DrawCommand::PopOpacityMask,
+        }
+    }
+
+    /// Approximate retained bytes (text + path verbs +
+    /// fixed payload) for budget accounting.
+    pub(super) fn retained_bytes(&self) -> usize {
+        match self {
+            Self::DrawText { value, .. } => 96 + value.len(),
+            Self::DrawPath { path, .. } => 96 + path.verbs().len() * 24,
+            Self::PushOpacityMask(crate::core::OpacityMask::Path(path, _)) => {
+                96 + path.verbs().len() * 24
+            }
+            Self::PushOpacityMask(_) => 160,
+            _ => 64,
+        }
+    }
+
+    /// Translates device-space geometry by (dx, dy).
+    /// Returns false (without mutating semantics the
+    /// caller must discard) if an axis clip would leave
+    /// the non-negative plane.
+    pub(super) fn translated(&mut self, dx: i32, dy: i32) -> bool {
+        match self {
+            Self::Clear(_) | Self::PopClip | Self::EndLayer | Self::PopOpacityMask => true,
+            Self::FillRoundedRect { rect, .. } | Self::DrawShadow { rect, .. } => {
+                rect.x += dx as i128;
+                rect.y += dy as i128;
+                true
+            }
+            Self::DrawImage { rect, .. } => {
+                rect.x += dx as i128;
+                rect.y += dy as i128;
+                true
+            }
+            Self::DrawText { x, y, .. } => {
+                *x += dx as i128;
+                *y += dy as i128;
+                true
+            }
+            Self::DrawPath { transform, .. } => {
+                transform.e += dx as f32;
+                transform.f += dy as f32;
+                true
+            }
+            Self::PushClip(clip) => {
+                let nx = clip.left as i64 + dx as i64;
+                let ny = clip.top as i64 + dy as i64;
+                let nx2 = clip.right as i64 + dx as i64;
+                let ny2 = clip.bottom as i64 + dy as i64;
+                if nx < 0 || ny < 0 || nx2 < 0 || ny2 < 0 {
+                    return false;
+                }
+                clip.left = nx as usize;
+                clip.top = ny as usize;
+                clip.right = nx2 as usize;
+                clip.bottom = ny2 as usize;
+                true
+            }
+            Self::PushTransformedClip { transform, .. } => {
+                transform.e += dx as f32;
+                transform.f += dy as f32;
+                true
+            }
+            Self::BeginLayer { bounds, .. } => {
+                if let Some(bounds) = bounds {
+                    bounds.x += dx as f32;
+                    bounds.y += dy as f32;
+                }
+                true
+            }
+            Self::DrawBackdropBlur { rect, .. } => {
+                rect.x += dx as f32;
+                rect.y += dy as f32;
+                true
+            }
+            Self::PushOpacityMask(_) => true,
+        }
+    }
+}
+
+/// Content hash over a command range (06C layer cache
+/// key): mixes every field that can change rasterized
+/// output. Returns `(hash, eligible)`; eligibility is
+/// false when the range contains backdrop blur (reads
+/// the destination — retained content would go stale).
+/// Used by the Vulkan layer cache; CPU builds keep it for
+/// API parity (retention accounting does not hash).
+#[allow(dead_code)]
+pub(super) fn hash_commands(commands: &[DrawCommand<'_>]) -> (u64, bool) {
+    use std::hash::{Hash, Hasher};
+    fn mix<H: Hasher>(h: &mut H, v: impl Hash) {
+        v.hash(h);
+    }
+    fn point<H: Hasher>(h: &mut H, p: crate::core::Point) {
+        mix(h, p.x.to_bits());
+        mix(h, p.y.to_bits());
+    }
+    fn path<H: Hasher>(h: &mut H, path: &Path) {
+        mix(h, path.verbs().len());
+        for verb in path.verbs() {
+            match verb {
+                crate::core::PathVerb::MoveTo(p) => {
+                    mix(h, 0u8);
+                    point(h, *p);
+                }
+                crate::core::PathVerb::LineTo(p) => {
+                    mix(h, 1u8);
+                    point(h, *p);
+                }
+                crate::core::PathVerb::QuadTo { control, end } => {
+                    mix(h, 2u8);
+                    point(h, *control);
+                    point(h, *end);
+                }
+                crate::core::PathVerb::CubicTo {
+                    control1,
+                    control2,
+                    end,
+                } => {
+                    mix(h, 3u8);
+                    point(h, *control1);
+                    point(h, *control2);
+                    point(h, *end);
+                }
+                crate::core::PathVerb::Close => mix(h, 4u8),
+            }
+        }
+    }
+    fn paint<H: Hasher>(h: &mut H, paint: &Paint) {
+        match &paint.brush {
+            crate::core::Brush::Solid(c) => {
+                mix(h, 0u8);
+                mix(h, (c.0, c.1, c.2));
+            }
+            crate::core::Brush::LinearGradient {
+                from,
+                to,
+                top,
+                bottom,
+            } => {
+                mix(h, 1u8);
+                point(h, *from);
+                point(h, *to);
+                mix(h, (top.0, top.1, top.2));
+                mix(h, (bottom.0, bottom.1, bottom.2));
+            }
+            crate::core::Brush::LinearGradientMulti { from, to, stops } => {
+                mix(h, 2u8);
+                point(h, *from);
+                point(h, *to);
+                mix(h, stops.len());
+                for s in stops {
+                    mix(h, (s.color.0, s.color.1, s.color.2, s.alpha));
+                    mix(h, s.position.to_bits());
+                }
+            }
+            crate::core::Brush::RadialGradient {
+                center,
+                radius,
+                stops,
+            } => {
+                mix(h, 3u8);
+                point(h, *center);
+                mix(h, radius.to_bits());
+                mix(h, stops.len());
+                for s in stops {
+                    mix(h, (s.color.0, s.color.1, s.color.2, s.alpha));
+                    mix(h, s.position.to_bits());
+                }
+            }
+        }
+        mix(h, std::mem::discriminant(&paint.style));
+        mix(h, paint.stroke_width.to_bits());
+    }
+    fn rect_mix<H: Hasher>(h: &mut H, r: &RoundedRect) {
+        mix(h, r.x);
+        mix(h, r.y);
+        mix(h, r.width);
+        mix(h, r.height);
+        mix(h, r.radius);
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut eligible = true;
+    for command in commands {
+        match command {
+            DrawCommand::Clear(c) => {
+                mix(&mut hasher, 0u8);
+                mix(&mut hasher, (c.0, c.1, c.2));
+            }
+            DrawCommand::FillRoundedRect { rect, top, bottom } => {
+                mix(&mut hasher, 1u8);
+                rect_mix(&mut hasher, rect);
+                mix(&mut hasher, (top.0, top.1, top.2));
+                mix(&mut hasher, (bottom.0, bottom.1, bottom.2));
+            }
+            DrawCommand::DrawShadow { rect, depth } => {
+                mix(&mut hasher, 2u8);
+                rect_mix(&mut hasher, rect);
+                mix(&mut hasher, *depth);
+            }
+            DrawCommand::DrawImage {
+                image,
+                rect,
+                opacity,
+            } => {
+                mix(&mut hasher, 3u8);
+                mix(&mut hasher, image.pixels.as_ptr() as usize);
+                mix(&mut hasher, image.pixels.len());
+                mix(&mut hasher, (image.width, image.height));
+                rect_mix(&mut hasher, rect);
+                mix(&mut hasher, *opacity);
+            }
+            DrawCommand::DrawText {
+                x,
+                y,
+                value,
+                color,
+                family,
+                style,
+                wrap,
+                align,
+                max_width,
+            } => {
+                mix(&mut hasher, 4u8);
+                mix(&mut hasher, *x);
+                mix(&mut hasher, *y);
+                mix(&mut hasher, *value);
+                mix(&mut hasher, (color.0, color.1, color.2));
+                match family {
+                    FontFamily::Roboto => mix(&mut hasher, 0u8),
+                    FontFamily::Custom(name) => {
+                        mix(&mut hasher, 1u8);
+                        name.as_ref().hash(&mut hasher);
+                    }
+                }
+                mix(&mut hasher, style.size.to_bits());
+                mix(&mut hasher, style.weight.value());
+                mix(&mut hasher, std::mem::discriminant(&style.style));
+                mix(&mut hasher, std::mem::discriminant(&style.width));
+                mix(&mut hasher, style.letter_spacing.to_bits());
+                mix(&mut hasher, style.line_height.map(|v| v.to_bits()));
+                mix(&mut hasher, std::mem::discriminant(wrap));
+                mix(&mut hasher, std::mem::discriminant(align));
+                mix(&mut hasher, max_width.map(|v| v.to_bits()));
+            }
+            DrawCommand::DrawPath {
+                path: p,
+                transform,
+                paint: pt,
+            } => {
+                mix(&mut hasher, 5u8);
+                path(&mut hasher, p);
+                mix(&mut hasher, transform.a.to_bits());
+                mix(&mut hasher, transform.b.to_bits());
+                mix(&mut hasher, transform.c.to_bits());
+                mix(&mut hasher, transform.d.to_bits());
+                mix(&mut hasher, transform.e.to_bits());
+                mix(&mut hasher, transform.f.to_bits());
+                paint(&mut hasher, pt);
+            }
+            DrawCommand::PushClip(clip) => {
+                mix(&mut hasher, 6u8);
+                mix(&mut hasher, (clip.left, clip.top, clip.right, clip.bottom));
+            }
+            DrawCommand::PushTransformedClip { rect, transform } => {
+                mix(&mut hasher, 7u8);
+                mix(&mut hasher, (rect.x.to_bits(), rect.y.to_bits()));
+                mix(&mut hasher, (rect.width.to_bits(), rect.height.to_bits()));
+                mix(&mut hasher, transform.a.to_bits());
+                mix(&mut hasher, transform.b.to_bits());
+                mix(&mut hasher, transform.c.to_bits());
+                mix(&mut hasher, transform.d.to_bits());
+                mix(&mut hasher, transform.e.to_bits());
+                mix(&mut hasher, transform.f.to_bits());
+            }
+            DrawCommand::PopClip => mix(&mut hasher, 8u8),
+            DrawCommand::BeginLayer { options, bounds } => {
+                mix(&mut hasher, 9u8);
+                mix(&mut hasher, options.opacity);
+                mix(&mut hasher, std::mem::discriminant(&options.blend_mode));
+                match &options.filter {
+                    None => mix(&mut hasher, 0u8),
+                    Some(crate::core::ImageFilter::GaussianBlur { sigma }) => {
+                        mix(&mut hasher, 1u8);
+                        mix(&mut hasher, sigma.to_bits());
+                    }
+                    Some(crate::core::ImageFilter::DropShadow {
+                        color,
+                        offset,
+                        blur_sigma,
+                        spread,
+                    }) => {
+                        mix(&mut hasher, 2u8);
+                        mix(&mut hasher, (color.r, color.g, color.b, color.a));
+                        mix(&mut hasher, offset.x.to_bits());
+                        mix(&mut hasher, offset.y.to_bits());
+                        mix(&mut hasher, blur_sigma.to_bits());
+                        mix(&mut hasher, spread.to_bits());
+                    }
+                }
+                match bounds {
+                    None => mix(&mut hasher, 0u8),
+                    Some(b) => {
+                        mix(&mut hasher, 1u8);
+                        mix(&mut hasher, (b.x.to_bits(), b.y.to_bits()));
+                        mix(&mut hasher, (b.width.to_bits(), b.height.to_bits()));
+                    }
+                }
+            }
+            DrawCommand::EndLayer => mix(&mut hasher, 10u8),
+            DrawCommand::DrawBackdropBlur { .. } => {
+                eligible = false;
+                mix(&mut hasher, 11u8);
+            }
+            DrawCommand::PushOpacityMask(mask) => {
+                mix(&mut hasher, 12u8);
+                match mask {
+                    crate::core::OpacityMask::Gradient(p) => {
+                        mix(&mut hasher, 0u8);
+                        paint(&mut hasher, p);
+                    }
+                    crate::core::OpacityMask::Path(p, t) => {
+                        mix(&mut hasher, 1u8);
+                        path(&mut hasher, p);
+                        mix(&mut hasher, t.e.to_bits());
+                        mix(&mut hasher, t.f.to_bits());
+                    }
+                }
+            }
+            DrawCommand::PopOpacityMask => mix(&mut hasher, 13u8),
+        }
+    }
+    (hasher.finish(), eligible)
+}

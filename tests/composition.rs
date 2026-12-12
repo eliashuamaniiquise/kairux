@@ -714,6 +714,9 @@ fn glyph_cache_persists_between_frames() {
     assert!(first.misses > 0);
     assert!(first.entries > 0);
 
+    // Resize forces a real re-execution (identical frames are
+    // reused whole since 06C); glyphs must hit the cache.
+    frame.resize(120, 50).unwrap();
     frame.render(&view).unwrap();
     let second = frame.typography().cache_stats();
     assert_eq!(second.misses, first.misses, "second frame must hit cache");

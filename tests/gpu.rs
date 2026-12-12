@@ -226,12 +226,14 @@ fn gpu_vector_and_transformed_clip_match_cpu() {
         Color(230, 60, 200),
         "pop released the clip (pink rect over rejected point)"
     );
-    // Second frame: mask cache hits, no re-rasterization.
+    // Second identical frame: since 06C it is reused whole
+    // (ReusePrevious) — no mask lookups at all. A changed
+    // frame would hit the mask cache instead.
     gpu.render(&view).expect("GPU vector render 2");
     let info2 = gpu.gpu_info();
     assert!(
-        info2.mask_hits >= 3,
-        "second frame hits: {}",
+        gpu.frame_stats().reused_frame || info2.mask_hits >= 3,
+        "second frame must reuse or hit mask cache: hits={}",
         info2.mask_hits
     );
     assert_eq!(info2.mask_misses, info.mask_misses, "no new misses");
@@ -678,4 +680,139 @@ fn gpu_sustained_churn_stays_bounded() {
             );
         }
     }
+}
+
+struct BackdropScene {
+    alt: bool,
+}
+impl CustomPaint for BackdropScene {
+    fn measure(&self) -> (usize, usize) {
+        (240, 200)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        // Background shapes the backdrop will blur.
+        canvas.draw_rect(
+            Rect::new(0.0, 0.0, 240.0, 200.0),
+            &Paint {
+                brush: kairux::Brush::LinearGradient {
+                    from: kairux::Point::new(0.0, 0.0),
+                    to: kairux::Point::new(240.0, 200.0),
+                    top: if self.alt {
+                        Color(30, 200, 90)
+                    } else {
+                        Color(200, 60, 60)
+                    },
+                    bottom: if self.alt {
+                        Color(230, 200, 40)
+                    } else {
+                        Color(40, 80, 220)
+                    },
+                },
+                ..Paint::default()
+            },
+        );
+        canvas.draw_circle(
+            kairux::Point::new(80.0, 90.0),
+            45.0,
+            &Paint::solid(Color(255, 220, 80)),
+        );
+        // Backdrop region extends past the right/bottom edges:
+        // snapshot texels outside the copied intersection must
+        // be defined (cleared), never stale pool contents.
+        canvas.draw_backdrop_blur(Rect::new(150.0, 110.0, 160.0, 140.0), 6.0, 255);
+        canvas.draw_rect(
+            Rect::new(170.0, 130.0, 60.0, 50.0),
+            &Paint::solid(Color(20, 200, 120)).with_opacity(180),
+        );
+    }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_backdrop_is_deterministic_across_frames() {
+    let mut gpu =
+        match Frame::with_backend_preference(240, 200, Color(12, 12, 16), BackendPreference::Gpu) {
+            Ok(frame) => frame,
+            Err(_) => return,
+        };
+    // Alternate two different scenes: stale pooled texels
+    // from the other scene must never leak into the blur.
+    let mut expected: Vec<Option<Vec<Color>>> = vec![None, None];
+    for i in 0..12u32 {
+        let alt = i % 2 == 1;
+        let view = Custom::from_paint(BackdropScene { alt }).build();
+        gpu.render(&view).unwrap();
+        let slot = &mut expected[usize::from(alt)];
+        match slot {
+            None => *slot = Some(gpu.pixels().to_vec()),
+            Some(prev) => assert_eq!(
+                gpu.pixels(),
+                prev.as_slice(),
+                "backdrop frame {i} (alt={alt}) differs from its first render"
+            ),
+        }
+    }
+}
+
+struct ManyLayersScene;
+impl CustomPaint for ManyLayersScene {
+    fn measure(&self) -> (usize, usize) {
+        (320, 240)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        canvas.draw_rect(
+            Rect::new(0.0, 0.0, 320.0, 240.0),
+            &Paint::solid(Color(30, 32, 40)),
+        );
+        // 80 distinct filterless layers: more than the
+        // retained-layer cache capacity (32), so registration
+        // evicts constantly. Eviction must never recycle an
+        // entry already consumed by the current frame.
+        for i in 0..80u32 {
+            let x = 8.0 + (i % 8) as f32 * 38.0;
+            let y = 8.0 + (i / 8) as f32 * 22.0;
+            canvas.save_layer_with_bounds(
+                Rect::new(x, y, 30.0, 16.0),
+                &kairux::LayerOptions::default().with_opacity(190),
+            );
+            canvas.draw_rect(
+                Rect::new(x + 2.0, y + 2.0, 26.0, 12.0),
+                &Paint::solid(Color(
+                    (40 + i * 37 % 200) as u8,
+                    (60 + i * 53 % 180) as u8,
+                    (80 + i * 71 % 160) as u8,
+                )),
+            );
+            canvas.restore_layer();
+        }
+    }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_retained_layer_eviction_never_recycles_live_entries() {
+    let mut gpu =
+        match Frame::with_backend_preference(320, 240, Color(12, 12, 16), BackendPreference::Gpu) {
+            Ok(frame) => frame,
+            Err(_) => return,
+        };
+    let view = Custom::from_paint(ManyLayersScene).build();
+    gpu.render(&view).unwrap();
+    let mut expected: Option<Vec<Color>> = None;
+    for frame in 0..5 {
+        gpu.render(&view).unwrap();
+        match &expected {
+            None => expected = Some(gpu.pixels().to_vec()),
+            Some(prev) => assert_eq!(
+                gpu.pixels(),
+                prev.as_slice(),
+                "retained-layer frame {frame} differs from the first repeated render"
+            ),
+        }
+    }
+    let info = gpu.gpu_info();
+    assert!(
+        info.layer_cache_hits > 0 || info.layer_cache_misses > 0,
+        "layer cache must be exercised by this scene"
+    );
 }

@@ -48,6 +48,10 @@ pub(in super::super) struct CpuBackend {
     pool: SurfacePool,
     stats: LayerStats,
     last_raster_duration: Duration,
+    /// Partial-execution base clip + damage rects (06C.4);
+    /// `None` outside `execute_partial`.
+    partial_clip: Option<Clip>,
+    partial_rects: Vec<Clip>,
 }
 
 impl CpuBackend {
@@ -60,13 +64,29 @@ impl CpuBackend {
             pool: SurfacePool::new(),
             stats: LayerStats::default(),
             last_raster_duration: Duration::ZERO,
+            partial_clip: None,
+            partial_rects: Vec::new(),
         }
     }
 
     /// Effective clip (axis fold + rotated regions) for the
     /// next painter/vector operation.
     fn effective_clip(&self) -> EffectiveClip {
-        EffectiveClip::from_stack(&self.clip_stack, self.surface.dimensions())
+        let mut effective =
+            EffectiveClip::from_stack(&self.clip_stack, self.surface.dimensions());
+        if let Some(base) = &self.partial_clip {
+            effective.axis.left = effective.axis.left.max(base.left);
+            effective.axis.top = effective.axis.top.max(base.top);
+            effective.axis.right = effective.axis.right.min(base.right);
+            effective.axis.bottom = effective.axis.bottom.min(base.bottom);
+            if effective.axis.right < effective.axis.left {
+                effective.axis.right = effective.axis.left;
+            }
+            if effective.axis.bottom < effective.axis.top {
+                effective.axis.bottom = effective.axis.top;
+            }
+        }
+        effective
     }
 
     fn note_peak(&mut self) {
@@ -555,6 +575,8 @@ impl RenderBackend for CpuBackend {
     }
 
     fn begin_frame(&mut self) {
+        self.partial_clip = None;
+        self.partial_rects.clear();
         self.clip_stack.clear();
         // Release any surface left open by a malformed list.
         while let Some(mut state) = self.layers.pop() {
@@ -573,6 +595,49 @@ impl RenderBackend for CpuBackend {
         self.note_peak();
     }
 
+    fn retains_frame(&self) -> bool {
+        true
+    }
+
+    fn supports_partial(&self) -> bool {
+        true
+    }
+
+    fn execute_partial(
+        &mut self,
+        commands: &[DrawCommand<'_>],
+        damage: &[crate::core::Rect],
+        fonts: &mut FontManager,
+    ) -> Result<(), FontManagerError> {
+        // Per-rectangle repaint (06C.4): for each damage
+        // rect, clear it and re-execute the command list
+        // clipped to that rect. A single bounding-box clip
+        // would double-blend unchanged content between
+        // disjoint rects (text AA, translucency).
+        let clips: Vec<Clip> = damage
+            .iter()
+            .map(|r| Clip {
+                left: r.x.max(0.0) as usize,
+                top: r.y.max(0.0) as usize,
+                right: (r.x + r.width).max(0.0) as usize,
+                bottom: (r.y + r.height).max(0.0) as usize,
+            })
+            .filter(|c| c.right > c.left && c.bottom > c.top)
+            .collect();
+        if clips.is_empty() {
+            return self.execute(commands, fonts);
+        }
+        for clip in &clips {
+            self.partial_clip = Some(*clip);
+            self.partial_rects = vec![*clip];
+            let result = self.execute(commands, fonts);
+            self.partial_clip = None;
+            self.partial_rects.clear();
+            result?;
+        }
+        Ok(())
+    }
+
     fn execute(
         &mut self,
         commands: &[DrawCommand<'_>],
@@ -582,7 +647,27 @@ impl RenderBackend for CpuBackend {
         for command in commands {
             match command {
                 DrawCommand::Clear(color) => {
-                    if self.layers.is_empty() {
+                    if !self.partial_rects.is_empty() && self.layers.is_empty() {
+                        // Partial repaint (06C.4): clear only
+                        // the damage regions; clean pixels
+                        // keep their previous values.
+                        let rects = std::mem::take(&mut self.partial_rects);
+                        for clip in &rects {
+                            Painter::paint_surface(
+                                &mut self.surface,
+                                *clip,
+                                super::super::painter::RoundedRect {
+                                    x: clip.left as i128,
+                                    y: clip.top as i128,
+                                    width: clip.right.saturating_sub(clip.left),
+                                    height: clip.bottom.saturating_sub(clip.top),
+                                    radius: 0,
+                                },
+                                (*color, *color),
+                            );
+                        }
+                        self.partial_rects = rects;
+                    } else if self.layers.is_empty() {
                         self.surface.fill_all(*color);
                     } else {
                         self.fill_layer_clear(*color);

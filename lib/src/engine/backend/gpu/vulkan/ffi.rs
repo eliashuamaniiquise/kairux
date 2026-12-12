@@ -750,6 +750,10 @@ pub(crate) struct VkClearColorValueF32 {
     pub float32: [f32; 4],
 }
 
+/// VkClearColorValue union view used by vkCmdClearColorImage
+/// (float32 member; 16-byte layout identical).
+pub(crate) type VkClearColorValue = VkClearColorValueF32;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct VkClearValue {

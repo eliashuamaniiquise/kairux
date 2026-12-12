@@ -393,8 +393,28 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     if d.partial_raster {
                         "yes".to_string()
                     } else {
-                        "no - tracked only (06B)".to_string()
+                        "no this frame".to_string()
                     },
+                ))
+                .child(row(
+                    "Reused frame / commands reused/executed",
+                    format!(
+                        "{} / {} / {}",
+                        if d.reused_frame { "yes" } else { "no" },
+                        d.commands_reused,
+                        d.commands_executed
+                    ),
+                ))
+                .child(row(
+                    "Layer cache hits/misses (retained)",
+                    format!(
+                        "{}/{} ({})",
+                        d.layer_cache_hits, d.layer_cache_misses, d.retained_layers
+                    ),
+                ))
+                .child(row(
+                    "Retained commands",
+                    format!("{} ({} B)", d.retained_commands, d.retained_bytes),
                 ))
                 .child(row(
                     "Frames requested/executed/presented/skipped",

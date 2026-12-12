@@ -481,6 +481,16 @@ pub struct DiagnosticsInfo {
     pub damage_area_percent: f64,
     pub damage_full: bool,
     pub partial_raster: bool,
+    /// Last frame reused previous pixels wholesale (06C).
+    pub reused_frame: bool,
+    pub commands_reused: usize,
+    pub commands_executed: usize,
+    pub retained_commands: usize,
+    pub retained_bytes: usize,
+    /// Retained-layer cache counters (lifetime) + entries.
+    pub layer_cache_hits: u64,
+    pub layer_cache_misses: u64,
+    pub retained_layers: usize,
     /// Estados locales retenidos *antes* de esta construcción
     /// (el snapshot se toma antes de construir; tras aplicar,
     /// el almacén retiene exactamente las claves reclamadas).

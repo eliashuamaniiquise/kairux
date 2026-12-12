@@ -82,6 +82,34 @@ Original design notes:
 
 ## 06C — Retained Resources & Layer Cache
 
+**Implemented in 06C (`0.0.0-1m`):** identity separation
+(structural `NodeId`, layout/paint hashes, shallow paint
+fingerprints, font generation as resource revision in the
+frame plan key); owned retained DisplayList copies with
+byte accounting (execution still replays the freshly
+composed list — per-segment translated replay is future
+work); frame plans Full/ReusePrevious/Partial (Custom
+scenes never reuse or partially repaint); CPU partial
+rendering (per-rectangle clear + clip, pixel-exact vs full
+render in tests); GPU present-mode persistent target with
+copy-to-swapchain enabling partial replay (offscreen GPU
+reuses whole frames but falls back to full for changes);
+64px size-bucketed pool targets with sub-rect UV sampling
+in composite/blend/mask/shadow/backdrop passes; a 32-entry
+content-addressed retained-layer cache for filterless,
+backdrop-free GPU layers (pinned pool entries, protected
+from same-frame eviction/recycling, deterministic LRU
+tie-break); backdrop snapshot clearing (bench backdrop
+checksum stable across runs, where 06A varied); and an
+identity-preference fix for the swapchain pre-transform
+(Android presented frames rotated 90° before this — found
+on physical Adreno 619 during 06C validation, where the
+Gallery, Layers screen, Performance Lab overlay (new
+reused/retained/layer-cache rows) and relaunch cycle were
+verified on Vulkan).
+
+Original design notes:
+
 - DisplayList with ownership: retained command buffers
   per subtree (invalidated with 06B dirty flags), uploaded
   once (vertex/texture/mask resources keyed by content,

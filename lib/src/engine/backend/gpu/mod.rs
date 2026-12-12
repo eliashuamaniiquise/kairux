@@ -127,6 +127,22 @@ impl GpuStats {
 /// Offscreen Vulkan backend. Declared with `ctx` last so
 /// drop order is: resources first, context (device +
 /// instance) last — plus an explicit idle-wait in Drop.
+/// Persistent present target (06C.5): a retained
+/// color+depth image the scene renders into before a
+/// GPU copy to the acquired swapchain image. Its content
+/// survives between frames, which is what makes partial
+/// (damage-scissored) presentation possible without ever
+/// assuming swapchain image contents.
+pub(crate) struct PersistentTarget {
+    color: GpuImage,
+    depth: GpuImage,
+    fb_clear: VkFramebuffer,
+    fb_load: VkFramebuffer,
+    fb_text: VkFramebuffer,
+    extent: (u32, u32),
+    format: u32,
+}
+
 pub(crate) struct GpuBackend {
     pipeline: GpuPipeline,
     color_image: Option<GpuImage>,
@@ -144,6 +160,16 @@ pub(crate) struct GpuBackend {
     /// Per-swapchain-image text framebuffers
     /// [scratch, depth, target].
     present_text_fbs: Vec<VkFramebuffer>,
+    /// Persistent present target (06C.5); None until the
+    /// first successful build after attach. When present,
+    /// all native-present frames render here first.
+    persistent: Option<PersistentTarget>,
+    /// Retained rasterized layers (06C.3).
+    retained_layers: self::composition::RetainedLayers,
+    /// Whether the persistent target holds a valid frame.
+    persistent_valid: bool,
+    /// Active partial-render logical clip (06C.5).
+    partial_logical_clip: Option<Clip>,
     framebuffers_off: [VkFramebuffer; 3],
     passes_off: GpuRenderPasses,
     passes_present: Option<GpuRenderPasses>,
@@ -153,6 +179,9 @@ pub(crate) struct GpuBackend {
     readback_buffer: Option<GpuBuffer>,
     commands: CommandResources,
     query_pool: VkQueryPool,
+    /// Whether the main query pool was reset+written by a
+    /// recorded frame (see FrameSlot::queries_written).
+    main_queries_written: bool,
     destroy_query_pool: Option<self::vulkan::loader::PFN_vkDestroyQueryPool>,
     logical: (usize, usize),
     physical: (usize, usize),
@@ -312,6 +341,10 @@ impl GpuBackend {
             scratch_present_format: 0,
             scratch_present_extent: (0, 0),
             present_text_fbs: Vec::new(),
+            persistent: None,
+            retained_layers: self::composition::RetainedLayers::default(),
+            persistent_valid: false,
+            partial_logical_clip: None,
             framebuffers_off: [VK_NULL_HANDLE; 3],
             depth_image: None,
             passes_off,
@@ -322,6 +355,7 @@ impl GpuBackend {
             readback_buffer: None,
             commands,
             query_pool,
+            main_queries_written: false,
             destroy_query_pool: ctx.lib.destroy_query_pool,
             logical: (logical_width, logical_height),
             physical,
@@ -654,6 +688,14 @@ impl GpuBackend {
                 bottom: logical.bottom.min(clip.bottom),
             };
         }
+        if let Some(partial) = &self.partial_logical_clip {
+            logical = Clip {
+                left: logical.left.max(partial.left),
+                top: logical.top.max(partial.top),
+                right: logical.right.min(partial.right),
+                bottom: logical.bottom.min(partial.bottom),
+            };
+        }
         let physical = logical
             .scaled_f32(self.density)
             .clamped(self.physical.0, self.physical.1);
@@ -757,6 +799,7 @@ impl Drop for GpuBackend {
             }
         }
         self.destroy_present_text_fbs();
+        self.destroy_persistent();
         // Offscreen framebuffers were leaked here until
         // 05E.0 validation (3 objects at vkDestroyDevice).
         self.destroy_offscreen_fbs();
@@ -768,6 +811,7 @@ impl Drop for GpuBackend {
             self.free_sets_filtered(&sets);
         }
         self.target_pool.clear_all();
+        self.retained_layers.clear();
         if !self.descriptor_pool.is_null() {
             if let Some(destroy) = self.ctx.lib.destroy_descriptor_pool {
                 // SAFETY: pool created by new(); device idle.
@@ -909,6 +953,9 @@ impl RenderBackend for GpuBackend {
                 > self.budget.aggregate_bytes(),
             memory_peak_bytes: self.stats.memory_peak_bytes,
             pool_reuse_misses: self.target_pool.reuse_misses(),
+            layer_cache_hits: self.retained_layers.hits,
+            layer_cache_misses: self.retained_layers.misses,
+            retained_layers: self.retained_layers.len(),
             present_mode: if self.swapchain.is_some() {
                 "native".to_string()
             } else {
@@ -981,6 +1028,64 @@ impl RenderBackend for GpuBackend {
         }
     }
 
+    fn retains_frame(&self) -> bool {
+        // Offscreen color target persists between frames;
+        // swapchain images do not carry guaranteed content.
+        self.swapchain.is_none()
+    }
+
+    fn supports_partial(&self) -> bool {
+        // Native-present partial via the persistent target
+        // (06C.5); offscreen stays full (ReusePrevious
+        // covers the static case there).
+        self.swapchain.is_some() && self.persistent.is_some() && self.persistent_valid
+    }
+
+    fn execute_partial(
+        &mut self,
+        commands: &[DrawCommand<'_>],
+        damage: &[crate::core::Rect],
+        fonts: &mut FontManager,
+    ) -> Result<(), FontManagerError> {
+        if self.swapchain.is_none() || self.persistent.is_none() {
+            return self.execute(commands, fonts);
+        }
+        // Intersect damage rects into one logical clip
+        // (bbox): disjoint rects still repaint correctly
+        // because every command re-executes under the
+        // clip; pixels outside the bbox are untouched.
+        let bbox = damage.iter().fold(None::<Clip>, |acc, r| {
+            let c = Clip {
+                left: r.x.max(0.0) as usize,
+                top: r.y.max(0.0) as usize,
+                right: (r.x + r.width).max(0.0) as usize,
+                bottom: (r.y + r.height).max(0.0) as usize,
+            };
+            Some(match acc {
+                None => c,
+                Some(b) => Clip {
+                    left: b.left.min(c.left),
+                    top: b.top.min(c.top),
+                    right: b.right.max(c.right),
+                    bottom: b.bottom.max(c.bottom),
+                },
+            })
+        });
+        self.partial_logical_clip = bbox;
+        let result = self.execute_present(commands, fonts);
+        self.partial_logical_clip = None;
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.stats.note_error(&error);
+                // Fall back to a full frame next time: the
+                // persistent contents are no longer trusted.
+                self.persistent_valid = false;
+                Ok(())
+            }
+        }
+    }
+
     fn set_native_surface(&mut self, surface: &crate::NativeSurface) -> bool {
         self.attach_native(surface)
     }
@@ -1006,6 +1111,7 @@ impl RenderBackend for GpuBackend {
         drop(mask_sets);
         self.atlas.flush_all(self.frame_no);
         self.target_pool.clear_all();
+        self.retained_layers.clear();
         self.refresh_memory_stat();
     }
 
@@ -1154,6 +1260,7 @@ impl GpuBackend {
         self.idle();
         self.free_all_text_fb_sets();
         self.destroy_present_text_fbs();
+        self.destroy_persistent();
         self.swapchain = None;
         self.passes_present = None;
         self.scratch_present = None;
@@ -1247,10 +1354,15 @@ impl GpuBackend {
         // Pool render passes (swapchain format, TransferSrc
         // final layout for offscreen pool images) plus a
         // clean slate for pooled targets/effect sets.
+        // Pool passes share the present passes' final
+        // layout so one pipeline set is description-
+        // compatible with both (06C validation fix:
+        // VUID-02684 mixed TRANSFER-final pool passes
+        // with PRESENT-final pipelines inside layers).
         let passes_pool_present = match self::vulkan::pipeline::GpuRenderPasses::create(
             &self.ctx,
             format,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
         ) {
             Ok(passes) => passes,
             Err(_) => {
@@ -1264,6 +1376,7 @@ impl GpuBackend {
         };
         self.idle();
         self.target_pool.clear_all();
+        self.retained_layers.clear();
         self.flush_lazy_blend_sets();
         self.passes_pool_present = Some(passes_pool_present);
         if self
@@ -1372,6 +1485,7 @@ impl GpuBackend {
             self.scratch_present = None;
             return false;
         }
+        self.rebuild_persistent();
         self.frame_slots = slots;
         self.frame_index = 0;
         self.swapchain_dirty = false;
@@ -3105,6 +3219,76 @@ impl GpuBackend {
     /// (Re)creates the present-mode text scratch and its
     /// per-image text framebuffers for the current
     /// swapchain. Caller must have idled the device.
+    fn destroy_persistent(&mut self) {
+        // color/depth drop with the struct at the end of the
+        // `if` scope.
+        if let Some(target) = self.persistent.take()
+            && let Some(destroy) = self.destroy_framebuffer
+        {
+            // SAFETY: framebuffers created by this backend.
+            unsafe {
+                for fb in [target.fb_clear, target.fb_load, target.fb_text] {
+                    if !fb.is_null() {
+                        destroy(self.ctx.device, fb, std::ptr::null());
+                    }
+                }
+            }
+        }
+        self.persistent_valid = false;
+    }
+
+    /// (Re)creates the persistent present target for the
+    /// current swapchain format/extent. Caller idled the
+    /// device. Failure leaves `persistent = None` (direct
+    /// swapchain path remains available).
+    fn rebuild_persistent(&mut self) {
+        self.destroy_persistent();
+        let Some(sc) = self.swapchain.as_ref() else { return };
+        if sc.caps.supported_usage_flags & VK_IMAGE_USAGE_TRANSFER_DST_BIT == 0 {
+            // Cannot copy into this surface's images.
+            return;
+        }
+        let (format, width, height) = (sc.format, sc.extent.width, sc.extent.height);
+        let Some(passes) = self.passes_present.as_ref() else { return };
+        let (rp_clear, rp_load, rp_text) = (passes.clear, passes.load, passes.text);
+        let color = match GpuImage::create_color_scratch(&self.ctx, width, height, format) {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let depth = match GpuImage::create_depth_target(&self.ctx, width, height) {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+        let scratch_view = self
+            .scratch_present
+            .as_ref()
+            .map(|s| s.view)
+            .unwrap_or(VK_NULL_HANDLE);
+        let fb_clear = create_framebuffer(&self.ctx, rp_clear, &[color.view, depth.view], width, height);
+        let fb_load = create_framebuffer(&self.ctx, rp_load, &[color.view, depth.view], width, height);
+        let fb_text = create_framebuffer(
+            &self.ctx,
+            rp_text,
+            &[scratch_view, depth.view, color.view],
+            width,
+            height,
+        );
+        let (fb_clear, fb_load, fb_text) = match (fb_clear, fb_load, fb_text) {
+            (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+            _ => return,
+        };
+        self.persistent = Some(PersistentTarget {
+            color,
+            depth,
+            fb_clear,
+            fb_load,
+            fb_text,
+            extent: (width, height),
+            format,
+        });
+        self.persistent_valid = false;
+    }
+
     fn rebuild_present_text(&mut self) -> GpuResult<()> {
         self.destroy_present_text_fbs();
         self.free_all_text_fb_sets();
@@ -3234,6 +3418,7 @@ impl GpuBackend {
             self.commands.begin(&self.ctx)?;
             let cmd = self.commands.buffer;
             self.record_scene(commands, cmd, None, self.query_pool, Some(&prepared))?;
+            self.main_queries_written = true;
             self.upload_vertices()?;
             self.stats.record_duration = record_started.elapsed();
             let submit_started = Instant::now();
@@ -4333,11 +4518,17 @@ impl GpuBackend {
                 rp_clear,
                 rp_load,
                 rp_text,
+                final_layout: if self.swapchain.is_some() {
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                } else {
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                },
                 format: self.effect_pool_format,
                 destroy_fb: self.destroy_framebuffer,
             };
             self::composition::planner::plan_layers(
                 &mut self.target_pool,
+                &mut self.retained_layers,
                 &params,
                 commands,
                 self.density,
@@ -4468,6 +4659,43 @@ impl GpuBackend {
             Some(image_index) => {
                 let passes = self.passes_present.as_ref().expect("present passes");
                 let sc = self.swapchain.as_ref().expect("present path");
+                if let Some(persistent) = &self.persistent {
+                    // Render into the persistent target; the
+                    // acquired swapchain image only receives
+                    // the final copy (06C.5). Partial frames
+                    // force the LOAD passes so clean regions
+                    // keep their previous contents.
+                    let partial = self.partial_logical_clip.is_some() && self.persistent_valid;
+                    return self::composition::RecordTarget {
+                        rp_clear: if partial { passes.load } else { passes.clear },
+                        rp_load: passes.load,
+                        rp_text: passes.text,
+                        fb_clear: if partial {
+                            persistent.fb_load
+                        } else {
+                            persistent.fb_clear
+                        },
+                        fb_load: persistent.fb_load,
+                        fb_text: persistent.fb_text,
+                        color_image: persistent.color.image,
+                        scratch_image: self
+                            .scratch_present
+                            .as_ref()
+                            .map_or(VK_NULL_HANDLE, |img| img.image),
+                        input_view: self
+                            .scratch_present
+                            .as_ref()
+                            .map_or(VK_NULL_HANDLE, |img| img.view),
+                        scratch_owner: self::composition::ScratchOwner::PresentMain,
+                        final_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        origin_x: 0,
+                        origin_y: 0,
+                        width: persistent.extent.0,
+                        height: persistent.extent.1,
+                        is_layer: false,
+                        rect_pipeline: self.present_pipeline_handle(),
+                    };
+                }
                 self::composition::RecordTarget {
                     rp_clear: passes.clear,
                     rp_load: passes.load,
@@ -4518,7 +4746,7 @@ impl GpuBackend {
             scratch_image: entry.scratch.image,
             input_view: entry.scratch.view,
             scratch_owner: self::composition::ScratchOwner::Pool(plan.entry),
-            final_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            final_layout: entry.final_layout,
             origin_x: plan.origin_x as i32,
             origin_y: plan.origin_y as i32,
             width: plan.width,
@@ -5757,6 +5985,34 @@ impl GpuBackend {
                             .and_then(|scene| scene.layers.get(cmd_idx))
                             .and_then(|plan| plan.as_ref());
                         match plan {
+                            Some(plan) if plan.retained && plan.entry != self::composition::NO_ENTRY => {
+                                // Retained layer (06C.3): surface
+                                // content is still valid; skip
+                                // recording, composite only.
+                                skip_until = plan.end_idx as i64;
+                                let sets = prepared
+                                    .and_then(|scene| scene.layer_sets.get(cmd_idx))
+                                    .and_then(|sets| sets.as_ref())
+                                    .copied();
+                                first_instance = self.end_layer_composite(
+                                    cmd,
+                                    target,
+                                    plan,
+                                    sets.as_ref(),
+                                    prepared,
+                                    clip_depth,
+                                    first_instance,
+                                    query_pool,
+                                )?;
+                                started = false;
+                                in_text = false;
+                                b_kind = None;
+                                image_bound = false;
+                                vector_bound = false;
+                                clip_bound = false;
+                                rect_stencil_bound = false;
+                                self.stats.layers_completed += 1;
+                            }
                             Some(plan) if plan.entry != self::composition::NO_ENTRY => {
                                 skip_until = plan.end_idx as i64;
                                 self.stats.layer_depth_max =
@@ -5766,6 +6022,24 @@ impl GpuBackend {
                                 let local_begin = cmd_idx + 1 - base;
                                 let local_end = end_global - base;
                                 let layer_target = self.layer_record_target(plan);
+                                // Bucketed entries can be larger
+                                // than the plan: clear the whole
+                                // allocation so filter passes
+                                // never sample stale pool texels
+                                // outside the content rect.
+                                {
+                                    let entry = self.target_pool.get(plan.entry);
+                                    if entry.width != plan.width || entry.height != plan.height {
+                                        let (rp, fb, w, h) = (
+                                            entry.rp_clear,
+                                            entry.fb_clear,
+                                            entry.width,
+                                            entry.height,
+                                        );
+                                        self.begin_pass_raw(cmd, rp, fb, w, h, Some([0.0; 4]))?;
+                                        self.end_pass_raw(cmd)?;
+                                    }
+                                }
                                 let sets = prepared
                                     .and_then(|scene| scene.layer_sets.get(cmd_idx))
                                     .and_then(|sets| sets.as_ref())
@@ -6099,7 +6373,8 @@ impl GpuBackend {
                 .wait_previous(&self.ctx)?;
             self.stats.fence_wait_duration = fence_started.elapsed();
             let slot_pool = self.frame_slots[slot_idx].query_pool;
-            self.read_timestamps(slot_pool);
+            let written = self.frame_slots[slot_idx].queries_written;
+            self.read_timestamps(slot_pool, written);
 
             let prep_started = Instant::now();
             let prepared = self.prepare_vertices(commands, fonts)?;
@@ -6159,6 +6434,61 @@ impl GpuBackend {
                 Some(&prepared),
             )?;
             self.upload_vertices()?;
+            // Persistent-target presentation (06C.5): copy
+            // the retained frame into the acquired image.
+            if let Some(p) = self.persistent.as_ref() {
+                let (persistent_image, extent) = (p.color.image, p.extent);
+                let swap_image = self.swapchain.as_ref().expect("present path").images
+                    [image_index as usize];
+                self.barrier_image(
+                    cmd,
+                    persistent_image,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_TRANSFER_READ_BIT,
+                )?;
+                self.barrier_image(
+                    cmd,
+                    swap_image,
+                    VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                )?;
+                self.copy_image_region(
+                    cmd,
+                    persistent_image,
+                    swap_image,
+                    (0, 0),
+                    (0, 0),
+                    extent,
+                )?;
+                self.barrier_image(
+                    cmd,
+                    swap_image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                    0,
+                )?;
+                self.barrier_image(
+                    cmd,
+                    persistent_image,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_TRANSFER_READ_BIT,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                )?;
+            }
             self.stats.record_duration = record_started.elapsed();
             let signal_sem = self
                 .swapchain
@@ -6173,6 +6503,10 @@ impl GpuBackend {
                 Some(signal_sem),
             )?;
             self.stats.submit_duration = submit_started.elapsed();
+            if self.persistent.is_some() {
+                self.persistent_valid = true;
+            }
+            self.frame_slots[slot_idx].queries_written = true;
             self.pending_present = Some((slot_idx, image_index as usize));
             self.last_image_index = image_index as usize;
             Ok(())
@@ -6220,6 +6554,9 @@ impl GpuBackend {
         });
         if needs_text_rebuild {
             self.rebuild_present_text()?;
+        }
+        if self.swapchain.is_some() {
+            self.rebuild_persistent();
         }
         self.stats.swapchain_recreations += 1;
         self.swapchain_dirty = false;
@@ -6644,7 +6981,8 @@ impl GpuBackend {
         unsafe {
             let readback_started = Instant::now();
             self.commands.wait_previous(&self.ctx)?;
-            self.read_timestamps(self.query_pool);
+            let main_written = self.main_queries_written;
+            self.read_timestamps(self.query_pool, main_written);
             self.commands.begin(&self.ctx)?;
             let cmd = self.commands.buffer;
             let lib = &self.ctx.lib;
@@ -6724,7 +7062,8 @@ impl GpuBackend {
                 .resources
                 .wait_previous(&self.ctx)?;
             let slot_pool = self.frame_slots[slot_idx].query_pool;
-            self.read_timestamps(slot_pool);
+            let written = self.frame_slots[slot_idx].queries_written;
+            self.read_timestamps(slot_pool, written);
             if self.swapchain_dirty {
                 self.idle();
                 self.recreate_swapchain()?;
@@ -6824,8 +7163,8 @@ impl GpuBackend {
 
     /// Reads GPU timestamps from `pool` (its fence already
     /// waited by the caller). No-op when unavailable.
-    fn read_timestamps(&mut self, pool: VkQueryPool) {
-        if pool.is_null() || self.ctx.info.timestamp_period <= 0.0 {
+    fn read_timestamps(&mut self, pool: VkQueryPool, written: bool) {
+        if pool.is_null() || !written || self.ctx.info.timestamp_period <= 0.0 {
             return;
         }
         // SAFETY: pool/results are this backend's own; the
@@ -6911,6 +7250,10 @@ struct FrameSlot {
     resources: CommandResources,
     acquire_sem: VkSemaphore,
     query_pool: VkQueryPool,
+    /// Whether this slot's query pool was reset+written
+    /// by a recorded frame (reading unwritten queries is
+    /// a validation error, VUID-09401).
+    queries_written: bool,
     device: VkDevice,
     destroy_semaphore: Option<self::vulkan::loader::PFN_vkDestroySemaphore>,
     destroy_query_pool: Option<self::vulkan::loader::PFN_vkDestroyQueryPool>,
@@ -7125,6 +7468,7 @@ fn make_frame_slot(ctx: &VulkanContext) -> GpuResult<FrameSlot> {
         resources,
         acquire_sem,
         query_pool,
+        queries_written: false,
         device: ctx.device,
         destroy_semaphore: ctx.lib.destroy_semaphore,
         destroy_query_pool: ctx.lib.destroy_query_pool,

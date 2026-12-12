@@ -50,7 +50,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Keys duplicadas (último rebuild)", d.recon_duplicates.to_string()))
                 .child(row("Layout caché hits/misses", format!("{}/{}", d.layout_cache_hits, d.layout_cache_misses)))
                 .child(row("Daño: regiones / área / completo", format!("{} / {:.1}% / {}", d.damage_regions, d.damage_area_percent, if d.damage_full { "sí" } else { "no" })))
-                .child(row("Rasterización parcial real", if d.partial_raster { "sí".to_string() } else { "no (06B: daño calculado, raster completo)".to_string() }))
+                .child(row("Rasterización parcial real", if d.partial_raster { "sí".to_string() } else { "no este frame".to_string() }))
                 .child(row("Historial mediana / p95 / p99", format!("{:.3} / {:.3} / {:.3} ms", d.history_median_ms, d.history_p95_ms, d.history_p99_ms)))
                 .child(row("Historial min / max / jitter", format!("{:.3} / {:.3} / {:.3} ms", d.history_min_ms, d.history_max_ms, d.history_jitter_ms)))
                 .child(row("Frames lentos (>33 ms, historial)", d.history_slow_frames.to_string()))
@@ -134,7 +134,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Pico de memoria GPU (sesión)", format!("{} B", d.gpu_memory_peak_bytes)))
                 .child(row("Presupuesto agregado GPU", format!("{} B{}", d.gpu_budget_aggregate_bytes, if d.gpu_budget_exceeded { " (EXCEDIDO)" } else { "" })))
                 .child(row("Targets destruidos (pool)", d.gpu_targets_destroyed.to_string()))
-                .child(row("Misses de reutilización (pool)", d.gpu_pool_reuse_misses.to_string())),
+                .child(row("Misses de reutilización (pool)", d.gpu_pool_reuse_misses.to_string()))
+                .child(row("Caché de capas hits/misses", format!("{}/{}", d.layer_cache_hits, d.layer_cache_misses)))
+                .child(row("Capas retenidas", d.retained_layers.to_string()))
+                .child(row("Comandos retenidos (bytes)", format!("{} ({} B)", d.retained_commands, d.retained_bytes))),
         ))
         .child(section(
             theme,

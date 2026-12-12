@@ -128,6 +128,33 @@ pub(super) trait RenderBackend {
     /// caches. Never affects correctness of future frames.
     fn release_gpu_caches(&mut self) {}
 
+    /// True when the backend keeps the last frame's pixels
+    /// available for a ReusePrevious plan (CPU mirror,
+    /// GPU offscreen target). Native swapchain images are
+    /// NOT retained content, so present mode returns false.
+    fn retains_frame(&self) -> bool {
+        false
+    }
+
+    /// True when `execute_partial` repaints only damage
+    /// regions over the retained frame.
+    fn supports_partial(&self) -> bool {
+        false
+    }
+
+    /// Executes with a base clip restricted to `damage`
+    /// (logical rects): pixels outside damage keep their
+    /// previous values. Default: full execution (honest
+    /// fallback — callers check `supports_partial` first).
+    fn execute_partial(
+        &mut self,
+        commands: &[DrawCommand<'_>],
+        _damage: &[crate::core::Rect],
+        fonts: &mut FontManager,
+    ) -> Result<(), FontManagerError> {
+        self.execute(commands, fonts)
+    }
+
     /// Explicit readback of the last rendered frame into
     /// the CPU mirror (PPM/tests). No-op on CPU.
     fn readback(&mut self) {}
