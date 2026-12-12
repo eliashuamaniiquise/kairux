@@ -1,21 +1,26 @@
-//! CPU vector rasterizer: flattens paths and fills/strokes
-//! them with per-pixel coverage onto a `Surface`.
+//! CPU vector rasterizer: executes `DrawPath` commands.
 //!
-//! Pipeline per DrawPath command: apply the command transform
-//! (logical), scale by density to physical pixels, flatten
-//! curves adaptively, then scanline-fill (or stroke-outline +
-//! fill) clipped to the effective clip rect in physical
-//! pixels — rows outside the clip are never processed. The
-//! existing fast primitives (rects, images, shadows, text) do
-//! not come through here; they keep their optimized paths.
+//! A path is transformed to physical pixels, flattened, then
+//! either filled through a union coverage mask or stroked
+//! (converted to outlines, then the same mask). Compositing
+//! happens once per pixel from the mask: coverage × paint
+//! opacity × sampled brush alpha are folded together exactly
+//! once per factor. The existing fast primitives (rects,
+//! images, shadows, text) do not come through here; they keep
+//! their optimized paths in `Painter`.
+//!
+//! The effective clip is an `EffectiveClip`: axis bounds for
+//! row skipping plus any rotated regions, tested per pixel
+//! center in local space during compositing.
 
 pub(super) mod curves;
 mod scanline;
+mod stroke;
 
-use crate::core::{Paint, PaintStyle};
+use crate::core::{FillRule, Paint, PaintStyle};
 use crate::core::{Path, Transform2D};
 
-use super::surface::{Clip, Surface};
+use super::surface::{EffectiveClip, Surface};
 
 /// Total (transform × density) mapping and its inverse, for
 /// evaluating gradients in the path's local logical space.
@@ -25,20 +30,20 @@ fn total_mapping(transform: Transform2D, density: f32) -> (Transform2D, Option<T
 }
 
 /// Rasterizes one vector path with `paint` under `transform`,
-/// clipped to `clip` (logical pixels, from the backend stack).
+/// clipped by `clip` (physical axis bounds + rotated regions).
 pub(super) fn draw_path(
     surface: &mut Surface,
     path: &Path,
     transform: Transform2D,
     paint: &Paint,
-    clip: Clip,
+    clip: &EffectiveClip,
 ) {
     if paint.opacity == 0 || !paint.is_finite() {
         return;
     }
     let density = surface.density();
     let (width, height) = surface.pixel_dimensions();
-    let physical_clip = clip.scaled_f32(density).clamped(width, height);
+    let physical_clip = clip.axis.scaled_f32(density).clamped(width, height);
     if physical_clip.right <= physical_clip.left || physical_clip.bottom <= physical_clip.top {
         return;
     }
@@ -47,25 +52,35 @@ pub(super) fn draw_path(
 
     match paint.style {
         PaintStyle::Fill => {
-            scanline::fill(surface, &contours, paint, physical_clip, inverse_total);
+            let mask = scanline::rasterize_union(&contours, physical_clip, paint.fill_rule);
+            scanline::composite_mask(surface, &mask, paint, inverse_total, &clip.rotated);
         }
         PaintStyle::Stroke => {
-            let outlines = scanline::stroke_outlines(&contours, paint.stroke_width * density);
+            // Stroke width follows the geometry: local width ×
+            // density × average linear transform scale.
+            let det = transform.determinant().abs();
+            let linear_scale = det.sqrt();
+            let linear_scale = if linear_scale.is_finite() && linear_scale > 0.0 {
+                linear_scale
+            } else {
+                1.0
+            };
+            let outlines = stroke::stroke_outlines(
+                &contours,
+                paint.stroke_width * density * linear_scale,
+                paint.cap,
+                paint.join,
+                paint.miter_limit,
+            );
             if outlines.is_empty() {
                 return;
             }
-            // Same brush/opacity/rule, executed as fills.
             let fill_paint = Paint {
                 style: PaintStyle::Fill,
-                ..*paint
+                ..paint.clone()
             };
-            scanline::fill(
-                surface,
-                &outlines,
-                &fill_paint,
-                physical_clip,
-                inverse_total,
-            );
+            let mask = scanline::rasterize_union(&outlines, physical_clip, FillRule::NonZero);
+            scanline::composite_mask(surface, &mask, &fill_paint, inverse_total, &clip.rotated);
         }
     }
 }
@@ -73,19 +88,20 @@ pub(super) fn draw_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Color;
-    use crate::core::{Brush, FillRule};
+    use crate::core::Color;
+    use crate::core::{Brush, FillRule, StrokeCap};
     use crate::core::{Point, Rect};
+    use crate::engine::surface::Clip;
 
     fn render(path: &Path, paint: &Paint) -> Vec<Color> {
         let mut surface = Surface::new(40, 30, Color(0, 0, 0)).unwrap();
-        let clip = Clip {
+        let clip = EffectiveClip::axis_only(Clip {
             left: 0,
             top: 0,
             right: 40,
             bottom: 30,
-        };
-        draw_path(&mut surface, path, Transform2D::IDENTITY, paint, clip);
+        });
+        draw_path(&mut surface, path, Transform2D::IDENTITY, paint, &clip);
         surface.pixels().to_vec()
     }
 
@@ -106,7 +122,7 @@ mod tests {
                 c != Color(0, 0, 0) && c != Color(255, 255, 255)
             })
             .count();
-        assert!(rim_partial > 0, "se esperaba cobertura parcial en el borde");
+        assert!(rim_partial > 0, "expected partial coverage on the rim");
     }
 
     #[test]
@@ -161,6 +177,48 @@ mod tests {
     }
 
     #[test]
+    fn translucent_stroke_join_blends_once() {
+        // L-shaped translucent stroke: at the join center the
+        // stroke must blend exactly once (opacity 128 over
+        // black = 128 gray), never twice (~192).
+        let mut path = Path::new();
+        path.move_to(Point::new(5.0, 20.0));
+        path.line_to(Point::new(20.0, 20.0));
+        path.line_to(Point::new(20.0, 5.0));
+        let paint = Paint::stroke(Color(255, 255, 255), 6.0).with_opacity(128);
+        let pixels = render(&path, &paint);
+        assert_eq!(pixels[20 * 40 + 20], Color(128, 128, 128));
+        // And a point only covered by the vertical segment agrees.
+        assert_eq!(pixels[12 * 40 + 20], Color(128, 128, 128));
+    }
+
+    #[test]
+    fn stroke_caps_extend_differently() {
+        let mut path = Path::new();
+        path.move_to(Point::new(10.0, 15.0));
+        path.line_to(Point::new(30.0, 15.0));
+        let at = |pixels: &[Color], x: usize, y: usize| pixels[y * 40 + x];
+
+        let butt = render(
+            &path,
+            &Paint::stroke(Color(255, 255, 255), 6.0).with_cap(StrokeCap::Butt),
+        );
+        assert_eq!(at(&butt, 9, 15), Color(0, 0, 0)); // just before start
+
+        let round = render(
+            &path,
+            &Paint::stroke(Color(255, 255, 255), 6.0).with_cap(StrokeCap::Round),
+        );
+        assert_ne!(at(&round, 8, 15), Color(0, 0, 0)); // cap reaches past
+
+        let square = render(
+            &path,
+            &Paint::stroke(Color(255, 255, 255), 6.0).with_cap(StrokeCap::Square),
+        );
+        assert_ne!(at(&square, 8, 13), Color(0, 0, 0)); // square corner past start
+    }
+
+    #[test]
     fn gradient_fill_varies_along_axis() {
         let mut path = Path::new();
         path.add_rect(Rect::new(0.0, 0.0, 40.0, 30.0));
@@ -177,5 +235,32 @@ mod tests {
         let left = pixels[15 * 40 + 2].0;
         let right = pixels[15 * 40 + 37].0;
         assert!(right > left + 100, "left={left} right={right}");
+    }
+
+    #[test]
+    fn radial_gradient_fill_varies_from_center() {
+        let mut path = Path::new();
+        path.add_circle(Point::new(20.0, 15.0), 12.0);
+        let paint = Paint {
+            brush: Brush::radial(
+                Point::new(20.0, 15.0),
+                12.0,
+                vec![
+                    crate::core::GradientStop::new(0.0, Color(255, 255, 255)),
+                    crate::core::GradientStop::new(1.0, Color(0, 0, 0)),
+                ],
+            ),
+            ..Paint::default()
+        };
+        let pixels = render(&path, &paint);
+        // The pixel is sampled at its center (20.5, 15.5), ~0.7 px
+        // from the gradient center: near the white stop, not exact.
+        let center = pixels[15 * 40 + 20].0;
+        assert!(
+            center > 200,
+            "center should be near the white stop, got {center}"
+        );
+        let edge = pixels[15 * 40 + 30].0;
+        assert!(edge < 60, "edge should be near the dark stop, got {edge}");
     }
 }

@@ -140,6 +140,9 @@ pub struct GalleryApp {
     pub(crate) focus_order: Vec<widgets::WidgetKey>,
     /// Comando de foco pendiente tras un click (401-403).
     pub(crate) pending_focus: Option<crate::runtime::FocusCommand>,
+    /// Join/cap indices chosen in the Vector Graphics demo (955/956).
+    pub(crate) vector_join: usize,
+    pub(crate) vector_cap: usize,
 }
 
 impl Default for GalleryApp {
@@ -179,6 +182,8 @@ impl GalleryApp {
                 widgets::WidgetKey::new("focus", "c"),
             ],
             pending_focus: None,
+            vector_join: 0,
+            vector_cap: 0,
         }
     }
 
@@ -465,6 +470,14 @@ impl Application for GalleryApp {
                     self.focus_order
                         .insert(0, widgets::WidgetKey::new("focus", "a"));
                 }
+            }
+            ButtonId(955) => {
+                self.vector_join = (self.vector_join + 1) % 3;
+                self.note("Unión de trazo");
+            }
+            ButtonId(956) => {
+                self.vector_cap = (self.vector_cap + 1) % 3;
+                self.note("Extremo de trazo");
             }
             ButtonId(91) => {
                 self.dark = !self.dark;

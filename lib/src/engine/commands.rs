@@ -73,6 +73,16 @@ pub(super) enum DrawCommand<'a> {
     },
     /// Pushes a logical clip (intersected at execution).
     PushClip(Clip),
+    /// Pushes a clip rect defined in a transformed (local)
+    /// space; the backend tests pixels against the exact
+    /// rect via the inverse transform, not its axis bounds.
+    /// Emitters must not use axis-aligned fast paths while a
+    /// transformed clip is on the stack (Canvas routes those
+    /// draws through DrawPath, which tests per pixel).
+    PushTransformedClip {
+        rect: crate::core::Rect,
+        transform: Transform2D,
+    },
     /// Restores the previous clip from the stack.
     PopClip,
 }
@@ -111,6 +121,11 @@ impl core::fmt::Debug for DrawCommand<'_> {
                 path.bounds(),
                 paint.style,
                 path.verbs().len()
+            ),
+            DrawCommand::PushTransformedClip { rect, .. } => write!(
+                f,
+                "PushTransformedClip({}x{} @ {},{})",
+                rect.width, rect.height, rect.x, rect.y
             ),
             DrawCommand::PushClip(clip) => write!(
                 f,

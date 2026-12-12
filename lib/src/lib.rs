@@ -30,10 +30,10 @@ pub mod windows;
 
 pub use app::launch as run_app;
 pub use core::{
-    BoxConstraints, Bounds, Brush, ButtonId, Color, CrossAxisAlignment, CustomPaint, FillRule,
-    HorizontalAlignment, MainAxisAlignment, Paint, PaintSink, PaintStyle, Path, Point, Rect,
-    ScrollId, Size, Transform2D, Vector, VerticalAlignment, View, button, column, row,
-    row_or_column, vertical_scroll,
+    BoxConstraints, Bounds, Brush, ButtonId, Color, ColorA, CrossAxisAlignment, CustomPaint,
+    FillRule, GradientStop, HorizontalAlignment, MainAxisAlignment, Paint, PaintSink, PaintStyle,
+    Path, Point, Premultiplied, Rect, ScrollId, Size, StrokeCap, StrokeJoin, Transform2D, Vector,
+    VerticalAlignment, View, button, column, row, row_or_column, vertical_scroll,
 };
 pub(crate) use core::{Axis, Content, Flow};
 pub use editing::{EditError, TextEditingController, TextSelection};

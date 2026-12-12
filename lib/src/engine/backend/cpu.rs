@@ -14,13 +14,13 @@ use crate::typography::{FontManager, FontManagerError};
 use super::super::commands::DrawCommand;
 use super::super::painter::{Painter, TypographyPaint};
 use super::super::raster;
-use super::super::surface::{Clip, Surface};
+use super::super::surface::{Clip, ClipRegion, EffectiveClip, Surface};
 use super::RenderBackend;
 
 /// Software backend over its own RGB `Surface`.
 pub(in super::super) struct CpuBackend {
     surface: Surface,
-    clip_stack: Vec<Clip>,
+    clip_stack: Vec<ClipRegion>,
     last_raster_duration: Duration,
 }
 
@@ -33,17 +33,10 @@ impl CpuBackend {
         }
     }
 
-    /// Current clip: stack top or the full logical rect.
-    fn clip(&self) -> Clip {
-        self.clip_stack.last().copied().unwrap_or_else(|| {
-            let (width, height) = self.surface.dimensions();
-            Clip {
-                left: 0,
-                top: 0,
-                right: width,
-                bottom: height,
-            }
-        })
+    /// Effective clip (axis fold + rotated regions) for the
+    /// next painter/vector operation.
+    fn effective_clip(&self) -> EffectiveClip {
+        EffectiveClip::from_stack(&self.clip_stack, self.surface.dimensions())
     }
 }
 
@@ -66,11 +59,11 @@ impl RenderBackend for CpuBackend {
             match command {
                 DrawCommand::Clear(color) => self.surface.fill_all(*color),
                 DrawCommand::FillRoundedRect { rect, top, bottom } => {
-                    let clip = self.clip();
+                    let clip = self.effective_clip().axis;
                     Painter::paint_surface(&mut self.surface, clip, *rect, (*top, *bottom));
                 }
                 DrawCommand::DrawShadow { rect, depth } => {
-                    let clip = self.clip();
+                    let clip = self.effective_clip().axis;
                     Painter::shadow(
                         &mut self.surface,
                         clip,
@@ -85,7 +78,7 @@ impl RenderBackend for CpuBackend {
                     rect,
                     opacity,
                 } => {
-                    let clip = self.clip();
+                    let clip = self.effective_clip().axis;
                     Painter::draw_image(&mut self.surface, *image, clip, *rect, *opacity);
                 }
                 DrawCommand::DrawText {
@@ -99,7 +92,7 @@ impl RenderBackend for CpuBackend {
                     align,
                     max_width,
                 } => {
-                    let clip = self.clip();
+                    let clip = self.effective_clip().axis;
                     Painter::draw_typography(
                         &mut self.surface,
                         fonts,
@@ -122,10 +115,36 @@ impl RenderBackend for CpuBackend {
                     transform,
                     paint,
                 } => {
-                    let clip = self.clip();
-                    raster::draw_path(&mut self.surface, path, *transform, paint, clip);
+                    let effective = self.effective_clip();
+                    raster::draw_path(&mut self.surface, path, *transform, paint, &effective);
                 }
-                DrawCommand::PushClip(clip) => self.clip_stack.push(*clip),
+                DrawCommand::PushClip(clip) => self.clip_stack.push(ClipRegion::Axis(*clip)),
+                DrawCommand::PushTransformedClip { rect, transform } => {
+                    // Rotated clips keep their exact rect test
+                    // (per-pixel in the rasterizer); a singular
+                    // transform clips everything away.
+                    match transform.inverse() {
+                        Some(inverse) => {
+                            let bounds = transform.map_rect(*rect);
+                            self.clip_stack.push(ClipRegion::Transformed {
+                                rect: *rect,
+                                inverse,
+                                bounds: Clip {
+                                    left: bounds.x.floor().max(0.0) as usize,
+                                    top: bounds.y.floor().max(0.0) as usize,
+                                    right: bounds.right().ceil().max(0.0) as usize,
+                                    bottom: bounds.bottom().ceil().max(0.0) as usize,
+                                },
+                            });
+                        }
+                        None => self.clip_stack.push(ClipRegion::Axis(Clip {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        })),
+                    }
+                }
                 // Empty stack on a malformed list: ignored
                 // (execution must not fail on a stray PopClip).
                 DrawCommand::PopClip => {
@@ -189,6 +208,7 @@ impl RenderBackend for CpuBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{Paint, Transform2D};
     use crate::engine::commands::DrawCommand;
     use crate::engine::display_list::DisplayList;
     use crate::engine::painter::RoundedRect;
@@ -279,6 +299,39 @@ mod tests {
                 .any(|&c| c != Color(0, 0, 0)),
             "text must paint coverage over the background"
         );
+    }
+
+    #[test]
+    fn transformed_clip_rejects_pixels_outside_the_rotated_rect() {
+        // Clip: local rect (-10,10)² rotated 45° around (20,15).
+        // A full-surface DrawPath fill must only paint the
+        // diamond, not its axis bounds' corners.
+        let mut backend = backend(40, 30);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let transform = Transform2D::from_translation(20.0, 15.0)
+            .concat(Transform2D::from_rotation(core::f32::consts::FRAC_PI_4));
+        let mut path = crate::core::Path::new();
+        path.add_rect(crate::core::Rect::new(-30.0, -30.0, 60.0, 60.0));
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::Clear(Color(0, 0, 0)));
+        list.push(DrawCommand::PushTransformedClip {
+            rect: crate::core::Rect::new(-10.0, -10.0, 20.0, 20.0),
+            transform,
+        });
+        list.push(DrawCommand::DrawPath {
+            path,
+            transform: Transform2D::IDENTITY,
+            paint: Paint::solid(Color(255, 0, 0)),
+        });
+        list.push(DrawCommand::PopClip);
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        let pixels = backend.surface.pixels();
+        // Center of the diamond: painted.
+        assert_eq!(pixels[15 * 40 + 20], Color(255, 0, 0));
+        // Corner of the axis bounds, outside the rotated rect:
+        // must stay black (this is what bounds-clipping got wrong).
+        assert_eq!(pixels[4 * 40 + 9], Color(0, 0, 0));
+        assert_eq!(pixels[15 * 40 + 36], Color(0, 0, 0));
     }
 
     #[test]

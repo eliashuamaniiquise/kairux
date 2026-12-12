@@ -15,12 +15,13 @@ mod paint;
 mod vector;
 mod view;
 
-pub use color::Color;
+pub use color::{Color, ColorA, Premultiplied};
 pub use geometry::{
-    BoxConstraints, CrossAxisAlignment, HorizontalAlignment, MainAxisAlignment,
-    VerticalAlignment,
+    BoxConstraints, CrossAxisAlignment, HorizontalAlignment, MainAxisAlignment, VerticalAlignment,
 };
-pub use paint::{Brush, CustomPaint, FillRule, Paint, PaintSink, PaintStyle};
+pub use paint::{
+    Brush, CustomPaint, FillRule, GradientStop, Paint, PaintSink, PaintStyle, StrokeCap, StrokeJoin,
+};
 pub use vector::{Bounds, Path, Point, Rect, Size, Transform2D, Vector};
 pub use view::{ButtonId, ScrollId, View, button, column, row, row_or_column, vertical_scroll};
 

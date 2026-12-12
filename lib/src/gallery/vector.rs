@@ -8,15 +8,18 @@
 //! slider repaints the scene through the full
 //! Layout → DisplayList → CpuBackend pipeline.
 
-use crate::core::{Brush, Paint, PaintSink};
+use crate::core::{Brush, GradientStop, Paint, PaintSink, StrokeCap, StrokeJoin};
 use crate::core::{Path, Point, Rect, Vector};
 use crate::material::MaterialTheme;
-use crate::widgets::{BuildContext, Column, Custom, Slider, SliderState, Text, Widget, WidgetKey};
+use crate::widgets::{
+    BuildContext, Column, Custom, Row, Slider, SliderState, Text, Widget, WidgetKey,
+};
 use crate::{Color, CustomPaint, View};
 
 use super::{GalleryApp, section};
 
 /// Parameters of the vector scene, driven by the sliders.
+#[derive(Clone)]
 struct VectorDemoPaint {
     rotation: f32,
     scale: f32,
@@ -153,6 +156,156 @@ impl CustomPaint for VectorDemoPaint {
     }
 }
 
+/// Advanced panel: translucent joins without double blending,
+/// caps, miter limit fallback, radial and multi-stop gradients,
+/// and exact rotated clipping — all through the same recording
+/// Canvas. The selected join/cap come from the cycle buttons.
+struct AdvancedPaint {
+    rotation: f32,
+    scale: f32,
+    stroke_width: f32,
+    opacity: u8,
+    bend: f32,
+    join: StrokeJoin,
+    cap: StrokeCap,
+}
+
+impl CustomPaint for AdvancedPaint {
+    fn measure(&self) -> (usize, usize) {
+        (340, 300)
+    }
+
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        let panel = Paint::solid(Color(16, 26, 38));
+        canvas.draw_rounded_rect(Rect::new(0.0, 0.0, 340.0, 300.0), 14.0, &panel);
+        let width = self.stroke_width.max(2.0);
+
+        // Translucent L stroke with the selected join: the join
+        // interior must blend once (no double-darkened corner).
+        canvas.save();
+        canvas.translate(Vector::new(70.0, 58.0));
+        canvas.scale(self.scale, self.scale);
+        let mut l_shape = Path::new();
+        l_shape.move_to(Point::new(-32.0, 18.0));
+        l_shape.line_to(Point::new(28.0, 18.0));
+        l_shape.line_to(Point::new(28.0, -22.0));
+        canvas.draw_path(
+            &l_shape,
+            &Paint::stroke(Color(255, 140, 60), width)
+                .with_opacity(self.opacity)
+                .with_join(self.join)
+                .with_cap(self.cap),
+        );
+        canvas.restore();
+
+        // Caps row: butt / round / square on three segments.
+        for (index, cap) in [StrokeCap::Butt, StrokeCap::Round, StrokeCap::Square]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 36.0 + index as f32 * 24.0;
+            canvas.draw_line(
+                Point::new(150.0, y),
+                Point::new(230.0, y),
+                &Paint::stroke(Color(15, 213, 192), width)
+                    .with_opacity(self.opacity)
+                    .with_cap(cap),
+            );
+        }
+
+        // Radial gradient circle (top-right).
+        canvas.draw_circle(
+            Point::new(285.0, 58.0),
+            30.0,
+            &Paint {
+                brush: Brush::radial(
+                    Point::new(285.0, 58.0),
+                    30.0,
+                    vec![
+                        GradientStop::new(0.0, Color(167, 139, 250)),
+                        GradientStop::new(0.55, Color(255, 95, 143)),
+                        GradientStop::with_alpha(1.0, Color(232, 73, 15), 200),
+                    ],
+                ),
+                opacity: self.opacity,
+                ..Paint::default()
+            },
+        );
+
+        // Multi-stop linear bar (middle), alpha fading at the end.
+        canvas.draw_rect(
+            Rect::new(160.0, 128.0, 150.0, 22.0),
+            &Paint {
+                brush: Brush::linear_multi(
+                    Point::new(160.0, 139.0),
+                    Point::new(310.0, 139.0),
+                    vec![
+                        GradientStop::new(0.0, Color(139, 124, 246)),
+                        GradientStop::with_alpha(0.5, Color(255, 95, 143), 200),
+                        GradientStop::with_alpha(1.0, Color(232, 73, 15), 110),
+                    ],
+                ),
+                opacity: self.opacity,
+                ..Paint::default()
+            },
+        );
+
+        // Sharp spike pointing right: the miter join at the tip
+        // (limit 1.5) must fall back to bevel there.
+        canvas.save();
+        canvas.translate(Vector::new(70.0, 190.0));
+        canvas.scale(self.scale, self.scale);
+        let mut spike = Path::new();
+        spike.move_to(Point::new(-40.0, 28.0));
+        spike.line_to(Point::new(38.0, 0.0));
+        spike.line_to(Point::new(-40.0, -28.0));
+        canvas.draw_path(
+            &spike,
+            &Paint::stroke(Color(201, 168, 255), width)
+                .with_opacity(self.opacity)
+                .with_join(StrokeJoin::Miter)
+                .with_miter_limit(1.5),
+        );
+        canvas.restore();
+
+        // Rotated clipping (bottom-right): a big circle clipped
+        // by a rotated rect — corners stay empty.
+        canvas.save();
+        canvas.translate(Vector::new(275.0, 200.0));
+        canvas.save();
+        canvas.rotate(self.rotation + self.bend.to_radians());
+        canvas.clip_rect(Rect::new(-45.0, -28.0, 90.0, 56.0));
+        canvas.draw_circle(
+            Point::new(0.0, 0.0),
+            42.0,
+            &Paint::stroke(Color(255, 122, 60), width).with_opacity(self.opacity),
+        );
+        canvas.restore();
+        canvas.restore();
+
+        // Bézier echo with the bend slider (bottom-center-left).
+        canvas.save();
+        canvas.translate(Vector::new(150.0, 225.0));
+        let mut curve = Path::new();
+        curve.move_to(Point::new(-45.0, 20.0));
+        curve.cubic_to(
+            Point::new(-15.0, -self.bend),
+            Point::new(15.0, self.bend),
+            Point::new(45.0, -20.0),
+        );
+        canvas.draw_path(
+            &curve,
+            &Paint::stroke(Color(255, 120, 180), width).with_opacity(self.opacity),
+        );
+        canvas.restore();
+    }
+}
+
+const JOIN_CYCLE: [StrokeJoin; 3] = [StrokeJoin::Miter, StrokeJoin::Round, StrokeJoin::Bevel];
+const JOIN_LABELS: [&str; 3] = ["Miter", "Round", "Bevel"];
+const CAP_CYCLE: [StrokeCap; 3] = [StrokeCap::Butt, StrokeCap::Round, StrokeCap::Square];
+const CAP_LABELS: [&str; 3] = ["Butt", "Round", "Square"];
+
 fn slider_value(ctx: &BuildContext, key: &WidgetKey, default: f32) -> f32 {
     ctx.peek_state::<SliderState>(key)
         .map(|state| state.value())
@@ -198,7 +351,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             theme,
             "Vector Graphics",
             "Primitivas vectoriales rasterizadas por el motor propio: de comandos DisplayList a píxeles con antialiasing por cobertura.",
-            Custom::from_paint(demo).build(),
+            Custom::from_paint(demo.clone()).build(),
         ))
         .child(section(
             theme,
@@ -211,7 +364,34 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child(slider(scale_key, 951, "Escala (%)", 50.0, 150.0, 10.0, 100.0, ctx))
                 .child(slider(stroke_key, 952, "Grosor de trazo", 1.0, 12.0, 1.0, 3.0, ctx))
                 .child(slider(opacity_key, 953, "Opacidad (%)", 10.0, 100.0, 10.0, 90.0, ctx))
-                .child(slider(bend_key, 954, "Curvatura Bézier", -60.0, 60.0, 10.0, 30.0, ctx)),
+                .child(slider(bend_key, 954, "Curvatura Bézier", -60.0, 60.0, 10.0, 30.0, ctx))
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(theme.filled_tonal_button(
+                            crate::ButtonId(955),
+                            format!("Unión: {}", JOIN_LABELS[app.vector_join % 3]),
+                        ))
+                        .child(theme.filled_tonal_button(
+                            crate::ButtonId(956),
+                            format!("Extremo: {}", CAP_LABELS[app.vector_cap % 3]),
+                        )),
+                ),
+        ))
+        .child(section(
+            theme,
+            "Advanced Graphics",
+            "Composición alfa en una sola pasada por píxel, uniones sin doble mezcla, caps, miter limit, gradientes y clipping rotado exacto.",
+            Custom::from_paint(AdvancedPaint {
+                rotation: demo.rotation,
+                scale: demo.scale,
+                stroke_width: demo.stroke_width,
+                opacity: demo.opacity,
+                bend: demo.bend,
+                join: JOIN_CYCLE[app.vector_join % 3],
+                cap: CAP_CYCLE[app.vector_cap % 3],
+            })
+            .build(),
         ))
         .child(Text::new(
             "Todo lo dibujado aquí pasa por DisplayList -> CpuBackend -> Surface (sin GPU).",

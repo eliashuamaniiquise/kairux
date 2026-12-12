@@ -111,6 +111,9 @@ enum PrimKind {
     Beziers,
     RotatedRects,
     ClippedCircles,
+    TranslucentStrokes,
+    RadialGradients,
+    TransformedClips,
 }
 
 fn prim_color(i: usize) -> Color {
@@ -169,6 +172,59 @@ impl CustomPaint for PrimScene {
                     );
                     canvas.restore();
                 }
+            }
+            PrimKind::TranslucentStrokes => {
+                // L-shaped translucent strokes: the join must
+                // blend once via the union coverage mask.
+                for i in 0..self.count {
+                    let x = 60.0 + ((i * 89) % 1160) as f32;
+                    let y = 60.0 + ((i * 137) % 600) as f32;
+                    let mut path = kairux::Path::new();
+                    path.move_to(Point::new(x - 30.0, y + 15.0));
+                    path.line_to(Point::new(x + 20.0, y + 15.0));
+                    path.line_to(Point::new(x + 20.0, y - 25.0));
+                    canvas.draw_path(
+                        &path,
+                        &Paint::stroke(prim_color(i), 5.0)
+                            .with_opacity(128)
+                            .with_join(kairux::StrokeJoin::Round),
+                    );
+                }
+            }
+            PrimKind::RadialGradients => {
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 73) % 1200) as f32;
+                    let y = 40.0 + ((i * 151) % 640) as f32;
+                    canvas.draw_circle(
+                        Point::new(x, y),
+                        8.0 + (i % 5) as f32,
+                        &Paint {
+                            brush: kairux::Brush::radial(
+                                Point::new(x, y),
+                                8.0 + (i % 5) as f32,
+                                vec![
+                                    kairux::GradientStop::new(0.0, Color(255, 255, 255)),
+                                    kairux::GradientStop::new(1.0, prim_color(i)),
+                                ],
+                            ),
+                            ..Paint::default()
+                        },
+                    );
+                }
+            }
+            PrimKind::TransformedClips => {
+                // One rotated clip region, many circles inside it:
+                // per-pixel rotated tests only over the mask.
+                canvas.save();
+                canvas.translate(kairux::Vector::new(640.0, 360.0));
+                canvas.rotate(0.6);
+                canvas.clip_rect(Rect::new(-300.0, -200.0, 600.0, 400.0));
+                for i in 0..self.count {
+                    let x = -580.0 + ((i * 73) % 1160) as f32;
+                    let y = -320.0 + ((i * 151) % 640) as f32;
+                    canvas.draw_circle(Point::new(x, y), 6.0, &Paint::solid(prim_color(i)));
+                }
+                canvas.restore();
             }
             PrimKind::ClippedCircles => {
                 canvas.save();
@@ -333,6 +389,27 @@ fn main() {
         PrimScene {
             count: 1000,
             kind: PrimKind::ClippedCircles,
+        },
+    );
+    bench_vector(
+        "translucent-strokes-1000",
+        PrimScene {
+            count: 1000,
+            kind: PrimKind::TranslucentStrokes,
+        },
+    );
+    bench_vector(
+        "radial-gradients-1000",
+        PrimScene {
+            count: 1000,
+            kind: PrimKind::RadialGradients,
+        },
+    );
+    bench_vector(
+        "transformed-clips-1000",
+        PrimScene {
+            count: 1000,
+            kind: PrimKind::TransformedClips,
         },
     );
 }

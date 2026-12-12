@@ -31,10 +31,17 @@ use super::surface::Clip;
 
 /// Records drawing commands into a list under a mutable
 /// transform/clip state.
+/// Which kind of clip the canvas emitted (for restore balancing).
+#[derive(Clone, Copy, PartialEq)]
+enum CanvasClip {
+    Axis,
+    Transformed,
+}
+
 pub(super) struct Canvas<'list, 'cmd> {
     list: &'list mut DisplayList<'cmd>,
     transform: Transform2D,
-    clip_depth: usize,
+    clips: Vec<CanvasClip>,
     saved: Vec<(Transform2D, usize)>,
 }
 
@@ -43,7 +50,7 @@ impl<'list, 'cmd> Canvas<'list, 'cmd> {
         Self {
             list,
             transform: Transform2D::IDENTITY,
-            clip_depth: 0,
+            clips: Vec::new(),
             saved: Vec::new(),
         }
     }
@@ -61,7 +68,7 @@ impl<'list, 'cmd> Canvas<'list, 'cmd> {
         self.list.push(DrawCommand::DrawPath {
             path,
             transform: self.transform,
-            paint: *paint,
+            paint: paint.clone(),
         });
     }
 
@@ -80,6 +87,8 @@ impl<'list, 'cmd> Canvas<'list, 'cmd> {
                 let vertical = from.x == to.x && from.y == rect.y && to.y == rect.y + rect.height;
                 vertical.then_some((top, bottom))
             }
+            // Multi-stop/radial always take the vector path.
+            Brush::LinearGradientMulti { .. } | Brush::RadialGradient { .. } => None,
         }
     }
 
@@ -100,8 +109,21 @@ impl<'list, 'cmd> Canvas<'list, 'cmd> {
         }
     }
 
+    fn rotated_depth(&self) -> usize {
+        self.clips
+            .iter()
+            .filter(|kind| **kind == CanvasClip::Transformed)
+            .count()
+    }
+
     fn fill_fast_path(&mut self, rect: Rect, radius: f32, paint: &Paint) -> bool {
-        if !self.transform.is_identity() || paint.style != PaintStyle::Fill {
+        // The optimized fill only understands axis clips: under a
+        // rotated clip everything must go through DrawPath, whose
+        // mask composite tests the exact rotated region.
+        if !self.transform.is_identity()
+            || paint.style != PaintStyle::Fill
+            || self.rotated_depth() > 0
+        {
             return false;
         }
         let Some((top, bottom)) = Self::vertical_gradient(paint, rect) else {
@@ -174,21 +196,21 @@ impl PaintSink for Canvas<'_, '_> {
         self.list.push(DrawCommand::DrawPath {
             path: path.clone(),
             transform: self.transform,
-            paint: *paint,
+            paint: paint.clone(),
         });
     }
 
     fn save(&mut self) {
-        self.saved.push((self.transform, self.clip_depth));
+        self.saved.push((self.transform, self.clips.len()));
     }
 
     fn restore(&mut self) {
-        let Some((transform, clip_depth)) = self.saved.pop() else {
+        let Some((transform, clip_len)) = self.saved.pop() else {
             return;
         };
-        while self.clip_depth > clip_depth {
+        while self.clips.len() > clip_len {
             self.list.push(DrawCommand::PopClip);
-            self.clip_depth -= 1;
+            self.clips.pop();
         }
         self.transform = transform;
     }
@@ -208,17 +230,34 @@ impl PaintSink for Canvas<'_, '_> {
     }
 
     fn clip_rect(&mut self, rect: Rect) {
-        // Backend clips are axis-aligned logical rects: a
-        // rotated clip becomes its (conservative) bounds.
-        let bounds = self.transform.map_rect(rect);
-        let clip = Clip {
-            left: bounds.x.floor().max(0.0) as usize,
-            top: bounds.y.floor().max(0.0) as usize,
-            right: bounds.right().ceil().max(0.0) as usize,
-            bottom: bounds.bottom().ceil().max(0.0) as usize,
-        };
-        self.list.push(DrawCommand::PushClip(clip));
-        self.clip_depth += 1;
+        let t = self.transform;
+        let axis_aligned = t.b == 0.0 && t.c == 0.0 && t.a > 0.0 && t.d > 0.0;
+        if axis_aligned {
+            // Exact axis clip: the transformed rect is a rect.
+            let bounds = t.map_rect(rect);
+            self.list.push(DrawCommand::PushClip(Clip {
+                left: bounds.x.floor().max(0.0) as usize,
+                top: bounds.y.floor().max(0.0) as usize,
+                right: bounds.right().ceil().max(0.0) as usize,
+                bottom: bounds.bottom().ceil().max(0.0) as usize,
+            }));
+            self.clips.push(CanvasClip::Axis);
+        } else if t.inverse().is_some() {
+            // Rotated/sheared clip: exact per-pixel test in the
+            // backend against this local rect (not its bounds).
+            self.list
+                .push(DrawCommand::PushTransformedClip { rect, transform: t });
+            self.clips.push(CanvasClip::Transformed);
+        } else {
+            // Singular transform: nothing can be visible.
+            self.list.push(DrawCommand::PushClip(Clip {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            }));
+            self.clips.push(CanvasClip::Axis);
+        }
     }
 }
 
@@ -301,6 +340,30 @@ mod tests {
             list.commands().last(),
             Some(DrawCommand::FillRoundedRect { .. })
         ));
+    }
+
+    #[test]
+    fn rotated_clip_emits_transformed_clip_and_restores() {
+        let mut list = DisplayList::new();
+        {
+            let mut canvas = canvas_with(&mut list);
+            canvas.save();
+            canvas.rotate(0.7);
+            canvas.clip_rect(Rect::new(-10.0, -10.0, 20.0, 20.0));
+            canvas.restore();
+        }
+        let transformed = list
+            .commands()
+            .iter()
+            .filter(|c| matches!(c, DrawCommand::PushTransformedClip { .. }))
+            .count();
+        let pops = list
+            .commands()
+            .iter()
+            .filter(|c| matches!(c, DrawCommand::PopClip))
+            .count();
+        assert_eq!(transformed, 1);
+        assert_eq!(pops, 1, "restore debe cerrar el clip transformado");
     }
 
     #[test]
