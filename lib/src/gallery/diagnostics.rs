@@ -35,6 +35,19 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
+            "Pipeline gráfico (Graphics Diagnostics)",
+            "Comandos de la DisplayList y tiempos por fase del último frame (layout, composición y rasterización en el backend activo).",
+            Column::new()
+                .spacing(4)
+                .child(row("Backend", d.backend.clone()))
+                .child(row("Comandos de dibujo", d.draw_commands.to_string()))
+                .child(row("DisplayList retenida", format!("{} B", d.display_list_bytes)))
+                .child(row("Layout", format!("{:.3} ms", d.layout_ms)))
+                .child(row("Composición", format!("{:.3} ms", d.composition_ms)))
+                .child(row("Rasterización", format!("{:.3} ms", d.raster_ms))),
+        ))
+        .child(section(
+            theme,
             "Caché tipográfica",
             "Entradas retenidas e hits/misses acumulados del FontManager.",
             Column::new()

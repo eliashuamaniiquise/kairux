@@ -257,14 +257,14 @@ impl Surface {
         &self.pixels
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn background(&self) -> Color {
         self.background
     }
 
-    /// Rellena la superficie con el color de fondo.
-    pub(super) fn clear(&mut self) {
-        self.pixels.fill(self.background);
+    /// Rellena la superficie con un color dado (comando Clear
+    /// del backend CPU).
+    pub(super) fn fill_all(&mut self, color: Color) {
+        self.pixels.fill(color);
     }
 
     pub(super) fn fill_pixels(&mut self, clip: Clip, color: Color) {

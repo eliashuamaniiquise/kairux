@@ -8,10 +8,7 @@ edition = "2024"
 [lib]
 path = "lib/src/lib.rs"
 
-[[bin]]
-name = "kairux"
-path = "cli/main.rs"
-
-[[example]]
-name = "proyecto-ejemplo"
-path = "examples/proyecto-ejemplo/lib/main.rs"
+# Benchmark del pipeline de dibujo (sin dependencias: harness propio).
+[[bench]]
+name = "pipeline_bench"
+harness = false

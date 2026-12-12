@@ -1,12 +1,14 @@
-use std::{
-    collections::HashMap,
-    io::{self, Write},
-};
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
 
 use crate::typography::{FontManager, FontManagerError};
 use crate::{ButtonId, Color, ScrollId, View};
 
+use super::backend::{CpuBackend, RenderBackend};
+use super::commands::DrawCommand;
 use super::compositor::Compositor;
+use super::display_list::DisplayList;
 use super::layout::Layout;
 use super::surface::{Clip, Surface};
 
@@ -28,21 +30,38 @@ pub(super) struct ScrollArea {
     pub(super) max_offset: usize,
 }
 
+/// Medidas del último render (diagnósticos; ver Gallery).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameStats {
+    /// Tiempo de medición y disposición (`Layout`).
+    pub layout_duration: Duration,
+    /// Tiempo de emisión de la `DisplayList` (compositor).
+    pub composition_duration: Duration,
+    /// Tiempo de ejecución en el backend (raster CPU).
+    pub raster_duration: Duration,
+    /// Comandos emitidos en el último frame.
+    pub draw_commands: usize,
+    /// Bytes retenidos por el Vec de comandos (capacidad × tamaño).
+    pub display_list_bytes: usize,
+}
+
 /// Contexto gráfico y orquestador del motor.
 ///
-/// Posee la `Surface`, el único `FontManager` de la aplicación
+/// Posee el backend de renderizado (hoy el CPU, dueño de su
+/// `Surface`), el único `FontManager` de la aplicación
 /// —sus fuentes registradas y su caché de glifos persisten
 /// mientras el frame vive y se reutilizan entre renders; nunca
 /// se crea un administrador por carácter, widget o frame— y el
 /// estado de interacción y scroll entre renders.
 pub struct Frame {
-    surface: Surface,
+    backend: Box<dyn RenderBackend>,
     hit_areas: Vec<HitArea>,
     scroll_areas: Vec<ScrollArea>,
     scroll_offsets: HashMap<ScrollId, usize>,
     text_areas: Vec<TextHitArea>,
     pressed: Option<ButtonId>,
     typography: FontManager,
+    last_stats: FrameStats,
 }
 
 impl Frame {
@@ -50,13 +69,14 @@ impl Frame {
         let surface = Surface::new(width, height, background)?;
         let typography = FontManager::with_builtin_fonts().map_err(io::Error::other)?;
         Ok(Self {
-            surface,
+            backend: Box::new(CpuBackend::new(surface)),
             hit_areas: Vec::new(),
             scroll_areas: Vec::new(),
             scroll_offsets: HashMap::new(),
             text_areas: Vec::new(),
             pressed: None,
             typography,
+            last_stats: FrameStats::default(),
         })
     }
 
@@ -72,7 +92,7 @@ impl Frame {
 
     /// Cambia el tamaño de la superficie. Renderiza de nuevo antes de leerla.
     pub fn resize(&mut self, width: usize, height: usize) -> io::Result<()> {
-        self.resize_with_density_f32(width, height, self.surface.density())
+        self.resize_with_density_f32(width, height, self.backend.density())
     }
 
     /// Ajusta las dimensiones lógicas a densidad 1× o 2× (contrato heredado).
@@ -101,11 +121,11 @@ impl Frame {
         density: f32,
     ) -> io::Result<()> {
         let before = (
-            self.surface.dimensions(),
-            self.surface.pixel_dimensions(),
-            self.surface.density(),
+            self.backend.dimensions(),
+            self.backend.pixel_dimensions(),
+            self.backend.density(),
         );
-        self.surface.resize_with_density(width, height, density)?;
+        self.backend.resize_with_density(width, height, density)?;
         self.after_resize(before);
         Ok(())
     }
@@ -120,11 +140,11 @@ impl Frame {
         density: f32,
     ) -> io::Result<()> {
         let before = (
-            self.surface.dimensions(),
-            self.surface.pixel_dimensions(),
-            self.surface.density(),
+            self.backend.dimensions(),
+            self.backend.pixel_dimensions(),
+            self.backend.density(),
         );
-        self.surface
+        self.backend
             .resize_physical_with_density(physical_width, physical_height, density)?;
         self.after_resize(before);
         Ok(())
@@ -132,9 +152,9 @@ impl Frame {
 
     fn after_resize(&mut self, before: ((usize, usize), (usize, usize), f32)) {
         let after = (
-            self.surface.dimensions(),
-            self.surface.pixel_dimensions(),
-            self.surface.density(),
+            self.backend.dimensions(),
+            self.backend.pixel_dimensions(),
+            self.backend.density(),
         );
         if before != after {
             self.hit_areas.clear();
@@ -146,7 +166,7 @@ impl Frame {
 
     /// Densidad física vigente (para detección de cambios en Runtime).
     pub(crate) fn density(&self) -> f32 {
-        self.surface.density()
+        self.backend.density()
     }
 
     /// Tamaño intrínseco del árbol en su disposición compacta, en píxeles lógicos.
@@ -159,21 +179,33 @@ impl Frame {
     }
 
     pub fn dimensions(&self) -> (usize, usize) {
-        self.surface.dimensions()
+        self.backend.dimensions()
     }
 
     /// Dimensiones físicas del búfer devuelto por `pixels`.
     pub fn pixel_dimensions(&self) -> (usize, usize) {
-        self.surface.pixel_dimensions()
+        self.backend.pixel_dimensions()
     }
 
+    /// Píxeles del frame si el backend los expone (el CPU sí;
+    /// un futuro backend GPU no tendría por qué). Vacío en ese caso.
     pub fn pixels(&self) -> &[Color] {
-        self.surface.pixels()
+        self.backend.pixels().unwrap_or(&[])
+    }
+
+    /// Nombre del backend activo (diagnósticos).
+    pub(crate) fn backend_name(&self) -> &'static str {
+        self.backend.name()
+    }
+
+    /// Medidas del último render (cero antes del primero).
+    pub fn frame_stats(&self) -> FrameStats {
+        self.last_stats
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn background(&self) -> Color {
-        self.surface.background()
+        self.backend.background_color()
     }
 
     pub fn render(&mut self, root: &View) -> Result<(), FontManagerError> {
@@ -185,32 +217,54 @@ impl Frame {
         root: &View,
         target: Option<ButtonId>,
     ) -> Result<(), FontManagerError> {
-        self.surface.clear();
         self.hit_areas.clear();
         self.scroll_areas.clear();
         self.text_areas.clear();
-        let (width, height) = self.surface.dimensions();
+        let (width, height) = self.backend.dimensions();
+        let layout_started = Instant::now();
         let mut layout = Layout::measure(root, width, &self.typography)?;
         layout.arrange_root(width, height);
         if let Some(target) = target {
             layout.reveal_text_field(target, &mut self.scroll_offsets);
         }
+        let layout_duration = layout_started.elapsed();
         let clip = Clip {
             left: 0,
             top: 0,
             right: width,
             bottom: height,
         };
-        let mut compositor = Compositor {
-            surface: &mut self.surface,
-            fonts: &mut self.typography,
-            hit_areas: &mut self.hit_areas,
-            scroll_areas: &mut self.scroll_areas,
-            scroll_offsets: &mut self.scroll_offsets,
-            text_areas: &mut self.text_areas,
-            pressed: self.pressed,
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::Clear(self.backend.background_color()));
+        list.push(DrawCommand::PushClip(clip));
+        let composition_started = Instant::now();
+        {
+            let mut compositor = Compositor {
+                list: &mut list,
+                hit_areas: &mut self.hit_areas,
+                scroll_areas: &mut self.scroll_areas,
+                scroll_offsets: &mut self.scroll_offsets,
+                text_areas: &mut self.text_areas,
+                pressed: self.pressed,
+            };
+            compositor.paint(&layout, 0, 0, clip);
+        }
+        list.push(DrawCommand::PopClip);
+        let composition_duration = composition_started.elapsed();
+        self.backend.begin_frame();
+        let result = self.backend.execute(list.commands(), &mut self.typography);
+        // La duración de rasterización la mide el propio backend
+        // (dentro de `execute`), no este orquestador.
+        let raster_duration = self.backend.last_raster_duration();
+        self.backend.finish_frame();
+        self.last_stats = FrameStats {
+            layout_duration,
+            composition_duration,
+            raster_duration,
+            draw_commands: list.len(),
+            display_list_bytes: list.estimated_bytes(),
         };
-        compositor.paint(&layout, 0, 0, clip)
+        result
     }
 
     fn button_at(&self, x: usize, y: usize) -> Option<ButtonId> {
@@ -333,11 +387,26 @@ impl Frame {
     }
 
     pub fn write_ppm(&self, output: impl Write) -> io::Result<()> {
-        self.surface.write_ppm(output)
+        // El backend CPU sí expone píxeles; sin ellos no hay PPM.
+        if self.backend.pixels().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "el backend activo no expone un framebuffer para PPM",
+            ));
+        }
+        let mut output = output;
+        self.backend.write_ppm(&mut output)
     }
 
     /// Presenta dos filas de píxeles por línea en una terminal ANSI truecolor.
     pub fn write_terminal(&self, output: impl Write) -> io::Result<()> {
-        self.surface.write_terminal(output)
+        if self.backend.pixels().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "el backend activo no expone un framebuffer para terminal",
+            ));
+        }
+        let mut output = output;
+        self.backend.write_terminal(&mut output)
     }
 }

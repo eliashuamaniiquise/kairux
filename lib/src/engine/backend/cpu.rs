@@ -1,0 +1,295 @@
+//! Backend CPU: ejecuta la DisplayList con los algoritmos
+//! actuales de Kairux (Painter + Surface + FontManager),
+//! sin reescribir ninguno. La pila de clips refleja los
+//! PushClip/PopClip del compositor; cada primitiva recibe el
+//! clip efectivo (cima de la pila), igual que cuando el
+//! compositor pasaba clips explícitos a `Painter`.
+
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
+use crate::Color;
+use crate::typography::{FontManager, FontManagerError};
+
+use super::super::commands::DrawCommand;
+use super::super::painter::{Painter, TypographyPaint};
+use super::super::surface::{Clip, Surface};
+use super::RenderBackend;
+
+/// Backend por software sobre una `Surface` RGB propia.
+pub(in super::super) struct CpuBackend {
+    surface: Surface,
+    clip_stack: Vec<Clip>,
+    last_raster_duration: Duration,
+}
+
+impl CpuBackend {
+    pub(in super::super) fn new(surface: Surface) -> Self {
+        Self {
+            surface,
+            clip_stack: Vec::new(),
+            last_raster_duration: Duration::ZERO,
+        }
+    }
+
+    /// Clip vigente: cima de la pila o el rectángulo lógico completo.
+    fn clip(&self) -> Clip {
+        self.clip_stack.last().copied().unwrap_or_else(|| {
+            let (width, height) = self.surface.dimensions();
+            Clip {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            }
+        })
+    }
+}
+
+impl RenderBackend for CpuBackend {
+    fn name(&self) -> &'static str {
+        "cpu"
+    }
+
+    fn begin_frame(&mut self) {
+        self.clip_stack.clear();
+    }
+
+    fn execute(
+        &mut self,
+        commands: &[DrawCommand<'_>],
+        fonts: &mut FontManager,
+    ) -> Result<(), FontManagerError> {
+        let started = Instant::now();
+        for command in commands {
+            match command {
+                DrawCommand::Clear(color) => self.surface.fill_all(*color),
+                DrawCommand::FillRoundedRect { rect, top, bottom } => {
+                    let clip = self.clip();
+                    Painter::paint_surface(&mut self.surface, clip, *rect, (*top, *bottom));
+                }
+                DrawCommand::DrawShadow { rect, depth } => {
+                    let clip = self.clip();
+                    Painter::shadow(
+                        &mut self.surface,
+                        clip,
+                        (rect.x, rect.y),
+                        (rect.width, rect.height),
+                        rect.radius,
+                        *depth,
+                    );
+                }
+                DrawCommand::DrawImage {
+                    image,
+                    rect,
+                    opacity,
+                } => {
+                    let clip = self.clip();
+                    Painter::draw_image(&mut self.surface, *image, clip, *rect, *opacity);
+                }
+                DrawCommand::DrawText {
+                    x,
+                    y,
+                    value,
+                    color,
+                    family,
+                    style,
+                    wrap,
+                    align,
+                    max_width,
+                } => {
+                    let clip = self.clip();
+                    Painter::draw_typography(
+                        &mut self.surface,
+                        fonts,
+                        TypographyPaint {
+                            x: *x,
+                            y: *y,
+                            value,
+                            color: *color,
+                            family,
+                            style,
+                            clip,
+                            wrap: *wrap,
+                            align: *align,
+                            max_width: *max_width,
+                        },
+                    )?;
+                }
+                DrawCommand::PushClip(clip) => self.clip_stack.push(*clip),
+                // Pila vacía en una lista mal formada: se ignora
+                // (la ejecución no debe fallar por un PopClip extra).
+                DrawCommand::PopClip => {
+                    self.clip_stack.pop();
+                }
+            }
+        }
+        self.last_raster_duration = started.elapsed();
+        Ok(())
+    }
+
+    fn finish_frame(&mut self) {}
+
+    fn last_raster_duration(&self) -> Duration {
+        self.last_raster_duration
+    }
+
+    fn resize_with_density(&mut self, width: usize, height: usize, density: f32) -> io::Result<()> {
+        self.surface.resize_with_density(width, height, density)
+    }
+
+    fn resize_physical_with_density(
+        &mut self,
+        physical_width: usize,
+        physical_height: usize,
+        density: f32,
+    ) -> io::Result<()> {
+        self.surface
+            .resize_physical_with_density(physical_width, physical_height, density)
+    }
+
+    fn dimensions(&self) -> (usize, usize) {
+        self.surface.dimensions()
+    }
+
+    fn pixel_dimensions(&self) -> (usize, usize) {
+        self.surface.pixel_dimensions()
+    }
+
+    fn density(&self) -> f32 {
+        self.surface.density()
+    }
+
+    fn background_color(&self) -> Color {
+        self.surface.background()
+    }
+
+    fn pixels(&self) -> Option<&[Color]> {
+        Some(self.surface.pixels())
+    }
+
+    fn write_ppm(&self, output: &mut dyn Write) -> io::Result<()> {
+        self.surface.write_ppm(output)
+    }
+
+    fn write_terminal(&self, output: &mut dyn Write) -> io::Result<()> {
+        self.surface.write_terminal(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::commands::DrawCommand;
+    use crate::engine::display_list::DisplayList;
+    use crate::engine::painter::RoundedRect;
+    use crate::typography::{FontFamily, TextStyle};
+
+    fn backend(width: usize, height: usize) -> CpuBackend {
+        CpuBackend::new(Surface::new(width, height, Color(0, 0, 0)).unwrap())
+    }
+
+    #[test]
+    fn fill_respects_push_clip_bounds() {
+        let mut backend = backend(20, 10);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::PushClip(Clip {
+            left: 2,
+            top: 0,
+            right: 10,
+            bottom: 10,
+        }));
+        list.push(DrawCommand::FillRoundedRect {
+            rect: RoundedRect {
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 10,
+                radius: 0,
+            },
+            top: Color(255, 0, 0),
+            bottom: Color(255, 0, 0),
+        });
+        list.push(DrawCommand::PopClip);
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        // Dentro del clip (2..10): rojo; fuera: el fondo negro.
+        assert_eq!(backend.surface.pixels()[5 * 20 + 5], Color(255, 0, 0));
+        assert_eq!(backend.surface.pixels()[5 * 20 + 1], Color(0, 0, 0));
+        assert_eq!(backend.surface.pixels()[5 * 20 + 15], Color(0, 0, 0));
+    }
+
+    #[test]
+    fn gradient_and_rounded_corners_execute() {
+        let mut backend = backend(20, 10);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::FillRoundedRect {
+            rect: RoundedRect {
+                x: 2,
+                y: 2,
+                width: 16,
+                height: 6,
+                radius: 3,
+            },
+            top: Color(200, 0, 0),
+            bottom: Color(0, 0, 200),
+        });
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        let pixels = backend.surface.pixels();
+        // Esquina redondeada fuera del rect: sigue el fondo.
+        assert_eq!(pixels[2 * 20 + 2], Color(0, 0, 0));
+        // Centro superior: cerca del color top; inferior: degradado.
+        assert_ne!(pixels[3 * 20 + 10], Color(0, 0, 0));
+        assert_ne!(pixels[6 * 20 + 10], Color(0, 0, 0));
+    }
+
+    #[test]
+    fn text_command_paints_glyph_coverage() {
+        let mut backend = backend(120, 40);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let family = FontFamily::default();
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::DrawText {
+            x: 2,
+            y: 2,
+            value: "Hola",
+            color: Color(255, 255, 255),
+            family: &family,
+            style: TextStyle::default(),
+            wrap: crate::typography::TextWrap::None,
+            align: crate::typography::TextAlign::Start,
+            max_width: None,
+        });
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        assert!(
+            backend
+                .surface
+                .pixels()
+                .iter()
+                .any(|&c| c != Color(0, 0, 0)),
+            "el texto debe pintar cobertura sobre el fondo"
+        );
+    }
+
+    #[test]
+    fn empty_list_and_unbalanced_pop_are_noops() {
+        let mut backend = backend(10, 10);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        backend.execute(&[], &mut fonts).unwrap();
+        backend
+            .execute(&[DrawCommand::PopClip], &mut fonts)
+            .unwrap();
+        assert!(
+            backend
+                .surface
+                .pixels()
+                .iter()
+                .all(|&c| c == Color(0, 0, 0))
+        );
+        assert_eq!(
+            backend.last_raster_duration(),
+            backend.last_raster_duration()
+        );
+    }
+}

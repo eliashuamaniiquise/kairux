@@ -89,6 +89,7 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("reveal (función)", "Animation"),
     // Engine Diagnostics
     entry!("DiagnosticsInfo", "Engine Diagnostics"),
+    entry!("Graphics Diagnostics", "Engine Diagnostics"),
     // Material
     entry!("MaterialApp", "Material"),
     entry!("Scaffold", "Material"),

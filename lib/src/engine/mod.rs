@@ -1,22 +1,29 @@
 //! Motor gráfico por software de Kairux.
 //!
-//! `Frame` orquesta el contexto gráfico y es propietario de la
-//! `Surface`, del `FontManager` tipográfico persistente y del
-//! estado de interacción/scroll. La implementación se reparte
-//! en módulos internos: `surface` (framebuffer), `layout`
-//! (medición y disposición), `painter` (primitivas y texto) y
-//! `compositor` (recorrido de pintado).
+//! Pipeline por frame: `Layout` mide y dispone el árbol `View`;
+//! el `Compositor` emite una `DisplayList` de `DrawCommand`
+//! (independiente del backend); un `RenderBackend` la ejecuta
+//! —hoy el CPU, que reutiliza `Painter` y `Surface` tal cual—.
+//! `Frame` orquesta las tres fases, posee el backend, el
+//! `FontManager` tipográfico persistente (su caché sobrevive
+//! entre renders) y el estado de interacción/scroll, que sigue
+//! registrándose durante la composición (no forma parte de la
+//! lista de comandos).
 //!
 //! Dependencias: Engine consume Core (`View`, `Color`, geometría
 //! de layout) y Typography (`FontManager`, gamma, layout de
 //! texto). Core y Typography no dependen de Engine, y Engine no
 //! depende de widgets concretos ni de las plataformas nativas.
-//! Solo `Frame` es público; el resto de módulos son privados.
+//! Solo `Frame` y `FrameStats` son públicos; el resto de módulos
+//! son internos.
 
+mod backend;
+mod commands;
 mod compositor;
+mod display_list;
 mod frame;
 mod layout;
 mod painter;
 mod surface;
 
-pub use frame::Frame;
+pub use frame::{Frame, FrameStats};

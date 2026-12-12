@@ -319,6 +319,7 @@ impl<A: Application> Runtime<A> {
             let (logical_width, logical_height) = frame.dimensions();
             let (physical_width, physical_height) = frame.pixel_dimensions();
             let stats = frame.typography().cache_stats();
+            let frame_stats = frame.frame_stats();
             DiagnosticsInfo {
                 logical_width,
                 logical_height,
@@ -339,6 +340,12 @@ impl<A: Application> Runtime<A> {
                 last_focus_to: None,
                 window_focused: true,
                 retained_states: 0,
+                draw_commands: frame_stats.draw_commands,
+                display_list_bytes: frame_stats.display_list_bytes,
+                layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,
+                composition_ms: frame_stats.composition_duration.as_secs_f64() * 1e3,
+                raster_ms: frame_stats.raster_duration.as_secs_f64() * 1e3,
+                backend: frame.backend_name().to_string(),
             }
         };
         let scroll_offsets = frame.scroll_offsets_snapshot();
@@ -805,6 +812,7 @@ impl<A: Application> Runtime<A> {
         let (logical_width, logical_height) = self.frame.dimensions();
         let (physical_width, physical_height) = self.frame.pixel_dimensions();
         let stats = self.frame.typography().cache_stats();
+        let frame_stats = self.frame.frame_stats();
         DiagnosticsInfo {
             logical_width,
             logical_height,
@@ -835,6 +843,12 @@ impl<A: Application> Runtime<A> {
             }),
             window_focused: self.focus.window_focused(),
             retained_states: self.store.len(),
+            draw_commands: frame_stats.draw_commands,
+            display_list_bytes: frame_stats.display_list_bytes,
+            layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,
+            composition_ms: frame_stats.composition_duration.as_secs_f64() * 1e3,
+            raster_ms: frame_stats.raster_duration.as_secs_f64() * 1e3,
+            backend: self.frame.backend_name().to_string(),
         }
     }
 

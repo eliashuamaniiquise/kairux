@@ -1,44 +1,43 @@
 //! Recorrido de composición: consume el resultado de Layout
-//! y coordina Painter, clipping, scroll y el registro de
-//! áreas interactivas.
+//! y emite una `DisplayList` (ya no rasteriza sobre la
+//! superficie), registrando además las áreas interactivas.
 //!
-//! El compositor no es propietario permanente del estado de
-//! entrada: recibe préstamos disjuntos a los campos de
-//! `Frame` (superficie, `FontManager`, áreas hit/scroll y
-//! offsets) solo durante un render. `pressed` se pasa por
-//! valor porque el recorrido lo consulta pero nunca lo muta.
+//! El orden visual, el clipping y el scroll son los mismos que
+//! cuando pintaba directo: la pila de clips de la lista
+//! (PushClip/PopClip) reproduce los clips que este recorrido
+//! pasaba a Painter — PushClip en Box/Reveal (el `bounds` del
+//! nodo), en el contenido visible de un Scroll y en el
+//! contenido de un TextField (su `bounds`); el resto hereda el
+//! clip del ancestro, como antes. La información de interacción
+//! (hit areas, scroll areas, offsets) sigue registrándose aquí
+//! porque es salida del Layout, no del backend.
 
 use std::collections::HashMap;
 
-use crate::typography::{FontManager, FontManagerError};
 use crate::{Color, Content, ScrollId};
 
+use super::commands::DrawCommand;
+use super::display_list::DisplayList;
 use super::frame::{HitArea, ScrollArea, TextHitArea};
 use super::layout::Layout;
-use super::painter::{Painter, RoundedRect, TypographyPaint};
-use super::surface::{Clip, Surface};
+use super::painter::RoundedRect;
+use super::surface::Clip;
 
-/// Contexto de composición para un único recorrido de pintado.
-pub(super) struct Compositor<'a> {
-    pub(super) surface: &'a mut Surface,
-    pub(super) fonts: &'a mut FontManager,
-    pub(super) hit_areas: &'a mut Vec<HitArea>,
-    pub(super) scroll_areas: &'a mut Vec<ScrollArea>,
-    pub(super) scroll_offsets: &'a mut HashMap<ScrollId, usize>,
-    pub(super) text_areas: &'a mut Vec<TextHitArea>,
+/// Contexto de composición para un único recorrido: emite
+/// comandos en la lista y registra áreas interactivas.
+pub(super) struct Compositor<'list, 'view> {
+    pub(super) list: &'list mut DisplayList<'view>,
+    pub(super) hit_areas: &'list mut Vec<HitArea>,
+    pub(super) scroll_areas: &'list mut Vec<ScrollArea>,
+    pub(super) scroll_offsets: &'list mut HashMap<ScrollId, usize>,
+    pub(super) text_areas: &'list mut Vec<TextHitArea>,
     pub(super) pressed: Option<crate::ButtonId>,
 }
 
-impl Compositor<'_> {
-    pub(super) fn paint(
-        &mut self,
-        layout: &Layout<'_>,
-        x: i128,
-        y: i128,
-        clip: Clip,
-    ) -> Result<(), FontManagerError> {
+impl<'list, 'view> Compositor<'list, 'view> {
+    pub(super) fn paint(&mut self, layout: &Layout<'view>, x: i128, y: i128, clip: Clip) {
         let Some(bounds) = clip.intersect(x, y, layout.width, layout.height) else {
-            return Ok(());
+            return;
         };
         if let Some(top) = layout.view.background {
             let pressed = layout.view.button.is_some() && layout.view.button == self.pressed;
@@ -56,39 +55,44 @@ impl Compositor<'_> {
             } else {
                 layout.view.elevation
             };
-            if depth > 0 {
-                Painter::shadow(
-                    self.surface,
-                    clip,
-                    (x, y),
-                    (layout.width, layout.height),
-                    radius,
-                    depth,
-                );
-            }
-
-            let bottom = tint(layout.view.gradient_end.unwrap_or(top));
-            let top = tint(top);
-            let surface = RoundedRect {
+            let rect = RoundedRect {
                 x,
                 y,
                 width: layout.width,
                 height: layout.height,
                 radius,
             };
+            if depth > 0 {
+                self.list.push(DrawCommand::DrawShadow { rect, depth });
+            }
+            let bottom = tint(layout.view.gradient_end.unwrap_or(top));
+            let top = tint(top);
+            // El relleno se pintaba con el clip = bounds del nodo
+            // (no el heredado): a densidad fraccionaria ese clip
+            // es el que garantiza bordes compartidos sin huecos.
+            // La sombra, en cambio, sí usaba el clip heredado
+            // (se emite arriba, fuera de este Push/Pop).
+            self.list.push(DrawCommand::PushClip(bounds));
             if let Some(outline) = layout.view.outline {
-                Painter::paint_surface(self.surface, bounds, surface, (outline, outline));
+                // Borde = relleno completo + interior inset, como
+                // hacía el doble paso de paint_surface anterior.
+                self.list.push(DrawCommand::FillRoundedRect {
+                    rect,
+                    top: outline,
+                    bottom: outline,
+                });
                 if layout.width > 2 && layout.height > 2 {
-                    let inner = surface.inset();
-                    if let Some(inside) =
-                        bounds.intersect(inner.x, inner.y, inner.width, inner.height)
-                    {
-                        Painter::paint_surface(self.surface, inside, inner, (top, bottom));
-                    }
+                    self.list.push(DrawCommand::FillRoundedRect {
+                        rect: rect.inset(),
+                        top,
+                        bottom,
+                    });
                 }
             } else {
-                Painter::paint_surface(self.surface, bounds, surface, (top, bottom));
+                self.list
+                    .push(DrawCommand::FillRoundedRect { rect, top, bottom });
             }
+            self.list.push(DrawCommand::PopClip);
         }
         if let Some(id) = layout.view.button {
             self.hit_areas.push(HitArea { id, clip: bounds });
@@ -98,12 +102,20 @@ impl Compositor<'_> {
         match &layout.view.content {
             Content::Image(image, _, _, opacity) => {
                 let inset = layout.view.padding.saturating_mul(2);
-                Painter::draw_image(self.surface, *image, bounds, RoundedRect {
-                    x: content_x, y: content_y,
-                    width: layout.width.saturating_sub(inset),
-                    height: layout.height.saturating_sub(inset),
-                    radius: layout.view.radius,
-                }, *opacity);
+                // La imagen también se pintaba con clip = bounds.
+                self.list.push(DrawCommand::PushClip(bounds));
+                self.list.push(DrawCommand::DrawImage {
+                    image: *image,
+                    rect: RoundedRect {
+                        x: content_x,
+                        y: content_y,
+                        width: layout.width.saturating_sub(inset),
+                        height: layout.height.saturating_sub(inset),
+                        radius: layout.view.radius,
+                    },
+                    opacity: *opacity,
+                });
+                self.list.push(DrawCommand::PopClip);
             }
             Content::Typography {
                 value,
@@ -116,22 +128,17 @@ impl Compositor<'_> {
                 let inner_width = layout
                     .width
                     .saturating_sub(layout.view.padding.saturating_mul(2));
-                Painter::draw_typography(
-                    self.surface,
-                    self.fonts,
-                    TypographyPaint {
-                        x: content_x,
-                        y: content_y,
-                        value,
-                        color: *color,
-                        family,
-                        style,
-                        clip,
-                        wrap: *wrap,
-                        align: *align,
-                        max_width: Some(inner_width as f32),
-                    },
-                )?;
+                self.list.push(DrawCommand::DrawText {
+                    x: content_x,
+                    y: content_y,
+                    value,
+                    color: *color,
+                    family,
+                    style: *style,
+                    wrap: *wrap,
+                    align: *align,
+                    max_width: Some(inner_width as f32),
+                });
             }
             Content::Scroll(id, _) => {
                 let inset = layout.view.padding.saturating_mul(2);
@@ -161,7 +168,9 @@ impl Compositor<'_> {
                     if let Some(content_clip) =
                         viewport.intersect(child_x, content_y, visible_width, height)
                     {
-                        self.paint(child, child_x, content_y - offset as i128, content_clip)?;
+                        self.list.push(DrawCommand::PushClip(content_clip));
+                        self.paint(child, child_x, content_y - offset as i128, content_clip);
+                        self.list.push(DrawCommand::PopClip);
                     }
                 }
             }
@@ -197,11 +206,7 @@ impl Compositor<'_> {
                     }
                     best
                 };
-                let text_w = layout
-                    .text_positions
-                    .last()
-                    .map(|&(_, x)| x)
-                    .unwrap_or(0.0);
+                let text_w = layout.text_positions.last().map(|&(_, x)| x).unwrap_or(0.0);
                 // Scroll horizontal efectivo: clamp al rango y
                 // ajuste para mantener el cursor visible.
                 let max_scroll = (text_w - inner_w).max(0.0);
@@ -216,23 +221,26 @@ impl Compositor<'_> {
                     eff = eff.clamp(0.0, max_scroll);
                 }
                 let eff_i = eff as i128;
+                // Todo el contenido del campo va bajo su bounds:
+                // es el clip que el recorrido anterior pasaba a
+                // selección, tipografía y cursor por igual.
+                self.list.push(DrawCommand::PushClip(bounds));
                 // Fondo de selección (antes del texto).
                 if selection.1 > selection.0 {
                     let x0 = content_x + pos_of(selection.0) as i128 - eff_i;
                     let x1 = content_x + pos_of(selection.1) as i128 - eff_i;
                     if x1 > x0 {
-                        Painter::paint_surface(
-                            self.surface,
-                            bounds,
-                            RoundedRect {
+                        self.list.push(DrawCommand::FillRoundedRect {
+                            rect: RoundedRect {
                                 x: x0,
                                 y: content_y,
                                 width: (x1 - x0) as usize,
                                 height: inner_h,
                                 radius: 0,
                             },
-                            (*selection_color, *selection_color),
-                        );
+                            top: *selection_color,
+                            bottom: *selection_color,
+                        });
                     }
                 }
                 // Hit-testing tipográfico (posiciones absolutas).
@@ -244,51 +252,48 @@ impl Compositor<'_> {
                         .collect();
                     self.text_areas.push(TextHitArea { id, positions });
                 }
-                Painter::draw_typography(
-                    self.surface,
-                    self.fonts,
-                    TypographyPaint {
-                        x: content_x - eff_i,
-                        y: content_y,
-                        value: shown,
-                        color: if text.is_empty() {
-                            *placeholder_color
-                        } else {
-                            *color
-                        },
-                        family,
-                        style,
-                        clip: bounds,
-                        wrap: crate::typography::TextWrap::None,
-                        align: crate::typography::TextAlign::Start,
-                        max_width: None,
+                self.list.push(DrawCommand::DrawText {
+                    x: content_x - eff_i,
+                    y: content_y,
+                    value: shown,
+                    color: if text.is_empty() {
+                        *placeholder_color
+                    } else {
+                        *color
                     },
-                )?;
+                    family,
+                    style: *style,
+                    wrap: crate::typography::TextWrap::None,
+                    align: crate::typography::TextAlign::Start,
+                    max_width: None,
+                });
                 // Cursor (sobre texto y selección).
                 if let Some(cursor_offset) = cursor {
                     let cx = content_x + pos_of(*cursor_offset) as i128 - eff_i;
-                    Painter::paint_surface(
-                        self.surface,
-                        bounds,
-                        RoundedRect {
+                    self.list.push(DrawCommand::FillRoundedRect {
+                        rect: RoundedRect {
                             x: cx,
                             y: content_y,
                             width: 1,
                             height: inner_h,
                             radius: 0,
                         },
-                        (*cursor_color, *cursor_color),
-                    );
+                        top: *cursor_color,
+                        bottom: *cursor_color,
+                    });
                 }
+                self.list.push(DrawCommand::PopClip);
             }
             Content::Box { .. } | Content::Reveal(..) => {
                 let (dx, dy, child) = &layout.children[0];
+                self.list.push(DrawCommand::PushClip(bounds));
                 self.paint(
                     child,
                     content_x + *dx as i128,
                     content_y + *dy as i128,
                     bounds,
-                )?;
+                );
+                self.list.push(DrawCommand::PopClip);
             }
             Content::Stack(..) => {
                 for (dx, dy, child) in &layout.children {
@@ -297,11 +302,9 @@ impl Compositor<'_> {
                         content_x + *dx as i128,
                         content_y + *dy as i128,
                         clip,
-                    )?;
+                    );
                 }
             }
         }
-
-        Ok(())
     }
 }

@@ -70,6 +70,7 @@ fn registry_matches_expected_inventory_exactly() {
         "Reveal",
         "reveal (función)",
         "DiagnosticsInfo",
+        "Graphics Diagnostics",
         "VirtualList",
         "Focusable",
         "TextEditingController",

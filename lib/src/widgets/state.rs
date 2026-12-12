@@ -283,6 +283,18 @@ pub struct DiagnosticsInfo {
     pub last_focus_to: Option<String>,
     /// Foco de ventana del sistema operativo informado por el host.
     pub window_focused: bool,
+    /// Comandos de la DisplayList del último frame renderizado.
+    pub draw_commands: usize,
+    /// Bytes retenidos por el Vec de comandos del último frame.
+    pub display_list_bytes: usize,
+    /// Milisegundos de layout del último frame.
+    pub layout_ms: f64,
+    /// Milisegundos de composición (emisión de la DisplayList).
+    pub composition_ms: f64,
+    /// Milisegundos de rasterización en el backend activo.
+    pub raster_ms: f64,
+    /// Nombre del backend activo (p. ej. `"cpu"`).
+    pub backend: String,
     /// Estados locales retenidos *antes* de esta construcción
     /// (el snapshot se toma antes de construir; tras aplicar,
     /// el almacén retiene exactamente las claves reclamadas).
