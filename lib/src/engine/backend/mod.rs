@@ -73,6 +73,34 @@ pub enum BackendPreference {
     Gpu,
 }
 
+/// How vector path coverage is generated on the GPU
+/// backend (Phase 06D). Unrelated to `BackendPreference`:
+/// `Auto` here picks per job between native GPU coverage
+/// and the hybrid CPU-rasterized mask route.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VectorRasterMode {
+    /// CPU rasterizes coverage; GPU only composites
+    /// (the pre-06D behavior, kept as reference/fallback).
+    Hybrid,
+    /// Coverage computed by a GPU compute shader whenever
+    /// the device supports it and the job fits the limits;
+    /// otherwise hybrid fallback (recorded in diagnostics).
+    Gpu,
+    /// Per-job choice by capability and estimated work.
+    #[default]
+    Auto,
+}
+
+impl VectorRasterMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hybrid => "hybrid",
+            Self::Gpu => "gpu",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 /// Executor of DisplayLists against a concrete target.
 pub(super) trait RenderBackend {
     /// Stable backend name (diagnostics and tests).
@@ -96,6 +124,15 @@ pub(super) trait RenderBackend {
 
     /// Rasterization duration of the last `execute`.
     fn last_raster_duration(&self) -> Duration;
+
+    /// Sets the vector coverage mode (GPU backend only;
+    /// CPU rasterizes natively regardless).
+    fn set_vector_raster_mode(&mut self, _mode: VectorRasterMode) {}
+
+    /// Current vector coverage mode (`Auto` default).
+    fn vector_raster_mode(&self) -> VectorRasterMode {
+        VectorRasterMode::Auto
+    }
 
     /// GPU facts for diagnostics (all-default on CPU).
     fn gpu_info(&self) -> GpuInfo {

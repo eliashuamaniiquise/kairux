@@ -31,5 +31,5 @@ mod painter;
 mod raster;
 mod surface;
 
-pub use backend::{BackendPreference, NativeSurface, PresentMode};
+pub use backend::{BackendPreference, NativeSurface, PresentMode, VectorRasterMode};
 pub use frame::{Frame, FrameStats, GpuInfo};

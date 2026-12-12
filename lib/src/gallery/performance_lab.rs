@@ -265,7 +265,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 "Overlay: off"
             },
         ))
-        .child(theme.filled_tonal_button(ButtonId(1021), "Run animation"));
+        .child(theme.filled_tonal_button(ButtonId(1021), "Run animation"))
+        .child(theme.filled_tonal_button(
+            ButtonId(1022),
+            match *app.lab_vector_mode.get() {
+                1 => "Vector: GPU",
+                2 => "Vector: Hybrid",
+                _ => "Vector: Auto",
+            },
+        ));
 
     let scenario_view: View = match scenario {
         LAB_ANIMATION => {
@@ -415,6 +423,40 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child(row(
                     "Retained commands",
                     format!("{} ({} B)", d.retained_commands, d.retained_bytes),
+                ))
+                .child(row(
+                    "Vector coverage mode / compute",
+                    format!(
+                        "{} / {}",
+                        d.vector_mode,
+                        if d.vector_compute_supported {
+                            "yes"
+                        } else {
+                            "no"
+                        }
+                    ),
+                ))
+                .child(row(
+                    "Vector jobs GPU/hybrid (fallbacks)",
+                    format!(
+                        "{}/{} ({})",
+                        d.vector_jobs_gpu, d.vector_jobs_hybrid, d.vector_fallbacks
+                    ),
+                ))
+                .child(row(
+                    "Vector dispatches / edges / geometry bytes",
+                    format!(
+                        "{} / {} / {}",
+                        d.vector_dispatches, d.vector_edges, d.vector_geometry_bytes
+                    ),
+                ))
+                .child(row(
+                    "Vector geometry prep / coverage submit (ms)",
+                    format!(
+                        "{:.3} / {:.3}",
+                        d.vector_geometry_duration.as_secs_f64() * 1e3,
+                        d.vector_coverage_duration.as_secs_f64() * 1e3
+                    ),
                 ))
                 .child(row(
                     "Frames requested/executed/presented/skipped",

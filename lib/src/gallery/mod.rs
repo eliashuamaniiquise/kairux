@@ -145,6 +145,9 @@ pub struct GalleryApp {
     pub(crate) lab_count: State<usize>,
     /// Performance Lab overlay visibility.
     pub(crate) lab_overlay: State<bool>,
+    /// Performance Lab vector coverage mode (06D):
+    /// 0 = Auto, 1 = Gpu, 2 = Hybrid.
+    pub(crate) lab_vector_mode: State<u32>,
     /// Política de retención elegida para la lista persistente.
     pub(crate) retention: widgets::StateRetention,
     /// Ids de datos de la lista persistente (identidad por dato).
@@ -195,6 +198,7 @@ impl GalleryApp {
             lab_scenario: State::new(performance_lab::LAB_STATIC),
             lab_count: State::new(1000),
             lab_overlay: State::new(true),
+            lab_vector_mode: State::new(0),
             retention: widgets::StateRetention::KeepVisited,
             persist_ids: (0..20).collect(),
             next_persist_id: 20,
@@ -394,6 +398,14 @@ impl Application for GalleryApp {
         })
     }
 
+    fn vector_raster_mode(&self) -> Option<crate::VectorRasterMode> {
+        Some(match *self.lab_vector_mode.get() {
+            1 => crate::VectorRasterMode::Gpu,
+            2 => crate::VectorRasterMode::Hybrid,
+            _ => crate::VectorRasterMode::Auto,
+        })
+    }
+
     fn on_click(&mut self, id: ButtonId) {
         if id == NAV_BACK_ID {
             self.screen.set(GalleryScreen::Overview);
@@ -490,6 +502,15 @@ impl Application for GalleryApp {
             ButtonId(1020) => {
                 let next = !self.lab_overlay.get();
                 self.lab_overlay.set(next);
+            }
+            ButtonId(1022) => {
+                let next = (self.lab_vector_mode.get() + 1) % 3;
+                self.lab_vector_mode.set(next);
+                self.note(match next {
+                    1 => "Vector coverage: GPU",
+                    2 => "Vector coverage: Hybrid",
+                    _ => "Vector coverage: Auto",
+                });
             }
             ButtonId(1021) => {
                 if *self.lab_scenario.get() != performance_lab::LAB_ANIMATION {

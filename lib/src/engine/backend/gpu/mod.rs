@@ -22,6 +22,7 @@ mod composition;
 mod effects;
 mod glyph_atlas;
 mod path_mask_cache;
+mod vector;
 mod texture_cache;
 pub(super) mod vulkan;
 
@@ -82,6 +83,17 @@ struct GpuStats {
     text_segment_bytes: u64,
     vector_triangles: usize,
     tessellation_duration: Duration,
+    // 06D native coverage counters (jobs cumulative;
+    // durations reset per frame like tessellation).
+    vector_jobs_gpu: u64,
+    vector_jobs_hybrid: u64,
+    vector_fallbacks: u64,
+    vector_fallback_last: &'static str,
+    vector_edges: u64,
+    vector_dispatches: u64,
+    vector_geometry_bytes: u64,
+    vector_geometry_duration: Duration,
+    vector_coverage_duration: Duration,
     // Phase 05D effect/layer counters (last frame unless noted).
     layers_completed: usize,
     layer_depth_max: usize,
@@ -224,6 +236,8 @@ pub(crate) struct GpuBackend {
     vector_vertices: Vec<f32>,
     vector_indices: Vec<u32>,
     mask_cache: PathMaskCache,
+    vector_mode: crate::engine::backend::VectorRasterMode,
+    coverage: self::vector::CoverageSlot,
     /// Phase 05D pooled render targets + deferred set frees.
     target_pool: self::composition::TargetPool,
     pending_set_frees: Vec<(u64, Vec<VkDescriptorSet>)>,
@@ -399,6 +413,8 @@ impl GpuBackend {
                 self::path_mask_cache::MAX_MASKS,
                 budget.mask_bytes,
             ),
+            vector_mode: Default::default(),
+            coverage: self::vector::CoverageSlot::new(),
             target_pool: self::composition::TargetPool::with_limits(
                 budget.pool_entries,
                 budget.pool_bytes,
@@ -917,6 +933,14 @@ impl RenderBackend for GpuBackend {
         stats
     }
 
+    fn set_vector_raster_mode(&mut self, mode: crate::engine::backend::VectorRasterMode) {
+        self.vector_mode = mode;
+    }
+
+    fn vector_raster_mode(&self) -> crate::engine::backend::VectorRasterMode {
+        self.vector_mode
+    }
+
     fn gpu_info(&self) -> GpuInfo {
         let (mem_fb, mem_vertex, mem_atlas, mem_textures, mem_masks, mem_pool) =
             self.memory_breakdown();
@@ -992,6 +1016,17 @@ impl RenderBackend for GpuBackend {
             mask_misses: self.mask_cache.misses(),
             vector_triangles: self.stats.vector_triangles,
             tessellation_duration: self.stats.tessellation_duration,
+            vector_mode: self.vector_mode.name(),
+            compute_supported: self.ctx.info.compute_supported,
+            vector_jobs_gpu: self.stats.vector_jobs_gpu,
+            vector_jobs_hybrid: self.stats.vector_jobs_hybrid,
+            vector_fallbacks: self.stats.vector_fallbacks,
+            vector_fallback_last: self.stats.vector_fallback_last,
+            vector_edges: self.stats.vector_edges,
+            vector_dispatches: self.stats.vector_dispatches,
+            vector_geometry_bytes: self.stats.vector_geometry_bytes,
+            vector_geometry_duration: self.stats.vector_geometry_duration,
+            vector_coverage_duration: self.stats.vector_coverage_duration,
             text_segment_copies: self.stats.text_segment_copies,
             text_segment_copies_frame: self.stats.text_segment_copies_frame,
             text_segment_bytes: self.stats.text_segment_bytes,
@@ -3749,7 +3784,18 @@ impl GpuBackend {
         if pending.is_empty() {
             return Ok((out_paths, out_shadows, out_masks));
         }
-        // CPU rasterization (shared rasterizer semantics).
+        // Coverage generation per pending mask (06D):
+        // shared geometry preparation runs once; each job
+        // routes to GPU compute coverage or the hybrid CPU
+        // scanline by mode/capability/limits (recorded).
+        enum ReadyPayload {
+            Cpu(Vec<u8>),
+            Gpu {
+                edges: Vec<self::vector::GpuEdge>,
+                fill_rule: u32,
+                samples: u32,
+            },
+        }
         struct ReadyMask {
             key: MaskKey,
             dsts: Vec<MaskDst>,
@@ -3757,56 +3803,135 @@ impl GpuBackend {
             y: u32,
             w: u32,
             h: u32,
-            bytes: Vec<u8>,
+            payload: ReadyPayload,
         }
         let tess_started = Instant::now();
         let mut ready: Vec<ReadyMask> = Vec::new();
         for item in pending {
-            let (x, y, w, h, values) = match &item.source {
-                RasterSource::Borrowed(path, transform, paint) => {
-                    super::super::raster::rasterize_path_mask(
-                        path,
-                        *transform,
-                        paint,
-                        self.density,
-                        self.physical,
-                        Clip {
-                            left: item.clip.0 as usize,
-                            top: item.clip.1 as usize,
-                            right: item.clip.2 as usize,
-                            bottom: item.clip.3 as usize,
-                        },
-                    )
-                }
-                RasterSource::Owned(path, transform, paint) => {
-                    super::super::raster::rasterize_path_mask(
-                        path,
-                        *transform,
-                        paint,
-                        self.density,
-                        self.physical,
-                        Clip {
-                            left: item.clip.0 as usize,
-                            top: item.clip.1 as usize,
-                            right: item.clip.2 as usize,
-                            bottom: item.clip.3 as usize,
-                        },
-                    )
-                }
+            let (path, transform, paint) = match &item.source {
+                RasterSource::Borrowed(path, transform, paint) => (*path, *transform, *paint),
+                RasterSource::Owned(path, transform, paint) => (path, *transform, paint),
             };
-            let bytes: Vec<u8> = values
-                .iter()
-                .map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
-                .collect();
-            ready.push(ReadyMask {
-                key: item.key,
-                dsts: item.dsts,
-                x: x as u32,
-                y: y as u32,
-                w: w as u32,
-                h: h as u32,
-                bytes,
-            });
+            let clip = Clip {
+                left: item.clip.0 as usize,
+                top: item.clip.1 as usize,
+                right: item.clip.2 as usize,
+                bottom: item.clip.3 as usize,
+            };
+            let geom_started = Instant::now();
+            let prepared = super::super::raster::prepare_path_contours(
+                path,
+                transform,
+                paint,
+                self.density,
+            );
+            let Some((contours, rule)) = prepared else {
+                ready.push(ReadyMask {
+                    key: item.key,
+                    dsts: item.dsts,
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 0,
+                    payload: ReadyPayload::Cpu(Vec::new()),
+                });
+                continue;
+            };
+            let geometry =
+                super::super::raster::path_geometry_from_contours(&contours, rule, clip);
+            self.stats.vector_geometry_duration += geom_started.elapsed();
+            let Some(geometry) = geometry else {
+                ready.push(ReadyMask {
+                    key: item.key,
+                    dsts: item.dsts,
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 0,
+                    payload: ReadyPayload::Cpu(Vec::new()),
+                });
+                continue;
+            };
+            // Hybrid rasterization for this job (fallback or
+            // explicit mode): shared scanline semantics.
+            let hybrid = |this: &mut Self,
+                          contours: &[_],
+                          rule: crate::core::FillRule,
+                          clip: Clip|
+             -> (u32, u32, u32, u32, Vec<u8>) {
+                let (x, y, w, h, values) =
+                    super::super::raster::rasterize_contours_mask(contours, rule, clip);
+                let _ = this;
+                let bytes: Vec<u8> = values
+                    .iter()
+                    .map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+                    .collect();
+                (x as u32, y as u32, w as u32, h as u32, bytes)
+            };
+            let pixels = geometry.width * geometry.height;
+            let compute_ok = self.ctx.info.compute_supported && !self.coverage.failed;
+            let choice = self::vector::decide(
+                self.vector_mode,
+                compute_ok,
+                geometry.segments.len(),
+                pixels,
+            );
+            let mut gpu_payload: Option<ReadyPayload> = None;
+            match choice {
+                self::vector::PathChoice::Gpu { samples }
+                    if self.coverage.get(&self.ctx).is_some() =>
+                {
+                    self.stats.vector_jobs_gpu += 1;
+                    self.stats.vector_edges += geometry.segments.len() as u64;
+                    self.stats.vector_geometry_bytes +=
+                        (geometry.segments.len() * size_of::<self::vector::GpuEdge>()) as u64;
+                    gpu_payload = Some(ReadyPayload::Gpu {
+                        edges: self::vector::edges_from_segments(&geometry.segments),
+                        fill_rule: match geometry.rule {
+                            crate::core::FillRule::NonZero => 0,
+                            crate::core::FillRule::EvenOdd => 1,
+                        },
+                        samples,
+                    });
+                }
+                self::vector::PathChoice::Gpu { .. } => {
+                    // Runtime creation failed between the
+                    // capability check and here: counted
+                    // hybrid fallback, never silent.
+                    self.stats.vector_jobs_hybrid += 1;
+                    self.stats.vector_fallbacks += 1;
+                    self.stats.vector_fallback_last = "no-compute";
+                }
+                self::vector::PathChoice::Hybrid { reason } => {
+                    self.stats.vector_jobs_hybrid += 1;
+                    if reason != "mode=hybrid" {
+                        self.stats.vector_fallbacks += 1;
+                        self.stats.vector_fallback_last = reason;
+                    }
+                }
+            }
+            if let Some(payload) = gpu_payload {
+                ready.push(ReadyMask {
+                    key: item.key,
+                    dsts: item.dsts,
+                    x: geometry.x as u32,
+                    y: geometry.y as u32,
+                    w: geometry.width as u32,
+                    h: geometry.height as u32,
+                    payload,
+                });
+            } else {
+                let (x, y, w, h, bytes) = hybrid(self, &contours, rule, clip);
+                ready.push(ReadyMask {
+                    key: item.key,
+                    dsts: item.dsts,
+                    x,
+                    y,
+                    w,
+                    h,
+                    payload: ReadyPayload::Cpu(bytes),
+                });
+            }
         }
         self.stats.tessellation_duration += tess_started.elapsed();
         // Batch upload (one staging submit for all masks).
@@ -3822,7 +3947,9 @@ impl GpuBackend {
                     &self.ctx, item.w, item.h,
                 )?));
                 offsets.push(self.staging_scratch.len() as u64);
-                self.staging_scratch.extend_from_slice(&item.bytes);
+                if let ReadyPayload::Cpu(bytes) = &item.payload {
+                    self.staging_scratch.extend_from_slice(bytes);
+                }
             }
         }
         if images.iter().any(Option::is_some) {
@@ -3844,15 +3971,101 @@ impl GpuBackend {
                 }
                 staging.unmap(&self.ctx);
             }
-            // SAFETY: own command resources, idle in prepare;
-            // copies stay inside each mask's extent.
-            unsafe {
+        // Grow coverage buffers BEFORE recording any
+        // dispatch/copy (recreating a buffer here
+        // would destroy a handle an already-recorded
+        // copy reads), and pack every job's edges
+        // into the shared edge buffer at cumulative
+        // offsets: host uploads must all land before
+        // the submission executes, or later jobs'
+        // edges would overwrite earlier dispatches.
+        let mut gpu_edge_offsets: Vec<u64> = vec![0; ready.len()];
+        let mut gpu_out_offsets: Vec<u32> = vec![0; ready.len()];
+        {
+            let (mut total_edges, mut total_out) = (0usize, 0usize);
+            for item in &ready {
+                if let ReadyPayload::Gpu { edges, .. } = &item.payload {
+                    total_edges +=
+                        edges.len() * std::mem::size_of::<self::vector::GpuEdge>();
+                    let row_words = (item.w as usize).div_ceil(4);
+                    total_out += row_words * item.h as usize * 4;
+                }
+            }
+            if total_edges > 0
+                && let Some(rt) = self.coverage.get(&self.ctx)
+            {
+                rt.ensure_buffers(&self.ctx, total_edges, total_out)?;
+                let mut offset = 0u64;
+                let mut out_words = 0u32;
+                for (slot, item) in ready.iter().enumerate() {
+                    if let ReadyPayload::Gpu { edges, .. } = &item.payload {
+                        gpu_edge_offsets[slot] = offset;
+                        gpu_out_offsets[slot] = out_words;
+                        rt.upload_edges(&self.ctx, offset, edges)?;
+                        offset +=
+                            (edges.len() * std::mem::size_of::<self::vector::GpuEdge>())
+                                as u64;
+                        out_words +=
+                            ((item.w as usize).div_ceil(4) * item.h as usize) as u32;
+                    }
+                }
+            }
+        }
+        let coverage_started = Instant::now();
+        let mut any_gpu = false;
+        // SAFETY: own command resources; each chunk is
+        // submitted and waited before its descriptor sets
+        // are freed and the buffer is reset for the next
+        // chunk. Copies stay inside each mask's extent.
+        unsafe {
+            for chunk_start in (0..ready.len()).step_by(64) {
                 self.commands.wait_previous(&self.ctx)?;
                 self.commands.begin(&self.ctx)?;
                 let cmd = self.commands.buffer;
                 let lib = &self.ctx.lib;
                 let barrier_fn = lib.dev(&lib.cmd_pipeline_barrier, "vkCmdPipelineBarrier")?;
-                for (slot, item) in ready.iter().enumerate() {
+                // Pass 1 (GPU jobs only): one batched set of
+                // dispatches between chunk barriers; jobs
+                // write disjoint regions of the packed
+                // output buffer selected by push offsets.
+                if ready
+                    .iter()
+                    .skip(chunk_start)
+                    .take(64)
+                    .any(|i| matches!(i.payload, ReadyPayload::Gpu { .. }))
+                {
+                    any_gpu = true;
+                    let rt = self
+                        .coverage
+                        .get(&self.ctx)
+                        .expect("coverage runtime created at decision");
+                    rt.chunk_begin_barriers(&self.ctx, cmd)?;
+                    for (slot, item) in
+                        ready.iter().enumerate().skip(chunk_start).take(64)
+                    {
+                        if let ReadyPayload::Gpu {
+                            edges,
+                            fill_rule,
+                            samples,
+                        } = &item.payload
+                        {
+                            rt.dispatch(
+                                &self.ctx,
+                                cmd,
+                                (gpu_edge_offsets[slot] / 16) as u32,
+                                edges.len() as u32,
+                                gpu_out_offsets[slot],
+                                item.w,
+                                item.h,
+                                *fill_rule,
+                                *samples,
+                            )?;
+                            self.stats.vector_dispatches += 1;
+                        }
+                    }
+                    rt.chunk_end_barrier(&self.ctx, cmd)?;
+                }
+                for (slot, item) in ready.iter().enumerate().skip(chunk_start).take(64) {
                     let Some(image) = &images[slot] else { continue };
                     let range = VkImageSubresourceRange {
                         aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
@@ -3885,9 +4098,28 @@ impl GpuBackend {
                         1,
                         &barrier_to_dst,
                     );
+                    // Source selection: CPU staging bytes
+                    // or this job's region of the packed
+                    // compute output buffer (pass 1 above
+                    // recorded every dispatch of the chunk).
+                    let (src_buffer, src_offset, row_length) = match &item.payload {
+                        ReadyPayload::Cpu(_) => (staging.buffer, offsets[slot], item.w),
+                        ReadyPayload::Gpu { .. } => {
+                            let rt = self
+                                .coverage
+                                .runtime
+                                .as_ref()
+                                .expect("coverage runtime created at decision");
+                            (
+                                rt.output_buffer(),
+                                gpu_out_offsets[slot] as u64 * 4,
+                                rt.output_row_texels(item.w),
+                            )
+                        }
+                    };
                     let copy = VkBufferImageCopy {
-                        buffer_offset: offsets[slot],
-                        buffer_row_length: item.w,
+                        buffer_offset: src_offset,
+                        buffer_row_length: row_length,
                         buffer_image_height: item.h,
                         image_subresource: VkImageSubresourceLayers {
                             aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
@@ -3904,7 +4136,7 @@ impl GpuBackend {
                     };
                     lib.dev(&lib.cmd_copy_buffer_to_image, "vkCmdCopyBufferToImage")?(
                         cmd,
-                        staging.buffer,
+                        src_buffer,
                         image.image,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         1,
@@ -3932,7 +4164,11 @@ impl GpuBackend {
                 self.commands.submit(&self.ctx)?;
                 self.commands.wait_previous(&self.ctx)?;
             }
-            drop(staging);
+        }
+        if any_gpu {
+            self.stats.vector_coverage_duration += coverage_started.elapsed();
+        }
+        drop(staging);
         }
         // Descriptor sets + cache insertion.
         for (item, image) in ready.into_iter().zip(images) {
@@ -4431,6 +4667,8 @@ impl GpuBackend {
     ) -> GpuResult<PreparedScene> {
         self.stats.batches = 0;
         self.stats.tessellation_duration = Duration::ZERO;
+        self.stats.vector_geometry_duration = Duration::ZERO;
+        self.stats.vector_coverage_duration = Duration::ZERO;
         self.frame_no += 1;
         self.process_retired_textures();
         let mut quads = 0usize;

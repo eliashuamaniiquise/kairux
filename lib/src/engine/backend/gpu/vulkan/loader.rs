@@ -258,6 +258,21 @@ pub(crate) type PFN_vkCreateGraphicsPipelines = unsafe extern "system" fn(
     *const c_void,
     *mut VkPipeline,
 ) -> VkResult;
+pub(crate) type PFN_vkCreateComputePipelines =
+    unsafe extern "system" fn(
+        VkDevice,
+        VkPipeline,
+        u32,
+        *const VkComputePipelineCreateInfo,
+        *const c_void,
+        *mut VkPipeline,
+    ) -> VkResult;
+pub(crate) type PFN_vkCmdDispatch = unsafe extern "system" fn(
+    VkCommandBuffer,
+    u32,
+    u32,
+    u32,
+);
 pub(crate) type PFN_vkDestroyPipeline =
     unsafe extern "system" fn(VkDevice, VkPipeline, *const c_void);
 pub(crate) type PFN_vkCreateCommandPool = unsafe extern "system" fn(
@@ -295,8 +310,14 @@ pub(crate) type PFN_vkCmdSetScissor =
     unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkRect2D);
 pub(crate) type PFN_vkCmdSetStencilReference =
     unsafe extern "system" fn(VkCommandBuffer, VkFlags, u32);
-pub(crate) type PFN_vkCmdPushConstants =
-    unsafe extern "system" fn(VkCommandBuffer, VkFlags, u32, u32, *const c_void);
+pub(crate) type PFN_vkCmdPushConstants = unsafe extern "system" fn(
+    VkCommandBuffer,
+    VkPipelineLayout,
+    VkFlags,
+    u32,
+    u32,
+    *const c_void,
+);
 pub(crate) type PFN_vkCmdDrawIndexed =
     unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32, i32, u32);
 pub(crate) type PFN_vkCmdCopyBuffer =
@@ -546,6 +567,8 @@ pub(crate) struct VulkanLib {
     pub(crate) create_pipeline_layout: Option<PFN_vkCreatePipelineLayout>,
     pub(crate) destroy_pipeline_layout: Option<PFN_vkDestroyPipelineLayout>,
     pub(crate) create_graphics_pipelines: Option<PFN_vkCreateGraphicsPipelines>,
+    pub(crate) create_compute_pipelines: Option<PFN_vkCreateComputePipelines>,
+    pub(crate) cmd_dispatch: Option<PFN_vkCmdDispatch>,
     pub(crate) destroy_pipeline: Option<PFN_vkDestroyPipeline>,
     pub(crate) create_command_pool: Option<PFN_vkCreateCommandPool>,
     pub(crate) destroy_command_pool: Option<PFN_vkDestroyCommandPool>,
@@ -677,6 +700,8 @@ impl VulkanLib {
                 create_pipeline_layout: None,
                 destroy_pipeline_layout: None,
                 create_graphics_pipelines: None,
+                create_compute_pipelines: None,
+                cmd_dispatch: None,
                 destroy_pipeline: None,
                 create_command_pool: None,
                 destroy_command_pool: None,
@@ -923,6 +948,11 @@ impl VulkanLib {
                 dev!("vkDestroyPipelineLayout", PFN_vkDestroyPipelineLayout);
             self.create_graphics_pipelines =
                 dev!("vkCreateGraphicsPipelines", PFN_vkCreateGraphicsPipelines);
+            self.create_compute_pipelines = dev!(
+                "vkCreateComputePipelines",
+                PFN_vkCreateComputePipelines
+            );
+            self.cmd_dispatch = dev!("vkCmdDispatch", PFN_vkCmdDispatch);
             self.destroy_pipeline = dev!("vkDestroyPipeline", PFN_vkDestroyPipeline);
             self.create_command_pool = dev!("vkCreateCommandPool", PFN_vkCreateCommandPool);
             self.destroy_command_pool = dev!("vkDestroyCommandPool", PFN_vkDestroyCommandPool);

@@ -373,7 +373,7 @@ struct PipeFns {
 const VERT_SPIRV: &[u8] = include_bytes!("../shaders/rect.vert.spv");
 const FRAG_SPIRV: &[u8] = include_bytes!("../shaders/rect.frag.spv");
 
-fn shader_module(
+pub(crate) fn shader_module(
     ctx: &VulkanContext,
     spirv: &[u8],
     what: &'static str,

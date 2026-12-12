@@ -1,0 +1,107 @@
+// Kairux GPU vector coverage generation (Phase 06D).
+// Regenerate SPIR-V (committed next to this source):
+//   glslc -fshader-stage=comp vector_coverage.comp -o vector_coverage.comp.spv
+//
+// One invocation computes four horizontally consecutive
+// pixels of a path-bounds coverage mask and packs their
+// coverage bytes into one uint of the output storage
+// buffer (row stride = ceil(width/4) words; the host
+// copies the buffer into an R8_UNORM image with
+// bufferRowLength = stride*4, so padding texels are
+// skipped). Workgroup: 8x8 invocations = 32x8 pixels.
+//
+// Bindings (set 0):
+//   0: edges   readonly SSBO, std430 vec4 array of
+//              (x0, y0, x1, y1) in mask-local physical
+//              pixels, implicitly closed contours already
+//              expanded by the host geometry preparation.
+//   1: output  SSBO uint array, coverage bytes packed
+//              little-endian (pixel k -> byte k).
+// Push constants (28 bytes):
+//   width, height, edge_count, fill_rule (0=NonZero,
+//   1=EvenOdd), samples_per_axis (sub-sample grid SxS),
+//   edge_offset (vec4 index into the packed edge buffer),
+//   out_offset (word index into the packed output buffer).
+// One descriptor set serves every job of a submission:
+// jobs are packed back-to-back in both buffers and the
+// offsets above select each job's slice.
+//
+// Coverage model: S x S point samples per pixel; a sample
+// is inside when the winding number (ray-cast toward +x
+// with the CPU scanline's half-open [lo, hi) convention,
+// downward edges +1) satisfies the fill rule. This matches
+// the CPU rasterizer's crossing/winding semantics; the
+// host picks S by estimated work (see vector module).
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer Edges {
+    vec4 edges[];
+};
+layout(set = 0, binding = 1, std430) buffer Output {
+    uint words[];
+};
+layout(push_constant) uniform PushConstants {
+    uint width;
+    uint height;
+    uint edge_count;
+    uint fill_rule;
+    uint samples;
+    uint edge_offset;
+    uint out_offset;
+}
+pc;
+
+bool sample_inside(vec2 p) {
+    int winding = 0;
+    uint crossings = 0u;
+    for (uint i = 0u; i < pc.edge_count; i++) {
+        vec4 e = edges[pc.edge_offset + i];
+        float y1 = e.y;
+        float y2 = e.w;
+        if ((y1 <= p.y && y2 > p.y) || (y2 <= p.y && y1 > p.y)) {
+            float xint = e.x + (p.y - y1) * (e.z - e.x) / (y2 - y1);
+            if (xint > p.x) {
+                winding += (y2 > y1) ? 1 : -1;
+                crossings++;
+            }
+        }
+    }
+    if (pc.fill_rule == 0u) {
+        return winding != 0;
+    }
+    return (crossings & 1u) == 1u;
+}
+
+void main() {
+    uint base_x = gl_GlobalInvocationID.x * 4u;
+    uint y = gl_GlobalInvocationID.y;
+    if (y >= pc.height) {
+        return;
+    }
+    uint row_words = (pc.width + 3u) / 4u;
+    if (gl_GlobalInvocationID.x >= row_words) {
+        return;
+    }
+    uint word = 0u;
+    float s = float(pc.samples);
+    for (uint k = 0u; k < 4u; k++) {
+        uint x = base_x + k;
+        if (x >= pc.width) {
+            continue;
+        }
+        uint hits = 0u;
+        for (uint sy = 0u; sy < pc.samples; sy++) {
+            float py = float(y) + (float(sy) + 0.5) / s;
+            for (uint sx = 0u; sx < pc.samples; sx++) {
+                float px = float(x) + (float(sx) + 0.5) / s;
+                if (sample_inside(vec2(px, py))) {
+                    hits++;
+                }
+            }
+        }
+        uint total = pc.samples * pc.samples;
+        uint cov = (hits * 255u + total / 2u) / total;
+        word |= cov << (8u * k);
+    }
+    words[pc.out_offset + y * row_words + gl_GlobalInvocationID.x] = word;
+}

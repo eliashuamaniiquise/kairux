@@ -755,6 +755,15 @@ fn bench_gpu_rects() {
         checksum(&frame),
     );
 
+    // Vector coverage mode for the path scenarios below
+    // (KAIRUX_BENCH_VECTOR_MODE=hybrid|gpu|auto; default auto).
+    let vector_mode = match std::env::var("KAIRUX_BENCH_VECTOR_MODE").as_deref() {
+        Ok("hybrid") => kairux::VectorRasterMode::Hybrid,
+        Ok("gpu") => kairux::VectorRasterMode::Gpu,
+        _ => kairux::VectorRasterMode::Auto,
+    };
+    frame.set_vector_raster_mode(vector_mode);
+
     // Vector paths (mask rasterization cold vs cache-warm).
     for (name, scene) in [
         (
@@ -786,7 +795,7 @@ fn bench_gpu_rects() {
         let (median, p95) = median_p95(times);
         let info = frame.gpu_info();
         println!(
-            "gpu paths-{name}: cold={:.3} ms (tess {:.3} ms) warm mediana={:.3} ms p95={:.3} ms masks={} hits={} misses={} tris={} checksum={}",
+            "gpu paths-{name} [{mode}]: cold={:.3} ms (tess {:.3} ms) warm mediana={:.3} ms p95={:.3} ms masks={} hits={} misses={} tris={} vec_gpu={} vec_hybrid={} vec_fb={} disp={} edges={} checksum={}",
             cold.as_secs_f64() * 1e3,
             cold_info.tessellation_duration.as_secs_f64() * 1e3,
             median.as_secs_f64() * 1e3,
@@ -795,7 +804,13 @@ fn bench_gpu_rects() {
             info.mask_hits,
             info.mask_misses,
             info.vector_triangles,
+            info.vector_jobs_gpu,
+            info.vector_jobs_hybrid,
+            info.vector_fallbacks,
+            info.vector_dispatches,
+            info.vector_edges,
             checksum(&frame),
+            mode = vector_mode.name(),
         );
     }
 

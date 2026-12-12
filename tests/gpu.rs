@@ -816,3 +816,139 @@ fn gpu_retained_layer_eviction_never_recycles_live_entries() {
         "layer cache must be exercised by this scene"
     );
 }
+
+struct CoverageScene;
+impl CustomPaint for CoverageScene {
+    fn measure(&self) -> (usize, usize) {
+        (320, 240)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        // EvenOdd donut (two same-direction circles): center
+        // must stay hollow under the parity rule.
+        let mut donut = Path::new();
+        donut.add_circle(Point::new(70.0, 60.0), 40.0);
+        donut.add_circle(Point::new(70.0, 60.0), 18.0);
+        let mut evenodd = Paint::solid(Color(230, 120, 40));
+        evenodd.fill_rule = kairux::FillRule::EvenOdd;
+        canvas.draw_path(&donut, &evenodd);
+        // NonZero ring: inner contour reversed, winding
+        // cancels in the hole.
+        let mut ring = Path::new();
+        ring.add_rect(Rect::new(150.0, 20.0, 80.0, 80.0));
+        ring.move_to(Point::new(175.0, 45.0));
+        ring.line_to(Point::new(175.0, 75.0));
+        ring.line_to(Point::new(205.0, 75.0));
+        ring.line_to(Point::new(205.0, 45.0));
+        ring.close();
+        canvas.draw_path(&ring, &Paint::solid(Color(40, 180, 230)));
+        // Thick translucent stroke with round join/cap: the
+        // join must be a union (one blend), not double alpha.
+        let mut stroke_path = Path::new();
+        stroke_path.move_to(Point::new(40.0, 150.0));
+        stroke_path.line_to(Point::new(110.0, 150.0));
+        stroke_path.line_to(Point::new(110.0, 200.0));
+        let mut stroke = Paint::stroke(Color(60, 220, 120), 16.0);
+        stroke.opacity = 170;
+        stroke.join = kairux::StrokeJoin::Round;
+        stroke.cap = kairux::StrokeCap::Round;
+        canvas.draw_path(&stroke_path, &stroke);
+        // Multi-stop gradient fill (brush must not affect
+        // coverage; gradient evaluates per fragment).
+        let mut grad_circle = Path::new();
+        grad_circle.add_circle(Point::new(240.0, 170.0), 42.0);
+        canvas.draw_path(
+            &grad_circle,
+            &Paint {
+                brush: Brush::linear_multi(
+                    Point::new(200.0, 130.0),
+                    Point::new(280.0, 210.0),
+                    vec![
+                        kairux::GradientStop::new(0.0, Color(255, 80, 80)),
+                        kairux::GradientStop::new(0.5, Color(80, 255, 120)),
+                        kairux::GradientStop::new(1.0, Color(80, 120, 255)),
+                    ],
+                ),
+                ..Paint::default()
+            },
+        );
+        // Rotated fill through the canvas transform.
+        canvas.save();
+        canvas.translate(kairux::Vector::new(270.0, 60.0));
+        canvas.rotate(0.6);
+        let mut diamond = Path::new();
+        diamond.add_rect(Rect::new(-24.0, -14.0, 48.0, 28.0));
+        canvas.draw_path(&diamond, &Paint::solid(Color(240, 220, 80)));
+        canvas.restore();
+    }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_coverage_matches_hybrid_and_cpu() {
+    use kairux::VectorRasterMode;
+    let view = Custom::from_paint(CoverageScene).build();
+    let mut cpu = Frame::new(320, 240, Color(14, 14, 18)).unwrap();
+    cpu.render(&view).unwrap();
+    let make_gpu = |mode: VectorRasterMode| {
+        let mut gpu = Frame::with_backend_preference(
+            320,
+            240,
+            Color(14, 14, 18),
+            BackendPreference::Gpu,
+        )
+        .expect("gpu frame");
+        gpu.set_vector_raster_mode(mode);
+        gpu.render(&view).expect("gpu render");
+        gpu
+    };
+    let hybrid = make_gpu(VectorRasterMode::Hybrid);
+    let (mean, max_err, over) = channel_error(hybrid.pixels(), cpu.pixels());
+    assert!(mean < 2.0, "hybrid vs cpu mean {mean} (max {max_err})");
+    assert!(
+        over * 100 < (320 * 240 * 3) * 2,
+        "hybrid vs cpu over8 {over}"
+    );
+    assert_eq!(hybrid.gpu_info().vector_jobs_hybrid, 5);
+    assert_eq!(hybrid.gpu_info().vector_jobs_gpu, 0);
+
+    let gpu = make_gpu(VectorRasterMode::Gpu);
+    let info = gpu.gpu_info();
+    assert_eq!(info.vector_mode, "gpu");
+    assert!(
+        info.compute_supported,
+        "this test device must support compute"
+    );
+    assert_eq!(info.vector_jobs_gpu, 5, "all five jobs native: {info:?}");
+    assert_eq!(info.vector_jobs_hybrid, 0);
+    assert_eq!(info.vector_fallbacks, 0);
+    assert!(info.vector_dispatches >= 5);
+    assert!(info.vector_edges > 0);
+    let (mean, max_err, over) = channel_error(gpu.pixels(), cpu.pixels());
+    assert!(mean < 2.0, "gpu coverage vs cpu mean {mean} (max {max_err})");
+    assert!(
+        over * 100 < (320 * 240 * 3) * 2,
+"gpu coverage vs cpu over8 {over}"
+    );
+    let (mean_h, _, _) = channel_error(gpu.pixels(), hybrid.pixels());
+    assert!(mean_h < 2.0, "gpu coverage vs hybrid mean {mean_h}");
+    // Rule/geometry spot checks on the GPU-coverage frame.
+    let px = gpu.pixels();
+    assert_eq!(px[60 * 320 + 70], Color(14, 14, 18), "evenodd hole");
+    assert_eq!(px[30 * 320 + 70], Color(230, 120, 40), "evenodd ring");
+    assert_eq!(px[60 * 320 + 190], Color(14, 14, 18), "nonzero hole");
+    assert_eq!(px[30 * 320 + 160], Color(40, 180, 230), "nonzero ring");
+    assert_eq!(px[60 * 320 + 270], Color(240, 220, 80), "rotated fill");
+    // Auto routes the small jobs to GPU and records the
+    // large ones as hybrid fallbacks (calibrated work limit).
+    let auto = make_gpu(VectorRasterMode::Auto);
+    let auto_info = auto.gpu_info();
+    assert!(
+        auto_info.vector_jobs_gpu >= 1,
+        "auto must route small jobs to GPU: {auto_info:?}"
+    );
+    assert_eq!(
+        auto_info.vector_jobs_gpu + auto_info.vector_jobs_hybrid,
+        5,
+        "every job accounted: {auto_info:?}"
+    );
+}

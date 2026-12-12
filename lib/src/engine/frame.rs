@@ -134,8 +134,7 @@ pub struct FrameStats {
     /// True when damage escalated to the full viewport.
     pub damage_full: bool,
     /// True when this frame was actually rasterized partially
-    /// (06B: always false — damage is tracked, rasterization
-    /// stays complete until 06C retains pixels).
+    /// (06C: CPU partial / GPU persistent-target present).
     pub partial_raster: bool,
     /// True when the previous frame's pixels were reused
     /// wholesale (no backend execution this frame).
@@ -152,6 +151,18 @@ pub struct FrameStats {
     pub layer_cache_hits: u64,
     /// Layer-cache misses (backend lifetime cumulative).
     pub layer_cache_misses: u64,
+    /// Effective vector coverage mode name (06D).
+    pub vector_mode: &'static str,
+    /// Native GPU coverage jobs (backend lifetime cumulative).
+    pub vector_jobs_gpu: u64,
+    /// Hybrid CPU-rasterized coverage jobs (cumulative).
+    pub vector_jobs_hybrid: u64,
+    /// Jobs routed hybrid despite GPU/Auto mode (cumulative).
+    pub vector_fallbacks: u64,
+    /// Compute dispatches recorded (cumulative).
+    pub vector_dispatches: u64,
+    /// Total edges submitted to compute (cumulative).
+    pub vector_edges: u64,
 }
 
 /// Real GPU facts of the active backend (diagnostics).
@@ -270,6 +281,29 @@ pub struct GpuInfo {
     pub vector_triangles: usize,
     /// CPU mask rasterization time in the last frame.
     pub tessellation_duration: Duration,
+    /// Vector coverage mode name ("auto"/"gpu"/"hybrid").
+    pub vector_mode: &'static str,
+    /// Selected queue family also supports compute (06D).
+    pub compute_supported: bool,
+    /// Native GPU coverage jobs (lifetime cumulative).
+    pub vector_jobs_gpu: u64,
+    /// Hybrid CPU-rasterized mask jobs (cumulative).
+    pub vector_jobs_hybrid: u64,
+    /// Fallback jobs in GPU/Auto mode (cumulative).
+    pub vector_fallbacks: u64,
+    /// Last fallback reason ("no-compute", "edge-limit"...).
+    pub vector_fallback_last: &'static str,
+    /// Edges submitted to compute (cumulative).
+    pub vector_edges: u64,
+    /// Compute dispatches recorded (cumulative).
+    pub vector_dispatches: u64,
+    /// Edge bytes uploaded to the GPU (cumulative).
+    pub vector_geometry_bytes: u64,
+    /// CPU geometry-preparation time, last frame.
+    pub vector_geometry_duration: Duration,
+    /// Coverage dispatch submit+wait wall time, last frame
+    /// (CPU time; not a measured GPU timestamp).
+    pub vector_coverage_duration: Duration,
     /// Text/blend segment snapshot copies (backend lifetime).
     pub text_segment_copies: u64,
     /// Text/blend segment snapshot copies in the last frame.
@@ -564,6 +598,21 @@ impl Frame {
     /// reference (e.g. Android `onNativeWindowDestroyed`).
     pub fn clear_native_surface(&mut self) {
         self.backend.clear_native_surface();
+    }
+
+    /// Sets how vector path coverage is generated on the
+    /// GPU backend (06D): `Hybrid` (CPU rasterizer +
+    /// upload), `Gpu` (compute-shader coverage, hybrid
+    /// fallback recorded when unsupported/over limits) or
+    /// `Auto` (per-job choice). Default `Auto`. No effect
+    /// on the CPU backend; unrelated to `BackendPreference`.
+    pub fn set_vector_raster_mode(&mut self, mode: crate::engine::backend::VectorRasterMode) {
+        self.backend.set_vector_raster_mode(mode);
+    }
+
+    /// Current vector coverage mode.
+    pub fn vector_raster_mode(&self) -> crate::engine::backend::VectorRasterMode {
+        self.backend.vector_raster_mode()
     }
 
     /// Enables/disables the incremental layout cache (06B).
@@ -872,6 +921,12 @@ impl Frame {
                 .sum(),
             layer_cache_hits: gpu.layer_cache_hits,
             layer_cache_misses: gpu.layer_cache_misses,
+            vector_mode: gpu.vector_mode,
+            vector_jobs_gpu: gpu.vector_jobs_gpu,
+            vector_jobs_hybrid: gpu.vector_jobs_hybrid,
+            vector_fallbacks: gpu.vector_fallbacks,
+            vector_dispatches: gpu.vector_dispatches,
+            vector_edges: gpu.vector_edges,
         };
         result
     }

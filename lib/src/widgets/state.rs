@@ -491,6 +491,18 @@ pub struct DiagnosticsInfo {
     pub layer_cache_hits: u64,
     pub layer_cache_misses: u64,
     pub retained_layers: usize,
+    /// Vector coverage routing (06D): effective mode,
+    /// compute capability and cumulative job counters.
+    pub vector_mode: String,
+    pub vector_compute_supported: bool,
+    pub vector_jobs_gpu: u64,
+    pub vector_jobs_hybrid: u64,
+    pub vector_fallbacks: u64,
+    pub vector_dispatches: u64,
+    pub vector_edges: u64,
+    pub vector_geometry_bytes: u64,
+    pub vector_geometry_duration: std::time::Duration,
+    pub vector_coverage_duration: std::time::Duration,
     /// Estados locales retenidos *antes* de esta construcción
     /// (el snapshot se toma antes de construir; tras aplicar,
     /// el almacén retiene exactamente las claves reclamadas).

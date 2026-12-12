@@ -85,6 +85,159 @@ pub(super) fn draw_path(
     }
 }
 
+/// Shared geometry preparation for one path draw: flattened
+/// contours (stroke expanded to outlines) plus the fill rule
+/// the coverage must use. `None` means nothing is drawable
+/// (transparent paint, empty stroke outlines). This is the
+/// single source of geometry for both the CPU scanline
+/// rasterizer and the GPU compute coverage path (06D), so
+/// curve subdivision tolerance and stroke semantics cannot
+/// drift between backends.
+fn prepare_contours(
+    path: &Path,
+    transform: Transform2D,
+    paint: &Paint,
+    density: f32,
+) -> Option<(Vec<curves::FlatContour>, FillRule)> {
+    if paint.opacity == 0 || !paint.is_finite() {
+        return None;
+    }
+    let (total, _) = total_mapping(transform, density);
+    let contours = curves::flatten(path, total, 1.0);
+    match paint.style {
+        PaintStyle::Fill => Some((contours, paint.fill_rule)),
+        PaintStyle::Stroke => {
+            let det = transform.determinant().abs();
+            let linear_scale = det.sqrt();
+            let linear_scale = if linear_scale.is_finite() && linear_scale > 0.0 {
+                linear_scale
+            } else {
+                1.0
+            };
+            let outlines = stroke::stroke_outlines(
+                &contours,
+                paint.stroke_width * density * linear_scale,
+                paint.cap,
+                paint.join,
+                paint.miter_limit,
+            );
+            if outlines.is_empty() {
+                None
+            } else {
+                Some((outlines, FillRule::NonZero))
+            }
+        }
+    }
+}
+
+/// Geometry prepared for GPU coverage generation (06D):
+/// mask-local edge segments plus the fill rule. Bounds are
+/// computed exactly like the scanline mask (finite contour
+/// extent intersected with `clip`, floor/ceil outward), and
+/// segments follow scanline semantics: every contour is
+/// implicitly closed (last point wraps to first), non-finite
+/// endpoints and zero-length segments are dropped.
+#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+pub(super) struct PathGeometry {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+    /// (x0, y0, x1, y1) in mask-local physical pixels.
+    pub segments: Vec<(f32, f32, f32, f32)>,
+    pub rule: FillRule,
+}
+
+/// Prepared contours for one path draw (shared geometry
+/// preparation, 06D): the GPU backend consumes these for
+/// both coverage routes so flattening/stroke outlining runs
+/// exactly once per mask job.
+#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+pub(super) fn prepare_path_contours(
+    path: &Path,
+    transform: Transform2D,
+    paint: &Paint,
+    density: f32,
+) -> Option<(Vec<curves::FlatContour>, FillRule)> {
+    prepare_contours(path, transform, paint, density)
+}
+
+#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+pub(super) fn prepare_path_geometry(
+    path: &Path,
+    transform: Transform2D,
+    paint: &Paint,
+    density: f32,
+    physical: (usize, usize),
+    clip: Clip,
+) -> Option<PathGeometry> {
+    if physical.0 == 0 || physical.1 == 0 {
+        return None;
+    }
+    let (contours, rule) = prepare_contours(path, transform, paint, density)?;
+    path_geometry_from_contours(&contours, rule, clip)
+}
+
+/// Builds mask-local segments + bounds from prepared
+/// contours (bounds semantics identical to the scanline).
+#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+pub(super) fn path_geometry_from_contours(
+    contours: &[curves::FlatContour],
+    rule: FillRule,
+    clip: Clip,
+) -> Option<PathGeometry> {
+    let mut bounds: Option<(f32, f32, f32, f32)> = None;
+    for contour in contours {
+        for &(x, y) in &contour.points {
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            bounds = Some(match bounds {
+                None => (x, y, x, y),
+                Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+            });
+        }
+    }
+    let (bx0, by0, bx1, by1) = bounds?;
+    let mask_x = (bx0.floor() as i64).max(clip.left as i64).max(0) as usize;
+    let mask_y = (by0.floor() as i64).max(clip.top as i64).max(0) as usize;
+    let mask_right = (bx1.ceil() as i64).min(clip.right as i64);
+    let mask_bottom = (by1.ceil() as i64).min(clip.bottom as i64);
+    if mask_right <= mask_x as i64 || mask_bottom <= mask_y as i64 {
+        return None;
+    }
+    let (ox, oy) = (mask_x as f32, mask_y as f32);
+    let mut segments = Vec::new();
+    for contour in contours {
+        let points = &contour.points;
+        if points.len() < 2 {
+            continue;
+        }
+        for i in 0..points.len() {
+            let (x1, y1) = points[i % points.len()];
+            let (x2, y2) = points[(i + 1) % points.len()];
+            if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+                continue;
+            }
+            if x1 == x2 && y1 == y2 {
+                continue;
+            }
+            segments.push((x1 - ox, y1 - oy, x2 - ox, y2 - oy));
+        }
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    Some(PathGeometry {
+        x: mask_x,
+        y: mask_y,
+        width: (mask_right - mask_x as i64) as usize,
+        height: (mask_bottom - mask_y as i64) as usize,
+        segments,
+        rule,
+    })
+}
+
 /// Rasterizes a path's coverage mask in device physical
 /// pixels (fill: the paint's fill rule; stroke: outlines
 /// filled NonZero) bounded to `clip` (physical pixels,
@@ -102,38 +255,25 @@ pub(super) fn rasterize_path_mask(
     clip: Clip,
 ) -> (usize, usize, usize, usize, Vec<f32>) {
     let (width, height) = physical;
-    if paint.opacity == 0 || !paint.is_finite() || width == 0 || height == 0 {
+    if width == 0 || height == 0 {
         return (0, 0, 0, 0, Vec::new());
     }
-    let (total, _) = total_mapping(transform, density);
-    let contours = curves::flatten(path, total, 1.0);
-    match paint.style {
-        PaintStyle::Fill => {
-            let mask = scanline::rasterize_union(&contours, clip, paint.fill_rule);
-            (mask.x, mask.y, mask.width, mask.height, mask.values)
-        }
-        PaintStyle::Stroke => {
-            let det = transform.determinant().abs();
-            let linear_scale = det.sqrt();
-            let linear_scale = if linear_scale.is_finite() && linear_scale > 0.0 {
-                linear_scale
-            } else {
-                1.0
-            };
-            let outlines = stroke::stroke_outlines(
-                &contours,
-                paint.stroke_width * density * linear_scale,
-                paint.cap,
-                paint.join,
-                paint.miter_limit,
-            );
-            if outlines.is_empty() {
-                return (0, 0, 0, 0, Vec::new());
-            }
-            let mask = scanline::rasterize_union(&outlines, clip, FillRule::NonZero);
-            (mask.x, mask.y, mask.width, mask.height, mask.values)
-        }
-    }
+    let Some((contours, rule)) = prepare_contours(path, transform, paint, density) else {
+        return (0, 0, 0, 0, Vec::new());
+    };
+    rasterize_contours_mask(&contours, rule, clip)
+}
+
+/// CPU scanline coverage for prepared contours (the hybrid
+/// route's rasterizer; identical semantics to before 06D).
+#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+pub(super) fn rasterize_contours_mask(
+    contours: &[curves::FlatContour],
+    rule: FillRule,
+    clip: Clip,
+) -> (usize, usize, usize, usize, Vec<f32>) {
+    let mask = scanline::rasterize_union(contours, clip, rule);
+    (mask.x, mask.y, mask.width, mask.height, mask.values)
 }
 
 fn translate_contours(

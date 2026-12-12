@@ -209,6 +209,14 @@ pub trait Application {
 
     fn on_click(&mut self, _id: ButtonId) {}
 
+    /// Optional vector coverage mode the runtime applies
+    /// to the frame before every render (06D), e.g. a
+    /// Performance Lab toggle. `None` leaves the frame's
+    /// current mode untouched.
+    fn vector_raster_mode(&self) -> Option<crate::VectorRasterMode> {
+        None
+    }
+
     /// Estado que el host Android de desarrollo conserva entre reinstalaciones.
     /// La aplicación define el formato y decide qué valores guarda.
     fn save_reload_state(&self) -> Option<Vec<u8>> {
@@ -514,6 +522,16 @@ impl<A: Application> Runtime<A> {
                 layer_cache_hits: frame_stats.layer_cache_hits,
                 layer_cache_misses: frame_stats.layer_cache_misses,
                 retained_layers: gpu.retained_layers,
+                vector_mode: gpu.vector_mode.to_string(),
+                vector_compute_supported: gpu.compute_supported,
+                vector_jobs_gpu: gpu.vector_jobs_gpu,
+                vector_jobs_hybrid: gpu.vector_jobs_hybrid,
+                vector_fallbacks: gpu.vector_fallbacks,
+                vector_dispatches: gpu.vector_dispatches,
+                vector_edges: gpu.vector_edges,
+                vector_geometry_bytes: gpu.vector_geometry_bytes,
+                vector_geometry_duration: gpu.vector_geometry_duration,
+                vector_coverage_duration: gpu.vector_coverage_duration,
                 backend: frame.backend_name().to_string(),
             }
         };
@@ -673,6 +691,9 @@ impl<A: Application> Runtime<A> {
         target: Option<ButtonId>,
     ) -> io::Result<()> {
         self.ensure_active("renderizar")?;
+        if let Some(mode) = self.application.vector_raster_mode() {
+            self.frame.set_vector_raster_mode(mode);
+        }
         self.frames_requested += 1;
         self.frame
             .render_revealing(&self.root, target)
@@ -1177,6 +1198,16 @@ impl<A: Application> Runtime<A> {
             layer_cache_hits: frame_stats.layer_cache_hits,
             layer_cache_misses: frame_stats.layer_cache_misses,
             retained_layers: gpu.retained_layers,
+            vector_mode: gpu.vector_mode.to_string(),
+            vector_compute_supported: gpu.compute_supported,
+            vector_jobs_gpu: gpu.vector_jobs_gpu,
+            vector_jobs_hybrid: gpu.vector_jobs_hybrid,
+            vector_fallbacks: gpu.vector_fallbacks,
+            vector_dispatches: gpu.vector_dispatches,
+            vector_edges: gpu.vector_edges,
+            vector_geometry_bytes: gpu.vector_geometry_bytes,
+            vector_geometry_duration: gpu.vector_geometry_duration,
+            vector_coverage_duration: gpu.vector_coverage_duration,
             backend: self.frame.backend_name().to_string(),
         }
     }

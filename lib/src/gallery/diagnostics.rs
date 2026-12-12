@@ -137,7 +137,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Misses de reutilización (pool)", d.gpu_pool_reuse_misses.to_string()))
                 .child(row("Caché de capas hits/misses", format!("{}/{}", d.layer_cache_hits, d.layer_cache_misses)))
                 .child(row("Capas retenidas", d.retained_layers.to_string()))
-                .child(row("Comandos retenidos (bytes)", format!("{} ({} B)", d.retained_commands, d.retained_bytes))),
+                .child(row("Comandos retenidos (bytes)", format!("{} ({} B)", d.retained_commands, d.retained_bytes)))
+                .child(row("Cobertura vectorial (modo/compute)", format!("{} / {}", d.vector_mode, if d.vector_compute_supported { "sí" } else { "no" })))
+                .child(row("Jobs vectoriales GPU/híbridos (fallbacks)", format!("{}/{} ({})", d.vector_jobs_gpu, d.vector_jobs_hybrid, d.vector_fallbacks)))
+                .child(row("Dispatches/edges vectoriales", format!("{} / {}", d.vector_dispatches, d.vector_edges))),
         ))
         .child(section(
             theme,

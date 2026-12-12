@@ -39,6 +39,10 @@ pub(crate) struct DeviceInfo {
     /// format must never be assumed).
     pub(crate) depth_stencil_format: u32,
     pub(crate) max_push_constants_size: u32,
+    /// The selected graphics queue family also advertises
+    /// compute work (06D coverage dispatches run on the
+    /// same queue; never assume graphics implies compute).
+    pub(crate) compute_supported: bool,
     /// GPU timestamp tick period in nanoseconds.
     pub(crate) timestamp_period: f32,
 }
@@ -215,8 +219,20 @@ fn read_properties(
     )
 }
 
+/// Serializes context creation: the loader is opened and
+/// instance-level entry points are resolved through a null
+/// instance here, which crashed intermittently inside
+/// `vkEnumerateInstanceExtensionProperties` when several
+/// frames were created concurrently (parallel tests).
+/// Creation is a rare, one-time-per-backend path, so the
+/// serialization cost is irrelevant.
+static CONTEXT_CREATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl VulkanContext {
     pub(crate) fn create() -> GpuResult<Self> {
+        let _creation_guard = CONTEXT_CREATION_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // SAFETY: every call below passes loader-valid handles
         // and spec-sized buffers; VkResults are checked before
         // any handle is used. Partial failures destroy what
@@ -558,6 +574,9 @@ impl VulkanContext {
                 max_image_dimension_2d: max_dim_2d,
                 depth_stencil_format,
                 max_push_constants_size: max_push,
+                compute_supported: families[queue_family].queue_flags
+                    & VK_QUEUE_COMPUTE_BIT
+                    != 0,
                 timestamp_period,
             };
             if best

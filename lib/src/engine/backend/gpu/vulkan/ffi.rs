@@ -228,6 +228,19 @@ pub(crate) const VK_VERTEX_INPUT_RATE_VERTEX: u32 = 0;
 pub(crate) const VK_INDEX_TYPE_UINT16: u32 = 0;
 pub(crate) const VK_INDEX_TYPE_UINT32: u32 = 1;
 pub(crate) const VK_PIPELINE_BIND_POINT_GRAPHICS: u32 = 0;
+pub(crate) const VK_PIPELINE_BIND_POINT_COMPUTE: u32 = 1;
+pub(crate) const VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO: c_int = 29;
+pub(crate) const VK_QUEUE_COMPUTE_BIT: VkFlags = 0x0000_0002;
+pub(crate) const VK_SHADER_STAGE_COMPUTE_BIT: VkFlags = 0x0000_0020;
+pub(crate) const VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT: VkFlags = 0x0000_0800;
+pub(crate) const VK_ACCESS_SHADER_WRITE_BIT: VkFlags = 0x0000_0040;
+pub(crate) const VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: u32 = 7;
+pub(crate) const VK_WHOLE_SIZE: VkDeviceSize = u64::MAX;
+pub(crate) const VK_STRUCTURE_TYPE_MEMORY_BARRIER: c_int = 46;
+pub(crate) const VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER: c_int = 44;
+pub(crate) const VK_PIPELINE_STAGE_HOST_BIT: VkFlags = 0x0000_4000;
+pub(crate) const VK_ACCESS_HOST_WRITE_BIT: VkFlags = 0x0000_4000;
+pub(crate) const VK_BUFFER_USAGE_STORAGE_BUFFER_BIT: VkFlags = 0x0000_0020;
 pub(crate) const VK_SUBPASS_CONTENTS_INLINE: u32 = 0;
 pub(crate) const VK_COMMAND_BUFFER_LEVEL_PRIMARY: u32 = 0;
 pub(crate) const VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT: VkFlags = 0x0000_0002;
@@ -1056,6 +1069,51 @@ pub(crate) struct VkSamplerCreateInfo {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct VkComputePipelineCreateInfo {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub stage: VkPipelineShaderStageCreateInfo,
+    pub layout: VkPipelineLayout,
+    pub base_pipeline_handle: VkPipeline,
+    pub base_pipeline_index: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VkDescriptorBufferInfo {
+    pub buffer: VkBuffer,
+    pub offset: VkDeviceSize,
+    pub range: VkDeviceSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkBufferMemoryBarrier {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub src_access_mask: VkFlags,
+    pub dst_access_mask: VkFlags,
+    pub src_queue_family_index: u32,
+    pub dst_queue_family_index: u32,
+    pub buffer: VkBuffer,
+    pub offset: VkDeviceSize,
+    pub size: VkDeviceSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkMemoryBarrier {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub src_access_mask: VkFlags,
+    pub dst_access_mask: VkFlags,
+    pub src_queue_family_index: u32,
+    pub dst_queue_family_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct VkDescriptorSetLayoutBinding {
     pub binding: u32,
     pub descriptor_type: u32,
@@ -1197,6 +1255,12 @@ mod abi_tests {
         assert_eq!(size_of::<VkSwapchainCreateInfoKHR>(), 104);
         assert_eq!(size_of::<VkPresentInfoKHR>(), 64);
         assert_eq!(size_of::<VkDescriptorSetLayoutBinding>(), 24);
+        // 06D compute additions, verified against
+        // vulkan_core.h (sizeof/offsetof probe).
+        assert_eq!(size_of::<VkComputePipelineCreateInfo>(), 96);
+        assert_eq!(size_of::<VkDescriptorBufferInfo>(), 24);
+        assert_eq!(size_of::<VkBufferMemoryBarrier>(), 56);
+        assert_eq!(size_of::<VkMemoryBarrier>(), 32);
         assert_eq!(size_of::<VkWriteDescriptorSet>(), 64);
         assert_eq!(size_of::<VkImageMemoryBarrier>(), 72);
         assert_eq!(size_of::<VkStencilOpState>(), 28);
