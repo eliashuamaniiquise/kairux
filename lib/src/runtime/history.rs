@@ -331,3 +331,207 @@ mod export_tests {
         assert!(csv.lines().count() >= 2);
     }
 }
+
+/// Structural reconciliation counters for one rebuild
+/// (06B): previous View tree vs new View tree.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ReconStats {
+    pub visited: u64,
+    pub unchanged: u64,
+    pub updated: u64,
+    pub inserted: u64,
+    pub removed: u64,
+    pub replaced: u64,
+    pub reordered: u64,
+    pub duplicates: u64,
+}
+
+pub(crate) fn count_nodes(view: &crate::View) -> u64 {
+    use crate::Content;
+    1 + match &view.content {
+        Content::Stack(_, children) => children.iter().map(count_nodes).sum::<u64>(),
+        Content::Scroll(_, child) | Content::Box { child, .. } | Content::Reveal(_, child) => {
+            count_nodes(child)
+        }
+        _ => 0,
+    }
+}
+
+/// Reconciles `old` vs `new` by structural position:
+/// equal layout-hash subtrees are unchanged (identity
+/// preserved, no recursion); kind changes are replaced;
+/// same-kind differences recurse into children (matched
+/// first by exact hash — reorders — then by position).
+pub(crate) fn reconcile(old: &crate::View, new: &crate::View, stats: &mut ReconStats) {
+    use crate::Content;
+    stats.visited += 1;
+    let (old_hash, _) = old.layout_hash();
+    let (new_hash, _) = new.layout_hash();
+    if old_hash == new_hash {
+        stats.unchanged += 1;
+        return;
+    }
+    if old.kind_tag() != new.kind_tag() {
+        stats.replaced += 1;
+        return;
+    }
+    stats.updated += 1;
+    match (&old.content, &new.content) {
+        (Content::Stack(_, old_children), Content::Stack(_, new_children)) => {
+            // Duplicate live-region names / scroll ids among
+            // siblings: reported, never silently merged.
+            let mut seen_regions: Vec<&str> = Vec::new();
+            let mut seen_scrolls: Vec<crate::ScrollId> = Vec::new();
+            for child in new_children {
+                if let Some(name) = child.live_region_name() {
+                    if seen_regions.contains(&name) {
+                        stats.duplicates += 1;
+                    } else {
+                        seen_regions.push(name);
+                    }
+                }
+                if let Content::Scroll(id, _) = &child.content {
+                    if seen_scrolls.contains(id) {
+                        stats.duplicates += 1;
+                    } else {
+                        seen_scrolls.push(*id);
+                    }
+                }
+            }
+            // Match by exact hash first (reorders keep identity).
+            let mut old_used = vec![false; old_children.len()];
+            let mut pairs: Vec<Option<usize>> = vec![None; new_children.len()];
+            for (ni, nchild) in new_children.iter().enumerate() {
+                let (nh, _) = nchild.layout_hash();
+                for (oi, ochild) in old_children.iter().enumerate() {
+                    if old_used[oi] {
+                        continue;
+                    }
+                    let (oh, _) = ochild.layout_hash();
+                    if oh == nh {
+                        pairs[ni] = Some(oi);
+                        old_used[oi] = true;
+                        if oi != ni {
+                            stats.reordered += 1;
+                            stats.visited += 1;
+                            stats.unchanged += 1;
+                        }
+                        break;
+                    }
+                }
+            }
+            for (ni, nchild) in new_children.iter().enumerate() {
+                match pairs[ni] {
+                    Some(_) => {
+                        // Exact-hash pair: unchanged, unless it
+                        // moved (counted above as reordered).
+                        stats.visited += usize::from(pairs[ni].unwrap() == ni) as u64;
+                        if pairs[ni] == Some(ni) {
+                            stats.unchanged += 1;
+                        }
+                    }
+                    None => {
+                        if ni < old_children.len() && !old_used[ni] {
+                            old_used[ni] = true;
+                            reconcile(&old_children[ni], nchild, stats);
+                        } else {
+                            stats.inserted += count_nodes(nchild);
+                        }
+                    }
+                }
+            }
+            for (oi, used) in old_used.iter().enumerate() {
+                if !used {
+                    stats.removed += count_nodes(&old_children[oi]);
+                }
+            }
+            // Pairwise-position pairs already recursed above;
+            // exact-hash pairs at the same index were counted
+            // without recursion (their hash equality was
+            // verified by the matching pass).
+        }
+        (Content::Scroll(_, oc), Content::Scroll(_, nc))
+        | (Content::Reveal(_, oc), Content::Reveal(_, nc)) => reconcile(oc, nc, stats),
+        (Content::Box { child: oc, .. }, Content::Box { child: nc, .. }) => {
+            reconcile(oc, nc, stats)
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod reconcile_tests {
+    use super::*;
+    use crate::View;
+    use crate::widgets::{Column, Row, Text};
+
+    fn col(texts: &[&str]) -> View {
+        let mut column = Column::new();
+        for text in texts {
+            column = column.child(Text::new(*text).build());
+        }
+        column.build()
+    }
+
+    #[test]
+    fn identical_trees_are_unchanged() {
+        let mut stats = ReconStats::default();
+        reconcile(&col(&["a", "b"]), &col(&["a", "b"]), &mut stats);
+        assert_eq!(stats.visited, 1);
+        assert_eq!(stats.unchanged, 1);
+        assert_eq!(stats.updated, 0);
+    }
+
+    #[test]
+    fn text_change_updates_one_leaf() {
+        let mut stats = ReconStats::default();
+        reconcile(&col(&["a", "b"]), &col(&["a", "c"]), &mut stats);
+        assert_eq!(stats.updated, 2); // root stack + the changed text
+        assert_eq!(stats.unchanged, 1); // "a" leaf
+        assert_eq!(stats.replaced, 0);
+    }
+
+    #[test]
+    fn insert_and_remove_count_subtree_nodes() {
+        let mut stats = ReconStats::default();
+        reconcile(&col(&["a"]), &col(&["a", "b", "c"]), &mut stats);
+        assert_eq!(stats.inserted, 2);
+        let mut stats = ReconStats::default();
+        reconcile(&col(&["a", "b", "c"]), &col(&["a"]), &mut stats);
+        assert_eq!(stats.removed, 2);
+    }
+
+    #[test]
+    fn reorder_by_hash_preserves_identity() {
+        let mut stats = ReconStats::default();
+        reconcile(&col(&["a", "b", "c"]), &col(&["c", "a", "b"]), &mut stats);
+        assert_eq!(stats.reordered, 3);
+        assert_eq!(stats.inserted, 0);
+        assert_eq!(stats.removed, 0);
+    }
+
+    #[test]
+    fn kind_change_is_replaced() {
+        let old = Text::new("x").build();
+        let new = col(&["x"]);
+        let mut stats = ReconStats::default();
+        reconcile(&old, &new, &mut stats);
+        assert_eq!(stats.replaced, 1);
+    }
+
+    #[test]
+    fn duplicate_live_regions_counted() {
+        let region = |name: &str| Text::new(name).build().live_region(name.to_string());
+        let old = col(&["x"]);
+        let new = Column::new()
+            .child(region("dup"))
+            .child(region("dup"))
+            .build();
+        let mut stats = ReconStats::default();
+        reconcile(&old, &new, &mut stats);
+        assert!(
+            stats.duplicates >= 1,
+            "duplicate live regions must be reported"
+        );
+    }
+}

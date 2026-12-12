@@ -362,6 +362,41 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 ))
                 .child(row("Draw calls", d.gpu_draw_calls.to_string()))
                 .child(row(
+                    "Reconciled/unchanged/updated",
+                    format!(
+                        "{}/{}/{}",
+                        d.recon_visited, d.recon_unchanged, d.recon_updated
+                    ),
+                ))
+                .child(row(
+                    "Inserted/removed/replaced/reordered",
+                    format!(
+                        "{}/{}/{}/{}",
+                        d.recon_inserted, d.recon_removed, d.recon_replaced, d.recon_reordered
+                    ),
+                ))
+                .child(row(
+                    "Layout cache hits/misses",
+                    format!("{}/{}", d.layout_cache_hits, d.layout_cache_misses),
+                ))
+                .child(row(
+                    "Damage regions/area/full",
+                    format!(
+                        "{} / {:.1}% / {}",
+                        d.damage_regions,
+                        d.damage_area_percent,
+                        if d.damage_full { "yes" } else { "no" }
+                    ),
+                ))
+                .child(row(
+                    "Partial raster (real)",
+                    if d.partial_raster {
+                        "yes".to_string()
+                    } else {
+                        "no - tracked only (06B)".to_string()
+                    },
+                ))
+                .child(row(
                     "Frames requested/executed/presented/skipped",
                     format!(
                         "{}/{}/{}/{}",

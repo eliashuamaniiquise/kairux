@@ -9,6 +9,8 @@
 use std::collections::HashMap;
 
 use crate::typography::{FontManager, FontManagerError, LayoutConfig, TextWrap};
+
+use super::layout_cache::{CachedLayout, LayoutCache};
 use crate::{
     Axis, ButtonId, Content, CrossAxisAlignment, Flow, HorizontalAlignment, MainAxisAlignment,
     ScrollId, VerticalAlignment, View,
@@ -33,21 +35,31 @@ impl<'a> Layout<'a> {
         target: ButtonId,
         offsets: &mut HashMap<ScrollId, usize>,
     ) -> Option<(usize, usize)> {
-        if self.view.button == Some(target) && matches!(self.view.content, Content::TextField { .. }) {
+        if self.view.button == Some(target)
+            && matches!(self.view.content, Content::TextField { .. })
+        {
             return Some((0, self.height));
         }
 
-        let (y, child, (mut top, mut bottom)) = self.children.iter().find_map(|(_, y, child)| {
-            child.reveal_text_field(target, offsets).map(|bounds| (*y, child, bounds))
-        })?;
+        let (y, child, (mut top, mut bottom)) =
+            self.children.iter().find_map(|(_, y, child)| {
+                child
+                    .reveal_text_field(target, offsets)
+                    .map(|bounds| (*y, child, bounds))
+            })?;
         if let Content::Scroll(id, _) = self.view.content {
-            let height = self.height.saturating_sub(self.view.padding.saturating_mul(2));
+            let height = self
+                .height
+                .saturating_sub(self.view.padding.saturating_mul(2));
             if height == 0 {
                 return None;
             }
             let max_offset = child.height.saturating_sub(height);
             let offset = offsets.get(&id).copied().unwrap_or(0).min(max_offset);
-            let next = offset.max(bottom.saturating_sub(height)).min(top).min(max_offset);
+            let next = offset
+                .max(bottom.saturating_sub(height))
+                .min(top)
+                .min(max_offset);
             offsets.insert(id, next);
             top = top.saturating_sub(next).min(height);
             bottom = bottom.saturating_sub(next).min(height);
@@ -61,17 +73,75 @@ impl<'a> Layout<'a> {
         available_width: usize,
         fonts: &FontManager,
     ) -> Result<Self, FontManagerError> {
+        Self::measure_entry(view, available_width, fonts, &mut None)
+    }
+
+    /// Measure with the incremental layout cache (06B):
+    /// hits restore the cached skeleton bound to the new
+    /// tree; misses measure (recursively, also cached)
+    /// and store. Subtrees containing Custom paint are
+    /// never stored (their measure cannot be hashed).
+    pub(super) fn measure_with_cache(
+        view: &'a View,
+        available_width: usize,
+        fonts: &FontManager,
+        cache: &mut LayoutCache,
+    ) -> Result<Self, FontManagerError> {
+        Self::measure_entry(view, available_width, fonts, &mut Some(cache))
+    }
+
+    fn measure_entry(
+        view: &'a View,
+        available_width: usize,
+        fonts: &FontManager,
+        cache: &mut Option<&mut LayoutCache>,
+    ) -> Result<Self, FontManagerError> {
+        if let Some(cache) = cache.as_deref_mut() {
+            let (hash, has_custom) = view.layout_hash();
+            let key = (hash, available_width, fonts.generation());
+            if !has_custom && let Some(cached) = cache.get(key) {
+                return Ok(cached.restore(view));
+            }
+            let layout = Self::measure_inner(view, available_width, fonts, &mut Some(&mut *cache))?;
+            if !has_custom {
+                cache.insert(key, CachedLayout::capture(&layout));
+            }
+            return Ok(layout);
+        }
+        Self::measure_inner(view, available_width, fonts, cache)
+    }
+
+    fn measure_inner(
+        view: &'a View,
+        available_width: usize,
+        fonts: &FontManager,
+        cache: &mut Option<&mut LayoutCache>,
+    ) -> Result<Self, FontManagerError> {
         let inset = view.padding.saturating_mul(2);
         let mut axis = None;
         let mut children = Vec::new();
         let mut text_positions: Vec<(usize, f32)> = Vec::new();
         let (width, height) = match &view.content {
-            Content::Image(_, width, height, _) => (if available_width == 0 { *width } else { (*width).min(available_width.saturating_sub(inset)) }, *height),
+            Content::Image(_, width, height, _) => (
+                if available_width == 0 {
+                    *width
+                } else {
+                    (*width).min(available_width.saturating_sub(inset))
+                },
+                *height,
+            ),
             Content::Custom(paint) => {
                 // Custom content reserves the box its measure()
                 // reports, capped by available width like Image.
                 let (width, height) = paint.measure();
-                (if available_width == 0 { width } else { width.min(available_width.saturating_sub(inset)) }, height)
+                (
+                    if available_width == 0 {
+                        width
+                    } else {
+                        width.min(available_width.saturating_sub(inset))
+                    },
+                    height,
+                )
             }
             Content::TextField {
                 text,
@@ -121,10 +191,7 @@ impl<'a> Layout<'a> {
                 // wrapping, el ancho disponible (interior) es el
                 // límite; sin él, comportamiento histórico.
                 let inner = available_width.saturating_sub(inset);
-                let mut config = LayoutConfig::new()
-                    .density(1.0)
-                    .wrap(*wrap)
-                    .align(*align);
+                let mut config = LayoutConfig::new().density(1.0).wrap(*wrap).align(*align);
                 if *wrap != TextWrap::None && inner > 0 {
                     config = config.max_width(inner as f32);
                 }
@@ -158,7 +225,7 @@ impl<'a> Layout<'a> {
                 if let Some(m) = min_width {
                     child_avail = child_avail.max(*m);
                 }
-                let child = Self::measure(child, child_avail, fonts)?;
+                let child = Self::measure_entry(child, child_avail, fonts, cache)?;
                 let mut size_w = width.unwrap_or(child.width);
                 if let Some(m) = max_width {
                     size_w = size_w.min(*m);
@@ -177,7 +244,12 @@ impl<'a> Layout<'a> {
                 (size_w, size_h)
             }
             Content::Reveal(progress, child) => {
-                let child = Self::measure(child, available_width.saturating_sub(inset), fonts)?;
+                let child = Self::measure_entry(
+                    child,
+                    available_width.saturating_sub(inset),
+                    fonts,
+                    cache,
+                )?;
                 let max = u128::from(u16::MAX);
                 let height =
                     ((child.height as u128 * u128::from(*progress) + max / 2) / max) as usize;
@@ -188,7 +260,7 @@ impl<'a> Layout<'a> {
             Content::Scroll(_, child) => {
                 let inner_width = available_width.saturating_sub(inset);
                 let width = inner_width.min(view.content_max_width.unwrap_or(usize::MAX));
-                let child = Self::measure(child, width, fonts)?;
+                let child = Self::measure_entry(child, width, fonts, cache)?;
                 let width = child.width;
                 children.push((0, 0, child));
                 (width, 0)
@@ -196,7 +268,7 @@ impl<'a> Layout<'a> {
             Content::Stack(flow, views) => {
                 let inner_width = available_width.saturating_sub(inset);
                 for child in views {
-                    children.push((0, 0, Self::measure(child, inner_width, fonts)?));
+                    children.push((0, 0, Self::measure_entry(child, inner_width, fonts, cache)?));
                 }
                 let gaps = view.gap.saturating_mul(views.len().saturating_sub(1));
                 let direction = match flow {
@@ -262,13 +334,12 @@ impl<'a> Layout<'a> {
             } else {
                 natural_main
             };
-            let cross = if self.view.stretch
-                || self.view.cross_alignment != CrossAxisAlignment::Start
-            {
-                natural_cross.max(cross)
-            } else {
-                natural_cross
-            };
+            let cross =
+                if self.view.stretch || self.view.cross_alignment != CrossAxisAlignment::Start {
+                    natural_cross.max(cross)
+                } else {
+                    natural_cross
+                };
             let (width, height) = axis.orient(main, cross);
             self.arrange(width, height);
         }
@@ -333,7 +404,10 @@ impl<'a> Layout<'a> {
         let natural_main = axis.orient(previous.0, previous.1).0;
         let mut extra = main.saturating_sub(natural_main);
         let inner_cross = cross.saturating_sub(self.view.padding.saturating_mul(2));
-        let has_flex = self.children.iter().any(|(_, _, child)| child.view.flex != 0);
+        let has_flex = self
+            .children
+            .iter()
+            .any(|(_, _, child)| child.view.flex != 0);
         // Primera pasada: avances con flex. La distribución es la
         // histórica y determinista: cada hijo flex recibe
         // `extra_restante * peso / peso_restante` y el residuo

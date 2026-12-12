@@ -24,11 +24,7 @@ impl fmt::Display for FontParseError {
                 write!(f, "Unsupported font format")
             }
             Self::MissingTable(tag) => {
-                write!(
-                    f,
-                    "Missing font table: {}",
-                    String::from_utf8_lossy(tag)
-                )
+                write!(f, "Missing font table: {}", String::from_utf8_lossy(tag))
             }
             Self::InvalidTable => {
                 write!(f, "Invalid font table")
@@ -79,11 +75,7 @@ impl<'a> Reader<'a> {
         Self { data }
     }
 
-    fn bytes(
-        &self,
-        offset: usize,
-        length: usize,
-    ) -> Result<&'a [u8], FontParseError> {
+    fn bytes(&self, offset: usize, length: usize) -> Result<&'a [u8], FontParseError> {
         let end = offset
             .checked_add(length)
             .ok_or(FontParseError::InvalidTable)?;
@@ -96,10 +88,7 @@ impl<'a> Reader<'a> {
     fn u16(&self, offset: usize) -> Result<u16, FontParseError> {
         let bytes = self.bytes(offset, 2)?;
 
-        Ok(u16::from_be_bytes([
-            bytes[0],
-            bytes[1],
-        ]))
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
     }
 
     fn i16(&self, offset: usize) -> Result<i16, FontParseError> {
@@ -109,19 +98,14 @@ impl<'a> Reader<'a> {
     fn u32(&self, offset: usize) -> Result<u32, FontParseError> {
         let bytes = self.bytes(offset, 4)?;
 
-        Ok(u32::from_be_bytes([
-            bytes[0],
-            bytes[1],
-            bytes[2],
-            bytes[3],
-        ]))
+        Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 }
 
 /// Parser de fuentes TrueType.
 pub struct FontParser<'a> {
     reader: Reader<'a>,
-    tables: HashMap<[u8; 4], TableRecord>,
+    tables: std::sync::Arc<HashMap<[u8; 4], TableRecord>>,
     metrics: FontMetrics,
     loca_format: i16,
     horizontal_metric_count: u16,
@@ -159,16 +143,13 @@ impl<'a> FontParser<'a> {
 
             tables.insert(
                 [tag[0], tag[1], tag[2], tag[3]],
-                TableRecord {
-                    offset,
-                    length,
-                },
+                TableRecord { offset, length },
             );
         }
 
         let mut parser = Self {
             reader,
-            tables,
+            tables: std::sync::Arc::new(tables),
             metrics: FontMetrics {
                 units_per_em: 0,
                 ascender: 0,
@@ -185,20 +166,27 @@ impl<'a> FontParser<'a> {
         Ok(parser)
     }
 
+    /// Builds a parser from a cached parsed font (06B):
+    /// the table directory and metrics are shared via Arc,
+    /// no re-parse per glyph/layout call.
+    pub fn from_parsed(parsed: &'a ParsedFont) -> Self {
+        Self {
+            reader: Reader::new(&parsed.data),
+            tables: parsed.tables.clone(),
+            metrics: parsed.metrics,
+            loca_format: parsed.loca_format,
+            horizontal_metric_count: parsed.horizontal_metric_count,
+        }
+    }
+
     /// Obtiene el contenido binario de una tabla.
-    pub fn table(
-        &self,
-        tag: [u8; 4],
-    ) -> Result<&'a [u8], FontParseError> {
+    pub fn table(&self, tag: [u8; 4]) -> Result<&'a [u8], FontParseError> {
         let record = self
             .tables
             .get(&tag)
             .ok_or(FontParseError::MissingTable(tag))?;
 
-        self.reader.bytes(
-            record.offset,
-            record.length,
-        )
+        self.reader.bytes(record.offset, record.length)
     }
 
     fn read_metadata(&mut self) -> Result<(), FontParseError> {
@@ -239,15 +227,11 @@ impl<'a> FontParser<'a> {
         self.table(*b"cmap")?;
         self.table(*b"glyf")?;
 
-        let loca_size = (usize::from(glyph_count) + 1)
-            * if loca_format == 0 { 2 } else { 4 };
+        let loca_size = (usize::from(glyph_count) + 1) * if loca_format == 0 { 2 } else { 4 };
 
-        let hmtx_size = usize::from(metric_count) * 4
-            + usize::from(glyph_count - metric_count) * 2;
+        let hmtx_size = usize::from(metric_count) * 4 + usize::from(glyph_count - metric_count) * 2;
 
-        if self.table(*b"loca")?.len() < loca_size
-            || self.table(*b"hmtx")?.len() < hmtx_size
-        {
+        if self.table(*b"loca")?.len() < loca_size || self.table(*b"hmtx")?.len() < hmtx_size {
             return Err(FontParseError::InvalidTable);
         }
 
@@ -264,10 +248,7 @@ impl<'a> FontParser<'a> {
     }
 
     /// Obtiene las métricas horizontales de un glifo.
-    pub fn horizontal_metrics(
-        &self,
-        glyph: GlyphId,
-    ) -> Result<HorizontalMetrics, FontParseError> {
+    pub fn horizontal_metrics(&self, glyph: GlyphId) -> Result<HorizontalMetrics, FontParseError> {
         let index = usize::from(glyph.0);
         let count = usize::from(self.horizontal_metric_count);
 
@@ -285,18 +266,13 @@ impl<'a> FontParser<'a> {
         } else {
             Ok(HorizontalMetrics {
                 advance_width: hmtx.u16((count - 1) * 4)?,
-                left_side_bearing: hmtx.i16(
-                    count * 4 + (index - count) * 2,
-                )?,
+                left_side_bearing: hmtx.i16(count * 4 + (index - count) * 2)?,
             })
         }
     }
 
     /// Localiza los datos vectoriales de un glifo.
-    pub fn glyph_data(
-        &self,
-        glyph: GlyphId,
-    ) -> Result<&'a [u8], FontParseError> {
+    pub fn glyph_data(&self, glyph: GlyphId) -> Result<&'a [u8], FontParseError> {
         let index = usize::from(glyph.0);
 
         if glyph.0 >= self.metrics.glyph_count {
@@ -318,18 +294,13 @@ impl<'a> FontParser<'a> {
             )
         };
 
-        let length = end
-            .checked_sub(start)
-            .ok_or(FontParseError::InvalidGlyph)?;
+        let length = end.checked_sub(start).ok_or(FontParseError::InvalidGlyph)?;
 
         glyf.bytes(start, length)
     }
 
     /// Busca el identificador correspondiente a un carácter Unicode.
-    pub fn glyph_id(
-        &self,
-        character: char,
-    ) -> Result<Option<GlyphId>, FontParseError> {
+    pub fn glyph_id(&self, character: char) -> Result<Option<GlyphId>, FontParseError> {
         let cmap = Reader::new(self.table(*b"cmap")?);
         let count = usize::from(cmap.u16(2)?);
 
@@ -343,8 +314,7 @@ impl<'a> FontParser<'a> {
             let encoding = cmap.u16(position + 2)?;
             let offset = cmap.u32(position + 4)? as usize;
 
-            let unicode = platform == 0
-                || (platform == 3 && matches!(encoding, 1 | 10));
+            let unicode = platform == 0 || (platform == 3 && matches!(encoding, 1 | 10));
 
             if !unicode {
                 continue;
@@ -354,16 +324,12 @@ impl<'a> FontParser<'a> {
                 4 => {
                     let length = usize::from(cmap.u16(offset + 2)?);
 
-                    format4 = Some(Reader::new(
-                        cmap.bytes(offset, length)?,
-                    ));
+                    format4 = Some(Reader::new(cmap.bytes(offset, length)?));
                 }
                 12 => {
                     let length = cmap.u32(offset + 4)? as usize;
 
-                    format12 = Some(Reader::new(
-                        cmap.bytes(offset, length)?,
-                    ));
+                    format12 = Some(Reader::new(cmap.bytes(offset, length)?));
                 }
                 _ => {}
             }
@@ -382,18 +348,13 @@ impl<'a> FontParser<'a> {
         match glyph {
             Some(0) | None => Ok(None),
 
-            Some(id) if id < self.metrics.glyph_count => {
-                Ok(Some(GlyphId(id)))
-            }
+            Some(id) if id < self.metrics.glyph_count => Ok(Some(GlyphId(id))),
 
             _ => Err(FontParseError::InvalidGlyph),
         }
     }
 
-    fn cmap_format4(
-        table: &Reader<'_>,
-        code: u32,
-    ) -> Result<Option<u16>, FontParseError> {
+    fn cmap_format4(table: &Reader<'_>, code: u32) -> Result<Option<u16>, FontParseError> {
         if code > 0xFFFF {
             return Ok(None);
         }
@@ -429,9 +390,7 @@ impl<'a> FontParser<'a> {
             let glyph = if range == 0 {
                 code.wrapping_add(delta)
             } else {
-                let position = range_position
-                    + range
-                    + usize::from(code - start) * 2;
+                let position = range_position + range + usize::from(code - start) * 2;
 
                 let id = table.u16(position)?;
 
@@ -448,15 +407,10 @@ impl<'a> FontParser<'a> {
         Ok(None)
     }
 
-    fn cmap_format12(
-        table: &Reader<'_>,
-        code: u32,
-    ) -> Result<Option<u16>, FontParseError> {
+    fn cmap_format12(table: &Reader<'_>, code: u32) -> Result<Option<u16>, FontParseError> {
         let groups = table.u32(12)? as usize;
 
-        let length = groups
-            .checked_mul(12)
-            .ok_or(FontParseError::InvalidTable)?;
+        let length = groups.checked_mul(12).ok_or(FontParseError::InvalidTable)?;
 
         table.bytes(16, length)?;
 
@@ -479,5 +433,30 @@ impl<'a> FontParser<'a> {
         }
 
         Ok(None)
+    }
+}
+
+/// Owned parsed-font cache entry (06B): table directory
+/// and metrics parsed once per registered font; the font
+/// bytes are shared with the registered `Font` via Arc.
+pub struct ParsedFont {
+    data: std::sync::Arc<[u8]>,
+    tables: std::sync::Arc<std::collections::HashMap<[u8; 4], TableRecord>>,
+    metrics: FontMetrics,
+    loca_format: i16,
+    horizontal_metric_count: u16,
+}
+
+impl ParsedFont {
+    /// Parses a font into its cacheable owned form.
+    pub fn parse(font: &Font) -> Result<std::sync::Arc<Self>, FontParseError> {
+        let parser = FontParser::parse(font)?;
+        Ok(std::sync::Arc::new(Self {
+            data: font.data_arc(),
+            tables: parser.tables,
+            metrics: parser.metrics,
+            loca_format: parser.loca_format,
+            horizontal_metric_count: parser.horizontal_metric_count,
+        }))
     }
 }

@@ -14,10 +14,7 @@ pub struct Font {
 
 impl Font {
     /// Crea una fuente a partir de sus datos binarios.
-    pub fn new(
-        family: FontFamily,
-        data: impl Into<Arc<[u8]>>,
-    ) -> Self {
+    pub fn new(family: FontFamily, data: impl Into<Arc<[u8]>>) -> Self {
         Self {
             family,
             weight: FontWeight::Regular,
@@ -65,6 +62,11 @@ impl Font {
     /// Datos originales de la fuente.
     pub fn data(&self) -> &[u8] {
         self.data.as_ref()
+    }
+
+    /// Shared font bytes (for parsed-font caching).
+    pub fn data_arc(&self) -> std::sync::Arc<[u8]> {
+        self.data.clone()
     }
 
     /// Tamaño de la fuente en bytes.

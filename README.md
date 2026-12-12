@@ -616,6 +616,22 @@ with capped element counts (100/1000/10000) and an
 optional overlay showing backend, stage times, history
 percentiles, memory/budget and a frame-time sparkline
 with 60 Hz (16.7 ms) and 120 Hz (8.3 ms) budget lines.
+Phase 06B makes layout incremental: a content-addressed
+cache of measured layout skeletons (keyed by subtree
+hash, available width and font generation; paint-only
+changes reuse the measure, Custom-paint subtrees are
+never cached), parsed-font and shaped-text caches in the
+typography manager, structural reconciliation counters
+(reused/updated/inserted/removed/replaced/reordered +
+duplicate-key detection), and damage tracking against
+the previous frame's bounds with effect margins.
+Rasterization is still complete in 06B (partial raster
+needs retained pixels — 06C), and diagnostics say so.
+`Frame::set_layout_cache_enabled(false)` restores the
+full reference measure path for differential testing;
+incremental and full renders are pixel- and hit-area-
+identical across mutation sequences (tested).
+
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/
 CPU optimization (06E) and adaptive scheduling (06F) —

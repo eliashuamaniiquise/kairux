@@ -115,6 +115,20 @@ pub struct FrameStats {
     pub gpu_present_duration: Duration,
     /// Frames skipped at acquire (backend lifetime).
     pub gpu_frames_skipped: u64,
+    /// Layout-cache subtree hits in this frame (06B).
+    pub layout_cache_hits: u64,
+    /// Layout-cache misses (nodes actually measured) this frame.
+    pub layout_cache_misses: u64,
+    /// Merged damage regions vs the previous frame (06B).
+    pub damage_regions: usize,
+    /// Percentage of the viewport covered by damage (100 = full).
+    pub damage_area_percent: f64,
+    /// True when damage escalated to the full viewport.
+    pub damage_full: bool,
+    /// True when this frame was actually rasterized partially
+    /// (06B: always false — damage is tracked, rasterization
+    /// stays complete until 06C retains pixels).
+    pub partial_raster: bool,
 }
 
 /// Real GPU facts of the active backend (diagnostics).
@@ -303,6 +317,13 @@ pub struct Frame {
     strict_gpu: bool,
     /// Monotonic rendered-frame counter (FrameStats::frame_id).
     frame_counter: u64,
+    /// Incremental layout cache (06B); bypassable for the
+    /// full reference path.
+    layout_cache: super::layout_cache::LayoutCache,
+    layout_cache_enabled: bool,
+    /// Previous frame's absolute node bounds by identity
+    /// path (damage tracking baseline).
+    prev_bounds: std::collections::HashMap<u64, (i32, i32, i32, i32)>,
 }
 
 impl Frame {
@@ -362,6 +383,9 @@ impl Frame {
             last_stats: FrameStats::default(),
             strict_gpu,
             frame_counter: 0,
+            layout_cache: super::layout_cache::LayoutCache::default(),
+            layout_cache_enabled: true,
+            prev_bounds: std::collections::HashMap::new(),
         })
     }
 
@@ -442,6 +466,7 @@ impl Frame {
             self.backend.density(),
         );
         if before != after {
+            self.invalidate_incremental_caches();
             self.hit_areas.clear();
             self.scroll_areas.clear();
             self.text_areas.clear();
@@ -503,6 +528,33 @@ impl Frame {
         self.backend.clear_native_surface();
     }
 
+    /// Enables/disables the incremental layout cache (06B).
+    /// Disabled = the full reference measure path.
+    pub fn set_layout_cache_enabled(&mut self, enabled: bool) {
+        self.layout_cache_enabled = enabled;
+        if !enabled {
+            self.layout_cache.clear();
+        }
+    }
+
+    /// (hits, misses, entries) accumulated by the layout cache.
+    pub fn layout_cache_stats(&self) -> (u64, u64, usize) {
+        (
+            self.layout_cache.hits,
+            self.layout_cache.misses,
+            self.layout_cache.entries(),
+        )
+    }
+
+    /// Drops all incremental caches (layout skeleton cache
+    /// and previous-frame bounds). Global changes (resize,
+    /// density, theme, font registration) call this through
+    /// the normal invalidation paths; manual use is safe.
+    pub fn invalidate_incremental_caches(&mut self) {
+        self.layout_cache.clear();
+        self.prev_bounds.clear();
+    }
+
     /// True when the backend presents natively (swapchain):
     /// hosts must not also present the CPU mirror.
     pub fn presents_natively(&self) -> bool {
@@ -554,12 +606,25 @@ impl Frame {
         self.text_areas.clear();
         let (width, height) = self.backend.dimensions();
         let layout_started = Instant::now();
-        let mut layout = Layout::measure(root, width, &self.typography)?;
+        let cache_hits_before = self.layout_cache.hits;
+        let cache_misses_before = self.layout_cache.misses;
+        let mut layout = if self.layout_cache_enabled {
+            Layout::measure_with_cache(root, width, &self.typography, &mut self.layout_cache)?
+        } else {
+            Layout::measure(root, width, &self.typography)?
+        };
+        let layout_cache_hits = self.layout_cache.hits - cache_hits_before;
+        let layout_cache_misses = self.layout_cache.misses - cache_misses_before;
         layout.arrange_root(width, height);
         if let Some(target) = target {
             layout.reveal_text_field(target, &mut self.scroll_offsets);
         }
         let layout_duration = layout_started.elapsed();
+        // Damage vs previous frame (06B): computed from the
+        // arranged tree; rasterization stays complete in
+        // 06B (partial raster needs retained pixels, 06C).
+        let (damage_regions, damage_area_percent, damage_full) =
+            self.compute_damage(&layout, width, height);
         let clip = Clip {
             left: 0,
             top: 0,
@@ -649,6 +714,12 @@ impl Frame {
             gpu_acquire_duration: gpu.acquire_duration,
             gpu_present_duration: gpu.present_duration,
             gpu_frames_skipped: gpu.skipped_frames,
+            layout_cache_hits,
+            layout_cache_misses,
+            damage_regions,
+            damage_area_percent,
+            damage_full,
+            partial_raster: false,
         };
         result
     }
@@ -807,5 +878,126 @@ impl Frame {
         }
         let mut output = output;
         self.backend.write_terminal(&mut output)
+    }
+}
+
+/// Conservative effect margin (logical px) around a node's
+/// bounds for damage purposes: elevation shadow, layer
+/// filter spread, backdrop blur radius.
+fn effect_margin(view: &View) -> i32 {
+    let mut margin = i32::from(view.elevation) * 2;
+    if let Some(options) = &view.layer_options {
+        match &options.filter {
+            Some(crate::core::ImageFilter::GaussianBlur { sigma }) => {
+                margin += (sigma * 3.0).ceil() as i32;
+            }
+            Some(crate::core::ImageFilter::DropShadow {
+                offset,
+                blur_sigma,
+                spread,
+                ..
+            }) => {
+                margin += offset.x.abs().ceil() as i32
+                    + offset.y.abs().ceil() as i32
+                    + (blur_sigma * 3.0).ceil() as i32
+                    + spread.ceil() as i32;
+            }
+            None => {}
+        }
+    }
+    if let Some(sigma) = view.backdrop_blur {
+        margin += (sigma * 3.0).ceil() as i32;
+    }
+    margin.min(128)
+}
+
+fn bounds_identity(path: &[usize], kind_tag: u8) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    kind_tag.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn collect_bounds(
+    layout: &Layout<'_>,
+    abs_x: i32,
+    abs_y: i32,
+    path: &mut Vec<usize>,
+    out: &mut HashMap<u64, (i32, i32, i32, i32)>,
+) {
+    let margin = effect_margin(layout.view);
+    let rect = (
+        abs_x - margin,
+        abs_y - margin,
+        abs_x + layout.width as i32 + margin,
+        abs_y + layout.height as i32 + margin,
+    );
+    out.insert(bounds_identity(path, layout.view.kind_tag()), rect);
+    let pad = layout.view.padding as i32;
+    for (index, (dx, dy, child)) in layout.children.iter().enumerate() {
+        path.push(index);
+        collect_bounds(
+            child,
+            abs_x + pad + *dx as i32,
+            abs_y + pad + *dy as i32,
+            path,
+            out,
+        );
+        path.pop();
+    }
+}
+
+impl Frame {
+    /// Damage vs the previous frame (06B): changed/new/
+    /// removed node bounds (effect-expanded), merged
+    /// conservatively to full damage when regions are
+    /// many or cover most of the viewport. Rasterization
+    /// remains complete in this phase; this only tracks.
+    fn compute_damage(
+        &mut self,
+        layout: &Layout<'_>,
+        width: usize,
+        height: usize,
+    ) -> (usize, f64, bool) {
+        let mut new_bounds: HashMap<u64, (i32, i32, i32, i32)> = HashMap::new();
+        let mut path = Vec::new();
+        collect_bounds(layout, 0, 0, &mut path, &mut new_bounds);
+        let (vw, vh) = (width as i64, height as i64);
+        let clip_rect = |r: (i32, i32, i32, i32)| {
+            let x0 = (r.0 as i64).clamp(0, vw);
+            let y0 = (r.1 as i64).clamp(0, vh);
+            let x1 = (r.2 as i64).clamp(0, vw);
+            let y1 = (r.3 as i64).clamp(0, vh);
+            (x0, y0, x1.max(x0), y1.max(y0))
+        };
+        let mut rects: Vec<(i64, i64, i64, i64)> = Vec::new();
+        for (id, rect) in &new_bounds {
+            match self.prev_bounds.get(id) {
+                None => rects.push(clip_rect(*rect)),
+                Some(old) if old != rect => {
+                    rects.push(clip_rect(*old));
+                    rects.push(clip_rect(*rect));
+                }
+                _ => {}
+            }
+        }
+        for (id, rect) in &self.prev_bounds {
+            if !new_bounds.contains_key(id) {
+                rects.push(clip_rect(*rect));
+            }
+        }
+        self.prev_bounds = new_bounds;
+        let viewport_area = (vw * vh).max(1) as f64;
+        let area: f64 = rects
+            .iter()
+            .map(|r| ((r.2 - r.0) * (r.3 - r.1)).max(0) as f64)
+            .sum();
+        let percent = (area / viewport_area * 100.0).min(100.0);
+        if rects.len() > 8 || percent > 50.0 {
+            (1, 100.0, true)
+        } else {
+            (rects.len(), percent, false)
+        }
     }
 }

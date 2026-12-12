@@ -930,6 +930,40 @@ fn main() {
         );
     }
 
+    // Phase 06B incremental layout: same static scene rendered
+    // repeatedly; second+ renders reuse measured subtrees.
+    // Layout-phase medians with the cache on vs off isolate
+    // the avoided measurement work (build/composition are
+    // unchanged by design in 06B).
+    {
+        let mut frame = Frame::new(1280, 720, Color(24, 32, 44)).expect("frame");
+        for _ in 0..5 {
+            frame.render(&view).expect("warmup incremental");
+        }
+        let mut layouts_on = Vec::new();
+        for _ in 0..30 {
+            frame.render(&view).expect("render incremental");
+            layouts_on.push(frame.frame_stats().layout_duration);
+        }
+        let (on_hit, on_miss, _) = frame.layout_cache_stats();
+        frame.set_layout_cache_enabled(false);
+        let mut layouts_off = Vec::new();
+        for _ in 0..30 {
+            frame.render(&view).expect("render full");
+            layouts_off.push(frame.frame_stats().layout_duration);
+        }
+        let (on_med, _) = median_p95(layouts_on);
+        let (off_med, _) = median_p95(layouts_off);
+        println!(
+            "incremental-layout 1280x720: con-caché layout={:.3} ms (hits={} misses={})  sin-caché layout={:.3} ms  checksum={}",
+            on_med.as_secs_f64() * 1e3,
+            on_hit,
+            on_miss,
+            off_med.as_secs_f64() * 1e3,
+            checksum(&frame),
+        );
+    }
+
     // Phase-02 vector scenarios at a fixed 1280x720 (the pipeline
     // resolutions above are the regression baseline; these add
     // primitive-count scaling on top of the same engine).

@@ -463,6 +463,24 @@ pub struct DiagnosticsInfo {
     pub gpu_pool_reuse_misses: u64,
     pub gpu_budget_aggregate_bytes: usize,
     pub gpu_budget_exceeded: bool,
+    /// Reconciliation counters of the last rebuild (06B).
+    pub recon_visited: u64,
+    pub recon_unchanged: u64,
+    pub recon_updated: u64,
+    pub recon_inserted: u64,
+    pub recon_removed: u64,
+    pub recon_replaced: u64,
+    pub recon_reordered: u64,
+    pub recon_duplicates: u64,
+    /// Layout-cache hits/misses in the last frame.
+    pub layout_cache_hits: u64,
+    pub layout_cache_misses: u64,
+    /// Damage tracking of the last frame (06B): regions,
+    /// viewport percent, full escalation, partial raster.
+    pub damage_regions: usize,
+    pub damage_area_percent: f64,
+    pub damage_full: bool,
+    pub partial_raster: bool,
     /// Estados locales retenidos *antes* de esta construcción
     /// (el snapshot se toma antes de construir; tras aplicar,
     /// el almacén retiene exactamente las claves reclamadas).

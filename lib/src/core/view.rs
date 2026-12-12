@@ -120,9 +120,166 @@ pub struct View {
 
 impl View {
     /// Mark a subtree as replaceable by a layout with the same name.
+
+    /// Structural hash of everything that can affect
+    /// *measurement* of this subtree (06B incremental
+    /// layout), plus whether the subtree contains Custom
+    /// paint (whose `measure()` cannot be hashed — such
+    /// subtrees are never cache-reused). Paint-only fields
+    /// (colors, radius, elevation, layer options, button,
+    /// pressed overlay, backdrop) are deliberately
+    /// excluded: changing them reuses the cached measure.
+    pub(crate) fn layout_hash(&self) -> (u64, bool) {
+        use std::hash::{Hash, Hasher};
+        fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
+            value.hash(hasher);
+        }
+        fn disc<T>(value: &T) -> u64 {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::mem::discriminant(value).hash(&mut h);
+            h.finish()
+        }
+        fn family_hash(family: &FontFamily) -> u64 {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            match family {
+                FontFamily::Roboto => 0u8.hash(&mut h),
+                FontFamily::Custom(name) => {
+                    1u8.hash(&mut h);
+                    name.as_ref().hash(&mut h);
+                }
+            }
+            h.finish()
+        }
+        fn style_hash(style: &crate::typography::TextStyle) -> u64 {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            style.size.to_bits().hash(&mut h);
+            style.weight.value().hash(&mut h);
+            disc(&style.style).hash(&mut h);
+            disc(&style.width).hash(&mut h);
+            style.letter_spacing.to_bits().hash(&mut h);
+            style.line_height.map(|v| v.to_bits()).hash(&mut h);
+            h.finish()
+        }
+        fn hash_node(view: &View, hasher: &mut impl Hasher) -> bool {
+            let mut has_custom = false;
+            mix(hasher, view.padding);
+            mix(hasher, view.gap);
+            mix(hasher, view.flex);
+            mix(hasher, view.stretch);
+            mix(hasher, disc(&view.main_alignment));
+            mix(hasher, disc(&view.cross_alignment));
+            mix(hasher, view.content_max_width);
+            match &view.content {
+                Content::Image(_, w, h, _) => {
+                    mix(hasher, 1u8);
+                    mix(hasher, *w);
+                    mix(hasher, *h);
+                }
+                Content::Stack(flow, children) => {
+                    mix(hasher, 2u8);
+                    mix(hasher, disc(flow));
+                    mix(hasher, children.len());
+                    for child in children {
+                        has_custom |= hash_node(child, hasher);
+                    }
+                }
+                Content::Scroll(_, child) => {
+                    mix(hasher, 3u8);
+                    has_custom |= hash_node(child, hasher);
+                }
+                Content::Box {
+                    child,
+                    width,
+                    height,
+                    min_width,
+                    max_width,
+                    min_height,
+                    max_height,
+                    ..
+                } => {
+                    mix(hasher, 4u8);
+                    mix(hasher, *width);
+                    mix(hasher, *height);
+                    mix(hasher, *min_width);
+                    mix(hasher, *max_width);
+                    mix(hasher, *min_height);
+                    mix(hasher, *max_height);
+                    has_custom |= hash_node(child, hasher);
+                }
+                Content::Typography {
+                    value,
+                    style,
+                    family,
+                    wrap,
+                    align,
+                    ..
+                } => {
+                    mix(hasher, 5u8);
+                    mix(hasher, value.as_str());
+                    mix(hasher, style_hash(style));
+                    mix(hasher, family_hash(family));
+                    mix(hasher, disc(wrap));
+                    mix(hasher, disc(align));
+                }
+                Content::TextField {
+                    text,
+                    placeholder,
+                    style,
+                    family,
+                    ..
+                } => {
+                    mix(hasher, 6u8);
+                    let shown: &str = if text.is_empty() {
+                        placeholder.as_deref().unwrap_or("")
+                    } else {
+                        text
+                    };
+                    mix(hasher, shown);
+                    mix(hasher, style_hash(style));
+                    mix(hasher, family_hash(family));
+                }
+                Content::Reveal(progress, child) => {
+                    mix(hasher, 7u8);
+                    mix(hasher, *progress);
+                    has_custom |= hash_node(child, hasher);
+                }
+                Content::Custom(_) => {
+                    mix(hasher, 8u8);
+                    has_custom = true;
+                }
+            }
+            has_custom
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let has_custom = hash_node(self, &mut hasher);
+        (hasher.finish(), has_custom)
+    }
+
+    /// Content-kind discriminant (reconciliation: same
+    /// position, different kind = replaced).
+    pub(crate) fn kind_tag(&self) -> u8 {
+        match &self.content {
+            Content::Image(..) => 1,
+            Content::Stack(..) => 2,
+            Content::Scroll(..) => 3,
+            Content::Box { .. } => 4,
+            Content::Typography { .. } => 5,
+            Content::TextField { .. } => 6,
+            Content::Reveal(..) => 7,
+            Content::Custom(_) => 8,
+        }
+    }
+
     pub fn live_region(mut self, name: impl Into<String>) -> Self {
         self.live_region = Some(name.into());
         self
+    }
+
+    pub(crate) fn live_region_name(&self) -> Option<&str> {
+        self.live_region.as_deref()
     }
 
     pub(crate) fn default_live_region(mut self, name: &str) -> Self {

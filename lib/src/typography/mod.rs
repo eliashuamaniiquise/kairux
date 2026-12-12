@@ -36,7 +36,7 @@ pub use font::Font;
 
 pub use glyph::{Glyph, GlyphId, GlyphMetrics};
 
-pub use parser::{FontMetrics, FontParseError, FontParser, HorizontalMetrics};
+pub use parser::{FontMetrics, FontParseError, FontParser, HorizontalMetrics, ParsedFont};
 
 pub use rasterizer::{RasterError, Rasterizer};
 

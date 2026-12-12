@@ -20,12 +20,13 @@
 mod backend;
 pub(super) mod canvas;
 mod commands;
-mod compositor;
 mod composition;
+mod compositor;
 mod display_list;
 mod effects;
 mod frame;
 mod layout;
+mod layout_cache;
 mod painter;
 mod raster;
 mod surface;

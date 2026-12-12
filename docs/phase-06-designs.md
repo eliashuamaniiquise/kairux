@@ -45,6 +45,24 @@ on-device Diagnostics on a physical Adreno 619).
 
 ## 06B — Incremental Layout & Rendering
 
+**Implemented in 06B (commit `0.0.0-1k`+):** content-addressed
+layout skeleton cache (subtree hash over layout-relevant
+fields only; paint-only changes hit; Custom subtrees never
+cached), parsed-font + shaped-layout caches in the
+typography manager (the per-measure `FontParser::parse`
+was a dominant repeated cost), structural reconciliation
+counters (unchanged/updated/inserted/removed/replaced/
+reordered/duplicates), and damage tracking (previous vs
+current bounds with effect margins, escalating to full).
+Rasterization stays complete (partial raster needs
+retained pixels — 06C), reported honestly as
+`partial_raster: false`. Measured on the bench scene:
+layout phase 0.021 ms → 0.017 ms with root-hit reuse;
+on-device Lab overlay shows layout ≈ 0.11 ms for its
+27-node tree after warm-up vs ≈ 5–6 ms full layout in 06A.
+
+Original design notes:
+
 - Dirty flags on View nodes: rebuild only collects changed
   subtrees (State writes already know the mutated key).
 - Layout invalidation keyed by (subtree identity,

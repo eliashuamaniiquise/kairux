@@ -286,6 +286,8 @@ pub struct Runtime<A: Application> {
     /// Executed frames that reached presentation (native
     /// present or mirror ready).
     frames_presented: u64,
+    /// Reconciliation counters of the last rebuild (06B).
+    recon_last: history::ReconStats,
     keyboard_scroll: keyboard_scroll::KeyboardScroll,
     /// Estado local de componentes (`widgets::state`), propiedad
     /// del runtime: sobrevive a reconstrucciones y a la
@@ -490,6 +492,20 @@ impl<A: Application> Runtime<A> {
                 gpu_pool_reuse_misses: gpu.pool_reuse_misses,
                 gpu_budget_aggregate_bytes: gpu.budget_aggregate_bytes,
                 gpu_budget_exceeded: gpu.budget_exceeded,
+                recon_visited: 0,
+                recon_unchanged: 0,
+                recon_updated: 0,
+                recon_inserted: 0,
+                recon_removed: 0,
+                recon_replaced: 0,
+                recon_reordered: 0,
+                recon_duplicates: 0,
+                layout_cache_hits: frame_stats.layout_cache_hits,
+                layout_cache_misses: frame_stats.layout_cache_misses,
+                damage_regions: frame_stats.damage_regions,
+                damage_area_percent: frame_stats.damage_area_percent,
+                damage_full: frame_stats.damage_full,
+                partial_raster: frame_stats.partial_raster,
                 backend: frame.backend_name().to_string(),
             }
         };
@@ -522,6 +538,7 @@ impl<A: Application> Runtime<A> {
             frames_requested: 0,
             frames_executed: 0,
             frames_presented: 0,
+            recon_last: history::ReconStats::default(),
             live_text: Vec::new(),
             live_layouts: Default::default(),
             keyboard_scroll: keyboard_scroll::KeyboardScroll::default(),
@@ -1130,6 +1147,20 @@ impl<A: Application> Runtime<A> {
             gpu_pool_reuse_misses: gpu.pool_reuse_misses,
             gpu_budget_aggregate_bytes: gpu.budget_aggregate_bytes,
             gpu_budget_exceeded: gpu.budget_exceeded,
+            recon_visited: self.recon_last.visited,
+            recon_unchanged: self.recon_last.unchanged,
+            recon_updated: self.recon_last.updated,
+            recon_inserted: self.recon_last.inserted,
+            recon_removed: self.recon_last.removed,
+            recon_replaced: self.recon_last.replaced,
+            recon_reordered: self.recon_last.reordered,
+            recon_duplicates: self.recon_last.duplicates,
+            layout_cache_hits: frame_stats.layout_cache_hits,
+            layout_cache_misses: frame_stats.layout_cache_misses,
+            damage_regions: frame_stats.damage_regions,
+            damage_area_percent: frame_stats.damage_area_percent,
+            damage_full: frame_stats.damage_full,
+            partial_raster: frame_stats.partial_raster,
             backend: self.frame.backend_name().to_string(),
         }
     }
@@ -1156,6 +1187,11 @@ impl<A: Application> Runtime<A> {
             self.last_build_duration = build_started.elapsed();
             self.store = store;
             let (root, outcome) = built?;
+            {
+                let mut stats = history::ReconStats::default();
+                history::reconcile(&self.root, &root, &mut stats);
+                self.recon_last = stats;
+            }
             self.root = root;
             for (name, layout) in &self.live_layouts {
                 if let Some(region) = self.root.find_live_region(name) {
