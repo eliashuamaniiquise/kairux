@@ -14,6 +14,7 @@
 //! campos de `View` son independientes salvo fondo/degradado,
 //! así que el orden solo es observable ahí.
 
+use crate::core::{BlendMode, ColorA, ImageFilter, LayerOptions, Vector};
 use crate::{Color, CrossAxisAlignment, MainAxisAlignment, View};
 
 #[derive(Clone, Copy)]
@@ -37,6 +38,8 @@ pub(crate) struct ViewModifiers {
     main_alignment: Option<MainAxisAlignment>,
     cross_alignment: Option<CrossAxisAlignment>,
     stretch: bool,
+    layer_options: Option<LayerOptions>,
+    backdrop_blur: Option<f32>,
 }
 
 impl ViewModifiers {
@@ -50,11 +53,7 @@ impl ViewModifiers {
 
     /// Modificadores con fondo, padding y radio por defecto del
     /// componente (Chip/Badge); los setters del builder los pisan.
-    pub(crate) fn with_surface(
-        background: Option<Color>,
-        padding: usize,
-        radius: usize,
-    ) -> Self {
+    pub(crate) fn with_surface(background: Option<Color>, padding: usize, radius: usize) -> Self {
         Self {
             background: background.map(Background::Solid),
             padding: Some(padding),
@@ -119,6 +118,41 @@ impl ViewModifiers {
         self.stretch = true;
     }
 
+    fn layer_options_or_default(&mut self) -> &mut LayerOptions {
+        self.layer_options.get_or_insert_with(LayerOptions::default)
+    }
+
+    pub(crate) fn set_opacity(&mut self, opacity: u8) {
+        self.layer_options_or_default().opacity = opacity;
+    }
+
+    pub(crate) fn set_blur(&mut self, sigma: f32) {
+        self.layer_options_or_default().filter = Some(ImageFilter::GaussianBlur { sigma });
+    }
+
+    pub(crate) fn set_backdrop_blur(&mut self, sigma: f32) {
+        self.backdrop_blur = Some(sigma);
+    }
+
+    pub(crate) fn set_blend_mode(&mut self, mode: BlendMode) {
+        self.layer_options_or_default().blend_mode = mode;
+    }
+
+    pub(crate) fn set_drop_shadow(
+        &mut self,
+        color: ColorA,
+        offset: Vector,
+        blur_sigma: f32,
+        spread: f32,
+    ) {
+        self.layer_options_or_default().filter = Some(ImageFilter::DropShadow {
+            color,
+            offset,
+            blur_sigma,
+            spread,
+        });
+    }
+
     /// Aplica los modificadores en el orden documentado del módulo.
     pub(crate) fn apply(self, view: View) -> View {
         let view = match self.background {
@@ -168,7 +202,32 @@ impl ViewModifiers {
             Some(alignment) => view.cross_alignment(alignment),
             None => view,
         };
-        if self.stretch { view.stretch() } else { view }
+        let view = if self.stretch { view.stretch() } else { view };
+        // Visual effects last (they wrap the finished subtree;
+        // layout and hit-testing do not depend on them).
+        let view = match self.layer_options {
+            Some(options) => if options.opacity != 255 {
+                view.opacity(options.opacity)
+            } else {
+                view
+            }
+            .blend_mode(options.blend_mode),
+            None => view,
+        };
+        let view = match self.layer_options.and_then(|o| o.filter) {
+            Some(ImageFilter::GaussianBlur { sigma }) => view.blur(sigma),
+            Some(ImageFilter::DropShadow {
+                color,
+                offset,
+                blur_sigma,
+                spread,
+            }) => view.drop_shadow(color, offset, blur_sigma, spread),
+            None => view,
+        };
+        match self.backdrop_blur {
+            Some(sigma) => view.backdrop_blur(sigma),
+            None => view,
+        }
     }
 }
 
@@ -194,6 +253,43 @@ macro_rules! box_modifiers {
 
         pub fn elevation(mut self, depth: u8) -> Self {
             self.modifiers.set_elevation(depth);
+            self
+        }
+
+        /// Group opacity of this node's layer (visual only).
+        pub fn opacity(mut self, opacity: u8) -> Self {
+            self.modifiers.set_opacity(opacity);
+            self
+        }
+
+        /// Gaussian blur of this node's layer (logical sigma).
+        pub fn blur(mut self, sigma: f32) -> Self {
+            self.modifiers.set_blur(sigma);
+            self
+        }
+
+        /// Experimental backdrop blur behind this node.
+        pub fn backdrop_blur(mut self, sigma: f32) -> Self {
+            self.modifiers.set_backdrop_blur(sigma);
+            self
+        }
+
+        /// Blend mode of this node's layer onto its parent.
+        pub fn blend_mode(mut self, mode: $crate::core::BlendMode) -> Self {
+            self.modifiers.set_blend_mode(mode);
+            self
+        }
+
+        /// Advanced drop shadow behind this node's layer.
+        pub fn drop_shadow(
+            mut self,
+            color: $crate::core::ColorA,
+            offset: $crate::core::Vector,
+            blur_sigma: f32,
+            spread: f32,
+        ) -> Self {
+            self.modifiers
+                .set_drop_shadow(color, offset, blur_sigma, spread);
             self
         }
 
@@ -249,6 +345,43 @@ macro_rules! stack_modifiers {
 
         pub fn elevation(mut self, depth: u8) -> Self {
             self.modifiers.set_elevation(depth);
+            self
+        }
+
+        /// Group opacity of this node's layer (visual only).
+        pub fn opacity(mut self, opacity: u8) -> Self {
+            self.modifiers.set_opacity(opacity);
+            self
+        }
+
+        /// Gaussian blur of this node's layer (logical sigma).
+        pub fn blur(mut self, sigma: f32) -> Self {
+            self.modifiers.set_blur(sigma);
+            self
+        }
+
+        /// Experimental backdrop blur behind this node.
+        pub fn backdrop_blur(mut self, sigma: f32) -> Self {
+            self.modifiers.set_backdrop_blur(sigma);
+            self
+        }
+
+        /// Blend mode of this node's layer onto its parent.
+        pub fn blend_mode(mut self, mode: $crate::core::BlendMode) -> Self {
+            self.modifiers.set_blend_mode(mode);
+            self
+        }
+
+        /// Advanced drop shadow behind this node's layer.
+        pub fn drop_shadow(
+            mut self,
+            color: $crate::core::ColorA,
+            offset: $crate::core::Vector,
+            blur_sigma: f32,
+            spread: f32,
+        ) -> Self {
+            self.modifiers
+                .set_drop_shadow(color, offset, blur_sigma, spread);
             self
         }
 

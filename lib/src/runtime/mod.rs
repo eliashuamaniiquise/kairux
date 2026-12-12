@@ -345,6 +345,15 @@ impl<A: Application> Runtime<A> {
                 layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,
                 composition_ms: frame_stats.composition_duration.as_secs_f64() * 1e3,
                 raster_ms: frame_stats.raster_duration.as_secs_f64() * 1e3,
+                layers_active_max: frame_stats.layers_active_max,
+                layers_completed: frame_stats.layers_completed,
+                surfaces_allocated: frame_stats.surfaces_allocated,
+                surfaces_reused: frame_stats.surfaces_reused,
+                intermediate_bytes: frame_stats.intermediate_bytes,
+                peak_intermediate_bytes: frame_stats.peak_intermediate_bytes,
+                layer_composite_ms: frame_stats.layer_composite_duration.as_secs_f64() * 1e3,
+                filter_ms: frame_stats.filter_duration.as_secs_f64() * 1e3,
+                pixels_processed: frame_stats.pixels_processed,
                 backend: frame.backend_name().to_string(),
             }
         };
@@ -848,6 +857,15 @@ impl<A: Application> Runtime<A> {
             layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,
             composition_ms: frame_stats.composition_duration.as_secs_f64() * 1e3,
             raster_ms: frame_stats.raster_duration.as_secs_f64() * 1e3,
+            layers_active_max: frame_stats.layers_active_max,
+            layers_completed: frame_stats.layers_completed,
+            surfaces_allocated: frame_stats.surfaces_allocated,
+            surfaces_reused: frame_stats.surfaces_reused,
+            intermediate_bytes: frame_stats.intermediate_bytes,
+            peak_intermediate_bytes: frame_stats.peak_intermediate_bytes,
+            layer_composite_ms: frame_stats.layer_composite_duration.as_secs_f64() * 1e3,
+            filter_ms: frame_stats.filter_duration.as_secs_f64() * 1e3,
+            pixels_processed: frame_stats.pixels_processed,
             backend: self.frame.backend_name().to_string(),
         }
     }

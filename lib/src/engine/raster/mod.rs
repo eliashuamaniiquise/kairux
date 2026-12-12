@@ -20,7 +20,7 @@ mod stroke;
 use crate::core::{FillRule, Paint, PaintStyle};
 use crate::core::{Path, Transform2D};
 
-use super::surface::{EffectiveClip, Surface};
+use super::surface::{Clip, EffectiveClip, RgbaSurface, Surface};
 
 /// Total (transform × density) mapping and its inverse, for
 /// evaluating gradients in the path's local logical space.
@@ -83,6 +83,129 @@ pub(super) fn draw_path(
             scanline::composite_mask(surface, &mask, &fill_paint, inverse_total, &clip.rotated);
         }
     }
+}
+
+fn translate_contours(
+    contours: &[curves::FlatContour],
+    dx: f32,
+    dy: f32,
+) -> Vec<curves::FlatContour> {
+    contours
+        .iter()
+        .map(|contour| curves::FlatContour {
+            points: contour
+                .points
+                .iter()
+                .map(|&(x, y)| (x + dx, y + dy))
+                .collect(),
+            closed: contour.closed,
+        })
+        .collect()
+}
+
+/// Same rasterization as `draw_path`, but onto an RGBA layer
+/// surface whose pixel (0, 0) sits at device-physical
+/// (`origin_x`, `origin_y`). Geometry is flattened in device
+/// space, translated to layer-local pixels, and composited
+/// premultiplied with the paint's blend mode.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_path_rgba(
+    surface: &mut RgbaSurface,
+    origin_x: i64,
+    origin_y: i64,
+    path: &Path,
+    transform: Transform2D,
+    paint: &Paint,
+    clip: &EffectiveClip,
+    density: f32,
+) {
+    if paint.opacity == 0 || !paint.is_finite() {
+        return;
+    }
+    let (width, height) = surface.pixel_dimensions();
+    let device_clip = clip.axis.scaled_f32(density);
+    let clamp_coord = |v: i64, max: usize| v.clamp(0, max as i64) as usize;
+    let left = clamp_coord(device_clip.left as i64 - origin_x, width);
+    let top = clamp_coord(device_clip.top as i64 - origin_y, height);
+    let right = clamp_coord(device_clip.right as i64 - origin_x, width).max(left);
+    let bottom = clamp_coord(device_clip.bottom as i64 - origin_y, height).max(top);
+    let local_clip = Clip {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    if right <= left || bottom <= top {
+        return;
+    }
+    let (total, inverse_total) = total_mapping(transform, density);
+    let contours = curves::flatten(path, total, 1.0);
+    let contours = translate_contours(&contours, -(origin_x as f32), -(origin_y as f32));
+
+    match paint.style {
+        PaintStyle::Fill => {
+            let mask = scanline::rasterize_union(&contours, local_clip, paint.fill_rule);
+            scanline::composite_mask_rgba(
+                surface,
+                &mask,
+                paint,
+                inverse_total,
+                &clip.rotated,
+                origin_x,
+                origin_y,
+                density,
+            );
+        }
+        PaintStyle::Stroke => {
+            let det = transform.determinant().abs();
+            let linear_scale = det.sqrt();
+            let linear_scale = if linear_scale.is_finite() && linear_scale > 0.0 {
+                linear_scale
+            } else {
+                1.0
+            };
+            let outlines = stroke::stroke_outlines(
+                &contours,
+                paint.stroke_width * density * linear_scale,
+                paint.cap,
+                paint.join,
+                paint.miter_limit,
+            );
+            if outlines.is_empty() {
+                return;
+            }
+            let fill_paint = Paint {
+                style: PaintStyle::Fill,
+                ..paint.clone()
+            };
+            let mask = scanline::rasterize_union(&outlines, local_clip, FillRule::NonZero);
+            scanline::composite_mask_rgba(
+                surface,
+                &mask,
+                &fill_paint,
+                inverse_total,
+                &clip.rotated,
+                origin_x,
+                origin_y,
+                density,
+            );
+        }
+    }
+}
+
+/// Rasterizes a path's coverage in device physical pixels
+/// (for opacity path masks): returns the mask's device origin,
+/// size and coverage values (0.0..=1.0, row-major).
+pub(super) fn rasterize_path_coverage(
+    path: &Path,
+    transform: Transform2D,
+    density: f32,
+    clip: Clip,
+) -> (usize, usize, usize, usize, Vec<f32>) {
+    let (total, _) = total_mapping(transform, density);
+    let contours = curves::flatten(path, total, 1.0);
+    let mask = scanline::rasterize_union(&contours, clip, FillRule::NonZero);
+    (mask.x, mask.y, mask.width, mask.height, mask.values)
 }
 
 #[cfg(test)]

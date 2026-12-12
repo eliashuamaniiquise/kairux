@@ -244,6 +244,7 @@ impl Surface {
     /// Ajusta las dimensiones lógicas con densidad fraccionaria
     /// (validada y con el conteo físico comprobado antes de
     /// modificar la superficie actual).
+    #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
     pub(super) fn resize_with_density(
         &mut self,
         width: usize,
@@ -260,6 +261,7 @@ impl Surface {
     /// ventana nativa de 1080×2400 a 2.75×): las lógicas se
     /// derivan redondeando `physical / density` y pueden no
     /// reconstruir exactamente las físicas al realimentarlas.
+    #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
     pub(super) fn resize_physical_with_density(
         &mut self,
         physical_width: usize,
@@ -323,6 +325,10 @@ impl Surface {
 
     pub(super) fn pixels(&self) -> &[Color] {
         &self.pixels
+    }
+
+    pub(super) fn pixels_mut(&mut self) -> &mut [Color] {
+        &mut self.pixels
     }
 
     pub(super) fn background(&self) -> Color {
@@ -399,9 +405,6 @@ impl Surface {
 /// translucent layers without flattening to opaque — and as
 /// the validation target for alpha values (PAM export).
 /// Geometry/density rules mirror `Surface` exactly.
-// Exercised by surface tests; wired into layer compositing when a
-// retained-layers phase needs it (see phase report).
-#[allow(dead_code)]
 pub(super) struct RgbaSurface {
     logical_width: usize,
     logical_height: usize,
@@ -412,8 +415,94 @@ pub(super) struct RgbaSurface {
     background: Premultiplied,
 }
 
+// The density-based constructors/accessors below mirror
+// `Surface` and are exercised by unit tests (PAM alpha
+// validation); the layer path uses the physical-size API.
 #[allow(dead_code)]
 impl RgbaSurface {
+    /// Transparent surface of an exact physical size (layer
+    /// targets and the surface pool; density stays 1.0 because
+    /// layer geometry is already in physical pixels).
+    pub(super) fn new_transparent_physical(width: usize, height: usize) -> io::Result<Self> {
+        Self::new(width, height, ColorA::default())
+    }
+
+    /// Resizes to an exact physical size and clears to
+    /// transparent (pool reuse path).
+    pub(super) fn resize_physical(&mut self, width: usize, height: usize) -> io::Result<()> {
+        let count = Surface::pixel_count(width, height)?;
+        self.pixels
+            .try_reserve(count.saturating_sub(self.pixels.len()))
+            .map_err(io::Error::other)?;
+        self.pixels.resize(count, Premultiplied::TRANSPARENT);
+        self.pixels.fill(Premultiplied::TRANSPARENT);
+        self.logical_width = width;
+        self.logical_height = height;
+        self.physical_width = width;
+        self.physical_height = height;
+        self.density = 1.0;
+        self.background = Premultiplied::TRANSPARENT;
+        Ok(())
+    }
+
+    /// Clears every pixel to transparent black.
+    pub(super) fn clear_transparent(&mut self) {
+        self.pixels.fill(Premultiplied::TRANSPARENT);
+    }
+
+    /// Row-major premultiplied pixels (stride = physical width).
+    pub(super) fn pixels(&self) -> &[Premultiplied] {
+        &self.pixels
+    }
+
+    pub(super) fn pixels_mut(&mut self) -> &mut [Premultiplied] {
+        &mut self.pixels
+    }
+
+    /// Bytes held by the pixel buffer.
+    pub(super) fn byte_len(&self) -> usize {
+        self.pixels.len() * core::mem::size_of::<Premultiplied>()
+    }
+
+    pub(super) fn premult_at(&self, x: usize, y: usize) -> Premultiplied {
+        if x < self.physical_width && y < self.physical_height {
+            self.pixels[y * self.physical_width + x]
+        } else {
+            Premultiplied::TRANSPARENT
+        }
+    }
+
+    pub(super) fn set_premult(&mut self, x: usize, y: usize, value: Premultiplied) {
+        if x < self.physical_width && y < self.physical_height {
+            self.pixels[y * self.physical_width + x] = value;
+        }
+    }
+
+    /// Blends one premultiplied source pixel under `mode`.
+    /// Out-of-bounds writes are ignored.
+    pub(super) fn blend_pixel(
+        &mut self,
+        x: usize,
+        y: usize,
+        source: Premultiplied,
+        mode: crate::core::BlendMode,
+    ) {
+        if x < self.physical_width && y < self.physical_height {
+            let index = y * self.physical_width + x;
+            self.pixels[index] = source.blend(mode, self.pixels[index]);
+        }
+    }
+
+    /// Multiplies every channel by `factor`/255 (group opacity
+    /// and mask factors, applied exactly once per pixel).
+    pub(super) fn scale_alpha(&mut self, factor: u8) {
+        if factor == 255 {
+            return;
+        }
+        for pixel in &mut self.pixels {
+            *pixel = pixel.scaled(factor);
+        }
+    }
     pub(super) fn new(width: usize, height: usize, background: ColorA) -> io::Result<Self> {
         let count = Surface::pixel_count(width, height)?;
         let mut pixels = Vec::new();
@@ -431,6 +520,7 @@ impl RgbaSurface {
         })
     }
 
+    #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
     pub(super) fn resize_with_density(
         &mut self,
         width: usize,
@@ -445,6 +535,7 @@ impl RgbaSurface {
         self.resize_checked(width, height, physical_width, physical_height, density)
     }
 
+    #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
     pub(super) fn resize_physical_with_density(
         &mut self,
         physical_width: usize,

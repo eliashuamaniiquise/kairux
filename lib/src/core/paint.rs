@@ -1,13 +1,12 @@
 //! Visual paint properties and the recording sink contract.
 //!
 //! `Paint`/`Brush` describe *how* geometry is filled or
-//! stroked, independent of widgets. Only what the CPU backend
-//! actually rasterizes today is exposed as functional (solid
-//! and linear-gradient brushes, fill/stroke, stroke width,
-//! opacity, fill rule); future capabilities (radial gradients,
-//! stroke joins/caps, patterns, filters, shaders) are named
-//! here as extension points in docs only — they are NOT
-//! represented as working API until implemented.
+//! stroked, independent of widgets. Everything exposed here is
+//! implemented by the CPU backend: solid/linear/multi-stop and
+//! radial brushes, fill/stroke with caps/joins/miter limit,
+//! opacity, fill rule and blend mode, plus the layer/effect
+//! surface of `super::effects` (layer options, filters, masks)
+//! reached through the `PaintSink` layer methods below.
 //!
 //! Opacity blends over the current RGB surface with the same
 //! coverage mixing the text/image paths already use; the
@@ -15,8 +14,9 @@
 //! report): alpha lives in the paint, per draw.
 
 use crate::Color;
-use crate::core::color::Premultiplied;
+use crate::core::color::{BlendMode, Premultiplied};
 
+use super::effects::{LayerOptions, OpacityMask};
 use super::vector::{Path, Point, Rect, Vector};
 
 /// Interpolates gradient stops in premultiplied space at
@@ -221,6 +221,9 @@ pub struct Paint {
     /// Miter length limit (ratio over half-width; below 1 acts
     /// as 1). Ignored unless `join` is `Miter`.
     pub miter_limit: f32,
+    /// How this paint blends with the destination (premultiplied
+    /// space). `SourceOver` (default) preserves Phase-03 behavior.
+    pub blend_mode: BlendMode,
 }
 
 impl Default for Paint {
@@ -234,6 +237,7 @@ impl Default for Paint {
             cap: StrokeCap::Butt,
             join: StrokeJoin::Miter,
             miter_limit: 4.0,
+            blend_mode: BlendMode::SourceOver,
         }
     }
 }
@@ -287,6 +291,34 @@ impl Paint {
     pub fn with_miter_limit(mut self, limit: f32) -> Self {
         self.miter_limit = limit;
         self
+    }
+
+    pub fn with_blend_mode(mut self, blend_mode: BlendMode) -> Self {
+        self.blend_mode = blend_mode;
+        self
+    }
+
+    /// Brush alpha at a logical point (0..255) without paying
+    /// for the RGB unpremultiply — the opacity-mask fast path.
+    pub fn sample_alpha(&self, point: Point) -> u8 {
+        match &self.brush {
+            Brush::Solid(_) | Brush::LinearGradient { .. } => 255,
+            Brush::LinearGradientMulti { stops, .. } => {
+                interpolate_stops(stops, self.gradient_t(point)).a
+            }
+            Brush::RadialGradient {
+                center,
+                radius,
+                stops,
+            } => {
+                let t = if *radius > 0.0 && radius.is_finite() {
+                    point.distance_to(*center) / *radius
+                } else {
+                    0.0
+                };
+                interpolate_stops(stops, t).a
+            }
+        }
     }
 
     /// Brush color at gradient parameter `t` (clamped 0..1);
@@ -403,6 +435,38 @@ pub trait PaintSink {
     /// matching `Transform2D::from_rotation`).
     fn rotate(&mut self, radians: f32);
     fn clip_rect(&mut self, rect: Rect);
+
+    /// Opens an offscreen layer (group opacity / filter / blend
+    /// apply to the finished group, not per command). Bounds
+    /// default to the current clip; prefer
+    /// `save_layer_with_bounds` for small layers. Default: no-op
+    /// (direct drawing) for sinks without layer support.
+    fn save_layer(&mut self, _options: &LayerOptions) {}
+
+    /// Opens a layer bounded to `bounds` (device logical space
+    /// at this point of the recording, i.e. the current
+    /// transform applies), expanded by the filter margin at
+    /// execution so blur/shadows never clip themselves.
+    fn save_layer_with_bounds(&mut self, _bounds: Rect, _options: &LayerOptions) {}
+
+    /// Closes the innermost layer opened with `save_layer*`.
+    /// Also discards clips pushed inside it (the backend
+    /// truncates its clip stack to the layer's starting depth).
+    fn restore_layer(&mut self) {}
+
+    /// Pushes an opacity mask captured by the next `save_layer*`
+    /// (and by layers opened while it is on the stack).
+    fn push_opacity_mask(&mut self, _mask: &OpacityMask) {}
+
+    /// Pops the innermost opacity mask.
+    fn pop_opacity_mask(&mut self) {}
+
+    /// Blurs the already-drawn content behind `rect` (logical,
+    /// current transform applies) in place, with an opacity
+    /// multiplier. Experimental: cost is proportional to the
+    /// region plus its filter margin, never the whole frame
+    /// unless the region is the whole frame.
+    fn draw_backdrop_blur(&mut self, _rect: Rect, _sigma: f32, _opacity: u8) {}
 }
 
 /// A custom-painting content: how a widget that paints its own

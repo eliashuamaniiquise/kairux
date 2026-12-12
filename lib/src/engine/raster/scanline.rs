@@ -19,11 +19,11 @@
 //! (transform × density) mapping so each pixel center can be
 //! mapped back before sampling the paint.
 
-use crate::core::FillRule;
 use crate::core::Paint;
+use crate::core::{BlendMode, ColorA, FillRule, Premultiplied};
 use crate::core::{Point, Rect, Transform2D};
 
-use super::super::surface::{Clip, Surface};
+use super::super::surface::{Clip, RgbaSurface, Surface};
 use super::curves::FlatContour;
 
 /// Vertical sub-rows per pixel row for coverage accumulation.
@@ -281,10 +281,104 @@ pub(super) fn composite_mask(
             if coverage_byte == 0 {
                 continue;
             }
-            if coverage_byte == 255 {
+            if paint.blend_mode != BlendMode::SourceOver {
+                // Non-default modes blend premultiplied against
+                // the opaque destination and flatten by
+                // unpremultiplying (the main surface has no
+                // alpha to keep; separable modes stay opaque).
+                let source = Premultiplied::from_color_a(ColorA {
+                    r: color.0,
+                    g: color.1,
+                    b: color.2,
+                    a: coverage_byte,
+                });
+                let dst = *surface.pixel_mut(column, row);
+                let background = surface.background();
+                let blended = source.blend(paint.blend_mode, Premultiplied::from_rgb(dst));
+                // Alpha-reducing modes (Source/SourceIn/…) erase
+                // toward transparent; the opaque framebuffer
+                // presents that over its background color.
+                *surface.pixel_mut(column, row) = if blended.a == 255 {
+                    blended.to_color_a().rgb()
+                } else {
+                    blended
+                        .source_over(Premultiplied::from_rgb(background))
+                        .to_color_a()
+                        .rgb()
+                };
+            } else if coverage_byte == 255 {
                 *surface.pixel_mut(column, row) = color;
             } else {
                 surface.blend(column, row, color, coverage_byte);
+            }
+        }
+    }
+}
+
+/// Composites a coverage mask onto an RGBA layer surface:
+/// same single-blend-per-pixel rule as the RGB path, but the
+/// destination keeps real premultiplied alpha and the paint's
+/// blend mode applies in full. Mask pixel (0, 0) sits at
+/// device-physical (`origin_x`, `origin_y`); gradient sampling
+/// and rotated-clip tests still run in device space, so a
+/// layer pixel at local (x, y) samples at physical
+/// (origin + x, origin + y).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn composite_mask_rgba(
+    surface: &mut RgbaSurface,
+    mask: &CoverageMask,
+    paint: &Paint,
+    inverse_total: Option<Transform2D>,
+    rotated_clips: &[(Rect, Transform2D)],
+    origin_x: i64,
+    origin_y: i64,
+    density: f32,
+) {
+    if paint.opacity == 0 || mask.width == 0 || mask.height == 0 {
+        return;
+    }
+    for row_offset in 0..mask.height {
+        for col_offset in 0..mask.width {
+            let coverage = mask.values[row_offset * mask.width + col_offset];
+            if coverage <= 0.0 {
+                continue;
+            }
+            // Mask origin -> layer-local -> device physical.
+            let local_x = mask.x as i64 + col_offset as i64;
+            let local_y = mask.y as i64 + row_offset as i64;
+            let device_x = origin_x + local_x;
+            let device_y = origin_y + local_y;
+            if !rotated_clips.is_empty() {
+                let device = Point::new(
+                    (device_x as f32 + 0.5) / density,
+                    (device_y as f32 + 0.5) / density,
+                );
+                let inside = rotated_clips
+                    .iter()
+                    .all(|(rect, inverse)| rect.contains(inverse.map_point(device)));
+                if !inside {
+                    continue;
+                }
+            }
+            let local = inverse_total
+                .map(|inv| inv.map_point(Point::new(device_x as f32 + 0.5, device_y as f32 + 0.5)))
+                .unwrap_or(Point::ZERO);
+            let (color, sample_alpha) = paint.sample(local);
+            let coverage_byte = (coverage * f32::from(paint.opacity) * f32::from(sample_alpha)
+                / 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            if coverage_byte == 0 {
+                continue;
+            }
+            let source = Premultiplied::from_color_a(ColorA {
+                r: color.0,
+                g: color.1,
+                b: color.2,
+                a: coverage_byte,
+            });
+            if local_x >= 0 && local_y >= 0 {
+                surface.blend_pixel(local_x as usize, local_y as usize, source, paint.blend_mode);
             }
         }
     }

@@ -21,7 +21,7 @@
 //! `DrawPath`.
 
 use crate::Color;
-use crate::core::{Brush, Paint, PaintSink, PaintStyle};
+use crate::core::{BlendMode, Brush, LayerOptions, OpacityMask, Paint, PaintSink, PaintStyle};
 use crate::core::{Path, Point, Rect, Transform2D, Vector};
 
 use super::commands::DrawCommand;
@@ -42,7 +42,11 @@ pub(super) struct Canvas<'list, 'cmd> {
     list: &'list mut DisplayList<'cmd>,
     transform: Transform2D,
     clips: Vec<CanvasClip>,
-    saved: Vec<(Transform2D, usize)>,
+    /// Clip depth recorded at each open layer (restore_layer
+    /// truncates silently: the backend truncates too).
+    layers: Vec<usize>,
+    masks: usize,
+    saved: Vec<(Transform2D, usize, usize, usize)>,
 }
 
 impl<'list, 'cmd> Canvas<'list, 'cmd> {
@@ -51,6 +55,8 @@ impl<'list, 'cmd> Canvas<'list, 'cmd> {
             list,
             transform: Transform2D::IDENTITY,
             clips: Vec::new(),
+            layers: Vec::new(),
+            masks: 0,
             saved: Vec::new(),
         }
     }
@@ -109,6 +115,44 @@ impl<'list, 'cmd> Canvas<'list, 'cmd> {
         }
     }
 
+    /// Maps every point of a gradient brush through `transform`
+    /// (mask gradients are sampled in device logical space).
+    fn transform_gradient(paint: &Paint, transform: Transform2D) -> Paint {
+        let map = |point: Point| transform.map_point(point);
+        let brush = match &paint.brush {
+            Brush::Solid(_) => paint.brush.clone(),
+            Brush::LinearGradient {
+                from,
+                to,
+                top,
+                bottom,
+            } => Brush::LinearGradient {
+                from: map(*from),
+                to: map(*to),
+                top: *top,
+                bottom: *bottom,
+            },
+            Brush::LinearGradientMulti { from, to, stops } => Brush::LinearGradientMulti {
+                from: map(*from),
+                to: map(*to),
+                stops: stops.clone(),
+            },
+            Brush::RadialGradient {
+                center,
+                radius,
+                stops,
+            } => Brush::RadialGradient {
+                center: map(*center),
+                radius: *radius,
+                stops: stops.clone(),
+            },
+        };
+        Paint {
+            brush,
+            ..paint.clone()
+        }
+    }
+
     fn rotated_depth(&self) -> usize {
         self.clips
             .iter()
@@ -122,6 +166,7 @@ impl<'list, 'cmd> Canvas<'list, 'cmd> {
         // mask composite tests the exact rotated region.
         if !self.transform.is_identity()
             || paint.style != PaintStyle::Fill
+            || paint.blend_mode != BlendMode::SourceOver
             || self.rotated_depth() > 0
         {
             return false;
@@ -201,16 +246,31 @@ impl PaintSink for Canvas<'_, '_> {
     }
 
     fn save(&mut self) {
-        self.saved.push((self.transform, self.clips.len()));
+        self.saved.push((
+            self.transform,
+            self.clips.len(),
+            self.layers.len(),
+            self.masks,
+        ));
     }
 
     fn restore(&mut self) {
-        let Some((transform, clip_len)) = self.saved.pop() else {
+        let Some((transform, clip_len, layer_len, mask_len)) = self.saved.pop() else {
             return;
         };
+        // Layers close first (the backend truncates the clips
+        // opened inside them along with the layer), then the
+        // remaining clips, then masks.
+        while self.layers.len() > layer_len {
+            self.restore_layer();
+        }
         while self.clips.len() > clip_len {
             self.list.push(DrawCommand::PopClip);
             self.clips.pop();
+        }
+        while self.masks > mask_len {
+            self.list.push(DrawCommand::PopOpacityMask);
+            self.masks -= 1;
         }
         self.transform = transform;
     }
@@ -258,6 +318,61 @@ impl PaintSink for Canvas<'_, '_> {
             }));
             self.clips.push(CanvasClip::Axis);
         }
+    }
+
+    fn save_layer(&mut self, options: &LayerOptions) {
+        self.list.push(DrawCommand::BeginLayer {
+            options: *options,
+            bounds: None,
+        });
+        self.layers.push(self.clips.len());
+    }
+
+    fn save_layer_with_bounds(&mut self, bounds: Rect, options: &LayerOptions) {
+        let device_bounds = self.transform.map_rect(bounds);
+        self.list.push(DrawCommand::BeginLayer {
+            options: *options,
+            bounds: Some(device_bounds),
+        });
+        self.layers.push(self.clips.len());
+    }
+
+    fn restore_layer(&mut self) {
+        let Some(clip_len) = self.layers.pop() else {
+            return;
+        };
+        self.list.push(DrawCommand::EndLayer);
+        // Silent: EndLayer makes the backend truncate its clip
+        // stack to the same depth, so no PopClip is emitted.
+        self.clips.truncate(clip_len);
+    }
+
+    fn push_opacity_mask(&mut self, mask: &OpacityMask) {
+        let recorded = match mask {
+            OpacityMask::Gradient(paint) => {
+                OpacityMask::Gradient(Self::transform_gradient(paint, self.transform))
+            }
+            OpacityMask::Path(path, transform) => {
+                OpacityMask::Path(path.clone(), self.transform.concat(*transform))
+            }
+        };
+        self.list.push(DrawCommand::PushOpacityMask(recorded));
+        self.masks += 1;
+    }
+
+    fn pop_opacity_mask(&mut self) {
+        if self.masks > 0 {
+            self.list.push(DrawCommand::PopOpacityMask);
+            self.masks -= 1;
+        }
+    }
+
+    fn draw_backdrop_blur(&mut self, rect: Rect, sigma: f32, opacity: u8) {
+        self.list.push(DrawCommand::DrawBackdropBlur {
+            rect: self.transform.map_rect(rect),
+            sigma,
+            opacity,
+        });
     }
 }
 
@@ -364,6 +479,44 @@ mod tests {
             .count();
         assert_eq!(transformed, 1);
         assert_eq!(pops, 1, "restore debe cerrar el clip transformado");
+    }
+
+    #[test]
+    fn layers_masks_and_backdrop_record_balanced_commands() {
+        let mut list = DisplayList::new();
+        {
+            let mut canvas = canvas_with(&mut list);
+            canvas.save();
+            canvas.push_opacity_mask(&OpacityMask::linear_gradient(
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 0.0),
+                vec![crate::core::GradientStop::new(0.0, Color(255, 255, 255))],
+            ));
+            canvas.save_layer_with_bounds(
+                Rect::new(0.0, 0.0, 10.0, 10.0),
+                &LayerOptions::default().with_opacity(128),
+            );
+            canvas.clip_rect(Rect::new(0.0, 0.0, 5.0, 5.0));
+            // restore() must close the layer (EndLayer) and the
+            // mask (PopOpacityMask), discarding the inner clip
+            // silently with the layer.
+            canvas.restore();
+            canvas.draw_backdrop_blur(Rect::new(0.0, 0.0, 4.0, 4.0), 2.0, 255);
+        }
+        let count = |pred: &dyn Fn(&DrawCommand) -> bool| {
+            list.commands().iter().filter(|c| pred(c)).count()
+        };
+        assert_eq!(count(&|c| matches!(c, DrawCommand::BeginLayer { .. })), 1);
+        assert_eq!(count(&|c| matches!(c, DrawCommand::EndLayer)), 1);
+        assert_eq!(count(&|c| matches!(c, DrawCommand::PushOpacityMask(_))), 1);
+        assert_eq!(count(&|c| matches!(c, DrawCommand::PopOpacityMask)), 1);
+        assert_eq!(
+            count(&|c| matches!(c, DrawCommand::DrawBackdropBlur { .. })),
+            1
+        );
+        // The clip inside the layer needs no PopClip: EndLayer
+        // truncates backend-side.
+        assert_eq!(count(&|c| matches!(c, DrawCommand::PopClip)), 0);
     }
 
     #[test]

@@ -127,7 +127,75 @@ pub struct Premultiplied {
     pub a: u8,
 }
 
+/// How a premultiplied source combines with a premultiplied
+/// destination. `SourceOver` is the default everywhere (it is
+/// the only mode the pre-Phase-04 engine knew). All modes are
+/// evaluated in premultiplied space with a single rounding per
+/// channel; `Multiply`/`Screen` use the separable compositing
+/// equations (W3C), never per-channel RGB operations ignoring
+/// alpha.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlendMode {
+    /// `src + dst × (1 − αs)`.
+    #[default]
+    SourceOver,
+    /// Source replaces destination outright (`αo = αs`).
+    Source,
+    /// Destination over source (`src` only where `dst` is clear).
+    DestinationOver,
+    /// Source kept only where destination is opaque.
+    SourceIn,
+    /// Destination kept only where source is opaque.
+    DestinationIn,
+    /// Separable multiply of straight colors.
+    Multiply,
+    /// Separable screen of straight colors.
+    Screen,
+}
+
 impl Premultiplied {
+    /// Blends `self` (source) with `dst` under `mode`.
+    pub fn blend(self, mode: BlendMode, dst: Premultiplied) -> Premultiplied {
+        match mode {
+            BlendMode::SourceOver => self.source_over(dst),
+            BlendMode::Source => self,
+            BlendMode::DestinationOver => dst.source_over(self),
+            // Porter-Duff "in": premultiplied channels scale by
+            // the other side's alpha (rounded once via `scaled`).
+            BlendMode::SourceIn => self.scaled(dst.a),
+            BlendMode::DestinationIn => dst.scaled(self.a),
+            BlendMode::Multiply | BlendMode::Screen => {
+                let straight = |p: Premultiplied| {
+                    if p.a == 0 {
+                        (0.0, 0.0, 0.0)
+                    } else {
+                        let a = f32::from(p.a);
+                        (f32::from(p.r) / a, f32::from(p.g) / a, f32::from(p.b) / a)
+                    }
+                };
+                let (cs, cb) = (straight(self), straight(dst));
+                let (sa, ba) = (f32::from(self.a) / 255.0, f32::from(dst.a) / 255.0);
+                let blend_channel = |s: f32, d: f32| match mode {
+                    BlendMode::Multiply => s * d,
+                    _ => 1.0 - (1.0 - s) * (1.0 - d),
+                };
+                let ao = sa + ba - sa * ba;
+                // Premultiplied contribution (αo × Co) directly:
+                // αs(1−αb)Cs + αsαb·B + (1−αs)αbCb.
+                let premult = |s: f32, d: f32| {
+                    (sa * (1.0 - ba) * s + sa * ba * blend_channel(s, d) + (1.0 - sa) * ba * d)
+                        .clamp(0.0, 1.0)
+                };
+                let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                Premultiplied {
+                    r: byte(premult(cs.0, cb.0)),
+                    g: byte(premult(cs.1, cb.1)),
+                    b: byte(premult(cs.2, cb.2)),
+                    a: byte(ao),
+                }
+            }
+        }
+    }
     /// Builds with channels clamped to `a` (the invariant).
     pub fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self {
@@ -323,6 +391,65 @@ mod tests {
             Premultiplied::from_rgb(Color(255, 255, 255)).scaled(128).a,
             128
         );
+    }
+
+    #[test]
+    fn blend_modes_opaque_cases() {
+        let white = Premultiplied::from_rgb(Color(255, 255, 255));
+        let black = Premultiplied::from_rgb(Color(0, 0, 0));
+        let red = Premultiplied::from_rgb(Color(255, 0, 0));
+        let gray = Premultiplied::from_rgb(Color(128, 128, 128));
+        // Multiply: white is identity, black absorbs, gray×gray ≈ 64.
+        assert_eq!(red.blend(BlendMode::Multiply, white), red);
+        assert_eq!(red.blend(BlendMode::Multiply, black), black);
+        let gg = gray.blend(BlendMode::Multiply, gray);
+        assert!((63..=65).contains(&gg.r), "gray multiply = {}", gg.r);
+        // Screen: black is identity, white absorbs.
+        assert_eq!(red.blend(BlendMode::Screen, black), red);
+        assert_eq!(red.blend(BlendMode::Screen, white), white);
+        // Source replaces; DestinationOver on opaque dst keeps dst.
+        assert_eq!(red.blend(BlendMode::Source, gray), red);
+        assert_eq!(red.blend(BlendMode::DestinationOver, gray), gray);
+        // SourceOver opaque source replaces too.
+        assert_eq!(red.blend(BlendMode::SourceOver, gray), red);
+        assert_eq!(BlendMode::default(), BlendMode::SourceOver);
+    }
+
+    #[test]
+    fn blend_modes_alpha_cases() {
+        let half_red = ColorA::new(255, 0, 0, 128).premultiplied();
+        let opaque_blue = Premultiplied::from_rgb(Color(0, 0, 255));
+        // Source: alpha is the source's alone.
+        assert_eq!(half_red.blend(BlendMode::Source, opaque_blue), half_red);
+        // SourceIn over opaque: alpha halves, color stays red premult.
+        let si = half_red.blend(BlendMode::SourceIn, opaque_blue);
+        assert_eq!(si.a, 128);
+        assert!(si.r > 120, "source-in keeps red: {si:?}");
+        // SourceIn over transparent: nothing survives.
+        assert_eq!(
+            half_red.blend(BlendMode::SourceIn, Premultiplied::TRANSPARENT),
+            Premultiplied::TRANSPARENT
+        );
+        // DestinationIn by an opaque source keeps the destination.
+        assert_eq!(
+            opaque_blue.blend(BlendMode::DestinationIn, half_red),
+            half_red
+        );
+        // Transparent source is identity for SourceOver/Multiply/Screen.
+        let clear = Premultiplied::TRANSPARENT;
+        assert_eq!(clear.blend(BlendMode::SourceOver, half_red), half_red);
+        assert_eq!(clear.blend(BlendMode::Multiply, half_red), half_red);
+        assert_eq!(clear.blend(BlendMode::Screen, half_red), half_red);
+        // DestinationOver with transparent dst = source.
+        assert_eq!(half_red.blend(BlendMode::DestinationOver, clear), half_red);
+        // Multiply of half-red over opaque blue (separable): the
+        // result stays opaque (αb=1 ⇒ αo=1); red is multiplied
+        // away (blue has no red) and half the blue survives via
+        // the (1−αs) term.
+        let m = half_red.blend(BlendMode::Multiply, opaque_blue);
+        assert_eq!(m.a, 255);
+        assert_eq!(m.r, 0, "multiply kills the red channel: {m:?}");
+        assert!((126..=128).contains(&m.b), "half blue survives: {m:?}");
     }
 
     #[test]

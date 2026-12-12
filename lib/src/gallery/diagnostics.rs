@@ -1,18 +1,14 @@
 use super::GalleryApp;
 use super::section;
+use crate::View;
 use crate::material::MaterialTheme;
 use crate::widgets::{BuildContext, Column, Text};
-use crate::View;
 
 /// Pantalla de diagnóstico: solo métricas reales del Runtime
 /// de esta construcción (ver `DiagnosticsInfo`). Sin FPS
 /// inventados ni refresco permanente: los valores se capturan
 /// al construir la raíz (navegar o tocar un botón reconstruye).
-pub(super) fn build(
-    app: &GalleryApp,
-    theme: &MaterialTheme,
-    ctx: &BuildContext,
-) -> View {
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext) -> View {
     let _ = app;
     let d = ctx.diagnostics();
     let row = |label: &str, value: String| {
@@ -45,6 +41,22 @@ pub(super) fn build(
                 .child(row("Layout", format!("{:.3} ms", d.layout_ms)))
                 .child(row("Composición", format!("{:.3} ms", d.composition_ms)))
                 .child(row("Rasterización", format!("{:.3} ms", d.raster_ms))),
+        ))
+        .child(section(
+            theme,
+            "Capas y efectos (Layers & Effects)",
+            "Contadores reales del backend: capas anidadas, superficies intermedias del pool y tiempos de composición/filtrado del último frame.",
+            Column::new()
+                .spacing(4)
+                .child(row("Capas activas máx.", d.layers_active_max.to_string()))
+                .child(row("Capas completadas", d.layers_completed.to_string()))
+                .child(row("Superficies asignadas (sesión)", d.surfaces_allocated.to_string()))
+                .child(row("Superficies reutilizadas (sesión)", d.surfaces_reused.to_string()))
+                .child(row("Memoria intermedia", format!("{} B", d.intermediate_bytes)))
+                .child(row("Memoria intermedia pico", format!("{} B", d.peak_intermediate_bytes)))
+                .child(row("Composición de capas", format!("{:.3} ms", d.layer_composite_ms)))
+                .child(row("Filtrado (blur/sombras)", format!("{:.3} ms", d.filter_ms)))
+                .child(row("Píxeles procesados", d.pixels_processed.to_string())),
         ))
         .child(section(
             theme,

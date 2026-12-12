@@ -13,8 +13,8 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use crate::typography::{FontManager, FontManagerError};
 use crate::Color;
+use crate::typography::{FontManager, FontManagerError};
 
 use super::commands::DrawCommand;
 
@@ -46,13 +46,15 @@ pub(super) trait RenderBackend {
     /// Rasterization duration of the last `execute`.
     fn last_raster_duration(&self) -> Duration;
 
+    /// Layer/compositing counters of the last frame
+    /// (diagnostics). Default: all zero (backend without
+    /// intermediate-surface support).
+    fn layer_stats(&self) -> super::composition::LayerStats {
+        super::composition::LayerStats::default()
+    }
+
     /// Resizes like `Surface` (validation included).
-    fn resize_with_density(
-        &mut self,
-        width: usize,
-        height: usize,
-        density: f32,
-    ) -> io::Result<()>;
+    fn resize_with_density(&mut self, width: usize, height: usize, density: f32) -> io::Result<()>;
 
     /// Resizes by exact physical size (see `Surface`).
     fn resize_physical_with_density(

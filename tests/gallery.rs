@@ -8,9 +8,7 @@
 use std::collections::HashSet;
 
 use kairux::app::{AppConfig, Application};
-use kairux::gallery::{
-    GALLERY_REGISTRY, GalleryApp, GalleryScreen, NAV_BACK_ID,
-};
+use kairux::gallery::{GALLERY_REGISTRY, GalleryApp, GalleryScreen, NAV_BACK_ID};
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::widgets::CounterState;
@@ -88,6 +86,16 @@ fn registry_matches_expected_inventory_exactly() {
         "Radial Gradient",
         "Multi-Stop Gradient",
         "Rotated Clipping",
+        "Group Opacity",
+        "Nested Layers",
+        "Blend Modes",
+        "Gaussian Blur",
+        "Drop Shadows",
+        "Vector Shadows",
+        "Gradient Mask",
+        "Path Mask",
+        "Backdrop Blur",
+        "Translucent Card UI",
         "VirtualList",
         "Focusable",
         "TextEditingController",
@@ -107,11 +115,17 @@ fn registry_matches_expected_inventory_exactly() {
     .collect();
 
     let actual: HashSet<&str> = GALLERY_REGISTRY.iter().map(|e| e.name).collect();
-    assert_eq!(actual.len(), GALLERY_REGISTRY.len(), "nombres duplicados en el registro");
+    assert_eq!(
+        actual.len(),
+        GALLERY_REGISTRY.len(),
+        "nombres duplicados en el registro"
+    );
     assert_eq!(actual, expected);
     for entry in GALLERY_REGISTRY {
         assert!(
-            GalleryScreen::NAVIGABLE.iter().any(|s| s.title() == entry.category)
+            GalleryScreen::NAVIGABLE
+                .iter()
+                .any(|s| s.title() == entry.category)
                 || entry.category == "Material",
             "categoría desconocida en el registro: {}",
             entry.category
@@ -185,14 +199,18 @@ fn navigation_and_state_identity_flow() {
     click(&mut runtime, ButtonId(51));
     let key_a = kairux::WidgetKey::new("gallery-state", "a");
     assert_eq!(
-        runtime.widget_state::<CounterState>(&key_a).map(|s| s.count()),
+        runtime
+            .widget_state::<CounterState>(&key_a)
+            .map(|s| s.count()),
         Some(2)
     );
 
     // Reordenar conserva el contador en su clave.
     click(&mut runtime, ButtonId(71));
     assert_eq!(
-        runtime.widget_state::<CounterState>(&key_a).map(|s| s.count()),
+        runtime
+            .widget_state::<CounterState>(&key_a)
+            .map(|s| s.count()),
         Some(2)
     );
 
@@ -220,11 +238,8 @@ fn animation_screen_advances_and_rests() {
     let config: AppConfig = "width = 640\nheight = 900\ntheme = light\nfont = roboto"
         .parse()
         .unwrap();
-    let mut runtime = Runtime::new(
-        config,
-        GalleryApp::with_screen(GalleryScreen::Animation),
-    )
-    .unwrap();
+    let mut runtime =
+        Runtime::new(config, GalleryApp::with_screen(GalleryScreen::Animation)).unwrap();
     click(&mut runtime, ButtonId(81)); // Iniciar (1000 ms)
     let mut now = std::time::Instant::now();
     let mut finished_at = None;
@@ -240,7 +255,13 @@ fn animation_screen_advances_and_rests() {
     assert!(!runtime.application().is_animating());
     runtime.render().unwrap();
     let theme = MaterialTheme::light();
-    assert!(runtime.frame().pixels().iter().any(|&c| c == theme.colors.primary));
+    assert!(
+        runtime
+            .frame()
+            .pixels()
+            .iter()
+            .any(|&c| c == theme.colors.primary)
+    );
 }
 
 #[test]

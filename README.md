@@ -74,7 +74,7 @@ on it:
 | Example | What it shows |
 |---|---|
 | `../kairux-ejemplos/proyecto-ejemplo/` | Minimal counter: `MaterialApp`, `Scaffold`, `AppBar`, `Center`, card with `State<u32>` state, add/subtract/reset buttons. The historical project (no `kairux.toml`), so the CLI does not restrict it by platforms. |
-| `../kairux-ejemplos/widget-gallery/` → `kairux::gallery::GalleryApp` | The **Widget Gallery**, official lab: 63 registered demos in 11 navigable categories (plus the cover). The app lives in this library (`lib/src/gallery/`); that crate is only the desktop launcher. It is also the app the Android host packages by default, so one implementation is tested on desktop and on the phone. |
+| `../kairux-ejemplos/widget-gallery/` → `kairux::gallery::GalleryApp` | The **Widget Gallery**, official lab: 91 registered demos in 13 navigable categories (plus the cover). The app lives in this library (`lib/src/gallery/`); that crate is only the desktop launcher. It is also the app the Android host packages by default, so one implementation is tested on desktop and on the phone. |
 | `../kairux-ejemplos/brasa-cine/` | Fictional movie catalog: scrolling list, `AppBar`, its own RGB images (`RgbImage`/`Image` cover), list↔detail navigation and tick animations. A project generated with `kairux new` (`android` + `linux` in its `kairux.toml`). |
 | `../kairux-ejemplos/panel-escolar/` | Attendance panel: expandable cards with `Transition`+`reveal` per row. Also generated with `kairux new` (`android` + `linux`). |
 
@@ -324,7 +324,7 @@ relief is not part of the click area.
 ## Widget catalog
 
 The living reference is the **Widget Gallery**
-(`lib/src/gallery/`): 63 demos inventoried in
+(`lib/src/gallery/`): 91 demos inventoried in
 `lib/src/gallery/registry.rs` (`GALLERY_REGISTRY`), grouped as:
 
 - **Typography:** `Text`, `widgets::text`, `typography`,
@@ -349,6 +349,16 @@ The living reference is the **Widget Gallery**
 - **State & Identity:** `CounterWidget`, `StatefulWidget`,
   `WidgetKey`, `BuildContext`.
 - **Animation:** `Transition`, `Reveal` (+ `reveal` function).
+- **Vector Graphics:** `Path`, `Transform2D`, `Paint`/`Brush`,
+  gradients, stroke caps/joins/miter limit, transformed
+  clipping, translucent strokes and alpha composition.
+- **Layers & Effects:** offscreen layers (group opacity,
+  nesting), blend modes, Gaussian blur, drop shadows,
+  gradient/path opacity masks, backdrop blur and
+  translucent cards, via `PaintSink::save_layer*` and the
+  widget modifiers `opacity`, `blur`, `backdrop_blur`,
+  `blend_mode` and `drop_shadow` (visual only: layout and
+  hit-testing are unchanged).
 - **Material:** `MaterialApp`, `Scaffold`,
   `MaterialTheme.typography`, `MaterialTheme::card`, `::badge`,
   `::primary_progress`, `::filled_tonal_button` and `surface`.

@@ -43,6 +43,24 @@ pub struct FrameStats {
     pub draw_commands: usize,
     /// Bytes retained by the command Vec (capacity × size).
     pub display_list_bytes: usize,
+    /// Deepest simultaneous layer nesting in the last frame.
+    pub layers_active_max: usize,
+    /// Layers completed in the last frame.
+    pub layers_completed: usize,
+    /// Intermediate surfaces allocated (backend lifetime).
+    pub surfaces_allocated: u64,
+    /// Pool checkouts served by a retained buffer (lifetime).
+    pub surfaces_reused: u64,
+    /// Bytes in live layer surfaces plus the retained pool.
+    pub intermediate_bytes: usize,
+    /// Peak intermediate bytes during the last frame.
+    pub peak_intermediate_bytes: usize,
+    /// Time compositing finished layers onto their parents.
+    pub layer_composite_duration: Duration,
+    /// Time in filters (blur/shadow/backdrop).
+    pub filter_duration: Duration,
+    /// Pixels touched by layer compositing/filtering.
+    pub pixels_processed: u64,
 }
 
 /// Contexto gráfico y orquestador del motor.
@@ -257,12 +275,22 @@ impl Frame {
         // itself (inside `execute`), not by this orchestrator.
         let raster_duration = self.backend.last_raster_duration();
         self.backend.finish_frame();
+        let layers = self.backend.layer_stats();
         self.last_stats = FrameStats {
             layout_duration,
             composition_duration,
             raster_duration,
             draw_commands: list.len(),
             display_list_bytes: list.estimated_bytes(),
+            layers_active_max: layers.active_layers_max,
+            layers_completed: layers.layers_completed,
+            surfaces_allocated: layers.surfaces_allocated,
+            surfaces_reused: layers.surfaces_reused,
+            intermediate_bytes: layers.intermediate_bytes,
+            peak_intermediate_bytes: layers.peak_intermediate_bytes,
+            layer_composite_duration: layers.composite_duration,
+            filter_duration: layers.filter_duration,
+            pixels_processed: layers.pixels_processed,
         };
         result
     }
@@ -290,8 +318,21 @@ impl Frame {
     pub fn pressed_area(&self) -> Option<(ButtonId, (usize, usize, usize, usize))> {
         let id = self.pressed?;
         let area = self.hit_areas.iter().rev().find(|area| area.id == id)?;
-        let (left, top, right, bottom) = (area.clip.left, area.clip.top, area.clip.right, area.clip.bottom);
-        Some((id, (left, top, right.saturating_sub(left), bottom.saturating_sub(top))))
+        let (left, top, right, bottom) = (
+            area.clip.left,
+            area.clip.top,
+            area.clip.right,
+            area.clip.bottom,
+        );
+        Some((
+            id,
+            (
+                left,
+                top,
+                right.saturating_sub(left),
+                bottom.saturating_sub(top),
+            ),
+        ))
     }
 
     /// Offset UTF-8 más cercano a `(x, y)` en el área tipográfica

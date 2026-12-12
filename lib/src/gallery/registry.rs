@@ -108,6 +108,17 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("Radial Gradient", "Vector Graphics"),
     entry!("Multi-Stop Gradient", "Vector Graphics"),
     entry!("Rotated Clipping", "Vector Graphics"),
+    // Layers & Effects (Phase 04)
+    entry!("Group Opacity", "Layers & Effects"),
+    entry!("Nested Layers", "Layers & Effects"),
+    entry!("Blend Modes", "Layers & Effects"),
+    entry!("Gaussian Blur", "Layers & Effects"),
+    entry!("Drop Shadows", "Layers & Effects"),
+    entry!("Vector Shadows", "Layers & Effects"),
+    entry!("Gradient Mask", "Layers & Effects"),
+    entry!("Path Mask", "Layers & Effects"),
+    entry!("Backdrop Blur", "Layers & Effects"),
+    entry!("Translucent Card UI", "Layers & Effects"),
     // Material
     entry!("MaterialApp", "Material"),
     entry!("Scaffold", "Material"),

@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use crate::core::Rect;
 use crate::{Color, Content, ScrollId};
 
 use super::canvas::Canvas;
@@ -40,6 +41,38 @@ impl<'list, 'view> Compositor<'list, 'view> {
         let Some(bounds) = clip.intersect(x, y, layout.width, layout.height) else {
             return;
         };
+        // Visual effects wrap the whole subtree (background,
+        // content and children) in an offscreen layer. Layout
+        // and hit areas registered below are untouched: effects
+        // never enlarge the interactive area. Identity options
+        // (the default) emit nothing and cost nothing.
+        let layer_options = layout
+            .view
+            .layer_options
+            .filter(|options| !options.is_identity());
+        let node_rect = Rect::new(
+            x as f32,
+            y as f32,
+            layout.width as f32,
+            layout.height as f32,
+        );
+        if let Some(sigma) = layout
+            .view
+            .backdrop_blur
+            .filter(|s| *s > 0.0 && s.is_finite())
+        {
+            self.list.push(DrawCommand::DrawBackdropBlur {
+                rect: node_rect,
+                sigma,
+                opacity: 255,
+            });
+        }
+        if let Some(options) = layer_options {
+            self.list.push(DrawCommand::BeginLayer {
+                options,
+                bounds: Some(node_rect),
+            });
+        }
         if let Some(top) = layout.view.background {
             let pressed = layout.view.button.is_some() && layout.view.button == self.pressed;
             let overlay = layout.view.pressed_overlay.filter(|_| pressed);
@@ -317,6 +350,9 @@ impl<'list, 'view> Compositor<'list, 'view> {
                     );
                 }
             }
+        }
+        if layer_options.is_some() {
+            self.list.push(DrawCommand::EndLayer);
         }
     }
 }

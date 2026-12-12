@@ -70,7 +70,12 @@ impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DuplicateKey(key) => {
-                write!(f, "clave de widget duplicada: {}:{}", key.scope(), key.name())
+                write!(
+                    f,
+                    "clave de widget duplicada: {}:{}",
+                    key.scope(),
+                    key.name()
+                )
             }
             Self::TypeMismatch {
                 key,
@@ -88,7 +93,12 @@ impl fmt::Display for StateError {
                 write!(f, "botón {} registrado por dos componentes", id.0)
             }
             Self::DuplicateFocusDestination(key) => {
-                write!(f, "destino de foco duplicado: {}:{}", key.scope(), key.name())
+                write!(
+                    f,
+                    "destino de foco duplicado: {}:{}",
+                    key.scope(),
+                    key.name()
+                )
             }
             Self::BindingWithoutState { id, key } => write!(
                 f,
@@ -228,8 +238,7 @@ pub struct PointerSample {
 }
 
 /// Handler de puntero ya adaptado a `dyn Any`.
-pub(crate) type PointerHandler =
-    Box<dyn FnMut(&mut dyn Any, &PointerSample) -> bool + Send>;
+pub(crate) type PointerHandler = Box<dyn FnMut(&mut dyn Any, &PointerSample) -> bool + Send>;
 
 /// Asociación botón→estado registrada durante la construcción.
 /// Vive en el `Runtime`, nunca dentro de un `View`.
@@ -293,6 +302,24 @@ pub struct DiagnosticsInfo {
     pub composition_ms: f64,
     /// Rasterization milliseconds in the active backend.
     pub raster_ms: f64,
+    /// Deepest simultaneous layer nesting in the last frame.
+    pub layers_active_max: usize,
+    /// Layers completed in the last frame.
+    pub layers_completed: usize,
+    /// Intermediate surfaces allocated (backend lifetime).
+    pub surfaces_allocated: u64,
+    /// Intermediate surfaces reused from the pool (lifetime).
+    pub surfaces_reused: u64,
+    /// Bytes in live layer surfaces plus the retained pool.
+    pub intermediate_bytes: usize,
+    /// Peak intermediate bytes during the last frame.
+    pub peak_intermediate_bytes: usize,
+    /// Layer compositing milliseconds of the last frame.
+    pub layer_composite_ms: f64,
+    /// Filter (blur/shadow/backdrop) milliseconds.
+    pub filter_ms: f64,
+    /// Pixels touched by layer compositing/filtering.
+    pub pixels_processed: u64,
     /// Active backend name (e.g. `"cpu"`).
     pub backend: String,
     /// Estados locales retenidos *antes* de esta construcción
@@ -319,11 +346,7 @@ impl PointerBinding {
         &self.key
     }
 
-    pub(crate) fn invoke(
-        &mut self,
-        store: &mut StateStore,
-        sample: &PointerSample,
-    ) -> bool {
+    pub(crate) fn invoke(&mut self, store: &mut StateStore, sample: &PointerSample) -> bool {
         let Some(mut handler) = self.handler.take() else {
             return false;
         };
@@ -455,11 +478,12 @@ impl<'store> BuildContext<'store> {
             self.record(StateError::DuplicateFocusDestination(key.clone()));
             return;
         }
-        self.focus_destinations.push(crate::runtime::FocusDestination {
-            key: key.clone(),
-            enabled,
-            button_id,
-        });
+        self.focus_destinations
+            .push(crate::runtime::FocusDestination {
+                key: key.clone(),
+                enabled,
+                button_id,
+            });
     }
 
     /// ¿Posee `key` el foco según la instantánea de esta construcción?
@@ -484,11 +508,7 @@ impl<'store> BuildContext<'store> {
     /// Registra la ventana construida por una lista virtual en
     /// esta pasada (la usa el Runtime para no reconstruir
     /// cuando un desplazamiento no la cambia).
-    pub(crate) fn set_virtual_window(
-        &mut self,
-        id: crate::ScrollId,
-        window: super::VirtualWindow,
-    ) {
+    pub(crate) fn set_virtual_window(&mut self, id: crate::ScrollId, window: super::VirtualWindow) {
         self.virtual_windows.insert(id, window);
     }
 
@@ -566,11 +586,7 @@ impl<'store> BuildContext<'store> {
     /// registra un `StateError` y devuelve estado de reserva:
     /// el componente construye, pero la construcción completa
     /// se rechaza al aplicarla (ver documentación del módulo).
-    pub fn state<S: 'static>(
-        &mut self,
-        key: &WidgetKey,
-        initial: impl FnOnce() -> S,
-    ) -> &mut S {
+    pub fn state<S: 'static>(&mut self, key: &WidgetKey, initial: impl FnOnce() -> S) -> &mut S {
         if !self.present.insert(key.clone()) {
             self.record(StateError::DuplicateKey(key.clone()));
             return self.fallback_state(initial());
@@ -613,10 +629,7 @@ impl<'store> BuildContext<'store> {
     /// construcción (sin volver a reclamarlo): para que un
     /// contenedor actualice su propio estado tras construir
     /// hijos (p. ej. las claves retenidas de una lista virtual).
-    pub(crate) fn state_mut_existing<S: 'static>(
-        &mut self,
-        key: &WidgetKey,
-    ) -> Option<&mut S> {
+    pub(crate) fn state_mut_existing<S: 'static>(&mut self, key: &WidgetKey) -> Option<&mut S> {
         self.store
             .entries
             .get_mut(key)
@@ -659,12 +672,12 @@ impl<'store> BuildContext<'store> {
         self.pointer_bindings.push(PointerBinding {
             id,
             key,
-            handler: Some(Box::new(move |raw: &mut dyn Any, sample: &PointerSample| {
-                match raw.downcast_mut::<S>() {
+            handler: Some(Box::new(
+                move |raw: &mut dyn Any, sample: &PointerSample| match raw.downcast_mut::<S>() {
                     Some(state) => handler(state, sample),
                     None => false,
-                }
-            })),
+                },
+            )),
         });
     }
 
@@ -694,9 +707,11 @@ impl<'store> BuildContext<'store> {
         self.bindings.push(ButtonBinding {
             id,
             key,
-            handler: Some(Box::new(move |raw: &mut dyn Any| match raw.downcast_mut::<S>() {
-                Some(state) => handler(state),
-                None => false,
+            handler: Some(Box::new(move |raw: &mut dyn Any| {
+                match raw.downcast_mut::<S>() {
+                    Some(state) => handler(state),
+                    None => false,
+                }
             })),
         });
     }

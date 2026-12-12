@@ -10,12 +10,14 @@
 //! Typography no depende del núcleo: es una hoja sobre `std`.
 
 mod color;
+mod effects;
 mod geometry;
 mod paint;
 mod vector;
 mod view;
 
-pub use color::{Color, ColorA, Premultiplied};
+pub use color::{BlendMode, Color, ColorA, Premultiplied};
+pub use effects::{ImageFilter, LayerOptions, OpacityMask};
 pub use geometry::{
     BoxConstraints, CrossAxisAlignment, HorizontalAlignment, MainAxisAlignment, VerticalAlignment,
 };

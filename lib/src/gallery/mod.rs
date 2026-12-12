@@ -13,6 +13,7 @@ mod focus_screen;
 mod basic;
 pub mod diagnostics;
 mod interactive;
+mod layers;
 mod layout;
 mod lists;
 mod material_screen;
@@ -50,10 +51,11 @@ pub enum GalleryScreen {
     Material,
     Diagnostics,
     VectorGraphics,
+    LayersEffects,
 }
 
 impl GalleryScreen {
-    pub const ALL: [GalleryScreen; 13] = [
+    pub const ALL: [GalleryScreen; 14] = [
         GalleryScreen::Overview,
         GalleryScreen::Typography,
         GalleryScreen::Layout,
@@ -67,10 +69,11 @@ impl GalleryScreen {
         GalleryScreen::Material,
         GalleryScreen::Diagnostics,
         GalleryScreen::VectorGraphics,
+        GalleryScreen::LayersEffects,
     ];
 
     /// Categorías navegables desde Overview (sin Overview misma).
-    pub const NAVIGABLE: [GalleryScreen; 12] = [
+    pub const NAVIGABLE: [GalleryScreen; 13] = [
         GalleryScreen::Typography,
         GalleryScreen::Layout,
         GalleryScreen::BasicComponents,
@@ -83,6 +86,7 @@ impl GalleryScreen {
         GalleryScreen::Material,
         GalleryScreen::Diagnostics,
         GalleryScreen::VectorGraphics,
+        GalleryScreen::LayersEffects,
     ];
 
     pub fn title(self) -> &'static str {
@@ -100,6 +104,7 @@ impl GalleryScreen {
             Self::Material => "Material",
             Self::Diagnostics => "Engine Diagnostics",
             Self::VectorGraphics => "Vector Graphics",
+            Self::LayersEffects => "Layers & Effects",
         }
     }
 
@@ -142,6 +147,10 @@ pub struct GalleryApp {
     pub(crate) pending_focus: Option<crate::runtime::FocusCommand>,
     /// Join/cap indices chosen in the Vector Graphics demo (955/956).
     pub(crate) vector_join: usize,
+    /// Blend-mode cycle index of the Layers & Effects demo (963).
+    pub(crate) layer_blend: usize,
+    /// Backdrop blur toggle of the Layers & Effects demo (964).
+    pub(crate) layer_backdrop: bool,
     pub(crate) vector_cap: usize,
 }
 
@@ -183,6 +192,8 @@ impl GalleryApp {
             ],
             pending_focus: None,
             vector_join: 0,
+            layer_blend: 0,
+            layer_backdrop: true,
             vector_cap: 0,
         }
     }
@@ -262,6 +273,11 @@ impl GalleryApp {
                 theme,
                 GalleryScreen::VectorGraphics,
                 vector::build(self, theme, ctx),
+            ),
+            GalleryScreen::LayersEffects => self.with_header(
+                theme,
+                GalleryScreen::LayersEffects,
+                layers::build(self, theme, ctx),
             ),
         }
     }
@@ -478,6 +494,14 @@ impl Application for GalleryApp {
             ButtonId(956) => {
                 self.vector_cap = (self.vector_cap + 1) % 3;
                 self.note("Extremo de trazo");
+            }
+            ButtonId(963) => {
+                self.layer_blend = (self.layer_blend + 1) % 7;
+                self.note("Modo de mezcla de capa");
+            }
+            ButtonId(964) => {
+                self.layer_backdrop = !self.layer_backdrop;
+                self.note("Backdrop blur experimental");
             }
             ButtonId(91) => {
                 self.dark = !self.dark;

@@ -1,26 +1,52 @@
 //! CPU backend: executes the DisplayList with Kairux's current
-//! algorithms (Painter + Surface + FontManager), rewriting
-//! none of them. The clip stack mirrors the compositor's
-//! PushClip/PopClip; every primitive receives the effective
-//! clip (stack top), just as when the compositor passed
-//! explicit clips to `Painter`.
+//! algorithms (Painter + Surface + FontManager) on the main
+//! RGB target, rewriting none of them. The clip stack mirrors
+//! the compositor's PushClip/PopClip; every primitive receives
+//! the effective clip (stack top), just as when the compositor
+//! passed explicit clips to `Painter`.
+//!
+//! Layers (Phase 04): while a layer is open, commands render
+//! into an offscreen premultiplied `RgbaSurface` from the
+//! bounded surface pool instead of the main surface — paths
+//! through the vector rasterizer's RGBA composite, rects as
+//! gradient path fills, images bilinearly, text by glyph
+//! coverage — then `EndLayer` applies filter, mask and group
+//! opacity (in that order) and blends the result onto the
+//! parent once per pixel.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use crate::Color;
-use crate::typography::{FontManager, FontManagerError};
+use crate::core::{
+    BlendMode, Brush, ColorA, ImageFilter, LayerOptions, OpacityMask, Paint, Path, Point,
+    Premultiplied, Rect,
+};
+use crate::typography::{FontManager, FontManagerError, LayoutConfig};
 
 use super::super::commands::DrawCommand;
+use super::super::composition::layer::LayerState;
+use super::super::composition::{LayerStats, SurfacePool};
+use super::super::effects::{blur, mask::MaskEntry, shadow};
 use super::super::painter::{Painter, TypographyPaint};
 use super::super::raster;
-use super::super::surface::{Clip, ClipRegion, EffectiveClip, Surface};
+use super::super::surface::{Clip, ClipRegion, EffectiveClip, Surface, scaled_coord};
 use super::RenderBackend;
 
-/// Software backend over its own RGB `Surface`.
+/// Hard cap on intermediate layer pixels (16M px ≈ 64 MiB of
+/// premultiplied RGBA): larger requests degrade to an empty
+/// layer instead of risking an unbounded allocation.
+const MAX_LAYER_PIXELS: usize = 16_777_216;
+
+/// Software backend over its own RGB `Surface`, with a layer
+/// stack and a bounded intermediate-surface pool.
 pub(in super::super) struct CpuBackend {
     surface: Surface,
     clip_stack: Vec<ClipRegion>,
+    layers: Vec<LayerState>,
+    masks: Vec<MaskEntry>,
+    pool: SurfacePool,
+    stats: LayerStats,
     last_raster_duration: Duration,
 }
 
@@ -29,6 +55,10 @@ impl CpuBackend {
         Self {
             surface,
             clip_stack: Vec::new(),
+            layers: Vec::new(),
+            masks: Vec::new(),
+            pool: SurfacePool::new(),
+            stats: LayerStats::default(),
             last_raster_duration: Duration::ZERO,
         }
     }
@@ -38,6 +68,485 @@ impl CpuBackend {
     fn effective_clip(&self) -> EffectiveClip {
         EffectiveClip::from_stack(&self.clip_stack, self.surface.dimensions())
     }
+
+    fn note_peak(&mut self) {
+        let live: usize = self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.surface.as_ref().map(|s| s.byte_len()))
+            .sum();
+        let total = live + self.pool.retained_bytes();
+        self.stats.intermediate_bytes = total;
+        if total > self.stats.peak_intermediate_bytes {
+            self.stats.peak_intermediate_bytes = total;
+        }
+    }
+
+    fn sync_pool_counters(&mut self) {
+        self.stats.surfaces_allocated = self.pool.allocated();
+        self.stats.surfaces_reused = self.pool.reused();
+    }
+
+    /// Opens a layer: resolves its device-physical rect
+    /// (bounds ∩ current clip, expanded by the filter margin,
+    /// clamped to the framebuffer) and checks out a pooled
+    /// surface. Degenerate or oversized rects open an empty
+    /// layer whose draws are discarded (never a panic).
+    fn begin_layer(&mut self, options: LayerOptions, bounds: Option<Rect>) {
+        let density = self.surface.density();
+        let (main_w, main_h) = self.surface.pixel_dimensions();
+        let clip = self.effective_clip().axis;
+        let requested = bounds.unwrap_or_else(|| {
+            Rect::new(
+                clip.left as f32,
+                clip.top as f32,
+                clip.right.saturating_sub(clip.left) as f32,
+                clip.bottom.saturating_sub(clip.top) as f32,
+            )
+        });
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let (ml, mt, mr, mb) = options
+            .filter
+            .map(|filter| filter.margin())
+            .unwrap_or((0.0, 0.0, 0.0, 0.0));
+        let lo_x = (finite(requested.x) - ml).max(clip.left as f32);
+        let lo_y = (finite(requested.y) - mt).max(clip.top as f32);
+        let hi_x = (finite(requested.right()) + mr).min(clip.right as f32);
+        let hi_y = (finite(requested.bottom()) + mb).min(clip.bottom as f32);
+        let origin_x = (lo_x * density).floor().max(0.0) as i64;
+        let origin_y = (lo_y * density).floor().max(0.0) as i64;
+        let right = ((hi_x * density).ceil().max(0.0) as i64).min(main_w as i64);
+        let bottom = ((hi_y * density).ceil().max(0.0) as i64).min(main_h as i64);
+        let width = (right - origin_x).max(0) as usize;
+        let height = (bottom - origin_y).max(0) as usize;
+        let pixels = width.saturating_mul(height);
+        let surface = if width == 0 || height == 0 || pixels > MAX_LAYER_PIXELS {
+            None
+        } else {
+            match self.pool.acquire(width, height) {
+                Ok((surface, _)) => Some(surface),
+                Err(_) => None,
+            }
+        };
+        let mask = self.masks.last().cloned();
+        self.layers.push(LayerState {
+            surface,
+            origin_x,
+            origin_y,
+            options,
+            clip_depth: self.clip_stack.len(),
+            mask,
+        });
+        self.stats.active_layers_max = self.stats.active_layers_max.max(self.layers.len());
+        self.sync_pool_counters();
+        self.note_peak();
+    }
+
+    /// Closes the innermost layer (no-op when none is open):
+    /// filter -> mask -> group opacity -> one blend per pixel
+    /// onto the parent, surface back to the pool, clips opened
+    /// inside the layer truncated.
+    fn end_top_layer(&mut self) {
+        let Some(state) = self.layers.pop() else {
+            return;
+        };
+        self.clip_stack.truncate(state.clip_depth);
+        let Some(mut surface) = state.surface else {
+            return;
+        };
+        let density = self.surface.density();
+        let (width, height) = surface.pixel_dimensions();
+        let composite_started = Instant::now();
+        let filter_started = Instant::now();
+        match state.options.filter {
+            Some(ImageFilter::GaussianBlur { sigma }) => {
+                blur::gaussian_blur(&mut surface, sigma * density);
+                self.stats.pixels_processed = self
+                    .stats
+                    .pixels_processed
+                    .saturating_add((width * height) as u64);
+            }
+            Some(ImageFilter::DropShadow {
+                color,
+                offset,
+                blur_sigma,
+                spread,
+            }) => {
+                let processed = shadow::apply_drop_shadow(
+                    &mut surface,
+                    color,
+                    (
+                        (offset.x * density).round() as i64,
+                        (offset.y * density).round() as i64,
+                    ),
+                    blur_sigma * density,
+                    spread * density,
+                );
+                self.stats.pixels_processed = self.stats.pixels_processed.saturating_add(processed);
+            }
+            None => {}
+        }
+        self.stats.filter_duration += filter_started.elapsed();
+        if let Some(mask) = &state.mask {
+            let processed = mask.apply_to(&mut surface, state.origin_x, state.origin_y, density);
+            self.stats.pixels_processed = self.stats.pixels_processed.saturating_add(processed);
+        }
+        if state.options.opacity < 255 {
+            surface.scale_alpha(state.options.opacity);
+        }
+        let mode = state.options.blend_mode;
+        let mut processed = 0u64;
+        // Parent layer (nested) first; otherwise the main RGB
+        // surface. Borrowing: state is owned, layers/surface are
+        // disjoint fields reached sequentially.
+        if let Some(parent) = self.layers.last_mut() {
+            if let Some(parent_surface) = parent.surface.as_mut() {
+                let (parent_w, parent_h) = parent_surface.pixel_dimensions();
+                for y in 0..height {
+                    for x in 0..width {
+                        let source = surface.premult_at(x, y);
+                        if source.a == 0
+                            && matches!(
+                                mode,
+                                BlendMode::SourceOver
+                                    | BlendMode::DestinationOver
+                                    | BlendMode::Multiply
+                                    | BlendMode::Screen
+                            )
+                        {
+                            continue;
+                        }
+                        let device_x = state.origin_x + x as i64;
+                        let device_y = state.origin_y + y as i64;
+                        let local_x = device_x - parent.origin_x;
+                        let local_y = device_y - parent.origin_y;
+                        if local_x >= 0
+                            && local_y >= 0
+                            && (local_x as usize) < parent_w
+                            && (local_y as usize) < parent_h
+                        {
+                            parent_surface.blend_pixel(
+                                local_x as usize,
+                                local_y as usize,
+                                source,
+                                mode,
+                            );
+                            processed += 1;
+                        }
+                    }
+                }
+            }
+        } else {
+            let (main_w, main_h) = self.surface.pixel_dimensions();
+            for y in 0..height {
+                for x in 0..width {
+                    let source = surface.premult_at(x, y);
+                    if source.a == 0
+                        && matches!(
+                            mode,
+                            BlendMode::SourceOver
+                                | BlendMode::DestinationOver
+                                | BlendMode::Multiply
+                                | BlendMode::Screen
+                        )
+                    {
+                        continue;
+                    }
+                    let device_x = state.origin_x + x as i64;
+                    let device_y = state.origin_y + y as i64;
+                    if device_x < 0
+                        || device_y < 0
+                        || device_x as usize >= main_w
+                        || device_y as usize >= main_h
+                    {
+                        continue;
+                    }
+                    let index = device_y as usize * main_w + device_x as usize;
+                    let dst = self.surface.pixels()[index];
+                    let blended = source.blend(mode, Premultiplied::from_rgb(dst));
+                    // Alpha-reducing modes erase toward
+                    // transparent; present over the frame
+                    // background instead of black.
+                    self.surface.pixels_mut()[index] = if blended.a == 255 {
+                        blended.to_color_a().rgb()
+                    } else {
+                        blended
+                            .source_over(Premultiplied::from_rgb(self.surface.background()))
+                            .to_color_a()
+                            .rgb()
+                    };
+                    processed += 1;
+                }
+            }
+        }
+        self.stats.pixels_processed = self.stats.pixels_processed.saturating_add(processed);
+        self.stats.composite_duration += composite_started.elapsed();
+        self.stats.layers_completed += 1;
+        self.pool.release(surface);
+        self.sync_pool_counters();
+        self.note_peak();
+    }
+
+    /// Fills the top layer's clipped rect with an opaque color
+    /// (the layer-target Clear).
+    fn fill_layer_clear(&mut self, color: Color) {
+        let density = self.surface.density();
+        let (main_w, main_h) = self.surface.pixel_dimensions();
+        let device_clip = self
+            .effective_clip()
+            .axis
+            .scaled_f32(density)
+            .clamped(main_w, main_h);
+        let Some(layer) = self.layers.last_mut() else {
+            return;
+        };
+        let Some(surface) = layer.surface.as_mut() else {
+            return;
+        };
+        let premult = Premultiplied::from_rgb(color);
+        let (width, height) = surface.pixel_dimensions();
+        let left = (device_clip.left as i64 - layer.origin_x).clamp(0, width as i64) as usize;
+        let top = (device_clip.top as i64 - layer.origin_y).clamp(0, height as i64) as usize;
+        let right = (device_clip.right as i64 - layer.origin_x).clamp(0, width as i64) as usize;
+        let bottom = (device_clip.bottom as i64 - layer.origin_y).clamp(0, height as i64) as usize;
+        for y in top..bottom {
+            for x in left..right {
+                surface.set_premult(x, y, premult);
+            }
+        }
+    }
+
+    /// Backdrop blur: snapshot the region (plus margin) from
+    /// the current parent target, blur the snapshot, and
+    /// composite it back over the same region. Region-sized
+    /// work only; the rest of the frame is never copied.
+    fn draw_backdrop_blur(&mut self, rect: Rect, sigma: f32, opacity: u8) {
+        if opacity == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
+            return;
+        }
+        let density = self.surface.density();
+        let clip = self.effective_clip().axis;
+        let margin = (3.0 * sigma.max(0.0)).ceil();
+        let lo_x = (rect.x - margin).max(clip.left as f32);
+        let lo_y = (rect.y - margin).max(clip.top as f32);
+        let hi_x = (rect.right() + margin).min(clip.right as f32);
+        let hi_y = (rect.bottom() + margin).min(clip.bottom as f32);
+        let origin_x = (lo_x * density).floor().max(0.0) as i64;
+        let origin_y = (lo_y * density).floor().max(0.0) as i64;
+        let (main_w, main_h) = self.surface.pixel_dimensions();
+        let right = ((hi_x * density).ceil().max(0.0) as i64).min(main_w as i64);
+        let bottom = ((hi_y * density).ceil().max(0.0) as i64).min(main_h as i64);
+        let width = (right - origin_x).max(0) as usize;
+        let height = (bottom - origin_y).max(0) as usize;
+        if width == 0 || height == 0 || width.saturating_mul(height) > MAX_LAYER_PIXELS {
+            return;
+        }
+        let started = Instant::now();
+        let Ok((mut snapshot, _)) = self.pool.acquire(width, height) else {
+            return;
+        };
+        // Snapshot the parent target's region into premultiplied
+        // form, blur it, then composite it straight back.
+        let in_layer = !self.layers.is_empty();
+        if in_layer {
+            let parent_missing = self
+                .layers
+                .last()
+                .is_none_or(|layer| layer.surface.is_none());
+            if parent_missing {
+                self.pool.release(snapshot);
+                return;
+            }
+            let layer = self.layers.last_mut().expect("checked above");
+            let parent = layer.surface.as_mut().expect("checked above");
+            for y in 0..height {
+                for x in 0..width {
+                    let dx = origin_x + x as i64 - layer.origin_x;
+                    let dy = origin_y + y as i64 - layer.origin_y;
+                    let value = if dx >= 0 && dy >= 0 {
+                        parent.premult_at(dx as usize, dy as usize)
+                    } else {
+                        Premultiplied::TRANSPARENT
+                    };
+                    snapshot.set_premult(x, y, value);
+                }
+            }
+            blur::gaussian_blur(&mut snapshot, sigma * density);
+            if opacity < 255 {
+                snapshot.scale_alpha(opacity);
+            }
+            for y in 0..height {
+                for x in 0..width {
+                    let dx = origin_x + x as i64 - layer.origin_x;
+                    let dy = origin_y + y as i64 - layer.origin_y;
+                    if dx >= 0 && dy >= 0 {
+                        // Re-borrow parent after snapshot ops
+                        // (sequential, disjoint locals).
+                        let source = snapshot.premult_at(x, y);
+                        if source.a > 0 {
+                            parent.blend_pixel(
+                                dx as usize,
+                                dy as usize,
+                                source,
+                                BlendMode::SourceOver,
+                            );
+                        }
+                    }
+                }
+            }
+        } else {
+            let main_pixels = self.surface.pixels().to_vec();
+            for y in 0..height {
+                for x in 0..width {
+                    let device_x = (origin_x + x as i64) as usize;
+                    let device_y = (origin_y + y as i64) as usize;
+                    let value = Premultiplied::from_rgb(main_pixels[device_y * main_w + device_x]);
+                    snapshot.set_premult(x, y, value);
+                }
+            }
+            blur::gaussian_blur(&mut snapshot, sigma * density);
+            if opacity < 255 {
+                snapshot.scale_alpha(opacity);
+            }
+            let pixels = self.surface.pixels_mut();
+            for y in 0..height {
+                for x in 0..width {
+                    let source = snapshot.premult_at(x, y);
+                    if source.a == 0 {
+                        continue;
+                    }
+                    let device_x = (origin_x + x as i64) as usize;
+                    let device_y = (origin_y + y as i64) as usize;
+                    let index = device_y * main_w + device_x;
+                    pixels[index] = source
+                        .blend(
+                            BlendMode::SourceOver,
+                            Premultiplied::from_rgb(pixels[index]),
+                        )
+                        .to_color_a()
+                        .rgb();
+                }
+            }
+        }
+        self.stats.filter_duration += started.elapsed();
+        self.stats.pixels_processed = self
+            .stats
+            .pixels_processed
+            .saturating_add((width * height) as u64);
+        self.pool.release(snapshot);
+        self.sync_pool_counters();
+    }
+}
+
+/// Bilinear RGB sampling of an `RgbImage` at fractional source
+/// coordinates (layer-target image draws).
+fn sample_bilinear(image: &crate::widgets::RgbImage, sx: f32, sy: f32) -> (u8, u8, u8) {
+    let width = image.width as i64;
+    let height = image.height as i64;
+    let sample = |x: i64, y: i64| -> [f32; 3] {
+        let cx = x.clamp(0, width - 1) as usize;
+        let cy = y.clamp(0, height - 1) as usize;
+        let index = (cy * image.width + cx) * 3;
+        [
+            f32::from(image.pixels[index]),
+            f32::from(image.pixels[index + 1]),
+            f32::from(image.pixels[index + 2]),
+        ]
+    };
+    let x0 = sx.floor() as i64;
+    let y0 = sy.floor() as i64;
+    let fx = sx - x0 as f32;
+    let fy = sy - y0 as f32;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let (s00, s10, s01, s11) = (
+        sample(x0, y0),
+        sample(x0 + 1, y0),
+        sample(x0, y0 + 1),
+        sample(x0 + 1, y0 + 1),
+    );
+    let channel = |i: usize| -> u8 {
+        let top = lerp(s00[i], s10[i], fx);
+        let bottom = lerp(s01[i], s11[i], fx);
+        lerp(top, bottom, fy).round().clamp(0.0, 255.0) as u8
+    };
+    (channel(0), channel(1), channel(2))
+}
+
+/// Text into a layer surface: same layout/glyph pipeline as
+/// `Painter::draw_typography`, but coverage blends
+/// premultiplied SourceOver (the gamma table applies only on
+/// the opaque main path; documented divergence).
+#[allow(clippy::too_many_arguments)]
+fn draw_text_rgba(
+    surface: &mut super::super::surface::RgbaSurface,
+    origin_x: i64,
+    origin_y: i64,
+    density: f32,
+    fonts: &mut FontManager,
+    x: i128,
+    y: i128,
+    value: &str,
+    color: Color,
+    family: &crate::typography::FontFamily,
+    style: crate::typography::TextStyle,
+    wrap: crate::typography::TextWrap,
+    align: crate::typography::TextAlign,
+    max_width: Option<f32>,
+    device_clip: Clip,
+) -> Result<(), FontManagerError> {
+    let mut config = LayoutConfig::new().density(density).wrap(wrap).align(align);
+    if wrap != crate::typography::TextWrap::None
+        && let Some(width) = max_width
+        && width > 0.0
+    {
+        config = config.max_width(width);
+    }
+    let managed = fonts.layout(family, value, &style, &config)?;
+    let origin_px_x = scaled_coord(x, density);
+    let origin_px_y = scaled_coord(y, density);
+    for line in &managed.layout.lines {
+        for positioned in &line.glyphs {
+            let glyph = fonts.glyph_at(
+                managed.font_id,
+                positioned.id,
+                managed.layout.font_size,
+                positioned.position.offset,
+            )?;
+            let left = origin_px_x
+                + i128::from(positioned.position.x)
+                + i128::from(glyph.metrics().bearing_x);
+            let top = origin_px_y + i128::from(positioned.position.y)
+                - i128::from(glyph.metrics().bearing_y);
+            if let Some(area) = device_clip.intersect(left, top, glyph.width(), glyph.height()) {
+                for row in area.top..area.bottom {
+                    let local_y = row as i128 - origin_y as i128;
+                    if local_y < 0 {
+                        continue;
+                    }
+                    let offset = (row as i128 - top) as usize * glyph.width();
+                    for column in area.left..area.right {
+                        let local_x = column as i128 - origin_x as i128;
+                        if local_x < 0 {
+                            continue;
+                        }
+                        let coverage = glyph.coverage()[offset + (column as i128 - left) as usize];
+                        if coverage > 0 {
+                            let source = Premultiplied::from_color_a(ColorA::new(
+                                color.0, color.1, color.2, coverage,
+                            ));
+                            surface.blend_pixel(
+                                local_x as usize,
+                                local_y as usize,
+                                source,
+                                BlendMode::SourceOver,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 impl RenderBackend for CpuBackend {
@@ -47,6 +556,21 @@ impl RenderBackend for CpuBackend {
 
     fn begin_frame(&mut self) {
         self.clip_stack.clear();
+        // Release any surface left open by a malformed list.
+        while let Some(mut state) = self.layers.pop() {
+            if let Some(surface) = state.surface.take() {
+                self.pool.release(surface);
+            }
+        }
+        self.masks.clear();
+        self.stats.active_layers_max = 0;
+        self.stats.layers_completed = 0;
+        self.stats.peak_intermediate_bytes = 0;
+        self.stats.composite_duration = Duration::ZERO;
+        self.stats.filter_duration = Duration::ZERO;
+        self.stats.pixels_processed = 0;
+        self.sync_pool_counters();
+        self.note_peak();
     }
 
     fn execute(
@@ -57,29 +581,161 @@ impl RenderBackend for CpuBackend {
         let started = Instant::now();
         for command in commands {
             match command {
-                DrawCommand::Clear(color) => self.surface.fill_all(*color),
+                DrawCommand::Clear(color) => {
+                    if self.layers.is_empty() {
+                        self.surface.fill_all(*color);
+                    } else {
+                        self.fill_layer_clear(*color);
+                    }
+                }
                 DrawCommand::FillRoundedRect { rect, top, bottom } => {
-                    let clip = self.effective_clip().axis;
-                    Painter::paint_surface(&mut self.surface, clip, *rect, (*top, *bottom));
+                    if self.layers.is_empty() {
+                        let clip = self.effective_clip().axis;
+                        Painter::paint_surface(&mut self.surface, clip, *rect, (*top, *bottom));
+                    } else {
+                        let effective = self.effective_clip();
+                        let density = self.surface.density();
+                        let logical = Rect::new(
+                            rect.x as f32,
+                            rect.y as f32,
+                            rect.width as f32,
+                            rect.height as f32,
+                        );
+                        let mut path = Path::new();
+                        path.add_rounded_rect(logical, rect.radius as f32);
+                        let paint = Paint {
+                            brush: Brush::LinearGradient {
+                                from: Point::new(rect.x as f32, rect.y as f32),
+                                to: Point::new(rect.x as f32, rect.y as f32 + rect.height as f32),
+                                top: *top,
+                                bottom: *bottom,
+                            },
+                            ..Paint::default()
+                        };
+                        if let Some(layer) = self.layers.last_mut()
+                            && let Some(surface) = layer.surface.as_mut()
+                        {
+                            raster::draw_path_rgba(
+                                surface,
+                                layer.origin_x,
+                                layer.origin_y,
+                                &path,
+                                crate::core::Transform2D::IDENTITY,
+                                &paint,
+                                &effective,
+                                density,
+                            );
+                        }
+                    }
                 }
                 DrawCommand::DrawShadow { rect, depth } => {
-                    let clip = self.effective_clip().axis;
-                    Painter::shadow(
-                        &mut self.surface,
-                        clip,
-                        (rect.x, rect.y),
-                        (rect.width, rect.height),
-                        rect.radius,
-                        *depth,
-                    );
+                    if self.layers.is_empty() {
+                        let clip = self.effective_clip().axis;
+                        Painter::shadow(
+                            &mut self.surface,
+                            clip,
+                            (rect.x, rect.y),
+                            (rect.width, rect.height),
+                            rect.radius,
+                            *depth,
+                        );
+                    } else {
+                        let effective = self.effective_clip();
+                        let density = self.surface.density();
+                        let expand = *depth as f32;
+                        let logical = Rect::new(
+                            rect.x as f32 - expand,
+                            rect.y as f32 - expand * 0.5,
+                            rect.width as f32 + 2.0 * expand,
+                            rect.height as f32 + 2.0 * expand,
+                        );
+                        let mut path = Path::new();
+                        path.add_rounded_rect(logical, rect.radius as f32 + expand);
+                        let (main_w, main_h) = self.surface.pixel_dimensions();
+                        let device_clip =
+                            effective.axis.scaled_f32(density).clamped(main_w, main_h);
+                        let (mx, my, mw, mh, mut coverage) = raster::rasterize_path_coverage(
+                            &path,
+                            crate::core::Transform2D::IDENTITY,
+                            density,
+                            device_clip,
+                        );
+                        if let Some(layer) = self.layers.last_mut()
+                            && let Some(surface) = layer.surface.as_mut()
+                        {
+                            let processed = shadow::composite_coverage_shadow(
+                                surface,
+                                &mut coverage,
+                                mw,
+                                mh,
+                                mx as i64 - layer.origin_x,
+                                my as i64 - layer.origin_y,
+                                ColorA::new(0, 15, 11, 200),
+                                expand * density * 0.6,
+                            );
+                            self.stats.pixels_processed =
+                                self.stats.pixels_processed.saturating_add(processed);
+                        }
+                    }
                 }
                 DrawCommand::DrawImage {
                     image,
                     rect,
                     opacity,
                 } => {
-                    let clip = self.effective_clip().axis;
-                    Painter::draw_image(&mut self.surface, *image, clip, *rect, *opacity);
+                    if self.layers.is_empty() {
+                        let clip = self.effective_clip().axis;
+                        Painter::draw_image(&mut self.surface, *image, clip, *rect, *opacity);
+                    } else {
+                        let clip = self.effective_clip().axis;
+                        let density = self.surface.density();
+                        let device_clip = clip.scaled_f32(density).clamped(
+                            self.surface.pixel_dimensions().0,
+                            self.surface.pixel_dimensions().1,
+                        );
+                        if let Some(layer) = self.layers.last_mut()
+                            && let Some(surface) = layer.surface.as_mut()
+                        {
+                            // Device-physical destination rect.
+                            let left = scaled_coord(rect.x, density) as i64;
+                            let top = scaled_coord(rect.y, density) as i64;
+                            let right =
+                                left + (rect.width as f64 * f64::from(density)).round() as i64;
+                            let bottom =
+                                top + (rect.height as f64 * f64::from(density)).round() as i64;
+                            let x0 = left.max(device_clip.left as i64);
+                            let y0 = top.max(device_clip.top as i64);
+                            let x1 = right.min(device_clip.right as i64);
+                            let y1 = bottom.min(device_clip.bottom as i64);
+                            for device_y in y0..y1 {
+                                let local_y = device_y - layer.origin_y;
+                                if local_y < 0 {
+                                    continue;
+                                }
+                                for device_x in x0..x1 {
+                                    let local_x = device_x - layer.origin_x;
+                                    if local_x < 0 {
+                                        continue;
+                                    }
+                                    let u = (device_x - left) as f32 / (right - left).max(1) as f32
+                                        * image.width as f32
+                                        - 0.5;
+                                    let v = (device_y - top) as f32 / (bottom - top).max(1) as f32
+                                        * image.height as f32
+                                        - 0.5;
+                                    let (r, g, b) = sample_bilinear(image, u, v);
+                                    let source =
+                                        Premultiplied::from_color_a(ColorA::new(r, g, b, *opacity));
+                                    surface.blend_pixel(
+                                        local_x as usize,
+                                        local_y as usize,
+                                        source,
+                                        BlendMode::SourceOver,
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
                 DrawCommand::DrawText {
                     x,
@@ -92,31 +748,81 @@ impl RenderBackend for CpuBackend {
                     align,
                     max_width,
                 } => {
-                    let clip = self.effective_clip().axis;
-                    Painter::draw_typography(
-                        &mut self.surface,
-                        fonts,
-                        TypographyPaint {
-                            x: *x,
-                            y: *y,
-                            value,
-                            color: *color,
-                            family,
-                            style,
-                            clip,
-                            wrap: *wrap,
-                            align: *align,
-                            max_width: *max_width,
-                        },
-                    )?;
+                    if self.layers.is_empty() {
+                        let clip = self.effective_clip().axis;
+                        Painter::draw_typography(
+                            &mut self.surface,
+                            fonts,
+                            TypographyPaint {
+                                x: *x,
+                                y: *y,
+                                value,
+                                color: *color,
+                                family,
+                                style,
+                                clip,
+                                wrap: *wrap,
+                                align: *align,
+                                max_width: *max_width,
+                            },
+                        )?;
+                    } else {
+                        let density = self.surface.density();
+                        let (main_w, main_h) = self.surface.pixel_dimensions();
+                        let device_clip = self
+                            .effective_clip()
+                            .axis
+                            .scaled_f32(density)
+                            .clamped(main_w, main_h);
+                        if let Some(layer) = self.layers.last_mut()
+                            && let Some(surface) = layer.surface.as_mut()
+                        {
+                            draw_text_rgba(
+                                surface,
+                                layer.origin_x,
+                                layer.origin_y,
+                                density,
+                                fonts,
+                                *x,
+                                *y,
+                                value,
+                                *color,
+                                family,
+                                *style,
+                                *wrap,
+                                *align,
+                                *max_width,
+                                device_clip,
+                            )?;
+                        }
+                    }
                 }
                 DrawCommand::DrawPath {
                     path,
                     transform,
                     paint,
                 } => {
-                    let effective = self.effective_clip();
-                    raster::draw_path(&mut self.surface, path, *transform, paint, &effective);
+                    if self.layers.is_empty() {
+                        let effective = self.effective_clip();
+                        raster::draw_path(&mut self.surface, path, *transform, paint, &effective);
+                    } else {
+                        let effective = self.effective_clip();
+                        let density = self.surface.density();
+                        if let Some(layer) = self.layers.last_mut()
+                            && let Some(surface) = layer.surface.as_mut()
+                        {
+                            raster::draw_path_rgba(
+                                surface,
+                                layer.origin_x,
+                                layer.origin_y,
+                                path,
+                                *transform,
+                                paint,
+                                &effective,
+                                density,
+                            );
+                        }
+                    }
                 }
                 DrawCommand::PushClip(clip) => self.clip_stack.push(ClipRegion::Axis(*clip)),
                 DrawCommand::PushTransformedClip { rect, transform } => {
@@ -150,7 +856,63 @@ impl RenderBackend for CpuBackend {
                 DrawCommand::PopClip => {
                     self.clip_stack.pop();
                 }
+                DrawCommand::BeginLayer { options, bounds } => {
+                    self.begin_layer(*options, *bounds);
+                }
+                DrawCommand::EndLayer => {
+                    self.end_top_layer();
+                }
+                DrawCommand::DrawBackdropBlur {
+                    rect,
+                    sigma,
+                    opacity,
+                } => {
+                    self.draw_backdrop_blur(*rect, *sigma, *opacity);
+                }
+                DrawCommand::PushOpacityMask(mask) => {
+                    let entry = match mask {
+                        OpacityMask::Gradient(paint) => Some(MaskEntry::Gradient(paint.clone())),
+                        OpacityMask::Path(path, transform) => {
+                            let density = self.surface.density();
+                            let (main_w, main_h) = self.surface.pixel_dimensions();
+                            let device_clip = self
+                                .effective_clip()
+                                .axis
+                                .scaled_f32(density)
+                                .clamped(main_w, main_h);
+                            let (mx, my, mw, mh, values) = raster::rasterize_path_coverage(
+                                path,
+                                *transform,
+                                density,
+                                device_clip,
+                            );
+                            let alphas: Vec<u8> = values
+                                .iter()
+                                .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+                                .collect();
+                            Some(MaskEntry::Raster {
+                                origin_x: mx as i64,
+                                origin_y: my as i64,
+                                width: mw,
+                                height: mh,
+                                alphas,
+                            })
+                        }
+                    };
+                    if let Some(entry) = entry {
+                        self.masks.push(entry);
+                    }
+                }
+                DrawCommand::PopOpacityMask => {
+                    self.masks.pop();
+                }
             }
+        }
+        // Defensive balance: a malformed list that leaves layers
+        // open still composites them in order (never panics,
+        // never leaks pooled surfaces).
+        while !self.layers.is_empty() {
+            self.end_top_layer();
         }
         self.last_raster_duration = started.elapsed();
         Ok(())
@@ -160,6 +922,19 @@ impl RenderBackend for CpuBackend {
 
     fn last_raster_duration(&self) -> Duration {
         self.last_raster_duration
+    }
+
+    fn layer_stats(&self) -> LayerStats {
+        let mut stats = self.stats;
+        stats.surfaces_allocated = self.pool.allocated();
+        stats.surfaces_reused = self.pool.reused();
+        let live: usize = self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.surface.as_ref().map(|s| s.byte_len()))
+            .sum();
+        stats.intermediate_bytes = live + self.pool.retained_bytes();
+        stats
     }
 
     fn resize_with_density(&mut self, width: usize, height: usize, density: f32) -> io::Result<()> {
@@ -242,7 +1017,6 @@ mod tests {
         });
         list.push(DrawCommand::PopClip);
         backend.execute(list.commands(), &mut fonts).unwrap();
-        // Inside the clip (2..10): red; outside: the black background.
         assert_eq!(backend.surface.pixels()[5 * 20 + 5], Color(255, 0, 0));
         assert_eq!(backend.surface.pixels()[5 * 20 + 1], Color(0, 0, 0));
         assert_eq!(backend.surface.pixels()[5 * 20 + 15], Color(0, 0, 0));
@@ -266,9 +1040,7 @@ mod tests {
         });
         backend.execute(list.commands(), &mut fonts).unwrap();
         let pixels = backend.surface.pixels();
-        // Rounded corner outside the rect: still the background.
         assert_eq!(pixels[2 * 20 + 2], Color(0, 0, 0));
-        // Upper center: near the top color; lower rows: gradient.
         assert_ne!(pixels[3 * 20 + 10], Color(0, 0, 0));
         assert_ne!(pixels[6 * 20 + 10], Color(0, 0, 0));
     }
@@ -303,9 +1075,6 @@ mod tests {
 
     #[test]
     fn transformed_clip_rejects_pixels_outside_the_rotated_rect() {
-        // Clip: local rect (-10,10)² rotated 45° around (20,15).
-        // A full-surface DrawPath fill must only paint the
-        // diamond, not its axis bounds' corners.
         let mut backend = backend(40, 30);
         let mut fonts = FontManager::with_builtin_fonts().unwrap();
         let transform = Transform2D::from_translation(20.0, 15.0)
@@ -326,10 +1095,7 @@ mod tests {
         list.push(DrawCommand::PopClip);
         backend.execute(list.commands(), &mut fonts).unwrap();
         let pixels = backend.surface.pixels();
-        // Center of the diamond: painted.
         assert_eq!(pixels[15 * 40 + 20], Color(255, 0, 0));
-        // Corner of the axis bounds, outside the rotated rect:
-        // must stay black (this is what bounds-clipping got wrong).
         assert_eq!(pixels[4 * 40 + 9], Color(0, 0, 0));
         assert_eq!(pixels[15 * 40 + 36], Color(0, 0, 0));
     }
@@ -353,5 +1119,246 @@ mod tests {
             backend.last_raster_duration(),
             backend.last_raster_duration()
         );
+    }
+
+    fn rect_path(x: f32, y: f32, w: f32, h: f32) -> Path {
+        let mut path = Path::new();
+        path.add_rect(Rect::new(x, y, w, h));
+        path
+    }
+
+    #[test]
+    fn group_opacity_blends_once_not_per_command() {
+        // Two overlapping circles at opacity 128 inside a layer
+        // with group opacity 128: the overlap must equal a
+        // single 128 blend over black (128), not the double
+        // blend (~192) that per-command opacity would give.
+        let mut backend = backend(40, 30);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::Clear(Color(0, 0, 0)));
+        list.push(DrawCommand::BeginLayer {
+            options: LayerOptions::default().with_opacity(128),
+            bounds: Some(Rect::new(0.0, 0.0, 40.0, 30.0)),
+        });
+        list.push(DrawCommand::DrawPath {
+            path: {
+                let mut p = Path::new();
+                p.add_circle(Point::new(15.0, 15.0), 10.0);
+                p
+            },
+            transform: Transform2D::IDENTITY,
+            paint: Paint::solid(Color(255, 255, 255)),
+        });
+        list.push(DrawCommand::DrawPath {
+            path: {
+                let mut p = Path::new();
+                p.add_circle(Point::new(25.0, 15.0), 10.0);
+                p
+            },
+            transform: Transform2D::IDENTITY,
+            paint: Paint::solid(Color(255, 255, 255)),
+        });
+        list.push(DrawCommand::EndLayer);
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        let pixels = backend.surface.pixels();
+        assert_eq!(
+            pixels[15 * 40 + 20],
+            Color(128, 128, 128),
+            "overlap blends once"
+        );
+        assert_eq!(pixels[15 * 40 + 8], Color(128, 128, 128), "single coverage");
+    }
+
+    #[test]
+    fn nested_layers_and_empty_layer_are_safe() {
+        let mut backend = backend(30, 20);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::Clear(Color(0, 0, 0)));
+        // Empty layer: no draws inside.
+        list.push(DrawCommand::BeginLayer {
+            options: LayerOptions::default(),
+            bounds: Some(Rect::new(0.0, 0.0, 5.0, 5.0)),
+        });
+        list.push(DrawCommand::EndLayer);
+        // Nested layers with a small inner bounds.
+        list.push(DrawCommand::BeginLayer {
+            options: LayerOptions::default().with_opacity(255),
+            bounds: Some(Rect::new(5.0, 5.0, 20.0, 10.0)),
+        });
+        list.push(DrawCommand::BeginLayer {
+            options: LayerOptions::default().with_opacity(128),
+            bounds: Some(Rect::new(10.0, 7.0, 8.0, 6.0)),
+        });
+        list.push(DrawCommand::DrawPath {
+            path: rect_path(10.0, 7.0, 8.0, 6.0),
+            transform: Transform2D::IDENTITY,
+            paint: Paint::solid(Color(255, 0, 0)),
+        });
+        list.push(DrawCommand::EndLayer);
+        list.push(DrawCommand::EndLayer);
+        // Stray EndLayer: ignored.
+        list.push(DrawCommand::EndLayer);
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        let pixels = backend.surface.pixels();
+        assert_eq!(pixels[10 * 30 + 14], Color(128, 0, 0));
+        assert_eq!(pixels[10 * 30 + 2], Color(0, 0, 0));
+        let stats = backend.layer_stats();
+        assert_eq!(stats.active_layers_max, 2);
+        assert_eq!(stats.layers_completed, 3);
+        assert!(
+            stats.surfaces_reused >= 1,
+            "second frame surfaces come from the pool"
+        );
+    }
+
+    #[test]
+    fn layer_blur_and_shadow_filters_run() {
+        let mut backend = backend(40, 30);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::Clear(Color(0, 0, 0)));
+        list.push(DrawCommand::BeginLayer {
+            options: LayerOptions::default().with_filter(ImageFilter::GaussianBlur { sigma: 2.0 }),
+            bounds: Some(Rect::new(5.0, 5.0, 20.0, 20.0)),
+        });
+        list.push(DrawCommand::DrawPath {
+            path: rect_path(10.0, 10.0, 10.0, 10.0),
+            transform: Transform2D::IDENTITY,
+            paint: Paint::solid(Color(255, 255, 255)),
+        });
+        list.push(DrawCommand::EndLayer);
+        list.push(DrawCommand::BeginLayer {
+            options: LayerOptions::default().with_filter(ImageFilter::DropShadow {
+                color: ColorA::new(255, 0, 0, 255),
+                offset: crate::core::Vector::new(4.0, 3.0),
+                blur_sigma: 1.0,
+                spread: 0.0,
+            }),
+            bounds: Some(Rect::new(22.0, 5.0, 16.0, 20.0)),
+        });
+        list.push(DrawCommand::DrawPath {
+            path: rect_path(24.0, 10.0, 8.0, 8.0),
+            transform: Transform2D::IDENTITY,
+            paint: Paint::solid(Color(255, 255, 255)),
+        });
+        list.push(DrawCommand::EndLayer);
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        let pixels = backend.surface.pixels();
+        // Blurred block: center still bright, corner softened.
+        assert!(pixels[15 * 40 + 15].0 > 200, "{:?}", pixels[15 * 40 + 15]);
+        assert!(
+            pixels[9 * 40 + 9].0 < 200,
+            "blur softens edges: {:?}",
+            pixels[9 * 40 + 9]
+        );
+        // Red shadow peeks right/below the white block.
+        let shadowed = pixels[14 * 40 + 34];
+        assert!(
+            shadowed.0 > shadowed.2 && shadowed.0 > 40,
+            "shadow pixel {shadowed:?}"
+        );
+        assert!(backend.layer_stats().filter_duration > Duration::ZERO);
+    }
+
+    #[test]
+    fn backdrop_blur_softens_only_its_region() {
+        let mut backend = backend(40, 20);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::Clear(Color(0, 0, 0)));
+        // Hard edge at x=20: white left, black right.
+        list.push(DrawCommand::DrawPath {
+            path: rect_path(0.0, 0.0, 20.0, 20.0),
+            transform: Transform2D::IDENTITY,
+            paint: Paint::solid(Color(255, 255, 255)),
+        });
+        // Region (10..30, 5..15) with sigma 2 (margin 6):
+        // expanded x 4..36, y 0..20 — the edge softens inside.
+        list.push(DrawCommand::DrawBackdropBlur {
+            rect: Rect::new(10.0, 5.0, 20.0, 10.0),
+            sigma: 2.0,
+            opacity: 255,
+        });
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        let pixels = backend.surface.pixels();
+        let inside = pixels[10 * 40 + 20].0;
+        assert!(
+            inside > 40 && inside < 215,
+            "edge softened inside region: {inside}"
+        );
+        // Outside the expanded region the edge stays hard.
+        assert_eq!(pixels[10 * 40 + 2], Color(255, 255, 255));
+        assert_eq!(pixels[10 * 40 + 38], Color(0, 0, 0));
+    }
+
+    #[test]
+    fn gradient_and_path_masks_apply_at_layer_end() {
+        let mut backend = backend(40, 20);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let mut list = DisplayList::new();
+        list.push(DrawCommand::Clear(Color(0, 0, 0)));
+        // Gradient mask: opaque left -> transparent right.
+        list.push(DrawCommand::PushOpacityMask(OpacityMask::linear_gradient(
+            Point::new(0.0, 0.0),
+            Point::new(40.0, 0.0),
+            vec![
+                crate::core::GradientStop::new(0.0, Color(255, 255, 255)),
+                crate::core::GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
+            ],
+        )));
+        list.push(DrawCommand::BeginLayer {
+            options: LayerOptions::default(),
+            bounds: Some(Rect::new(0.0, 0.0, 40.0, 20.0)),
+        });
+        list.push(DrawCommand::DrawPath {
+            path: rect_path(0.0, 0.0, 40.0, 20.0),
+            transform: Transform2D::IDENTITY,
+            paint: Paint::solid(Color(255, 255, 255)),
+        });
+        list.push(DrawCommand::EndLayer);
+        list.push(DrawCommand::PopOpacityMask);
+        // Path mask: only the circle area survives.
+        list.push(DrawCommand::PushOpacityMask(OpacityMask::path(
+            {
+                let mut p = Path::new();
+                p.add_circle(Point::new(30.0, 10.0), 5.0);
+                p
+            },
+            Transform2D::IDENTITY,
+        )));
+        list.push(DrawCommand::BeginLayer {
+            options: LayerOptions::default(),
+            bounds: Some(Rect::new(20.0, 0.0, 20.0, 20.0)),
+        });
+        list.push(DrawCommand::DrawPath {
+            path: rect_path(20.0, 0.0, 20.0, 20.0),
+            transform: Transform2D::IDENTITY,
+            paint: Paint::solid(Color(255, 0, 0)),
+        });
+        list.push(DrawCommand::EndLayer);
+        list.push(DrawCommand::PopOpacityMask);
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        let pixels = backend.surface.pixels();
+        assert!(
+            pixels[10 * 40 + 2].0 > 200,
+            "mask opaque at left: {:?}",
+            pixels[10 * 40 + 2]
+        );
+        assert!(
+            pixels[10 * 40 + 38].0 < 30,
+            "gradient mask fades right: {:?}",
+            pixels[10 * 40 + 38]
+        );
+        assert_eq!(pixels[10 * 40 + 30], Color(255, 0, 0));
+        // (30,2) is outside the path mask: the red layer adds
+        // nothing there, leaving the gradient layer's gray.
+        let outside = pixels[2 * 40 + 30];
+        assert_eq!(
+            outside.0, outside.1,
+            "no red outside path mask: {outside:?}"
+        );
+        assert!(outside.0 < 90, "gradient value at x=30: {outside:?}");
     }
 }

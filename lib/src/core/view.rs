@@ -15,8 +15,8 @@
 //! que lo habite sería una abstracción vacía.
 
 use super::{
-    Axis, Color, CrossAxisAlignment, HorizontalAlignment, MainAxisAlignment,
-    VerticalAlignment,
+    Axis, BlendMode, Color, ColorA, CrossAxisAlignment, HorizontalAlignment, ImageFilter,
+    LayerOptions, MainAxisAlignment, Vector, VerticalAlignment,
 };
 use crate::typography::{FontFamily, TextAlign, TextStyle, TextWrap};
 
@@ -109,6 +109,13 @@ pub struct View {
     /// al cambiar su offset, el Runtime reconstruye la raíz
     /// para repoblar la ventana de filas.
     pub(crate) virtualized: bool,
+    /// Offscreen-layer options (group opacity / blend mode /
+    /// filter) applied by the compositor around this node's
+    /// whole subtree. `None` = no layer (the default, zero cost).
+    pub(crate) layer_options: Option<LayerOptions>,
+    /// Backdrop blur sigma (logical px) over this node's rect;
+    /// `None` = disabled.
+    pub(crate) backdrop_blur: Option<f32>,
 }
 
 impl View {
@@ -130,7 +137,9 @@ impl View {
             return Some(self);
         }
         match &mut self.content {
-            Content::Stack(_, children) => children.iter_mut().find_map(|child| child.find_live_region(name)),
+            Content::Stack(_, children) => children
+                .iter_mut()
+                .find_map(|child| child.find_live_region(name)),
             Content::Scroll(_, child) | Content::Box { child, .. } | Content::Reveal(_, child) => {
                 child.find_live_region(name)
             }
@@ -156,7 +165,10 @@ impl View {
     pub(crate) fn count_live_text(&self, text: &str) -> usize {
         match &self.content {
             Content::Typography { value, .. } => usize::from(value == text),
-            Content::Stack(_, children) => children.iter().map(|child| child.count_live_text(text)).sum(),
+            Content::Stack(_, children) => children
+                .iter()
+                .map(|child| child.count_live_text(text))
+                .sum(),
             Content::Scroll(_, child) | Content::Box { child, .. } | Content::Reveal(_, child) => {
                 child.count_live_text(text)
             }
@@ -183,6 +195,8 @@ impl View {
             radius: 0,
             content_max_width: None,
             virtualized: false,
+            layer_options: None,
+            backdrop_blur: None,
         }
     }
 
@@ -198,9 +212,9 @@ impl View {
             Content::Scroll(scroll_id, child) => {
                 (self.virtualized && *scroll_id == id) || child.contains_virtual_scroll(id)
             }
-            Content::Stack(_, children) => {
-                children.iter().any(|child| child.contains_virtual_scroll(id))
-            }
+            Content::Stack(_, children) => children
+                .iter()
+                .any(|child| child.contains_virtual_scroll(id)),
             Content::Box { child, .. } => child.contains_virtual_scroll(id),
             Content::Reveal(_, child) => child.contains_virtual_scroll(id),
             Content::Typography { .. }
@@ -232,6 +246,60 @@ impl View {
     /// Sombra suave alrededor del fondo. Cero desactiva la elevación.
     pub fn elevation(mut self, depth: u8) -> Self {
         self.elevation = depth;
+        self
+    }
+
+    fn layer_options_or_default(&mut self) -> &mut LayerOptions {
+        self.layer_options.get_or_insert_with(LayerOptions::default)
+    }
+
+    /// Group opacity (0..255): the node subtree renders into an
+    /// offscreen layer and blends onto its parent once, at this
+    /// opacity — overlapping children do not double-blend.
+    /// Visual only: layout and hit-testing are unchanged (the
+    /// interactive area stays the layout rect).
+    pub fn opacity(mut self, opacity: u8) -> Self {
+        self.layer_options_or_default().opacity = opacity;
+        self
+    }
+
+    /// Separable Gaussian blur (logical sigma) applied to this
+    /// node's finished layer. Visual only (see `opacity`).
+    pub fn blur(mut self, sigma: f32) -> Self {
+        self.layer_options_or_default().filter = Some(ImageFilter::GaussianBlur { sigma });
+        self
+    }
+
+    /// Experimental backdrop blur: blurs the content already
+    /// drawn behind this node's rect (region-sized cost).
+    /// Visual only (see `opacity`).
+    pub fn backdrop_blur(mut self, sigma: f32) -> Self {
+        self.backdrop_blur = Some(sigma);
+        self
+    }
+
+    /// Blend mode of this node's layer onto its parent.
+    pub fn blend_mode(mut self, mode: BlendMode) -> Self {
+        self.layer_options_or_default().blend_mode = mode;
+        self
+    }
+
+    /// Advanced drop shadow behind this node's layer: colored
+    /// silhouette, offset/spread in logical pixels, Gaussian
+    /// blur. Complements (does not replace) `elevation`.
+    pub fn drop_shadow(
+        mut self,
+        color: ColorA,
+        offset: Vector,
+        blur_sigma: f32,
+        spread: f32,
+    ) -> Self {
+        self.layer_options_or_default().filter = Some(ImageFilter::DropShadow {
+            color,
+            offset,
+            blur_sigma,
+            spread,
+        });
         self
     }
 

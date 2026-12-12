@@ -30,8 +30,10 @@ pub mod windows;
 
 pub use app::launch as run_app;
 pub use core::{
-    BoxConstraints, Bounds, Brush, ButtonId, Color, ColorA, CrossAxisAlignment, CustomPaint,
-    FillRule, GradientStop, HorizontalAlignment, MainAxisAlignment, Paint, PaintSink, PaintStyle,
+    BlendMode, BoxConstraints, Bounds, Brush, ButtonId, Color, ColorA, CrossAxisAlignment,
+    CustomPaint,
+    FillRule, GradientStop, HorizontalAlignment, ImageFilter, LayerOptions, MainAxisAlignment,
+    OpacityMask, Paint, PaintSink, PaintStyle,
     Path, Point, Premultiplied, Rect, ScrollId, Size, StrokeCap, StrokeJoin, Transform2D, Vector,
     VerticalAlignment, View, button, column, row, row_or_column, vertical_scroll,
 };

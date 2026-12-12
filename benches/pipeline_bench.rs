@@ -114,6 +114,13 @@ enum PrimKind {
     TranslucentStrokes,
     RadialGradients,
     TransformedClips,
+    SmallLayers,
+    NestedLayers,
+    BlurRegions,
+    ShadowLayers,
+    MaskLayers,
+    BackdropRegions,
+    CombinedLayers,
 }
 
 fn prim_color(i: usize) -> Color {
@@ -225,6 +232,204 @@ impl CustomPaint for PrimScene {
                     canvas.draw_circle(Point::new(x, y), 6.0, &Paint::solid(prim_color(i)));
                 }
                 canvas.restore();
+            }
+            PrimKind::SmallLayers => {
+                // Bounded offscreen layers (60x40): pool reuse
+                // should dominate after the first frame.
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 73) % 1180) as f32;
+                    let y = 40.0 + ((i * 151) % 620) as f32;
+                    canvas.save_layer_with_bounds(
+                        Rect::new(x, y, 60.0, 40.0),
+                        &kairux::LayerOptions::default().with_opacity(200),
+                    );
+                    canvas.draw_circle(
+                        Point::new(x + 25.0, y + 20.0),
+                        14.0,
+                        &Paint::solid(prim_color(i)),
+                    );
+                    canvas.draw_rect(
+                        Rect::new(x + 8.0, y + 28.0, 44.0, 6.0),
+                        &Paint::solid(Color(240, 244, 252)),
+                    );
+                    canvas.restore_layer();
+                }
+            }
+            PrimKind::NestedLayers => {
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 89) % 1160) as f32;
+                    let y = 40.0 + ((i * 137) % 600) as f32;
+                    canvas.save_layer_with_bounds(
+                        Rect::new(x, y, 90.0, 70.0),
+                        &kairux::LayerOptions::default().with_opacity(220),
+                    );
+                    canvas.draw_rounded_rect(
+                        Rect::new(x + 8.0, y + 8.0, 74.0, 54.0),
+                        10.0,
+                        &Paint::solid(prim_color(i)),
+                    );
+                    canvas.save_layer_with_bounds(
+                        Rect::new(x + 25.0, y + 20.0, 40.0, 30.0),
+                        &kairux::LayerOptions::default()
+                            .with_opacity(180)
+                            .with_blend_mode(kairux::BlendMode::Multiply),
+                    );
+                    canvas.draw_circle(
+                        Point::new(x + 45.0, y + 35.0),
+                        16.0,
+                        &Paint::solid(Color(255, 220, 120)),
+                    );
+                    canvas.restore_layer();
+                    canvas.restore_layer();
+                }
+            }
+            PrimKind::BlurRegions => {
+                // 120x90 regions, sigma cycles 1/4/10 by index.
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 73) % 1120) as f32;
+                    let y = 40.0 + ((i * 151) % 580) as f32;
+                    let sigma = [1.0, 4.0, 10.0][i % 3];
+                    canvas.save_layer_with_bounds(
+                        Rect::new(x, y, 120.0, 90.0),
+                        &kairux::LayerOptions::default()
+                            .with_filter(kairux::ImageFilter::GaussianBlur { sigma }),
+                    );
+                    canvas.draw_circle(
+                        Point::new(x + 45.0, y + 45.0),
+                        28.0,
+                        &Paint::solid(prim_color(i)),
+                    );
+                    canvas.draw_rounded_rect(
+                        Rect::new(x + 70.0, y + 25.0, 40.0, 40.0),
+                        8.0,
+                        &Paint::solid(Color(240, 244, 252)),
+                    );
+                    canvas.restore_layer();
+                }
+            }
+            PrimKind::ShadowLayers => {
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 83) % 1140) as f32;
+                    let y = 40.0 + ((i * 109) % 600) as f32;
+                    canvas.save_layer_with_bounds(
+                        Rect::new(x, y, 90.0, 70.0),
+                        &kairux::LayerOptions::default().with_filter(
+                            kairux::ImageFilter::DropShadow {
+                                color: kairux::ColorA::new(0, 0, 0, 170),
+                                offset: kairux::Vector::new(4.0, 6.0),
+                                blur_sigma: 3.0,
+                                spread: 2.0,
+                            },
+                        ),
+                    );
+                    canvas.draw_rounded_rect(
+                        Rect::new(x + 12.0, y + 12.0, 66.0, 46.0),
+                        10.0,
+                        &Paint::solid(prim_color(i)),
+                    );
+                    canvas.restore_layer();
+                }
+            }
+            PrimKind::MaskLayers => {
+                canvas.push_opacity_mask(&kairux::OpacityMask::linear_gradient(
+                    Point::new(0.0, 0.0),
+                    Point::new(1280.0, 0.0),
+                    vec![
+                        kairux::GradientStop::new(0.0, Color(255, 255, 255)),
+                        kairux::GradientStop::with_alpha(1.0, Color(255, 255, 255), 60),
+                    ],
+                ));
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 73) % 1160) as f32;
+                    let y = 40.0 + ((i * 151) % 620) as f32;
+                    canvas.save_layer_with_bounds(
+                        Rect::new(x, y, 70.0, 50.0),
+                        &kairux::LayerOptions::default(),
+                    );
+                    canvas.draw_circle(
+                        Point::new(x + 35.0, y + 25.0),
+                        20.0,
+                        &Paint::solid(prim_color(i)),
+                    );
+                    canvas.restore_layer();
+                }
+                canvas.pop_opacity_mask();
+            }
+            PrimKind::BackdropRegions => {
+                // Busy backdrop drawn once per frame, then
+                // region-sized backdrop blurs + frosted cards.
+                for i in 0..24 {
+                    let x = 60.0 + ((i * 211) % 1160) as f32;
+                    let y = 60.0 + ((i * 97) % 600) as f32;
+                    canvas.draw_circle(
+                        Point::new(x, y),
+                        30.0 + (i % 4) as f32 * 6.0,
+                        &Paint::solid(prim_color(i)),
+                    );
+                }
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 73) % 1100) as f32;
+                    let y = 40.0 + ((i * 151) % 580) as f32;
+                    canvas.draw_backdrop_blur(Rect::new(x, y, 110.0, 70.0), 3.0, 255);
+                    canvas.save_layer_with_bounds(
+                        Rect::new(x + 15.0, y + 12.0, 80.0, 46.0),
+                        &kairux::LayerOptions::default().with_opacity(160),
+                    );
+                    canvas.draw_rounded_rect(
+                        Rect::new(x + 15.0, y + 12.0, 80.0, 46.0),
+                        10.0,
+                        &Paint::solid(Color(240, 244, 252)),
+                    );
+                    canvas.restore_layer();
+                }
+            }
+            PrimKind::CombinedLayers => {
+                canvas.draw_rect(
+                    Rect::new(0.0, 0.0, 1280.0, 720.0),
+                    &Paint {
+                        brush: kairux::Brush::LinearGradient {
+                            from: Point::new(0.0, 0.0),
+                            to: Point::new(0.0, 720.0),
+                            top: Color(30, 40, 70),
+                            bottom: Color(80, 50, 110),
+                        },
+                        ..Paint::default()
+                    },
+                );
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 73) % 1120) as f32;
+                    let y = 40.0 + ((i * 151) % 580) as f32;
+                    canvas.save_layer_with_bounds(
+                        Rect::new(x, y, 110.0, 80.0),
+                        &kairux::LayerOptions {
+                            opacity: 210,
+                            blend_mode: kairux::BlendMode::SourceOver,
+                            filter: Some(kairux::ImageFilter::DropShadow {
+                                color: kairux::ColorA::new(0, 0, 0, 150),
+                                offset: kairux::Vector::new(5.0, 8.0),
+                                blur_sigma: 5.0,
+                                spread: 2.0,
+                            }),
+                        },
+                    );
+                    canvas.draw_rounded_rect(
+                        Rect::new(x + 10.0, y + 10.0, 90.0, 60.0),
+                        12.0,
+                        &Paint::solid(Color(238, 242, 250)),
+                    );
+                    canvas.save_layer_with_bounds(
+                        Rect::new(x + 60.0, y + 18.0, 36.0, 36.0),
+                        &kairux::LayerOptions::default()
+                            .with_blend_mode(kairux::BlendMode::Multiply),
+                    );
+                    canvas.draw_circle(
+                        Point::new(x + 78.0, y + 36.0),
+                        17.0,
+                        &Paint::solid(Color(255, 196, 64)),
+                    );
+                    canvas.restore_layer();
+                    canvas.restore_layer();
+                }
             }
             PrimKind::ClippedCircles => {
                 canvas.save();
@@ -410,6 +615,69 @@ fn main() {
         PrimScene {
             count: 1000,
             kind: PrimKind::TransformedClips,
+        },
+    );
+    bench_vector(
+        "layers-10",
+        PrimScene {
+            count: 10,
+            kind: PrimKind::SmallLayers,
+        },
+    );
+    bench_vector(
+        "layers-100",
+        PrimScene {
+            count: 100,
+            kind: PrimKind::SmallLayers,
+        },
+    );
+    bench_vector(
+        "layers-1000",
+        PrimScene {
+            count: 1000,
+            kind: PrimKind::SmallLayers,
+        },
+    );
+    bench_vector(
+        "nested-layers-100",
+        PrimScene {
+            count: 100,
+            kind: PrimKind::NestedLayers,
+        },
+    );
+    bench_vector(
+        "blur-regions-100",
+        PrimScene {
+            count: 100,
+            kind: PrimKind::BlurRegions,
+        },
+    );
+    bench_vector(
+        "shadow-layers-100",
+        PrimScene {
+            count: 100,
+            kind: PrimKind::ShadowLayers,
+        },
+    );
+    bench_vector(
+        "mask-layers-1000",
+        PrimScene {
+            count: 1000,
+            kind: PrimKind::MaskLayers,
+        },
+    );
+    bench_vector(
+        "backdrop-regions-100",
+        PrimScene {
+            count: 100,
+            kind: PrimKind::BackdropRegions,
+        },
+    );
+    bench_vector(
+        "combined-layers-100",
+        PrimScene {
+            count: 100,
+            kind: PrimKind::CombinedLayers,
         },
     );
 }

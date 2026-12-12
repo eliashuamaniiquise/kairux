@@ -22,7 +22,7 @@
 //! exactly as before).
 
 use crate::Color;
-use crate::core::{Paint, Path, Transform2D};
+use crate::core::{LayerOptions, OpacityMask, Paint, Path, Rect, Transform2D};
 use crate::typography::{FontFamily, TextAlign, TextStyle, TextWrap};
 use crate::widgets::RgbImage;
 
@@ -85,6 +85,30 @@ pub(super) enum DrawCommand<'a> {
     },
     /// Restores the previous clip from the stack.
     PopClip,
+    /// Opens an offscreen layer: following commands render into
+    /// an intermediate premultiplied surface (bounded to
+    /// `bounds` in device logical space — or the current clip
+    /// when `None` — expanded by the filter margin at
+    /// execution) until `EndLayer`. Group opacity, filter,
+    /// mask and blend mode apply once, at `EndLayer`, onto the
+    /// parent target. Layers nest; ending a layer also
+    /// truncates clips pushed inside it.
+    BeginLayer {
+        options: LayerOptions,
+        bounds: Option<Rect>,
+    },
+    /// Closes and composites the innermost layer.
+    EndLayer,
+    /// Blurs, in place, the already-drawn content behind a
+    /// logical region (plus filter margin), scaled by
+    /// `opacity`. Experimental: cost is region-sized, never
+    /// full-frame unless the region is.
+    DrawBackdropBlur { rect: Rect, sigma: f32, opacity: u8 },
+    /// Pushes an opacity mask captured by layers opened after
+    /// this point (see `OpacityMask`).
+    PushOpacityMask(OpacityMask),
+    /// Pops the innermost opacity mask.
+    PopOpacityMask,
 }
 
 impl core::fmt::Debug for DrawCommand<'_> {
@@ -133,6 +157,23 @@ impl core::fmt::Debug for DrawCommand<'_> {
                 clip.left, clip.right, clip.top, clip.bottom
             ),
             DrawCommand::PopClip => write!(f, "PopClip"),
+            DrawCommand::BeginLayer { options, bounds } => write!(
+                f,
+                "BeginLayer(bounds={bounds:?}, opacity={}, blend={:?}, filter={:?})",
+                options.opacity, options.blend_mode, options.filter
+            ),
+            DrawCommand::EndLayer => write!(f, "EndLayer"),
+            DrawCommand::DrawBackdropBlur {
+                rect,
+                sigma,
+                opacity,
+            } => write!(
+                f,
+                "DrawBackdropBlur({}x{} @ {},{}, sigma={sigma}, opacity={opacity})",
+                rect.width, rect.height, rect.x, rect.y
+            ),
+            DrawCommand::PushOpacityMask(_) => write!(f, "PushOpacityMask"),
+            DrawCommand::PopOpacityMask => write!(f, "PopOpacityMask"),
         }
     }
 }
