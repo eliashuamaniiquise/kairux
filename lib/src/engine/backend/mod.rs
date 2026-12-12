@@ -121,6 +121,13 @@ pub(super) trait RenderBackend {
         PresentMode::CpuMirror
     }
 
+    /// Releases evictable GPU caches under memory pressure
+    /// (Android low-memory). Implementations must idle the
+    /// device before destroying anything still referenced
+    /// by submitted work; a safe no-op on backends without
+    /// caches. Never affects correctness of future frames.
+    fn release_gpu_caches(&mut self) {}
+
     /// Explicit readback of the last rendered frame into
     /// the CPU mirror (PPM/tests). No-op on CPU.
     fn readback(&mut self) {}

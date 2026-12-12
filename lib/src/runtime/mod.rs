@@ -16,6 +16,7 @@
 
 mod event;
 pub mod focus;
+mod history;
 mod invalidation;
 mod keyboard_scroll;
 mod lifecycle;
@@ -272,6 +273,19 @@ pub struct Runtime<A: Application> {
     pending: Invalidation,
     lifecycle: LifecycleState,
     scheduler: FrameScheduler,
+    /// Bounded recent-frame history (06A profiling).
+    frame_history: history::FrameHistory,
+    /// Duration of the last Application build (rebuild_root).
+    last_build_duration: std::time::Duration,
+    /// Duration of the last dispatched event handling.
+    last_event_duration: std::time::Duration,
+    /// Render requests that reached the frame renderer.
+    frames_requested: u64,
+    /// Render requests that completed successfully.
+    frames_executed: u64,
+    /// Executed frames that reached presentation (native
+    /// present or mirror ready).
+    frames_presented: u64,
     keyboard_scroll: keyboard_scroll::KeyboardScroll,
     /// Estado local de componentes (`widgets::state`), propiedad
     /// del runtime: sobrevive a reconstrucciones y a la
@@ -441,6 +455,41 @@ impl<A: Application> Runtime<A> {
                 gpu_swapchain_recreations: gpu.swapchain_recreations,
                 gpu_surface_format: gpu.surface_format.clone(),
                 gpu_surface_transform: gpu.surface_transform.clone(),
+                frame_id: frame_stats.frame_id,
+                frame_total_ms: frame_stats.total_duration.as_secs_f64() * 1e3,
+                build_ms: 0.0,
+                event_ms: 0.0,
+                gpu_execution_ms: frame_stats
+                    .gpu_execution_duration
+                    .map(|d| d.as_secs_f64() * 1e3),
+                gpu_acquire_ms: frame_stats
+                    .gpu_acquire_duration
+                    .map(|d| d.as_secs_f64() * 1e3),
+                gpu_present_ms: frame_stats.gpu_present_duration.as_secs_f64() * 1e3,
+                gpu_frames_skipped: frame_stats.gpu_frames_skipped,
+                history_count: 0,
+                history_median_ms: 0.0,
+                history_p95_ms: 0.0,
+                history_p99_ms: 0.0,
+                history_min_ms: 0.0,
+                history_max_ms: 0.0,
+                history_jitter_ms: 0.0,
+                history_slow_frames: 0,
+                history_totals_ms: Vec::new(),
+                frames_requested: 0,
+                frames_executed: 0,
+                frames_presented: 0,
+                gpu_mem_framebuffer_bytes: gpu.memory_framebuffer_bytes,
+                gpu_mem_vertex_bytes: gpu.memory_vertex_bytes,
+                gpu_mem_atlas_bytes: gpu.memory_atlas_bytes,
+                gpu_mem_texture_bytes: gpu.memory_texture_bytes,
+                gpu_mem_mask_bytes: gpu.memory_mask_bytes,
+                gpu_mem_pool_bytes: gpu.memory_pool_bytes,
+                gpu_memory_peak_bytes: gpu.memory_peak_bytes,
+                gpu_targets_destroyed: gpu.targets_destroyed,
+                gpu_pool_reuse_misses: gpu.pool_reuse_misses,
+                gpu_budget_aggregate_bytes: gpu.budget_aggregate_bytes,
+                gpu_budget_exceeded: gpu.budget_exceeded,
                 backend: frame.backend_name().to_string(),
             }
         };
@@ -467,6 +516,12 @@ impl<A: Application> Runtime<A> {
             pending: Invalidation::None,
             lifecycle: LifecycleState::Active,
             scheduler,
+            frame_history: history::FrameHistory::default(),
+            last_build_duration: std::time::Duration::ZERO,
+            last_event_duration: std::time::Duration::ZERO,
+            frames_requested: 0,
+            frames_executed: 0,
+            frames_presented: 0,
             live_text: Vec::new(),
             live_layouts: Default::default(),
             keyboard_scroll: keyboard_scroll::KeyboardScroll::default(),
@@ -519,6 +574,7 @@ impl<A: Application> Runtime<A> {
     /// Android); las fuentes registradas no se tocan.
     pub fn clear_glyph_cache(&mut self) {
         self.frame.typography_mut().clear_cache();
+        self.frame.release_gpu_caches();
     }
 
     /// Vista raíz vigente (reconstruida tras cada click aceptado).
@@ -592,9 +648,15 @@ impl<A: Application> Runtime<A> {
         target: Option<ButtonId>,
     ) -> io::Result<()> {
         self.ensure_active("renderizar")?;
+        self.frames_requested += 1;
         self.frame
             .render_revealing(&self.root, target)
             .map_err(io::Error::other)?;
+        self.frames_executed += 1;
+        // A completed render reached presentation: native
+        // present in finish_frame, or the CPU mirror ready.
+        self.frames_presented += 1;
+        self.frame_history.push(self.frame.frame_stats().into());
         if self.pending == Invalidation::Paint {
             self.pending = Invalidation::None;
         }
@@ -928,6 +990,7 @@ impl<A: Application> Runtime<A> {
     /// libera (GC solo tras construcción aplicada).
     /// Instantánea para el contexto de la próxima construcción.
     fn diagnostics_snapshot(&self) -> DiagnosticsInfo {
+        let history_summary = self.frame_history.summarize();
         let (logical_width, logical_height) = self.frame.dimensions();
         let (physical_width, physical_height) = self.frame.pixel_dimensions();
         let stats = self.frame.typography().cache_stats();
@@ -1032,6 +1095,41 @@ impl<A: Application> Runtime<A> {
             gpu_swapchain_recreations: gpu.swapchain_recreations,
             gpu_surface_format: gpu.surface_format.clone(),
             gpu_surface_transform: gpu.surface_transform.clone(),
+            frame_id: frame_stats.frame_id,
+            frame_total_ms: frame_stats.total_duration.as_secs_f64() * 1e3,
+            build_ms: self.last_build_duration.as_secs_f64() * 1e3,
+            event_ms: self.last_event_duration.as_secs_f64() * 1e3,
+            gpu_execution_ms: frame_stats
+                .gpu_execution_duration
+                .map(|d| d.as_secs_f64() * 1e3),
+            gpu_acquire_ms: frame_stats
+                .gpu_acquire_duration
+                .map(|d| d.as_secs_f64() * 1e3),
+            gpu_present_ms: frame_stats.gpu_present_duration.as_secs_f64() * 1e3,
+            gpu_frames_skipped: frame_stats.gpu_frames_skipped,
+            history_count: history_summary.count,
+            history_median_ms: history_summary.median_ns as f64 / 1e6,
+            history_p95_ms: history_summary.p95_ns as f64 / 1e6,
+            history_p99_ms: history_summary.p99_ns as f64 / 1e6,
+            history_min_ms: history_summary.min_ns as f64 / 1e6,
+            history_max_ms: history_summary.max_ns as f64 / 1e6,
+            history_jitter_ms: history_summary.jitter_ns as f64 / 1e6,
+            history_slow_frames: history_summary.slow_frames,
+            history_totals_ms: self.frame_history.totals_ms(),
+            frames_requested: self.frames_requested,
+            frames_executed: self.frames_executed,
+            frames_presented: self.frames_presented,
+            gpu_mem_framebuffer_bytes: gpu.memory_framebuffer_bytes,
+            gpu_mem_vertex_bytes: gpu.memory_vertex_bytes,
+            gpu_mem_atlas_bytes: gpu.memory_atlas_bytes,
+            gpu_mem_texture_bytes: gpu.memory_texture_bytes,
+            gpu_mem_mask_bytes: gpu.memory_mask_bytes,
+            gpu_mem_pool_bytes: gpu.memory_pool_bytes,
+            gpu_memory_peak_bytes: gpu.memory_peak_bytes,
+            gpu_targets_destroyed: gpu.targets_destroyed,
+            gpu_pool_reuse_misses: gpu.pool_reuse_misses,
+            gpu_budget_aggregate_bytes: gpu.budget_aggregate_bytes,
+            gpu_budget_exceeded: gpu.budget_exceeded,
             backend: self.frame.backend_name().to_string(),
         }
     }
@@ -1046,6 +1144,7 @@ impl<A: Application> Runtime<A> {
             let diagnostics = self.diagnostics_snapshot();
             let scroll_offsets = self.frame.scroll_offsets_snapshot();
             let focused = self.focus.focused().cloned();
+            let build_started = Instant::now();
             let built = build_with_store(
                 &self.application,
                 self.config.theme(),
@@ -1054,6 +1153,7 @@ impl<A: Application> Runtime<A> {
                 scroll_offsets,
                 focused,
             );
+            self.last_build_duration = build_started.elapsed();
             self.store = store;
             let (root, outcome) = built?;
             self.root = root;
@@ -1597,7 +1697,17 @@ impl<A: Application> Runtime<A> {
     /// `Rebuild` pendiente, queda degradada a `Paint` para que
     /// `flush` no reconstruya dos veces, sin prometer
     /// coalescencia retroactiva de reconstrucciones ya hechas.
+    /// Dispatches an event, timing the handling itself
+    /// (state update + any triggered rebuilds measured by
+    /// `last_build_duration` separately).
     pub fn dispatch(&mut self, event: Event) -> io::Result<EventOutcome> {
+        let started = Instant::now();
+        let result = self.dispatch_inner(event);
+        self.last_event_duration = started.elapsed();
+        result
+    }
+
+    fn dispatch_inner(&mut self, event: Event) -> io::Result<EventOutcome> {
         self.ensure_not_terminated("procesar eventos")?;
         let suspended = self.lifecycle == LifecycleState::Suspended;
         let outcome = match event {

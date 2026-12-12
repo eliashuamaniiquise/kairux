@@ -577,6 +577,51 @@ dimensions and `Frame::pixel_dimensions` describes the exact
 physical buffer. Glyphs rasterize at physical size (logical ×
 density) with subpixel phase.
 
+## Performance & profiling (Phase 06A)
+
+Every frame is measured by stages — application build,
+event handling, layout, composition, backend raster/
+record, submission, fence waits, swapchain acquire and
+present — in `FrameStats` (with `frame_id` and a whole-call
+total; stages may overlap, so they do not sum to the
+total). GPU execution time comes from Vulkan timestamp
+queries and is `Option`al: `None` means unavailable
+(CPU backend, mirror mode, no written queries), never a
+fake zero. Submission time is CPU time inside
+`vkQueueSubmit`, not GPU execution.
+
+The Runtime keeps a bounded ring (`FrameHistory`, 240
+frames, no allocation once warm) and derives median,
+p95/p99, min/max, jitter and slow-frame counts from it on
+demand. `Runtime::export_profile_json(scenario)` /
+`export_profile_csv()` serialize the retained samples plus
+backend/resolution/density context with a hand-written
+emitter (zero dependencies, no device identifiers).
+
+Memory diagnostics report real allocated bytes by
+category (framebuffer, geometry/staging buffers, glyph
+atlas, texture and mask caches, render-target pool — all
+from `VkMemoryRequirements` where applicable), session
+peaks, and the aggregate GPU budget: desktop caps
+(256 MiB textures + 256 MiB masks + 256 MiB pool) shrink
+to a mobile profile on Android (64/64/96 MiB). Under
+memory pressure, `Frame::release_gpu_caches` (wired to
+Android low-memory) idles the device and drops evictable
+caches safely; resources rebuild lazily.
+
+The Widget Gallery's **Performance Lab** (96 registered
+demos) runs reproducible scenarios — static primitives,
+animation, text & paths, layers & effects, virtual list —
+with capped element counts (100/1000/10000) and an
+optional overlay showing backend, stage times, history
+percentiles, memory/budget and a frame-time sparkline
+with 60 Hz (16.7 ms) and 120 Hz (8.3 ms) budget lines.
+Designs for incremental layout (06B), retained resources
+(06C), native GPU vector rasterization (06D), typography/
+CPU optimization (06E) and adaptive scheduling (06F) —
+grounded in these measurements — live in
+`docs/phase-06-designs.md`.
+
 ## Repository architecture
 
 ```text

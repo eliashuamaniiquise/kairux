@@ -40,7 +40,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("DisplayList retenida", format!("{} B", d.display_list_bytes)))
                 .child(row("Layout", format!("{:.3} ms", d.layout_ms)))
                 .child(row("Composición", format!("{:.3} ms", d.composition_ms)))
-                .child(row("Rasterización", format!("{:.3} ms", d.raster_ms))),
+                .child(row("Rasterización", format!("{:.3} ms", d.raster_ms)))
+                .child(row("Frame total (último)", format!("{:.3} ms", d.frame_total_ms)))
+                .child(row("Build de la app (último)", format!("{:.3} ms", d.build_ms)))
+                .child(row("Evento (último)", format!("{:.3} ms", d.event_ms)))
+                .child(row("Historial (frames)", d.history_count.to_string()))
+                .child(row("Historial mediana / p95 / p99", format!("{:.3} / {:.3} / {:.3} ms", d.history_median_ms, d.history_p95_ms, d.history_p99_ms)))
+                .child(row("Historial min / max / jitter", format!("{:.3} / {:.3} / {:.3} ms", d.history_min_ms, d.history_max_ms, d.history_jitter_ms)))
+                .child(row("Frames lentos (>33 ms, historial)", d.history_slow_frames.to_string()))
+                .child(row("Frames pedidos/ejecutados/presentados", format!("{}/{}/{}", d.frames_requested, d.frames_executed, d.frames_presented))),
         ))
         .child(section(
             theme,
@@ -107,7 +115,20 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Copias ping-pong (frame/total)", format!("{}/{}", d.gpu_text_segment_copies_frame, d.gpu_text_segment_copies)))
                 .child(row("Bytes ping-pong (total)", format!("{} B", d.gpu_text_segment_bytes)))
                 .child(row("Sets de descriptores vivos", d.gpu_descriptor_sets_live.to_string()))
-                .child(row("Ops. no soportadas (GPU)", if d.gpu_unsupported_ops.is_empty() { "—".to_string() } else { d.gpu_unsupported_ops.clone() })),
+                .child(row("Ops. no soportadas (GPU)", if d.gpu_unsupported_ops.is_empty() { "—".to_string() } else { d.gpu_unsupported_ops.clone() }))
+                .child(row("Ejecución GPU (timestamps)", match d.gpu_execution_ms { Some(v) => format!("{v:.3} ms"), None => "— (no disponible)".to_string() }))
+                .child(row("Adquirir swapchain (CPU)", match d.gpu_acquire_ms { Some(v) => format!("{v:.3} ms"), None => "— (modo espejo)".to_string() }))
+                .child(row("Presentar (CPU)", format!("{:.3} ms", d.gpu_present_ms)))
+                .child(row("Frames omitidos (acquire)", d.gpu_frames_skipped.to_string()))
+                .child(row("Memoria framebuffer", format!("{} B", d.gpu_mem_framebuffer_bytes)))
+                .child(row("Memoria vértices/staging", format!("{} B", d.gpu_mem_vertex_bytes)))
+                .child(row("Memoria atlas", format!("{} B", d.gpu_mem_atlas_bytes)))
+                .child(row("Memoria texturas / máscaras", format!("{} B / {} B", d.gpu_mem_texture_bytes, d.gpu_mem_mask_bytes)))
+                .child(row("Memoria pool de targets", format!("{} B", d.gpu_mem_pool_bytes)))
+                .child(row("Pico de memoria GPU (sesión)", format!("{} B", d.gpu_memory_peak_bytes)))
+                .child(row("Presupuesto agregado GPU", format!("{} B{}", d.gpu_budget_aggregate_bytes, if d.gpu_budget_exceeded { " (EXCEDIDO)" } else { "" })))
+                .child(row("Targets destruidos (pool)", d.gpu_targets_destroyed.to_string()))
+                .child(row("Misses de reutilización (pool)", d.gpu_pool_reuse_misses.to_string())),
         ))
         .child(section(
             theme,

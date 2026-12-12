@@ -580,3 +580,102 @@ fn gpu_detach_without_attach_is_noop() {
     assert_eq!(info.surface_transform, "");
     assert_eq!(info.swapchain_recreations, 0);
 }
+
+#[test]
+fn cpu_frame_stats_report_unavailable_gpu_metrics() {
+    let mut frame = Frame::new(32, 32, Color(0, 0, 0)).unwrap();
+    let view = Custom::from_paint(SolidScene).build();
+    frame.render(&view).unwrap();
+    let stats = frame.frame_stats();
+    assert_eq!(stats.frame_id, 1);
+    assert!(stats.total_duration > std::time::Duration::ZERO);
+    // Unavailable is explicit, not zero-valued.
+    assert_eq!(stats.gpu_execution_duration, None);
+    assert_eq!(stats.gpu_acquire_duration, None);
+    assert_eq!(stats.gpu_frames_skipped, 0);
+}
+
+struct SolidScene;
+impl CustomPaint for SolidScene {
+    fn measure(&self) -> (usize, usize) {
+        (32, 32)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        canvas.draw_rect(
+            Rect::new(2.0, 2.0, 10.0, 10.0),
+            &Paint::solid(Color(200, 30, 30)),
+        );
+    }
+}
+
+struct ChurnScene {
+    size: f32,
+    frame: u32,
+}
+
+impl CustomPaint for ChurnScene {
+    fn measure(&self) -> (usize, usize) {
+        (240, 200)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        let s = self.size;
+        canvas.draw_rect(
+            Rect::new(4.0, 4.0, s, s * 0.75),
+            &Paint::solid(Color(40, 90, 200)),
+        );
+        canvas.save_layer_with_bounds(
+            Rect::new(10.0, 10.0, s * 0.8, s * 0.6),
+            &kairux::LayerOptions::default()
+                .with_opacity(200)
+                .with_filter(kairux::ImageFilter::GaussianBlur { sigma: 1.5 }),
+        );
+        canvas.draw_circle(
+            kairux::Point::new(10.0 + s * 0.4, 10.0 + s * 0.3),
+            s * 0.2,
+            &Paint::solid(Color(240, 180, 40)),
+        );
+        canvas.restore_layer();
+        canvas.draw_rect(
+            Rect::new(20.0, 150.0, 30.0 + (self.frame % 7) as f32 * 3.0, 12.0),
+            &Paint::solid(Color(30, 200, 120)),
+        );
+    }
+}
+
+/// Sustained stability (§21): thousands of frames with
+/// changing layer sizes/texture churn must stay bounded
+/// and error-free on the GPU backend.
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_sustained_churn_stays_bounded() {
+    let mut gpu =
+        match Frame::with_backend_preference(240, 200, Color(12, 12, 16), BackendPreference::Gpu) {
+            Ok(frame) => frame,
+            Err(_) => return,
+        };
+    let mut warm_memory = 0usize;
+    for i in 0..2000u32 {
+        let size = 40.0 + ((i % 13) as f32) * 9.0;
+        let view = Custom::from_paint(ChurnScene { size, frame: i }).build();
+        gpu.render(&view)
+            .unwrap_or_else(|e| panic!("frame {i} failed: {e:?}"));
+        if i == 100 {
+            warm_memory = gpu.gpu_info().memory_bytes;
+        }
+        if i == 1999 {
+            let info = gpu.gpu_info();
+            assert_eq!(info.errors, 0, "gpu errors during sustained run");
+            assert!(
+                info.memory_bytes <= warm_memory + 512 * 1024,
+                "memory grew unbounded: warm={warm_memory} final={}",
+                info.memory_bytes
+            );
+            assert!(
+                info.memory_peak_bytes <= info.budget_aggregate_bytes + 8 * 1024 * 1024,
+                "peak {} exceeds aggregate budget {} by more than main-target allowance",
+                info.memory_peak_bytes,
+                info.budget_aggregate_bytes
+            );
+        }
+    }
+}

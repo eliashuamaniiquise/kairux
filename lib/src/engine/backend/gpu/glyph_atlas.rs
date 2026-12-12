@@ -122,6 +122,15 @@ impl GlyphAtlas {
         self.pages.len()
     }
 
+    /// Real allocated bytes (live + retired pages).
+    pub(crate) fn total_bytes(&self) -> usize {
+        self.pages
+            .iter()
+            .chain(self.retired.iter().map(|(_, page)| page))
+            .map(|page| page.image.bytes)
+            .sum()
+    }
+
     pub(crate) fn glyph_count(&self) -> usize {
         self.map.len()
     }

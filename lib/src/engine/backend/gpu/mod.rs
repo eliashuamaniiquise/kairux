@@ -71,6 +71,8 @@ struct GpuStats {
     readbacks: u64,
     transfer_bytes: u64,
     present_duration: Duration,
+    acquire_duration: Duration,
+    memory_peak_bytes: usize,
     skipped_frames: u64,
     swapchain_recreations: u64,
     text_draw_calls: usize,
@@ -557,34 +559,61 @@ impl GpuBackend {
         self.framebuffers_off = [VK_NULL_HANDLE; 3];
     }
 
-    fn refresh_memory_stat(&mut self) {
-        let mut bytes = 0usize;
-        if let Some(image) = &self.color_image {
-            bytes += image.bytes;
-        }
-        if let Some(depth) = &self.depth_image {
-            bytes += depth.bytes;
-        }
-        if let Some(scratch) = &self.scratch_off {
-            bytes += scratch.bytes;
-        }
-        if let Some(scratch) = &self.scratch_present {
-            bytes += scratch.bytes;
-        }
-        for buffer in [
+    /// Real allocated bytes by category (06A memory
+    /// diagnostics; each image's bytes come from
+    /// VkMemoryRequirements, buffers from their allocation
+    /// size). Categories are disjoint: framebuffer targets,
+    /// geometry/staging buffers, glyph atlas, texture and
+    /// mask caches, and the render-target pool. Swapchain
+    /// images are driver-owned and not counted.
+    fn memory_breakdown(&self) -> (usize, usize, usize, usize, usize, usize) {
+        let framebuffer = [
+            &self.color_image,
+            &self.depth_image,
+            &self.scratch_off,
+            &self.scratch_present,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|image| image.bytes)
+        .sum();
+        let vertex = [
             &self.vertex_buffer,
             &self.index_buffer,
             &self.readback_buffer,
             &self.image_vertex_buffer,
             &self.image_index_buffer,
+            &self.clip_vertex_buffer,
+            &self.clip_index_buffer,
+            &self.vector_vertex_buffer,
+            &self.vector_index_buffer,
+            &self.text_vertex_buffer,
+            &self.text_index_buffer,
+            &self.effect_vertex_buffer,
+            &self.effect_index_buffer,
+            &self.vector_blend_vertex_buffer,
+            &self.vector_blend_index_buffer,
         ]
         .into_iter()
         .flatten()
-        {
-            bytes += buffer.size as usize;
-        }
-        bytes += self.texture_cache.bytes();
+        .map(|buffer| buffer.size as usize)
+        .sum();
+        let atlas = self.atlas.total_bytes();
+        let textures = self.texture_cache.bytes();
+        let masks = self.mask_cache.bytes();
+        let pool = self.target_pool.bytes_in_use()
+            + self.target_pool.bytes_retained()
+            + self.target_pool.bytes_pending();
+        (framebuffer, vertex, atlas, textures, masks, pool)
+    }
+
+    fn refresh_memory_stat(&mut self) {
+        let (fb, vertex, atlas, textures, masks, pool) = self.memory_breakdown();
+        let bytes = fb + vertex + atlas + textures + masks + pool;
         self.stats.memory_bytes = bytes;
+        if bytes > self.stats.memory_peak_bytes {
+            self.stats.memory_peak_bytes = bytes;
+        }
     }
 
     fn ensure_vertex_capacity(&mut self, needed_bytes: usize) -> GpuResult<()> {
@@ -845,6 +874,8 @@ impl RenderBackend for GpuBackend {
     }
 
     fn gpu_info(&self) -> GpuInfo {
+        let (mem_fb, mem_vertex, mem_atlas, mem_textures, mem_masks, mem_pool) =
+            self.memory_breakdown();
         GpuInfo {
             available: true,
             device_name: self.ctx.info.name.clone(),
@@ -863,6 +894,21 @@ impl RenderBackend for GpuBackend {
             readbacks: self.stats.readbacks,
             transfer_bytes: self.stats.transfer_bytes,
             present_duration: self.stats.present_duration,
+            acquire_duration: (self.swapchain.is_some())
+                .then_some(self.stats.acquire_duration)
+                .filter(|d| *d != Duration::ZERO),
+            memory_framebuffer_bytes: mem_fb,
+            memory_vertex_bytes: mem_vertex,
+            memory_atlas_bytes: mem_atlas,
+            memory_texture_bytes: mem_textures,
+            memory_mask_bytes: mem_masks,
+            memory_pool_bytes: mem_pool,
+            targets_destroyed: self.target_pool.destroyed(),
+            budget_aggregate_bytes: self.budget.aggregate_bytes(),
+            budget_exceeded: mem_atlas + mem_textures + mem_masks + mem_pool
+                > self.budget.aggregate_bytes(),
+            memory_peak_bytes: self.stats.memory_peak_bytes,
+            pool_reuse_misses: self.target_pool.reuse_misses(),
             present_mode: if self.swapchain.is_some() {
                 "native".to_string()
             } else {
@@ -941,6 +987,26 @@ impl RenderBackend for GpuBackend {
 
     fn clear_native_surface(&mut self) {
         self.detach_native();
+    }
+
+    fn release_gpu_caches(&mut self) {
+        // Memory-pressure relief (06A): idle first so no
+        // in-flight submission can reference what drops
+        // below; then drain cache entries (images drop
+        // with them), free their descriptor sets, retire
+        // atlas pages through the normal frame+3 path and
+        // clear the render-target pool. All resources are
+        // re-created lazily on next use.
+        self.idle();
+        let texture_sets = self.texture_cache.drain_sets();
+        self.free_sets_filtered(&texture_sets);
+        drop(texture_sets);
+        let mask_sets = self.mask_cache.drain_sets();
+        self.free_sets_filtered(&mask_sets);
+        drop(mask_sets);
+        self.atlas.flush_all(self.frame_no);
+        self.target_pool.clear_all();
+        self.refresh_memory_stat();
     }
 
     fn present_mode(&self) -> crate::PresentMode {
@@ -6049,6 +6115,7 @@ impl GpuBackend {
                     .ctx
                     .lib
                     .dev(&self.ctx.lib.acquire_next_image, "vkAcquireNextImageKHR")?;
+                let acquire_started = Instant::now();
                 let result = acquire(
                     self.ctx.device,
                     swapchain_handle,
@@ -6057,6 +6124,7 @@ impl GpuBackend {
                     VK_NULL_HANDLE,
                     &mut image_index,
                 );
+                self.stats.acquire_duration = acquire_started.elapsed();
                 match result {
                     VK_SUCCESS => break,
                     VK_SUBOPTIMAL_KHR_RESULT => {

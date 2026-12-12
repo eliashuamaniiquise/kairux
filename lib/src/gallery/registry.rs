@@ -119,6 +119,12 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("Path Mask", "Layers & Effects"),
     entry!("Backdrop Blur", "Layers & Effects"),
     entry!("Translucent Card UI", "Layers & Effects"),
+    // Performance Lab (06A)
+    entry!("Performance Lab (scenarios)", "Performance Lab"),
+    entry!("Performance overlay (metrics)", "Performance Lab"),
+    entry!("Frame history sparkline", "Performance Lab"),
+    entry!("FrameMetrics (history percentiles)", "Performance Lab"),
+    entry!("Profiling export (JSON/CSV)", "Performance Lab"),
     // Material
     entry!("MaterialApp", "Material"),
     entry!("Scaffold", "Material"),

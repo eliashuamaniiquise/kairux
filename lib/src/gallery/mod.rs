@@ -17,6 +17,7 @@ mod layers;
 mod layout;
 mod lists;
 mod material_screen;
+mod performance_lab;
 mod registry;
 mod scrolling;
 mod state_screen;
@@ -52,10 +53,11 @@ pub enum GalleryScreen {
     Diagnostics,
     VectorGraphics,
     LayersEffects,
+    PerformanceLab,
 }
 
 impl GalleryScreen {
-    pub const ALL: [GalleryScreen; 14] = [
+    pub const ALL: [GalleryScreen; 15] = [
         GalleryScreen::Overview,
         GalleryScreen::Typography,
         GalleryScreen::Layout,
@@ -70,10 +72,11 @@ impl GalleryScreen {
         GalleryScreen::Diagnostics,
         GalleryScreen::VectorGraphics,
         GalleryScreen::LayersEffects,
+        GalleryScreen::PerformanceLab,
     ];
 
     /// Categorías navegables desde Overview (sin Overview misma).
-    pub const NAVIGABLE: [GalleryScreen; 13] = [
+    pub const NAVIGABLE: [GalleryScreen; 14] = [
         GalleryScreen::Typography,
         GalleryScreen::Layout,
         GalleryScreen::BasicComponents,
@@ -87,6 +90,7 @@ impl GalleryScreen {
         GalleryScreen::Diagnostics,
         GalleryScreen::VectorGraphics,
         GalleryScreen::LayersEffects,
+        GalleryScreen::PerformanceLab,
     ];
 
     pub fn title(self) -> &'static str {
@@ -105,6 +109,7 @@ impl GalleryScreen {
             Self::Diagnostics => "Engine Diagnostics",
             Self::VectorGraphics => "Vector Graphics",
             Self::LayersEffects => "Layers & Effects",
+            Self::PerformanceLab => "Performance Lab",
         }
     }
 
@@ -134,6 +139,12 @@ pub struct GalleryApp {
     pub(crate) anim_duration_ms: u32,
     /// Cantidad de la lista principal de la galería (Lists).
     pub(crate) list_count: usize,
+    /// Performance Lab scenario index (performance_lab::LAB_*).
+    pub(crate) lab_scenario: State<u32>,
+    /// Performance Lab element count (capped scenarios).
+    pub(crate) lab_count: State<usize>,
+    /// Performance Lab overlay visibility.
+    pub(crate) lab_overlay: State<bool>,
     /// Política de retención elegida para la lista persistente.
     pub(crate) retention: widgets::StateRetention,
     /// Ids de datos de la lista persistente (identidad por dato).
@@ -181,6 +192,9 @@ impl GalleryApp {
             animating: false,
             anim_duration_ms: 1000,
             list_count: 100_000,
+            lab_scenario: State::new(performance_lab::LAB_STATIC),
+            lab_count: State::new(1000),
+            lab_overlay: State::new(true),
             retention: widgets::StateRetention::KeepVisited,
             persist_ids: (0..20).collect(),
             next_persist_id: 20,
@@ -274,6 +288,11 @@ impl GalleryApp {
                 theme,
                 GalleryScreen::LayersEffects,
                 layers::build(self, theme, ctx),
+            ),
+            GalleryScreen::PerformanceLab => self.with_header(
+                theme,
+                GalleryScreen::PerformanceLab,
+                performance_lab::build(self, theme, ctx),
             ),
         }
     }
@@ -443,6 +462,43 @@ impl Application for GalleryApp {
             ButtonId(86) => {
                 self.anim_duration_ms = 2000;
                 self.note("Duración 2000 ms");
+            }
+            ButtonId(1001) => {
+                self.lab_scenario.set(performance_lab::LAB_STATIC);
+            }
+            ButtonId(1002) => {
+                self.lab_scenario.set(performance_lab::LAB_ANIMATION);
+            }
+            ButtonId(1003) => {
+                self.lab_scenario.set(performance_lab::LAB_TEXT_PATHS);
+            }
+            ButtonId(1004) => {
+                self.lab_scenario.set(performance_lab::LAB_LAYERS);
+            }
+            ButtonId(1005) => {
+                self.lab_scenario.set(performance_lab::LAB_LIST);
+            }
+            ButtonId(1011) => {
+                self.lab_count.set(100);
+            }
+            ButtonId(1012) => {
+                self.lab_count.set(1000);
+            }
+            ButtonId(1013) => {
+                self.lab_count.set(10000);
+            }
+            ButtonId(1020) => {
+                let next = !self.lab_overlay.get();
+                self.lab_overlay.set(next);
+            }
+            ButtonId(1021) => {
+                if *self.lab_scenario.get() != performance_lab::LAB_ANIMATION {
+                    self.lab_scenario.set(performance_lab::LAB_ANIMATION);
+                }
+                self.transition = Transition::new(0);
+                self.transition.retarget(u16::MAX, 2000);
+                self.animating = true;
+                self.note("Run animation (Performance Lab)");
             }
             ButtonId(331) => self.list_count = 100,
             ButtonId(332) => self.list_count = 1_000,

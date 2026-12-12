@@ -103,6 +103,11 @@ fn registry_matches_expected_inventory_exactly() {
         "TextField",
         "FocusManager (Runtime)",
         "InputConnection (Android IME)",
+        "Performance Lab (scenarios)",
+        "Performance overlay (metrics)",
+        "Frame history sparkline",
+        "FrameMetrics (history percentiles)",
+        "Profiling export (JSON/CSV)",
         "MaterialApp",
         "Scaffold",
         "MaterialTheme::card",
@@ -275,4 +280,97 @@ fn overview_shows_version_and_registry_count() {
     // se verifica indirectamente por variedad y por el registro.
     assert!(kairux::gallery::registry_len() >= 40);
     assert!(frame.pixels().iter().any(|&c| c == theme.colors.primary));
+}
+
+#[test]
+fn performance_lab_buttons_switch_scenarios() {
+    let config: AppConfig = "width = 640\nheight = 900\ntheme = light\nfont = roboto"
+        .parse()
+        .unwrap();
+    let mut runtime = Runtime::new(
+        config,
+        GalleryApp::with_screen(GalleryScreen::PerformanceLab),
+    )
+    .unwrap();
+    let before = runtime.frame().pixels().to_vec();
+    // Layers & effects scenario button (id 1004 in the Lab).
+    click(&mut runtime, ButtonId(1004));
+    let after_layers = runtime.frame().pixels().to_vec();
+    assert_ne!(
+        before, after_layers,
+        "switching to the Layers scenario must repaint differently"
+    );
+    // Count button 10000 (id 1013) changes the static scene size.
+    click(&mut runtime, ButtonId(1013));
+    click(&mut runtime, ButtonId(1001));
+    let after_count = runtime.frame().pixels().to_vec();
+    assert_ne!(
+        after_layers, after_count,
+        "static scenario at 10000 elements must differ from layers scenario"
+    );
+    // Animation: run + tick must move the scene.
+    click(&mut runtime, ButtonId(1021));
+    let first = runtime.frame().pixels().to_vec();
+    for _ in 0..10 {
+        runtime
+            .tick(std::time::Instant::now() + std::time::Duration::from_millis(50))
+            .unwrap();
+    }
+    runtime.render().unwrap();
+    let later = runtime.frame().pixels().to_vec();
+    assert_ne!(first, later, "animation must advance between ticks");
+}
+
+#[test]
+fn layers_opacity_slider_drag_changes_value() {
+    let config: AppConfig = "width = 393\nheight = 784\ntheme = light\nfont = roboto"
+        .parse()
+        .unwrap();
+    let mut runtime = Runtime::new(
+        config,
+        GalleryApp::with_screen(GalleryScreen::LayersEffects),
+    )
+    .unwrap();
+    // Opacity slider is ButtonId(961) in the Layers screen.
+    let (x, y) = {
+        let (width, height) = runtime.dimensions();
+        let mut found = None;
+        'outer: for yy in 0..height {
+            for xx in 0..width {
+                runtime.pointer_down(xx, yy);
+                if runtime.pressed_button() == Some(ButtonId(961)) {
+                    found = Some((xx, yy));
+                    break 'outer;
+                }
+            }
+        }
+        runtime.pointer_cancel();
+        found.expect("opacity slider hit area not found")
+    };
+    runtime
+        .dispatch(kairux::runtime::Event::PointerDown {
+            button: kairux::runtime::PointerButton::Primary,
+            x,
+            y,
+        })
+        .unwrap();
+    assert!(runtime.pointer_capture_active());
+    runtime
+        .dispatch(kairux::runtime::Event::PointerMove {
+            button: kairux::runtime::PointerButton::Primary,
+            x: x.saturating_sub(150),
+            y,
+        })
+        .unwrap();
+    let mid = runtime.frame().pixels().to_vec();
+    runtime
+        .dispatch(kairux::runtime::Event::PointerUp {
+            button: kairux::runtime::PointerButton::Primary,
+            x: x.saturating_sub(150),
+            y,
+        })
+        .unwrap();
+    runtime.render().unwrap();
+    let after = runtime.frame().pixels().to_vec();
+    assert_ne!(mid, after, "dragging the opacity slider must repaint");
 }

@@ -419,6 +419,50 @@ pub struct DiagnosticsInfo {
     pub gpu_surface_transform: String,
     /// Active backend name (e.g. `"cpu"`).
     pub backend: String,
+    /// Last rendered frame id (0 before any frame).
+    pub frame_id: u64,
+    /// Whole Frame::render_revealing wall time, last frame.
+    pub frame_total_ms: f64,
+    /// Last Application build duration (rebuild_root).
+    pub build_ms: f64,
+    /// Last dispatched-event handling duration.
+    pub event_ms: f64,
+    /// GPU execution (timestamps); `None` = unavailable.
+    pub gpu_execution_ms: Option<f64>,
+    /// Swapchain acquire CPU time; `None` in mirror mode.
+    pub gpu_acquire_ms: Option<f64>,
+    /// Present CPU time (native mode; 0 in mirror mode).
+    pub gpu_present_ms: f64,
+    /// Frames skipped at acquire (lifetime).
+    pub gpu_frames_skipped: u64,
+    /// Bounded history aggregates over retained totals.
+    pub history_count: usize,
+    pub history_median_ms: f64,
+    pub history_p95_ms: f64,
+    pub history_p99_ms: f64,
+    pub history_min_ms: f64,
+    pub history_max_ms: f64,
+    pub history_jitter_ms: f64,
+    pub history_slow_frames: u64,
+    /// Retained frame totals (oldest -> newest, ms) for
+    /// sparkline rendering in diagnostics screens.
+    pub history_totals_ms: Vec<f64>,
+    /// Runtime frame counters (lifetime).
+    pub frames_requested: u64,
+    pub frames_executed: u64,
+    pub frames_presented: u64,
+    /// Memory breakdown (real allocated bytes by category).
+    pub gpu_mem_framebuffer_bytes: usize,
+    pub gpu_mem_vertex_bytes: usize,
+    pub gpu_mem_atlas_bytes: usize,
+    pub gpu_mem_texture_bytes: usize,
+    pub gpu_mem_mask_bytes: usize,
+    pub gpu_mem_pool_bytes: usize,
+    pub gpu_memory_peak_bytes: usize,
+    pub gpu_targets_destroyed: u64,
+    pub gpu_pool_reuse_misses: u64,
+    pub gpu_budget_aggregate_bytes: usize,
+    pub gpu_budget_exceeded: bool,
     /// Estados locales retenidos *antes* de esta construcción
     /// (el snapshot se toma antes de construir; tras aplicar,
     /// el almacén retiene exactamente las claves reclamadas).

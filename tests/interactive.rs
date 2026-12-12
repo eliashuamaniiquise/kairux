@@ -81,7 +81,11 @@ impl Application for TogglesApp {
             );
         }
         column = column
-            .child(Switch::new(key("sw"), ButtonId(204)).label("Interruptor").build(ctx))
+            .child(
+                Switch::new(key("sw"), ButtonId(204))
+                    .label("Interruptor")
+                    .build(ctx),
+            )
             .child(
                 Checkbox::new(key("off"), ButtonId(203))
                     .label("Deshabilitado")
@@ -194,11 +198,7 @@ fn radio_selected<A: Application>(runtime: &Runtime<A>) -> Option<String> {
 
 #[test]
 fn radio_group_is_exclusive_and_disabled_is_inert() {
-    let mut runtime = Runtime::new(
-        config(),
-        RadioApp { include_b: true },
-    )
-    .unwrap();
+    let mut runtime = Runtime::new(config(), RadioApp { include_b: true }).unwrap();
     assert_eq!(radio_selected(&runtime).as_deref(), Some("a"));
 
     let (x, y) = find_point(&mut runtime, ButtonId(211));
@@ -278,10 +278,7 @@ impl Application for ChipsApp {
                     .initial(true)
                     .build(ctx),
             )
-            .child(
-                SelectableChip::new(key("chip-b"), ButtonId(222), "Beta")
-                    .build(ctx),
-            )
+            .child(SelectableChip::new(key("chip-b"), ButtonId(222), "Beta").build(ctx))
             .child(
                 ExpandableTile::new(key("exp"), ButtonId(230))
                     .title(Text::new("Panel"))
@@ -467,9 +464,16 @@ fn slider_cancel_keeps_last_value_and_releases() {
         })
         .unwrap();
     let at_half = slider_value(&runtime);
-    assert!((45.0..=55.0).contains(&at_half), "valor central ~50: {at_half}");
+    assert!(
+        (45.0..=55.0).contains(&at_half),
+        "valor central ~50: {at_half}"
+    );
     runtime.dispatch(Event::PointerCancel).unwrap();
-    assert_eq!(slider_value(&runtime), at_half, "cancelar no revierte ni avanza");
+    assert_eq!(
+        slider_value(&runtime),
+        at_half,
+        "cancelar no revierte ni avanza"
+    );
     assert_eq!(runtime.pressed_button(), None);
 }
 
@@ -491,7 +495,11 @@ fn slider_disabled_and_initial_normalization() {
             runtime.pointer_cancel();
         }
     }
-    assert_eq!(slider_value(&runtime), 25.0, "deshabilitado: valor inicial intacto");
+    assert_eq!(
+        slider_value(&runtime),
+        25.0,
+        "deshabilitado: valor inicial intacto"
+    );
 
     // Normalización en la primera construcción.
     struct NormApp;
@@ -567,8 +575,7 @@ fn gallery_interactive_screen_drives_real_controls() {
 
     click(&mut runtime, ButtonId(201));
     assert_eq!(
-        runtime
-            .widget_state::<bool>(&WidgetKey::new("gallery-interactive", "check-a")),
+        runtime.widget_state::<bool>(&WidgetKey::new("gallery-interactive", "check-a")),
         Some(&true)
     );
 
@@ -619,3 +626,108 @@ fn gallery_interactive_screen_drives_real_controls() {
 }
 
 const CLEAR: Color = Color(0, 0, 0);
+
+// --- Slider inside a vertical scroll (06A gesture arbitration) ---
+
+struct SliderInScrollApp;
+
+impl Application for SliderInScrollApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let mut column = Column::new().spacing(8);
+        column = column.child(
+            Slider::new(key("vol"), ButtonId(260))
+                .range(0.0, 100.0)
+                .initial(0.0)
+                .build(ctx),
+        );
+        for i in 0..40 {
+            column = column.child(Text::new(format!("row {i}")).build());
+        }
+        kairux::widgets::VerticalScroll::new(kairux::ScrollId(9))
+            .child(column.build())
+            .build()
+    }
+}
+
+#[test]
+fn slider_drag_wins_over_scroll_and_scroll_wins_outside() {
+    let mut runtime = Runtime::new(
+        "width = 320\nheight = 300\ntheme = light\nfont = roboto"
+            .parse()
+            .unwrap(),
+        SliderInScrollApp,
+    )
+    .unwrap();
+    let scroll_id = kairux::ScrollId(9);
+    let down = |runtime: &mut Runtime<SliderInScrollApp>, x: usize, y: usize| {
+        runtime
+            .dispatch(Event::PointerDown {
+                button: PointerButton::Primary,
+                x,
+                y,
+            })
+            .unwrap();
+    };
+    let move_to = |runtime: &mut Runtime<SliderInScrollApp>, x: usize, y: usize| {
+        runtime
+            .dispatch(Event::PointerMove {
+                button: PointerButton::Primary,
+                x,
+                y,
+            })
+            .unwrap();
+    };
+    let up = |runtime: &mut Runtime<SliderInScrollApp>, x: usize, y: usize| {
+        runtime
+            .dispatch(Event::PointerUp {
+                button: PointerButton::Primary,
+                x,
+                y,
+            })
+            .unwrap();
+    };
+    let value = |runtime: &Runtime<SliderInScrollApp>| {
+        runtime
+            .widget_state::<SliderState>(&key("vol"))
+            .map(|s| s.value())
+            .unwrap_or(f32::NAN)
+    };
+
+    // Horizontal drag starting on the slider: the capture
+    // owns the gesture — the value follows x and the scroll
+    // offset does not move.
+    let (sx, sy) = find_point(&mut runtime, ButtonId(260));
+    down(&mut runtime, sx, sy);
+    assert!(
+        runtime.pointer_capture_active(),
+        "slider must capture the pointer inside scroll"
+    );
+    let offset_before = runtime.frame().scroll_offset(scroll_id);
+    move_to(&mut runtime, sx + 120, sy);
+    assert!(value(&runtime) > 0.0, "horizontal drag moves the slider");
+    assert_eq!(runtime.frame().scroll_offset(scroll_id), offset_before);
+    up(&mut runtime, sx + 120, sy);
+    assert!(!runtime.pointer_capture_active());
+
+    // Scroll starting away from the slider scrolls the
+    // container and leaves the slider value untouched.
+    let value_before = value(&runtime);
+    runtime
+        .dispatch(Event::Scroll {
+            x: 160,
+            y: 250,
+            delta: 60,
+        })
+        .unwrap();
+    assert!(
+        runtime.frame().scroll_offset(scroll_id) > offset_before,
+        "scroll outside the slider scrolls the container"
+    );
+    assert_eq!(value(&runtime), value_before);
+}

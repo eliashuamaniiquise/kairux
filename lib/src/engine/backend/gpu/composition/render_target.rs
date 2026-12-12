@@ -116,6 +116,8 @@ pub(crate) struct TargetPool {
     entries: Vec<PoolTarget>,
     allocated: u64,
     reused: u64,
+    destroyed: u64,
+    reuse_misses: u64,
     max_entries: usize,
     max_bytes: usize,
 }
@@ -131,6 +133,8 @@ impl TargetPool {
             entries: Vec::new(),
             allocated: 0,
             reused: 0,
+            destroyed: 0,
+            reuse_misses: 0,
             max_entries,
             max_bytes,
         }
@@ -241,6 +245,7 @@ impl TargetPool {
             self.reused += 1;
             return Ok(idx);
         }
+        self.reuse_misses += 1;
         // Make room: evict Free entries (largest first)
         // until the new entry fits both caps.
         while self.entries.len() >= self.max_entries
@@ -257,6 +262,7 @@ impl TargetPool {
                 break;
             };
             self.entries.remove(victim);
+            self.destroyed += 1;
         }
         if self.entries.len() >= self.max_entries
             || self.total_bytes() + want_bytes > self.max_bytes
@@ -286,7 +292,16 @@ impl TargetPool {
     /// Drops every entry. Caller must have idled the
     /// device (attach / swapchain recreation / drop).
     pub(crate) fn clear_all(&mut self) {
+        self.destroyed += self.entries.len() as u64;
         self.entries.clear();
+    }
+
+    pub(crate) fn destroyed(&self) -> u64 {
+        self.destroyed
+    }
+
+    pub(crate) fn reuse_misses(&self) -> u64 {
+        self.reuse_misses
     }
 }
 

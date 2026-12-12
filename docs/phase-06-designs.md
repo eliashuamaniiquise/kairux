@@ -1,0 +1,133 @@
+# Phase 06 technical designs (06B–06F)
+
+Status: designs only — no empty modules were created. Each
+design is grounded in 06A measurements (bench `pipeline_bench`
+at commit `8f70c0e`/06E baseline and 06A re-runs, plus
+on-device Diagnostics on a physical Adreno 619).
+
+## Measured bottlenecks (06A evidence, ordered by impact)
+
+1. **Full rebuild + layout + composition every frame.**
+   Every interaction rebuilds the whole View tree, then
+   measures/arranges everything and re-emits the full
+   DisplayList. On the phone the overview screen measures
+   Layout ≈ 5–6 ms per rebuild even for a static list of
+   68 commands, before any rasterization. This is the
+   largest fixed cost on the CPU path and the main CPU cost
+   on the GPU path.
+2. **CPU rasterization incl. per-frame ras­terizer work.**
+   CPU backend overview raster ≈ 39 ms (1080×2156 phone)
+   vs ≈ 10 ms GPU raster+record. Vector scenes: CPU
+   blur-regions-100 ≈ 188–284 ms (load-dependent) vs GPU
+   ≈ 32–50 ms. Text on CPU re-rasterizes glyphs through
+   the shared mask path every frame (no retained glyph
+   layer); GPU text is atlas-cached.
+3. **Cold resource creation.** First-frame costs dominate
+   unique content: GPU shadow-100 cold ≈ 0.2–1.8 s (load
+   dependent) vs warm ≈ 43–75 ms — pipeline creation,
+   texture/mask uploads and render-target creation. The
+   pool now counts allocations, destructions and
+   reuse-misses (`targets_destroyed`, `pool_reuse_misses`)
+   so churn is measurable per scene.
+4. **Exact-size render-target reuse.** The pool reuses
+   only exact-size Free entries. Audit (06A): reusing a
+   larger target is *not* semantics-preserving today —
+   layer compositing samples FULL_UV and blur/mask passes
+   process the whole entry image, so edge texels outside
+   the layer bounds would leak into filters. Buckets
+   therefore require the sub-rect work in 06C first.
+5. **Backdrop blur nondeterminism (GPU).** The backdrop
+   GPU checksum varies run-to-run (…206/…300/…471) while
+   CPU checksums are exact. The region snapshot copies
+   only region+margin; blurred edges sample stale target
+   contents outside the copied region. Experimental path;
+   06C should clear or fully cover the snapshot target.
+
+## 06B — Incremental Layout & Rendering
+
+- Dirty flags on View nodes: rebuild only collects changed
+  subtrees (State writes already know the mutated key).
+- Layout invalidation keyed by (subtree identity,
+  constraints, density, scroll window): cache measured
+  sizes for clean subtrees; VirtualList already windows
+  rows — extend the same idea to static lists.
+- Paint invalidation: DisplayList segments per subtree
+  with stable WidgetKey identity; compositor emits only
+  dirty segments plus damage rects (clip/scroll aware).
+- Reconciliation: today the tree is rebuilt by value and
+  matched by position/bindings on each frame. 06B keeps
+  by-value building but diffs against the previous tree
+  by WidgetKey to decide layout/paint dirtiness.
+- Success metrics: static-screen rebuild drops from
+  full layout+composition to near-zero; measured via
+  FrameHistory (build/layout/composition stages).
+
+## 06C — Retained Resources & Layer Cache
+
+- DisplayList with ownership: retained command buffers
+  per subtree (invalidated with 06B dirty flags), uploaded
+  once (vertex/texture/mask resources keyed by content,
+  not by frame).
+- Persistent resources: glyph atlas pages, texture and
+  mask caches already persist; extend lifetime policy to
+  the render-target pool (size-bucket reuse becomes safe
+  once layer compositing samples explicit sub-rects and
+  filter passes are region-aware — measure with
+  `pool_reuse_misses`/`targets_destroyed`).
+- Layer cache: cache composited offscreen layer results
+  keyed by (content hash of layer DisplayList, bounds,
+  opacity, blend, filter, mask); invalidate on any input
+  change. Backdrop blur must snapshot-then-clear the
+  full snapshot target to remove edge nondeterminism.
+- Success metrics: churn counters near zero for static
+  scenes; cold/warm gap in bench scenarios collapses.
+
+## 06D — Native GPU Vector Rasterization
+
+- Replace CPU coverage masks with GPU tessellation:
+  stencil-and-cover for fills (exact fill rules via
+  stencil parity), analytic coverage for strokes.
+- Keep the CPU rasterizer as the semantic reference:
+  golden-image tests compare GPU vs CPU coverage within
+  the existing tolerance (max channel error 1 interior).
+- Compute coverage is the fallback for tile-based GPUs
+  (Adreno) if stencil-and-cover proves slow there;
+  decide with Performance Lab path scenarios on device.
+- Success metrics: paths-beziers-1000 cold no longer pays
+  CPU tessellation + mask upload (~48–118 ms); warm path
+  cost approaches rect batching.
+
+## 06E — Typography & CPU Optimization
+
+- Glyph runs: shape once per text run (keyed by content,
+  font, size, density), reuse layout + atlas rects;
+  today text layout is re-measured in every layout pass.
+- CPU rasterizer: SIMD-friendly row blending and blur
+  (the horizontal/vertical passes in `effects/blur.rs`
+  dominate CPU effect scenes), premultiplied framebuffer
+  avoided intentionally (RGB main buffer is a contract —
+  optimize within it: span caching, hoisted bounds).
+- Success metrics: CPU overview raster (39 ms phone)
+  and CPU blur-regions bench drop measurably with
+  checksums unchanged.
+
+## 06F — Adaptive Backend & Frame Scheduling
+
+- Capability profiles from real device facts (already in
+  GpuInfo: device class, API version, timestamp support,
+  memory budget tier): pick backend per profile, never
+  per frame; explicit user preference always wins.
+- Safe fallback: strict GPU scene rejection stays an
+  error in tests/tools; product apps may opt into a
+  documented one-time startup fallback (host-probed, as
+  Android does today) — never silent per-frame switching.
+- Scheduling: use 06A counters (requested/executed/
+  presented/skipped + history slow frames) to drive
+  frame-rate adaptation for animations (e.g. degrade
+  blur sigma before dropping frames), and to keep the
+  device asleep when nothing is dirty (already the
+  on-demand model — verify with presented/history).
+- Energy: sustained-animation scenarios in the
+  Performance Lab measure frame times over minutes;
+  thermal state from the OS is reported when exposed,
+  never inferred as exact power.

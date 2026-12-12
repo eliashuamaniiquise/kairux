@@ -96,6 +96,25 @@ pub struct FrameStats {
     pub gpu_text_segment_copies_frame: u64,
     /// Peak pooled render-target bytes in the last frame.
     pub gpu_target_bytes_peak: usize,
+    /// Monotonic id of the last rendered frame (0 before any).
+    pub frame_id: u64,
+    /// Wall time of the whole Frame::render_revealing call
+    /// (layout + composition + backend execute + finish).
+    /// Stage durations may overlap (backend raster includes
+    /// submission waits), so stages do not sum to this total.
+    pub total_duration: Duration,
+    /// GPU execution time from timestamp queries. `None`
+    /// when timestamps are unavailable (CPU backend, mirror
+    /// mode without written queries, zero timestamp period).
+    pub gpu_execution_duration: Option<Duration>,
+    /// CPU time inside vkAcquireNextImageKHR (native mode;
+    /// `None` in mirror/CPU mode).
+    pub gpu_acquire_duration: Option<Duration>,
+    /// CPU time inside vkQueuePresentKHR (native mode; zero
+    /// in mirror/CPU mode).
+    pub gpu_present_duration: Duration,
+    /// Frames skipped at acquire (backend lifetime).
+    pub gpu_frames_skipped: u64,
 }
 
 /// Real GPU facts of the active backend (diagnostics).
@@ -140,6 +159,9 @@ pub struct GpuInfo {
     pub transfer_bytes: u64,
     /// CPU time inside `vkQueuePresentKHR` (native mode).
     pub present_duration: Duration,
+    /// CPU time inside `vkAcquireNextImageKHR` (native mode;
+    /// `None` in mirror/CPU mode).
+    pub acquire_duration: Option<Duration>,
     /// "native" (swapchain) or "cpu-mirror" (readback).
     pub present_mode: String,
     /// Swapchain images alive (0 in mirror mode).
@@ -150,6 +172,29 @@ pub struct GpuInfo {
     pub skipped_frames: u64,
     /// Swapchain recreations (backend lifetime; 0 in mirror mode).
     pub swapchain_recreations: u64,
+    /// Main framebuffer bytes (color + depth/stencil + scratch).
+    pub memory_framebuffer_bytes: usize,
+    /// Geometry/staging buffer bytes (vertex/index/clip/effect).
+    pub memory_vertex_bytes: usize,
+    /// Glyph atlas page bytes (live + retired pages).
+    pub memory_atlas_bytes: usize,
+    /// Texture cache bytes (live entries).
+    pub memory_texture_bytes: usize,
+    /// Vector mask cache bytes (live entries).
+    pub memory_mask_bytes: usize,
+    /// Render-target pool bytes (in use + retained + pending).
+    pub memory_pool_bytes: usize,
+    /// Render targets destroyed (backend lifetime).
+    pub targets_destroyed: u64,
+    /// Aggregate cache budget ceiling in bytes (05E budget).
+    pub budget_aggregate_bytes: usize,
+    /// True when bounded subsystems exceed the aggregate
+    /// budget (should not happen; reported, never hidden).
+    pub budget_exceeded: bool,
+    /// Peak total GPU bytes held this session.
+    pub memory_peak_bytes: usize,
+    /// Pool acquisitions that missed exact-size reuse.
+    pub pool_reuse_misses: u64,
     /// Swapchain format name (e.g. "B8G8R8A8_UNORM"; empty in mirror mode).
     pub surface_format: String,
     /// Surface pre-transform name (e.g. "IDENTITY"; empty in mirror mode).
@@ -256,6 +301,8 @@ pub struct Frame {
     /// instead of rendering them partially (see
     /// `with_backend_preference`).
     strict_gpu: bool,
+    /// Monotonic rendered-frame counter (FrameStats::frame_id).
+    frame_counter: u64,
 }
 
 impl Frame {
@@ -314,6 +361,7 @@ impl Frame {
             typography,
             last_stats: FrameStats::default(),
             strict_gpu,
+            frame_counter: 0,
         })
     }
 
@@ -467,6 +515,12 @@ impl Frame {
         self.backend.readback();
     }
 
+    /// Releases evictable GPU caches (memory pressure).
+    /// Safe no-op on the CPU backend.
+    pub fn release_gpu_caches(&mut self) {
+        self.backend.release_gpu_caches();
+    }
+
     /// Enables/disables automatic GPU readback per frame
     /// (offscreen mode; diagnostics/benchmarks).
     pub fn set_gpu_readback(&mut self, enabled: bool) {
@@ -492,6 +546,9 @@ impl Frame {
         root: &View,
         target: Option<ButtonId>,
     ) -> Result<(), FontManagerError> {
+        let total_started = Instant::now();
+        self.frame_counter += 1;
+        let frame_id = self.frame_counter;
         self.hit_areas.clear();
         self.scroll_areas.clear();
         self.text_areas.clear();
@@ -529,6 +586,8 @@ impl Frame {
         if self.strict_gpu && !self.backend.supports_scene(list.commands()) {
             let gpu = self.backend.gpu_info();
             self.last_stats = FrameStats {
+                frame_id,
+                total_duration: total_started.elapsed(),
                 layout_duration,
                 composition_duration,
                 draw_commands: list.len(),
@@ -553,6 +612,8 @@ impl Frame {
         let layers = self.backend.layer_stats();
         let gpu = self.backend.gpu_info();
         self.last_stats = FrameStats {
+            frame_id,
+            total_duration: total_started.elapsed(),
             layout_duration,
             composition_duration,
             raster_duration,
@@ -583,6 +644,11 @@ impl Frame {
             gpu_layers_completed: gpu.layers_completed,
             gpu_text_segment_copies_frame: gpu.text_segment_copies_frame,
             gpu_target_bytes_peak: gpu.target_bytes_peak,
+            gpu_execution_duration: (gpu.gpu_time_ns > 0)
+                .then(|| Duration::from_nanos(gpu.gpu_time_ns)),
+            gpu_acquire_duration: gpu.acquire_duration,
+            gpu_present_duration: gpu.present_duration,
+            gpu_frames_skipped: gpu.skipped_frames,
         };
         result
     }
