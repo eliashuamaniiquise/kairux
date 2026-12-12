@@ -20,6 +20,7 @@ mod registry;
 mod scrolling;
 mod state_screen;
 mod typography;
+mod vector;
 
 use crate::app::Application;
 use crate::material::MaterialTheme;
@@ -48,10 +49,11 @@ pub enum GalleryScreen {
     Animation,
     Material,
     Diagnostics,
+    VectorGraphics,
 }
 
 impl GalleryScreen {
-    pub const ALL: [GalleryScreen; 12] = [
+    pub const ALL: [GalleryScreen; 13] = [
         GalleryScreen::Overview,
         GalleryScreen::Typography,
         GalleryScreen::Layout,
@@ -64,10 +66,11 @@ impl GalleryScreen {
         GalleryScreen::Animation,
         GalleryScreen::Material,
         GalleryScreen::Diagnostics,
+        GalleryScreen::VectorGraphics,
     ];
 
     /// Categorías navegables desde Overview (sin Overview misma).
-    pub const NAVIGABLE: [GalleryScreen; 11] = [
+    pub const NAVIGABLE: [GalleryScreen; 12] = [
         GalleryScreen::Typography,
         GalleryScreen::Layout,
         GalleryScreen::BasicComponents,
@@ -79,6 +82,7 @@ impl GalleryScreen {
         GalleryScreen::Animation,
         GalleryScreen::Material,
         GalleryScreen::Diagnostics,
+        GalleryScreen::VectorGraphics,
     ];
 
     pub fn title(self) -> &'static str {
@@ -95,6 +99,7 @@ impl GalleryScreen {
             Self::Animation => "Animation",
             Self::Material => "Material",
             Self::Diagnostics => "Engine Diagnostics",
+            Self::VectorGraphics => "Vector Graphics",
         }
     }
 
@@ -248,6 +253,11 @@ impl GalleryApp {
                 GalleryScreen::Diagnostics,
                 diagnostics::build(self, theme, ctx),
             ),
+            GalleryScreen::VectorGraphics => self.with_header(
+                theme,
+                GalleryScreen::VectorGraphics,
+                vector::build(self, theme, ctx),
+            ),
         }
     }
 
@@ -310,10 +320,13 @@ impl GalleryApp {
                 format!("{} ({count})", screen.title()),
             ));
         }
-        column
-            .child(theme.text(
+        // Scrollable so every category stays reachable on short
+        // viewports (e.g. Android phones), not only at 640x900.
+        VerticalScroll::new(ScrollId(51))
+            .flex(1)
+            .child(column.child(theme.text(
                 "Toca una categoría para abrir su demostración. Volver regresa aquí.",
-            ))
+            )))
             .build()
     }
 }

@@ -1,0 +1,876 @@
+//! Vector geometry foundation: floating-point points, vectors,
+//! sizes, rects, affine transforms and paths.
+//!
+//! These types sit in `core` (like `Color`) because both the
+//! declarative view tree and the engine rasterizer need them;
+//! the integer logical-pixel geometry used by layout
+//! (`BoxConstraints`, alignments) lives in `geometry.rs` and is
+//! untouched. Vector coordinates are logical pixels as `f32`;
+//! the backend scales them to physical pixels (density) at
+//! rasterization time, preserving subpixel positions.
+//!
+//! Validation policy: constructors store values verbatim
+//! (including non-finite ones, so callers can inspect them with
+//! `is_finite`); rasterization sanitizes defensively. Degenerate
+//! geometry (zero/negative size, zero determinant) is reported,
+//! never panicked on.
+
+use std::ops::{Add, Mul, Sub};
+
+/// A 2D point in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Point {
+    pub const ZERO: Point = Point { x: 0.0, y: 0.0 };
+
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+
+    /// Linear interpolation towards `other` (`t` clamped by caller).
+    pub fn lerp(self, other: Point, t: f32) -> Point {
+        Point {
+            x: self.x + (other.x - self.x) * t,
+            y: self.y + (other.y - self.y) * t,
+        }
+    }
+
+    pub fn distance_to(self, other: Point) -> f32 {
+        let dx = other.x - self.x;
+        let dy = other.y - self.y;
+        (dx * dx + dy * dy).sqrt()
+    }
+}
+
+impl Add<Vector> for Point {
+    type Output = Point;
+
+    fn add(self, rhs: Vector) -> Point {
+        Point {
+            x: self.x + rhs.x,
+            y: self.y + rhs.y,
+        }
+    }
+}
+
+impl Sub for Point {
+    type Output = Vector;
+
+    fn sub(self, rhs: Point) -> Vector {
+        Vector {
+            x: self.x - rhs.x,
+            y: self.y - rhs.y,
+        }
+    }
+}
+
+impl Sub<Vector> for Point {
+    type Output = Point;
+
+    fn sub(self, rhs: Vector) -> Point {
+        Point {
+            x: self.x - rhs.x,
+            y: self.y - rhs.y,
+        }
+    }
+}
+
+/// A 2D displacement (also a direction when normalized).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vector {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Vector {
+    pub const ZERO: Vector = Vector { x: 0.0, y: 0.0 };
+
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+
+    pub fn length_squared(self) -> f32 {
+        self.x * self.x + self.y * self.y
+    }
+
+    pub fn length(self) -> f32 {
+        self.length_squared().sqrt()
+    }
+
+    /// Unit vector in the same direction, or `None` for a
+    /// zero/non-finite vector.
+    pub fn normalized(self) -> Option<Vector> {
+        let len = self.length();
+        if len.is_finite() && len > 0.0 {
+            Some(Vector {
+                x: self.x / len,
+                y: self.y / len,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn dot(self, other: Vector) -> f32 {
+        self.x * other.x + self.y * other.y
+    }
+
+    /// Z component of the 3D cross product (signed area scale).
+    pub fn cross(self, other: Vector) -> f32 {
+        self.x * other.y - self.y * other.x
+    }
+}
+
+impl Add for Vector {
+    type Output = Vector;
+
+    fn add(self, rhs: Vector) -> Vector {
+        Vector {
+            x: self.x + rhs.x,
+            y: self.y + rhs.y,
+        }
+    }
+}
+
+impl Sub for Vector {
+    type Output = Vector;
+
+    fn sub(self, rhs: Vector) -> Vector {
+        Vector {
+            x: self.x - rhs.x,
+            y: self.y - rhs.y,
+        }
+    }
+}
+
+impl Mul<f32> for Vector {
+    type Output = Vector;
+
+    fn mul(self, rhs: f32) -> Vector {
+        Vector {
+            x: self.x * rhs,
+            y: self.y * rhs,
+        }
+    }
+}
+
+/// A 2D size in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Size {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Size {
+    pub const ZERO: Size = Size {
+        width: 0.0,
+        height: 0.0,
+    };
+
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+
+    pub fn is_finite(self) -> bool {
+        self.width.is_finite() && self.height.is_finite()
+    }
+
+    /// Zero or negative extent on either axis (or non-finite).
+    pub fn is_degenerate(self) -> bool {
+        !self.is_finite() || self.width <= 0.0 || self.height <= 0.0
+    }
+
+    pub fn area(self) -> f32 {
+        self.width * self.height
+    }
+}
+
+/// An axis-aligned rectangle in logical pixels, by origin and size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Bounding box of a shape; same type as [`Rect`] (the name
+/// documents intent at call sites, e.g. `Path::bounds`).
+pub type Bounds = Rect;
+
+impl Rect {
+    /// The empty rect used as union identity.
+    pub const EMPTY: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 0.0,
+        height: 0.0,
+    };
+
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Normalized rect spanning two opposite corners.
+    pub fn from_corners(a: Point, b: Point) -> Self {
+        Self {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+            width: (a.x - b.x).abs(),
+            height: (a.y - b.y).abs(),
+        }
+    }
+
+    pub fn left(self) -> f32 {
+        self.x
+    }
+
+    pub fn top(self) -> f32 {
+        self.y
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.width
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.height
+    }
+
+    pub fn center(self) -> Point {
+        Point {
+            x: self.x + self.width / 2.0,
+            y: self.y + self.height / 2.0,
+        }
+    }
+
+    pub fn size(self) -> Size {
+        Size {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+    }
+
+    /// Zero/negative extent on either axis (or non-finite).
+    pub fn is_degenerate(self) -> bool {
+        !self.is_finite() || self.width <= 0.0 || self.height <= 0.0
+    }
+
+    pub fn contains(self, point: Point) -> bool {
+        point.x >= self.left()
+            && point.x < self.right()
+            && point.y >= self.top()
+            && point.y < self.bottom()
+    }
+
+    pub fn intersects(self, other: Rect) -> bool {
+        self.left() < other.right()
+            && other.left() < self.right()
+            && self.top() < other.bottom()
+            && other.top() < self.bottom()
+    }
+
+    /// Overlap of both rects, or `None` when disjoint/degenerate.
+    pub fn intersection(self, other: Rect) -> Option<Rect> {
+        if self.is_degenerate() || other.is_degenerate() {
+            return None;
+        }
+        let x = self.left().max(other.left());
+        let y = self.top().max(other.top());
+        let right = self.right().min(other.right());
+        let bottom = self.bottom().min(other.bottom());
+        if right > x && bottom > y {
+            Some(Rect {
+                x,
+                y,
+                width: right - x,
+                height: bottom - y,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Smallest rect containing both (bounds union). `EMPTY` is
+    /// the identity on either side.
+    pub fn union(self, other: Rect) -> Rect {
+        if self == Rect::EMPTY {
+            return other;
+        }
+        if other == Rect::EMPTY {
+            return self;
+        }
+        Rect::from_corners(
+            Point {
+                x: self.left().min(other.left()),
+                y: self.top().min(other.top()),
+            },
+            Point {
+                x: self.right().max(other.right()),
+                y: self.bottom().max(other.bottom()),
+            },
+        )
+    }
+
+    /// Grows every side by `amount` (negative shrinks, possibly
+    /// degenerating the result).
+    pub fn expanded(self, amount: f32) -> Rect {
+        Rect {
+            x: self.x - amount,
+            y: self.y - amount,
+            width: self.width + amount * 2.0,
+            height: self.height + amount * 2.0,
+        }
+    }
+}
+
+/// Affine 2D transform, stored row-major:
+/// `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform2D {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub e: f32,
+    pub f: f32,
+}
+
+impl Default for Transform2D {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform2D {
+    pub const IDENTITY: Transform2D = Transform2D {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    };
+
+    pub const fn new(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> Self {
+        Self { a, b, c, d, e, f }
+    }
+
+    pub fn from_translation(tx: f32, ty: f32) -> Self {
+        Self {
+            e: tx,
+            f: ty,
+            ..Self::IDENTITY
+        }
+    }
+
+    pub fn from_scale(sx: f32, sy: f32) -> Self {
+        Self {
+            a: sx,
+            d: sy,
+            ..Self::IDENTITY
+        }
+    }
+
+    /// Rotation by `radians`. With the y-down screen axis a
+    /// positive angle rotates clockwise on screen.
+    pub fn from_rotation(radians: f32) -> Self {
+        let (sin, cos) = radians.sin_cos();
+        Self {
+            a: cos,
+            b: sin,
+            c: -sin,
+            d: cos,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+
+    /// Skew: `x' = x + kx*y`, `y' = ky*x + y`.
+    pub fn from_skew(kx: f32, ky: f32) -> Self {
+        Self {
+            a: 1.0,
+            b: ky,
+            c: kx,
+            d: 1.0,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+
+    /// Composition `self ∘ other`: points are transformed by
+    /// `other` first, then by `self`.
+    pub fn concat(self, other: Transform2D) -> Transform2D {
+        Transform2D {
+            a: self.a * other.a + self.c * other.b,
+            b: self.b * other.a + self.d * other.b,
+            c: self.a * other.c + self.c * other.d,
+            d: self.b * other.c + self.d * other.d,
+            e: self.a * other.e + self.c * other.f + self.e,
+            f: self.b * other.e + self.d * other.f + self.f,
+        }
+    }
+
+    /// Composition alias: `self.then(other) == self.concat(other)`.
+    pub fn then(self, other: Transform2D) -> Transform2D {
+        self.concat(other)
+    }
+
+    pub fn determinant(self) -> f32 {
+        self.a * self.d - self.b * self.c
+    }
+
+    /// Inverse transform, or `None` when singular/non-finite.
+    pub fn inverse(self) -> Option<Transform2D> {
+        let det = self.determinant();
+        if !det.is_finite() || det == 0.0 {
+            return None;
+        }
+        let inv = 1.0 / det;
+        let (a, b, c, d) = (self.d * inv, -self.b * inv, -self.c * inv, self.a * inv);
+        Some(Transform2D {
+            a,
+            b,
+            c,
+            d,
+            e: -(a * self.e + c * self.f),
+            f: -(b * self.e + d * self.f),
+        })
+    }
+
+    pub fn is_finite(self) -> bool {
+        self.a.is_finite()
+            && self.b.is_finite()
+            && self.c.is_finite()
+            && self.d.is_finite()
+            && self.e.is_finite()
+            && self.f.is_finite()
+    }
+
+    pub fn is_identity(self) -> bool {
+        self == Self::IDENTITY
+    }
+
+    pub fn map_point(self, point: Point) -> Point {
+        Point {
+            x: self.a * point.x + self.c * point.y + self.e,
+            y: self.b * point.x + self.d * point.y + self.f,
+        }
+    }
+
+    /// Transforms a direction (linear part only, no translation).
+    pub fn map_vector(self, vector: Vector) -> Vector {
+        Vector {
+            x: self.a * vector.x + self.c * vector.y,
+            y: self.b * vector.x + self.d * vector.y,
+        }
+    }
+
+    /// Bounds of the transformed rect (from its four corners).
+    pub fn map_rect(self, rect: Rect) -> Rect {
+        let corners = [
+            Point {
+                x: rect.x,
+                y: rect.y,
+            },
+            Point {
+                x: rect.right(),
+                y: rect.y,
+            },
+            Point {
+                x: rect.x,
+                y: rect.bottom(),
+            },
+            Point {
+                x: rect.right(),
+                y: rect.bottom(),
+            },
+        ];
+        let mapped = corners.map(|p| self.map_point(p));
+        Rect::from_corners(mapped[0], mapped[3]).union(Rect::from_corners(mapped[1], mapped[2]))
+    }
+}
+
+/// One verb of a [`Path`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PathVerb {
+    MoveTo(Point),
+    LineTo(Point),
+    QuadTo {
+        control: Point,
+        end: Point,
+    },
+    CubicTo {
+        control1: Point,
+        control2: Point,
+        end: Point,
+    },
+    Close,
+}
+
+/// A vector path: ordered contours of lines and Bézier curves.
+///
+/// Storage is a flat verb list (reused across clears); open
+/// contours are filled as if closed by the rasterizer, closed
+/// ones by `close()`. Bounds are the control-point hull
+/// (conservative superset, exact for lines/rects).
+#[derive(Clone, Debug, Default)]
+pub struct Path {
+    verbs: Vec<PathVerb>,
+    current: Option<Point>,
+    contour_start: Option<Point>,
+}
+
+const KAPPA: f32 = 0.552_284_7;
+
+/// Circular-arc approximation constant (4 cubic segments).
+/// Module-private helper for arc segment endpoints.
+fn arc_point(center: Point, rx: f32, ry: f32, angle: f32) -> Point {
+    Point {
+        x: center.x + rx * angle.cos(),
+        y: center.y + ry * angle.sin(),
+    }
+}
+
+impl Path {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.verbs.is_empty()
+    }
+
+    pub(crate) fn verbs(&self) -> &[PathVerb] {
+        &self.verbs
+    }
+
+    /// Number of contours (MoveTo verbs).
+    pub fn contours(&self) -> usize {
+        self.verbs
+            .iter()
+            .filter(|v| matches!(v, PathVerb::MoveTo(_)))
+            .count()
+    }
+
+    /// Drops all verbs, retaining capacity.
+    pub fn clear(&mut self) {
+        self.verbs.clear();
+        self.current = None;
+        self.contour_start = None;
+    }
+
+    /// True when every stored point is finite.
+    pub fn is_finite(&self) -> bool {
+        self.verbs.iter().all(|verb| match verb {
+            PathVerb::MoveTo(p) | PathVerb::LineTo(p) => p.is_finite(),
+            PathVerb::QuadTo { control, end } => control.is_finite() && end.is_finite(),
+            PathVerb::CubicTo {
+                control1,
+                control2,
+                end,
+            } => control1.is_finite() && control2.is_finite() && end.is_finite(),
+            PathVerb::Close => true,
+        })
+    }
+
+    /// Conservative bounds (control hull). `Rect::EMPTY` when empty.
+    pub fn bounds(&self) -> Rect {
+        let mut bounds = Rect::EMPTY;
+        let mut include = |point: Point| {
+            bounds = bounds.union(Rect::from_corners(point, point));
+        };
+        for verb in &self.verbs {
+            match verb {
+                PathVerb::MoveTo(p) | PathVerb::LineTo(p) => include(*p),
+                PathVerb::QuadTo { control, end } => {
+                    include(*control);
+                    include(*end);
+                }
+                PathVerb::CubicTo {
+                    control1,
+                    control2,
+                    end,
+                } => {
+                    include(*control1);
+                    include(*control2);
+                    include(*end);
+                }
+                PathVerb::Close => {}
+            }
+        }
+        bounds
+    }
+
+    pub fn move_to(&mut self, point: Point) {
+        self.verbs.push(PathVerb::MoveTo(point));
+        self.current = Some(point);
+        self.contour_start = Some(point);
+    }
+
+    pub fn line_to(&mut self, point: Point) {
+        // Without a current point, a line starts a contour here.
+        if self.current.is_none() {
+            self.move_to(point);
+            return;
+        }
+        self.verbs.push(PathVerb::LineTo(point));
+        self.current = Some(point);
+    }
+
+    pub fn quad_to(&mut self, control: Point, end: Point) {
+        if self.current.is_none() {
+            self.move_to(control);
+        }
+        self.verbs.push(PathVerb::QuadTo { control, end });
+        self.current = Some(end);
+    }
+
+    pub fn cubic_to(&mut self, control1: Point, control2: Point, end: Point) {
+        if self.current.is_none() {
+            self.move_to(control1);
+        }
+        self.verbs.push(PathVerb::CubicTo {
+            control1,
+            control2,
+            end,
+        });
+        self.current = Some(end);
+    }
+
+    /// Closes the current contour back to its start point.
+    pub fn close(&mut self) {
+        if let (Some(current), Some(start)) = (self.current, self.contour_start) {
+            if current != start {
+                self.verbs.push(PathVerb::LineTo(start));
+            }
+            self.verbs.push(PathVerb::Close);
+            self.current = Some(start);
+        }
+    }
+
+    /// Adds an axis-aligned rectangle contour (closed).
+    pub fn add_rect(&mut self, rect: Rect) {
+        if rect.is_degenerate() {
+            return;
+        }
+        let (x, y) = (rect.x, rect.y);
+        let (right, bottom) = (rect.right(), rect.bottom());
+        self.move_to(Point::new(x, y));
+        self.line_to(Point::new(right, y));
+        self.line_to(Point::new(right, bottom));
+        self.line_to(Point::new(x, bottom));
+        self.close();
+    }
+
+    /// Adds a rounded-rectangle contour (uniform corner radius,
+    /// clamped to half the smaller side; radius ≤ 0 is a rect).
+    pub fn add_rounded_rect(&mut self, rect: Rect, radius: f32) {
+        if rect.is_degenerate() {
+            return;
+        }
+        let r = radius.clamp(0.0, rect.width.min(rect.height) / 2.0);
+        if r <= 0.0 {
+            self.add_rect(rect);
+            return;
+        }
+        let (x, y) = (rect.x, rect.y);
+        let (right, bottom) = (rect.right(), rect.bottom());
+        self.move_to(Point::new(x + r, y));
+        self.line_to(Point::new(right - r, y));
+        self.quad_to(Point::new(right, y), Point::new(right, y + r));
+        self.line_to(Point::new(right, bottom - r));
+        self.quad_to(Point::new(right, bottom), Point::new(right - r, bottom));
+        self.line_to(Point::new(x + r, bottom));
+        self.quad_to(Point::new(x, bottom), Point::new(x, bottom - r));
+        self.line_to(Point::new(x, y + r));
+        self.quad_to(Point::new(x, y), Point::new(x + r, y));
+        self.close();
+    }
+
+    /// Adds a full ellipse contour (4 cubic segments).
+    /// Non-positive or non-finite radii add nothing.
+    pub fn add_ellipse(&mut self, center: Point, rx: f32, ry: f32) {
+        if !center.is_finite() || !rx.is_finite() || !ry.is_finite() || rx <= 0.0 || ry <= 0.0 {
+            return;
+        }
+        let start = Point::new(center.x + rx, center.y);
+        self.move_to(start);
+        for quarter in 0..4 {
+            let a0 = (quarter as f32) * core::f32::consts::FRAC_PI_2;
+            let a1 = a0 + core::f32::consts::FRAC_PI_2;
+            let p0 = arc_point(center, rx, ry, a0);
+            let p3 = arc_point(center, rx, ry, a1);
+            // Tangent direction at angle a is (-rx*sin, ry*cos).
+            let t0 = Vector::new(-rx * a0.sin(), ry * a0.cos());
+            let t1 = Vector::new(-rx * a1.sin(), ry * a1.cos());
+            self.cubic_to(p0 + t0 * KAPPA, p3 - t1 * KAPPA, p3);
+        }
+        self.close();
+    }
+
+    /// Adds a full circle contour (ellipse with rx == ry).
+    pub fn add_circle(&mut self, center: Point, radius: f32) {
+        self.add_ellipse(center, radius, radius);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn point_vector_operations() {
+        let p = Point::new(3.0, 4.0);
+        assert_eq!(p + Vector::new(1.0, -1.0), Point::new(4.0, 3.0));
+        assert_eq!(p - Point::ZERO, Vector::new(3.0, 4.0));
+        assert!(approx(p.distance_to(Point::ZERO), 5.0));
+        assert_eq!(
+            Vector::new(3.0, 4.0).normalized(),
+            Some(Vector::new(0.6, 0.8))
+        );
+        assert_eq!(Vector::ZERO.normalized(), None);
+        assert_eq!(Vector::new(f32::NAN, 0.0).normalized(), None);
+        assert!(approx(
+            Vector::new(1.0, 2.0).dot(Vector::new(3.0, 4.0)),
+            11.0
+        ));
+        assert!(approx(
+            Vector::new(1.0, 0.0).cross(Vector::new(0.0, 1.0)),
+            1.0
+        ));
+    }
+
+    #[test]
+    fn rect_intersection_union_and_degenerate() {
+        let a = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let b = Rect::new(5.0, 5.0, 10.0, 10.0);
+        assert_eq!(a.intersection(b), Some(Rect::new(5.0, 5.0, 5.0, 5.0)));
+        assert_eq!(a.union(b), Rect::new(0.0, 0.0, 15.0, 15.0));
+        assert_eq!(Rect::EMPTY.union(a), a);
+        assert_eq!(a.union(Rect::EMPTY), a);
+        assert!(a.contains(Point::new(0.0, 0.0)));
+        assert!(!a.contains(Point::new(10.0, 5.0)));
+        assert!(Rect::new(0.0, 0.0, 0.0, 5.0).is_degenerate());
+        assert!(Rect::new(0.0, 0.0, f32::NAN, 5.0).is_degenerate());
+        assert!(Rect::new(0.0, 0.0, -1.0, 5.0).is_degenerate());
+        assert_eq!(
+            Rect::from_corners(Point::new(5.0, 9.0), Point::new(1.0, 2.0)),
+            Rect::new(1.0, 2.0, 4.0, 7.0)
+        );
+    }
+
+    #[test]
+    fn transform_constructors_and_inverse_roundtrip() {
+        let t = Transform2D::from_translation(3.0, -2.0).concat(Transform2D::from_scale(2.0, 4.0));
+        // concat applies scale first, then translation.
+        assert_eq!(t.map_point(Point::new(1.0, 1.0)), Point::new(5.0, 2.0));
+        let inv = t.inverse().expect("invertible");
+        let p = Point::new(7.0, -3.0);
+        let round = inv.map_point(t.map_point(p));
+        assert!(approx(round.x, p.x) && approx(round.y, p.y));
+        assert_eq!(Transform2D::from_scale(0.0, 1.0).inverse(), None);
+        assert_eq!(Transform2D::from_scale(f32::INFINITY, 1.0).inverse(), None);
+        // Rotación de 90°: (1,0) -> (0,1) con y hacia abajo.
+        let r = Transform2D::from_rotation(core::f32::consts::FRAC_PI_2);
+        let q = r.map_point(Point::new(1.0, 0.0));
+        assert!(approx(q.x, 0.0) && approx(q.y, 1.0));
+        // Skew: x' = x + kx*y.
+        let s = Transform2D::from_skew(1.0, 0.0);
+        assert_eq!(s.map_point(Point::new(1.0, 2.0)), Point::new(3.0, 2.0));
+        // Bounds de un rect rotado 45° crecen en ambos ejes.
+        let bounds = Transform2D::from_rotation(core::f32::consts::FRAC_PI_4)
+            .map_rect(Rect::new(0.0, 0.0, 10.0, 10.0));
+        assert!(bounds.width > 10.0 && bounds.height > 10.0 && bounds.width < 15.0);
+        assert!(Transform2D::IDENTITY.is_identity());
+        assert!(!Transform2D::from_translation(1.0, 0.0).is_identity());
+    }
+
+    #[test]
+    fn path_bounds_rect_circle_and_contours() {
+        let mut path = Path::new();
+        assert!(path.is_empty());
+        assert_eq!(path.bounds(), Rect::EMPTY);
+        path.add_rect(Rect::new(2.0, 3.0, 10.0, 20.0));
+        assert_eq!(path.bounds(), Rect::new(2.0, 3.0, 10.0, 20.0));
+        assert_eq!(path.contours(), 1);
+
+        let mut circle = Path::new();
+        circle.add_circle(Point::new(10.0, 10.0), 5.0);
+        let b = circle.bounds();
+        assert!(
+            approx(b.x, 5.0) && approx(b.y, 5.0) && approx(b.width, 10.0) && approx(b.height, 10.0),
+            "{b:?}"
+        );
+
+        let mut multi = Path::new();
+        multi.add_rect(Rect::new(0.0, 0.0, 4.0, 4.0));
+        multi.add_ellipse(Point::new(20.0, 0.0), 3.0, 2.0);
+        assert_eq!(multi.contours(), 2);
+        multi.clear();
+        assert!(multi.is_empty());
+        assert_eq!(multi.bounds(), Rect::EMPTY);
+    }
+
+    #[test]
+    fn path_degenerate_inputs_are_safe() {
+        let mut path = Path::new();
+        path.add_rect(Rect::new(0.0, 0.0, 0.0, 10.0));
+        path.add_circle(Point::new(0.0, 0.0), 0.0);
+        path.add_ellipse(Point::new(0.0, 0.0), -1.0, 5.0);
+        path.add_ellipse(Point::new(f32::NAN, 0.0), 5.0, 5.0);
+        assert!(path.is_empty());
+
+        let mut bad = Path::new();
+        bad.move_to(Point::new(f32::INFINITY, 0.0));
+        bad.line_to(Point::new(1.0, 1.0));
+        assert!(!bad.is_finite());
+
+        // line_to sin move previo abre contorno en ese punto.
+        let mut implicit = Path::new();
+        implicit.line_to(Point::new(3.0, 4.0));
+        assert_eq!(implicit.contours(), 1);
+        assert_eq!(
+            implicit.bounds(),
+            Rect::from_corners(Point::new(3.0, 4.0), Point::new(3.0, 4.0))
+        );
+    }
+
+    #[test]
+    fn rounded_rect_bounds_match_rect_and_clamps_radius() {
+        let mut path = Path::new();
+        path.add_rounded_rect(Rect::new(1.0, 2.0, 30.0, 10.0), 999.0);
+        assert_eq!(path.bounds(), Rect::new(1.0, 2.0, 30.0, 10.0));
+        let mut plain = Path::new();
+        plain.add_rounded_rect(Rect::new(1.0, 2.0, 30.0, 10.0), 0.0);
+        assert_eq!(plain.bounds(), Rect::new(1.0, 2.0, 30.0, 10.0));
+    }
+}

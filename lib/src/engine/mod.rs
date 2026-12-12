@@ -18,12 +18,14 @@
 //! son internos.
 
 mod backend;
+pub(super) mod canvas;
 mod commands;
 mod compositor;
 mod display_list;
 mod frame;
 mod layout;
 mod painter;
+mod raster;
 mod surface;
 
 pub use frame::{Frame, FrameStats};

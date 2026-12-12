@@ -11,6 +11,8 @@
 
 mod color;
 mod geometry;
+mod paint;
+mod vector;
 mod view;
 
 pub use color::Color;
@@ -18,7 +20,10 @@ pub use geometry::{
     BoxConstraints, CrossAxisAlignment, HorizontalAlignment, MainAxisAlignment,
     VerticalAlignment,
 };
+pub use paint::{Brush, CustomPaint, FillRule, Paint, PaintSink, PaintStyle};
+pub use vector::{Bounds, Path, Point, Rect, Size, Transform2D, Vector};
 pub use view::{ButtonId, ScrollId, View, button, column, row, row_or_column, vertical_scroll};
 
 pub(crate) use geometry::Axis;
+pub(crate) use vector::PathVerb;
 pub(crate) use view::{Content, Flow};

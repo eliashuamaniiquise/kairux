@@ -80,6 +80,11 @@ pub(crate) enum Content {
         selection_color: Color,
         cursor_color: Color,
     },
+    /// Custom vector painting: `measure()` reserves the
+    /// logical box during layout; `paint()` records commands
+    /// through a `PaintSink` during composition (see
+    /// `crate::core::CustomPaint`).
+    Custom(std::sync::Arc<dyn super::CustomPaint>),
 }
 
 /// Una vista que puede anidarse en cualquier contenedor.
@@ -198,7 +203,10 @@ impl View {
             }
             Content::Box { child, .. } => child.contains_virtual_scroll(id),
             Content::Reveal(_, child) => child.contains_virtual_scroll(id),
-            Content::Typography { .. } | Content::TextField { .. } | Content::Image(..) => false,
+            Content::Typography { .. }
+            | Content::TextField { .. }
+            | Content::Image(..)
+            | Content::Custom(_) => false,
         }
     }
 

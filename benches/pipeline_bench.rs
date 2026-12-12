@@ -1,19 +1,21 @@
-//! Benchmark del pipeline de dibujo (layout + composición + raster).
+//! Draw-pipeline benchmark (layout + composition + raster).
 //!
-//! Escena determinista (sin tiempo ni aleatoriedad) que ejercita las
-//! primitivas reales del motor: degradados, radios, bordes, sombras,
-//! imagen RGB, texto con wrap y scroll con clipping. Para cada
-//! resolución física se calienta la caché tipográfica y se mide la
-//! mediana y el p95 de `Frame::render` en release, junto con un
-//! checksum de píxeles (debe coincidir entre el pipeline anterior y
-//! el posterior a la refactorización DisplayList/RenderBackend).
+//! Deterministic scene (no time, no randomness) exercising the
+//! engine's real primitives: gradients, radii, outlines, shadows,
+//! RGB image, wrapped text and clipped scroll. For each physical
+//! resolution the typography cache is warmed and the median and
+//! p95 of `Frame::render` are measured in release, together with
+//! a pixel checksum (must match before and after the
+//! DisplayList/RenderBackend refactor).
 //!
-//! Uso: `cargo bench --bench pipeline_bench`
+//! Usage: `cargo bench --bench pipeline_bench`
 
 use std::time::{Duration, Instant};
 
-use kairux::widgets::{Card, Column, Container, Row, Text, VerticalScroll};
-use kairux::{Color, FontWeight, Frame, ScrollId, View};
+use kairux::widgets::{Card, Column, Container, Custom, Row, Text, VerticalScroll, Widget};
+use kairux::{
+    Color, CustomPaint, FontWeight, Frame, Paint, PaintSink, Point, Rect, ScrollId, View,
+};
 
 /// Imagen sintética 96x64 con degradado diagonal (determinista).
 fn bench_image() -> kairux::widgets::RgbImage {
@@ -27,8 +29,8 @@ fn bench_image() -> kairux::widgets::RgbImage {
             pixels[i + 2] = (((x + y) * 255) / (width + height)) as u8;
         }
     }
-    // RgbImage pide &'static [u8]: el bench filtra la fuga a propósito
-    // (vive lo que dura el proceso, igual que un recurso embebido).
+    // RgbImage wants &'static [u8]: the bench leaks on purpose
+    // (it lives as long as the process, like an embedded resource).
     let leaked: &'static [u8] = Box::leak(pixels.into_boxed_slice());
     kairux::widgets::RgbImage::new(leaked, width, height).expect("imagen válida")
 }
@@ -94,6 +96,129 @@ fn scene() -> View {
         .build()
 }
 
+/// Vector scene for the Phase-02 scenarios: `count` deterministic
+/// primitives painted through a `CustomPaint` (the same recording
+/// path the Gallery demo uses). Positions come from a fixed formula
+/// (no randomness, no time) so runs are comparable across versions.
+struct PrimScene {
+    count: usize,
+    kind: PrimKind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PrimKind {
+    Circles,
+    Beziers,
+    RotatedRects,
+    ClippedCircles,
+}
+
+fn prim_color(i: usize) -> Color {
+    match i % 4 {
+        0 => Color(20, 200, 220),
+        1 => Color(240, 120, 40),
+        2 => Color(170, 130, 255),
+        _ => Color(47, 230, 168),
+    }
+}
+
+impl CustomPaint for PrimScene {
+    fn measure(&self) -> (usize, usize) {
+        (1280, 720)
+    }
+
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        match self.kind {
+            PrimKind::Circles => {
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 73) % 1200) as f32;
+                    let y = 40.0 + ((i * 151) % 640) as f32;
+                    canvas.draw_circle(
+                        Point::new(x, y),
+                        4.0 + (i % 5) as f32,
+                        &Paint::solid(prim_color(i)),
+                    );
+                }
+            }
+            PrimKind::Beziers => {
+                for i in 0..self.count {
+                    let x = 60.0 + ((i * 97) % 1160) as f32;
+                    let y = 60.0 + ((i * 131) % 600) as f32;
+                    let bend = 30.0 + (i % 40) as f32;
+                    let mut path = kairux::Path::new();
+                    path.move_to(Point::new(x - 30.0, y));
+                    path.cubic_to(
+                        Point::new(x - 10.0, y - bend),
+                        Point::new(x + 10.0, y + bend),
+                        Point::new(x + 30.0, y),
+                    );
+                    canvas.draw_path(&path, &Paint::stroke(prim_color(i), 2.0));
+                }
+            }
+            PrimKind::RotatedRects => {
+                for i in 0..self.count {
+                    let x = 60.0 + ((i * 83) % 1160) as f32;
+                    let y = 60.0 + ((i * 109) % 600) as f32;
+                    canvas.save();
+                    canvas.translate(kairux::Vector::new(x, y));
+                    canvas.rotate((i as f32) * 0.37);
+                    canvas.draw_rounded_rect(
+                        Rect::new(-16.0, -10.0, 32.0, 20.0),
+                        5.0,
+                        &Paint::solid(prim_color(i)),
+                    );
+                    canvas.restore();
+                }
+            }
+            PrimKind::ClippedCircles => {
+                canvas.save();
+                canvas.clip_rect(Rect::new(440.0, 220.0, 400.0, 280.0));
+                for i in 0..self.count {
+                    let x = 40.0 + ((i * 73) % 1200) as f32;
+                    let y = 40.0 + ((i * 151) % 640) as f32;
+                    canvas.draw_circle(Point::new(x, y), 6.0, &Paint::solid(prim_color(i)));
+                }
+                canvas.restore();
+            }
+        }
+    }
+}
+
+/// Times one vector scenario at 1280x720 (warmup + median of 15).
+fn bench_vector(name: &str, scene: PrimScene) {
+    let view = Custom::from_paint(scene).build();
+    let mut frame = Frame::new(1280, 720, Color(10, 16, 24)).expect("frame");
+    for _ in 0..3 {
+        frame.render(&view).expect("warmup");
+    }
+    let mut totals = Vec::new();
+    let (mut layouts, mut composes, mut rasters) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..15 {
+        let start = Instant::now();
+        frame.render(&view).expect("render");
+        totals.push(start.elapsed());
+        let stats = frame.frame_stats();
+        layouts.push(stats.layout_duration);
+        composes.push(stats.composition_duration);
+        rasters.push(stats.raster_duration);
+    }
+    let (median, p95) = median_p95(totals);
+    let (lm, _) = median_p95(layouts);
+    let (cm, _) = median_p95(composes);
+    let (rm, _) = median_p95(rasters);
+    let last = frame.frame_stats();
+    println!(
+        "vector {name}: mediana={:.3} ms p95={:.3} ms (layout={:.3} composición={:.3} raster={:.3}) comandos={} checksum={}",
+        median.as_secs_f64() * 1e3,
+        p95.as_secs_f64() * 1e3,
+        lm.as_secs_f64() * 1e3,
+        cm.as_secs_f64() * 1e3,
+        rm.as_secs_f64() * 1e3,
+        last.draw_commands,
+        checksum(&frame),
+    );
+}
+
 fn checksum(frame: &Frame) -> u64 {
     let mut sum = 0u64;
     for &Color(r, g, b) in frame.pixels() {
@@ -119,7 +244,7 @@ fn main() {
     let view = scene();
     for (width, height) in [(640, 420), (1280, 720), (1920, 1080), (2560, 1440)] {
         let mut frame = Frame::new(width, height, Color(24, 32, 44)).expect("frame");
-        // Primer render (caché tipográfica fría) + calentamiento.
+        // First render (cold typography cache) + warmup.
         let cold_start = Instant::now();
         frame.render(&view).expect("render frío");
         let cold = cold_start.elapsed();
@@ -141,8 +266,8 @@ fn main() {
             checksum(&frame),
             frame.pixels().len(),
         );
-        // Desglose por fases del pipeline (solo pipeline con
-        // DisplayList): medianas de layout/composición/raster.
+        // Per-phase breakdown (DisplayList pipeline only):
+        // medians of layout/composition/raster.
         let (mut layouts, mut composes, mut rasters) = (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..10 {
             frame.render(&view).expect("render por fases");
@@ -164,4 +289,50 @@ fn main() {
             last.display_list_bytes,
         );
     }
+
+    // Phase-02 vector scenarios at a fixed 1280x720 (the pipeline
+    // resolutions above are the regression baseline; these add
+    // primitive-count scaling on top of the same engine).
+    bench_vector(
+        "circulos-100",
+        PrimScene {
+            count: 100,
+            kind: PrimKind::Circles,
+        },
+    );
+    bench_vector(
+        "circulos-1000",
+        PrimScene {
+            count: 1000,
+            kind: PrimKind::Circles,
+        },
+    );
+    bench_vector(
+        "circulos-10000",
+        PrimScene {
+            count: 10000,
+            kind: PrimKind::Circles,
+        },
+    );
+    bench_vector(
+        "bezier-1000",
+        PrimScene {
+            count: 1000,
+            kind: PrimKind::Beziers,
+        },
+    );
+    bench_vector(
+        "rotados-1000",
+        PrimScene {
+            count: 1000,
+            kind: PrimKind::RotatedRects,
+        },
+    );
+    bench_vector(
+        "clipping-1000",
+        PrimScene {
+            count: 1000,
+            kind: PrimKind::ClippedCircles,
+        },
+    );
 }

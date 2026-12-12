@@ -1,21 +1,22 @@
-//! Recorrido de composición: consume el resultado de Layout
-//! y emite una `DisplayList` (ya no rasteriza sobre la
-//! superficie), registrando además las áreas interactivas.
+//! Composition walk: consumes the Layout result and emits a
+//! `DisplayList` (it no longer rasterizes onto the surface),
+//! while still registering the interactive areas.
 //!
-//! El orden visual, el clipping y el scroll son los mismos que
-//! cuando pintaba directo: la pila de clips de la lista
-//! (PushClip/PopClip) reproduce los clips que este recorrido
-//! pasaba a Painter — PushClip en Box/Reveal (el `bounds` del
-//! nodo), en el contenido visible de un Scroll y en el
-//! contenido de un TextField (su `bounds`); el resto hereda el
-//! clip del ancestro, como antes. La información de interacción
-//! (hit areas, scroll areas, offsets) sigue registrándose aquí
-//! porque es salida del Layout, no del backend.
+//! Paint order, clipping and scroll are the same as when it
+//! painted directly: the list's clip stack (PushClip/PopClip)
+//! reproduces the clips this walk used to pass to Painter —
+//! PushClip in Box/Reveal (the node's `bounds`), in a Scroll's
+//! visible content and in a TextField's content (its
+//! `bounds`); everything else inherits the ancestor clip, as
+//! before. Interaction info (hit areas, scroll areas, offsets)
+//! is still registered here because it is Layout output, not
+//! backend output.
 
 use std::collections::HashMap;
 
 use crate::{Color, Content, ScrollId};
 
+use super::canvas::Canvas;
 use super::commands::DrawCommand;
 use super::display_list::DisplayList;
 use super::frame::{HitArea, ScrollArea, TextHitArea};
@@ -23,8 +24,8 @@ use super::layout::Layout;
 use super::painter::RoundedRect;
 use super::surface::Clip;
 
-/// Contexto de composición para un único recorrido: emite
-/// comandos en la lista y registra áreas interactivas.
+/// Composition context for a single walk: emits commands into
+/// the list and registers interactive areas.
 pub(super) struct Compositor<'list, 'view> {
     pub(super) list: &'list mut DisplayList<'view>,
     pub(super) hit_areas: &'list mut Vec<HitArea>,
@@ -67,15 +68,15 @@ impl<'list, 'view> Compositor<'list, 'view> {
             }
             let bottom = tint(layout.view.gradient_end.unwrap_or(top));
             let top = tint(top);
-            // El relleno se pintaba con el clip = bounds del nodo
-            // (no el heredado): a densidad fraccionaria ese clip
-            // es el que garantiza bordes compartidos sin huecos.
-            // La sombra, en cambio, sí usaba el clip heredado
-            // (se emite arriba, fuera de este Push/Pop).
+            // The fill used to paint with clip = node bounds
+            // (not the inherited one): at fractional density that
+            // clip is what guarantees shared edges with no gaps.
+            // The shadow, instead, used the inherited clip
+            // (emitted above, outside this Push/Pop).
             self.list.push(DrawCommand::PushClip(bounds));
             if let Some(outline) = layout.view.outline {
-                // Borde = relleno completo + interior inset, como
-                // hacía el doble paso de paint_surface anterior.
+                // Border = full fill + inset interior, as the
+                // former two-step paint_surface did.
                 self.list.push(DrawCommand::FillRoundedRect {
                     rect,
                     top: outline,
@@ -102,7 +103,7 @@ impl<'list, 'view> Compositor<'list, 'view> {
         match &layout.view.content {
             Content::Image(image, _, _, opacity) => {
                 let inset = layout.view.padding.saturating_mul(2);
-                // La imagen también se pintaba con clip = bounds.
+                // The image also painted with clip = bounds.
                 self.list.push(DrawCommand::PushClip(bounds));
                 self.list.push(DrawCommand::DrawImage {
                     image: *image,
@@ -221,9 +222,9 @@ impl<'list, 'view> Compositor<'list, 'view> {
                     eff = eff.clamp(0.0, max_scroll);
                 }
                 let eff_i = eff as i128;
-                // Todo el contenido del campo va bajo su bounds:
-                // es el clip que el recorrido anterior pasaba a
-                // selección, tipografía y cursor por igual.
+                // All field content goes under its bounds: the
+                // clip the former walk passed to selection,
+                // typography and cursor alike.
                 self.list.push(DrawCommand::PushClip(bounds));
                 // Fondo de selección (antes del texto).
                 if selection.1 > selection.0 {
@@ -281,6 +282,17 @@ impl<'list, 'view> Compositor<'list, 'view> {
                         top: *cursor_color,
                         bottom: *cursor_color,
                     });
+                }
+                self.list.push(DrawCommand::PopClip);
+            }
+            Content::Custom(paint) => {
+                // Custom vector content paints under its bounds,
+                // in local coordinates from the content origin.
+                self.list.push(DrawCommand::PushClip(bounds));
+                {
+                    let mut canvas =
+                        Canvas::with_origin(self.list, content_x as f32, content_y as f32);
+                    paint.paint(&mut canvas);
                 }
                 self.list.push(DrawCommand::PopClip);
             }

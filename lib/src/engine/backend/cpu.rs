@@ -1,9 +1,9 @@
-//! Backend CPU: ejecuta la DisplayList con los algoritmos
-//! actuales de Kairux (Painter + Surface + FontManager),
-//! sin reescribir ninguno. La pila de clips refleja los
-//! PushClip/PopClip del compositor; cada primitiva recibe el
-//! clip efectivo (cima de la pila), igual que cuando el
-//! compositor pasaba clips explícitos a `Painter`.
+//! CPU backend: executes the DisplayList with Kairux's current
+//! algorithms (Painter + Surface + FontManager), rewriting
+//! none of them. The clip stack mirrors the compositor's
+//! PushClip/PopClip; every primitive receives the effective
+//! clip (stack top), just as when the compositor passed
+//! explicit clips to `Painter`.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -13,10 +13,11 @@ use crate::typography::{FontManager, FontManagerError};
 
 use super::super::commands::DrawCommand;
 use super::super::painter::{Painter, TypographyPaint};
+use super::super::raster;
 use super::super::surface::{Clip, Surface};
 use super::RenderBackend;
 
-/// Backend por software sobre una `Surface` RGB propia.
+/// Software backend over its own RGB `Surface`.
 pub(in super::super) struct CpuBackend {
     surface: Surface,
     clip_stack: Vec<Clip>,
@@ -32,7 +33,7 @@ impl CpuBackend {
         }
     }
 
-    /// Clip vigente: cima de la pila o el rectángulo lógico completo.
+    /// Current clip: stack top or the full logical rect.
     fn clip(&self) -> Clip {
         self.clip_stack.last().copied().unwrap_or_else(|| {
             let (width, height) = self.surface.dimensions();
@@ -116,9 +117,17 @@ impl RenderBackend for CpuBackend {
                         },
                     )?;
                 }
+                DrawCommand::DrawPath {
+                    path,
+                    transform,
+                    paint,
+                } => {
+                    let clip = self.clip();
+                    raster::draw_path(&mut self.surface, path, *transform, paint, clip);
+                }
                 DrawCommand::PushClip(clip) => self.clip_stack.push(*clip),
-                // Pila vacía en una lista mal formada: se ignora
-                // (la ejecución no debe fallar por un PopClip extra).
+                // Empty stack on a malformed list: ignored
+                // (execution must not fail on a stray PopClip).
                 DrawCommand::PopClip => {
                     self.clip_stack.pop();
                 }
@@ -213,7 +222,7 @@ mod tests {
         });
         list.push(DrawCommand::PopClip);
         backend.execute(list.commands(), &mut fonts).unwrap();
-        // Dentro del clip (2..10): rojo; fuera: el fondo negro.
+        // Inside the clip (2..10): red; outside: the black background.
         assert_eq!(backend.surface.pixels()[5 * 20 + 5], Color(255, 0, 0));
         assert_eq!(backend.surface.pixels()[5 * 20 + 1], Color(0, 0, 0));
         assert_eq!(backend.surface.pixels()[5 * 20 + 15], Color(0, 0, 0));
@@ -237,9 +246,9 @@ mod tests {
         });
         backend.execute(list.commands(), &mut fonts).unwrap();
         let pixels = backend.surface.pixels();
-        // Esquina redondeada fuera del rect: sigue el fondo.
+        // Rounded corner outside the rect: still the background.
         assert_eq!(pixels[2 * 20 + 2], Color(0, 0, 0));
-        // Centro superior: cerca del color top; inferior: degradado.
+        // Upper center: near the top color; lower rows: gradient.
         assert_ne!(pixels[3 * 20 + 10], Color(0, 0, 0));
         assert_ne!(pixels[6 * 20 + 10], Color(0, 0, 0));
     }
@@ -268,7 +277,7 @@ mod tests {
                 .pixels()
                 .iter()
                 .any(|&c| c != Color(0, 0, 0)),
-            "el texto debe pintar cobertura sobre el fondo"
+            "text must paint coverage over the background"
         );
     }
 

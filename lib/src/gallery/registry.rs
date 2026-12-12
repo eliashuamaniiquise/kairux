@@ -90,6 +90,16 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     // Engine Diagnostics
     entry!("DiagnosticsInfo", "Engine Diagnostics"),
     entry!("Graphics Diagnostics", "Engine Diagnostics"),
+    // Vector Graphics
+    entry!("Circle", "Vector Graphics"),
+    entry!("Ellipse", "Vector Graphics"),
+    entry!("RoundedRect", "Vector Graphics"),
+    entry!("Path", "Vector Graphics"),
+    entry!("Bézier", "Vector Graphics"),
+    entry!("Transform2D", "Vector Graphics"),
+    entry!("Alpha Blending", "Vector Graphics"),
+    entry!("Linear Gradient", "Vector Graphics"),
+    entry!("Clipping", "Vector Graphics"),
     // Material
     entry!("MaterialApp", "Material"),
     entry!("Scaffold", "Material"),

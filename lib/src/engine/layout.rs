@@ -67,6 +67,12 @@ impl<'a> Layout<'a> {
         let mut text_positions: Vec<(usize, f32)> = Vec::new();
         let (width, height) = match &view.content {
             Content::Image(_, width, height, _) => (if available_width == 0 { *width } else { (*width).min(available_width.saturating_sub(inset)) }, *height),
+            Content::Custom(paint) => {
+                // Custom content reserves the box its measure()
+                // reports, capped by available width like Image.
+                let (width, height) = paint.measure();
+                (if available_width == 0 { width } else { width.min(available_width.saturating_sub(inset)) }, height)
+            }
             Content::TextField {
                 text,
                 placeholder,

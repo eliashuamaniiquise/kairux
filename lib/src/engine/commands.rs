@@ -1,54 +1,57 @@
-//! Comandos gráficos tipados: las instrucciones que emite el
-//! compositor y ejecuta un backend, sin tocar la superficie.
+//! Typed draw commands: the instructions the compositor emits
+//! and a backend executes, without touching the surface.
 //!
-//! Cada variante representa una operación que el motor ya sabía
-//! hacer vía `Painter` (las variantes evaluadas y descartadas
-//! están justificadas en el informe de la fase: `DrawBorder` se
-//! descompone en dos rellenos —borde + interior—; `DrawRect` es
-//! `FillRoundedRect` con radio 0 y su atajo de relleno sólido;
-//! `DrawGradient` viaja como par (top, bottom) del relleno; y
-//! `DrawGlyph*` no existe porque el layout tipográfico y la
-//! rasterización de glifos siguen en el backend vía
-//! `FontManager`, igual que hoy: el comando lleva el texto
-//! completo, no glifos sueltos).
+//! Each variant represents an operation the engine already knew
+//! how to perform via `Painter` (evaluated-and-rejected variants
+//! are justified in the phase report: `DrawBorder` decomposes
+//! into two fills — border + inset interior —; `DrawRect` is
+//! `FillRoundedRect` with radius 0 and its solid-fill fast path;
+//! `DrawGradient` travels as the fill's (top, bottom) pair; and
+//! `DrawGlyph*` does not exist because text layout and glyph
+//! rasterization stay in the backend via `FontManager`, exactly
+//! as today: the command carries the whole text, not loose
+//! glyphs).
 //!
-//! Coordenadas lógicas (i128 con signo en rects, como en
-//! `RoundedRect`): el backend escala a físicas con la densidad
-//! vigente, igual que hacía `Painter` sobre la superficie.
-//! El clip efectivo lo marca la pila PushClip/PopClip del
-//! backend; `DrawText` no lleva clip propio y hereda el de la
-//! pila en el punto de emisión (en el compositor: el clip que
-//! recibía el nodo al pintar, exactamente como antes).
+//! Logical coordinates (signed i128 in rects, as in
+//! `RoundedRect`): the backend scales to physical pixels with
+//! the active density, exactly as `Painter` did over the
+//! surface. The effective clip is the backend's
+//! PushClip/PopClip stack; `DrawText` carries no clip of its
+//! own and inherits the stack top at the emission point (in
+//! the compositor: the clip the node received when painting,
+//! exactly as before).
 
 use crate::Color;
+use crate::core::{Paint, Path, Transform2D};
 use crate::typography::{FontFamily, TextAlign, TextStyle, TextWrap};
 use crate::widgets::RgbImage;
 
 use super::painter::RoundedRect;
 use super::surface::Clip;
 
-/// Una instrucción de pintado, en orden de composición.
-#[derive(Clone, Copy)]
+/// One paint instruction, in composition order.
+/// (Not `Copy`: `DrawPath` owns its path's verb storage.)
+#[derive(Clone)]
 pub(super) enum DrawCommand<'a> {
-    /// Rellena toda la superficie con el color (inicio de frame).
+    /// Fills the whole surface with the color (frame start).
     Clear(Color),
-    /// Rellena un rectángulo redondeado con degradado vertical
-    /// (top == bottom es el caso sólido, con atajo en el backend).
+    /// Fills a rounded rect with a vertical gradient
+    /// (top == bottom is the solid case, with its backend fast path).
     FillRoundedRect {
         rect: RoundedRect,
         top: Color,
         bottom: Color,
     },
-    /// Sombra suave bajo un rectángulo redondeado.
+    /// Soft shadow under a rounded rect.
     DrawShadow { rect: RoundedRect, depth: u8 },
-    /// Imagen RGB escalada (cover) dentro del rect, con opacidad.
+    /// RGB image scaled (cover) into the rect, with opacity.
     DrawImage {
         image: RgbImage,
         rect: RoundedRect,
         opacity: u8,
     },
-    /// Texto completo en una posición lógica; el backend lo
-    /// compone con `FontManager` (métricas y caché compartidas).
+    /// Whole text run at a logical position; the backend
+    /// shapes it with `FontManager` (shared metrics and cache).
     DrawText {
         x: i128,
         y: i128,
@@ -60,15 +63,23 @@ pub(super) enum DrawCommand<'a> {
         align: TextAlign,
         max_width: Option<f32>,
     },
-    /// Empuja un clip lógico (intersectado al ejecutar).
+    /// Vector path fill/stroke in its local logical space;
+    /// `transform` maps it into device logical space at
+    /// execution (identity for already-placed geometry).
+    DrawPath {
+        path: Path,
+        transform: Transform2D,
+        paint: Paint,
+    },
+    /// Pushes a logical clip (intersected at execution).
     PushClip(Clip),
-    /// Restaura el clip anterior de la pila.
+    /// Restores the previous clip from the stack.
     PopClip,
 }
 
 impl core::fmt::Debug for DrawCommand<'_> {
-    /// Resumen inspeccionable sin volcar píxeles ni textos largos:
-    /// variante y geometría (suficiente para comparar listas en tests).
+    /// Inspectable summary without dumping pixels or long texts:
+    /// variant plus geometry (enough to compare lists in tests).
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             DrawCommand::Clear(color) => write!(f, "Clear({color:?})"),
@@ -94,6 +105,13 @@ impl core::fmt::Debug for DrawCommand<'_> {
             DrawCommand::DrawText { value, x, y, .. } => {
                 write!(f, "DrawText({value:.24?} @ {x},{y})")
             }
+            DrawCommand::DrawPath { path, paint, .. } => write!(
+                f,
+                "DrawPath(bounds={:?}, style={:?}, verbs={})",
+                path.bounds(),
+                paint.style,
+                path.verbs().len()
+            ),
             DrawCommand::PushClip(clip) => write!(
                 f,
                 "PushClip({}..{}, {}..{})",
