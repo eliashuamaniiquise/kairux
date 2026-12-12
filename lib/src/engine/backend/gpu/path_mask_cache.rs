@@ -39,6 +39,9 @@ pub(crate) struct MaskKey {
     /// miter-limit bits); width/miter are 0 for fills.
     pub(crate) style: (u8, u8, u8, u32, u32),
     pub(crate) physical: (u32, u32),
+    /// Physical raster clip (left, top, right, bottom):
+    /// coverage bounds depend on it (shadow/opacity masks).
+    pub(crate) clip: (u32, u32, u32, u32),
 }
 
 impl Eq for MaskKey {}
@@ -49,6 +52,7 @@ impl Hash for MaskKey {
         self.density.hash(state);
         self.style.hash(state);
         self.physical.hash(state);
+        self.clip.hash(state);
         self.verbs.len().hash(state);
         for verb in &self.verbs {
             match verb {
@@ -95,6 +99,7 @@ pub(crate) fn mask_key(
     paint: &Paint,
     density: f32,
     physical: (usize, usize),
+    clip: (u32, u32, u32, u32),
 ) -> MaskKey {
     use crate::core::{FillRule, PaintStyle, StrokeCap, StrokeJoin};
     let style: (u8, u8, u8, u32, u32) = match paint.style {
@@ -138,6 +143,7 @@ pub(crate) fn mask_key(
         density: density.to_bits(),
         style,
         physical: (physical.0 as u32, physical.1 as u32),
+        clip,
     }
 }
 
@@ -203,6 +209,19 @@ impl PathMaskCache {
 
     pub(crate) fn peek(&self, key: &MaskKey) -> bool {
         self.entries.contains_key(key)
+    }
+
+    /// Live descriptor sets (plain + stencil, entries +
+    /// retired) for diagnostics utilization.
+    pub(crate) fn set_count(&self) -> usize {
+        let count_one =
+            |m: &MaskTexture| usize::from(!m.set.is_null()) + usize::from(!m.set_stencil.is_null());
+        self.entries.values().map(count_one).sum::<usize>()
+            + self
+                .retired
+                .iter()
+                .map(|(_, m)| count_one(m))
+                .sum::<usize>()
     }
 
     pub(crate) fn insert(&mut self, key: MaskKey, mask: MaskTexture) {
@@ -302,10 +321,38 @@ mod tests {
         path.line_to(Point::new(3.0, 4.0));
         let fill = Paint::default();
         let stroke = Paint::stroke(crate::core::Color(255, 0, 0), 2.0);
-        let k_fill = mask_key(&path, Transform2D::IDENTITY, &fill, 1.0, (100, 80));
-        let k_fill2 = mask_key(&path, Transform2D::IDENTITY, &fill, 1.0, (100, 80));
-        let k_stroke = mask_key(&path, Transform2D::IDENTITY, &stroke, 1.0, (100, 80));
-        let k_density = mask_key(&path, Transform2D::IDENTITY, &fill, 2.0, (100, 80));
+        let k_fill = mask_key(
+            &path,
+            Transform2D::IDENTITY,
+            &fill,
+            1.0,
+            (100, 80),
+            (0, 0, 100, 80),
+        );
+        let k_fill2 = mask_key(
+            &path,
+            Transform2D::IDENTITY,
+            &fill,
+            1.0,
+            (100, 80),
+            (0, 0, 100, 80),
+        );
+        let k_stroke = mask_key(
+            &path,
+            Transform2D::IDENTITY,
+            &stroke,
+            1.0,
+            (100, 80),
+            (0, 0, 100, 80),
+        );
+        let k_density = mask_key(
+            &path,
+            Transform2D::IDENTITY,
+            &fill,
+            2.0,
+            (100, 80),
+            (0, 0, 100, 80),
+        );
         assert_eq!(k_fill, k_fill2);
         assert_ne!(k_fill, k_stroke);
         assert_ne!(k_fill, k_density);
@@ -327,6 +374,7 @@ mod tests {
             density: 0,
             style: (0, 0, 0, 0, 0),
             physical: (0, 0),
+            clip: (0, 0, 0, 0),
         };
         cache.insert(make_key(1), fake_mask(100, 1));
         cache.insert(make_key(2), fake_mask(100, 5));

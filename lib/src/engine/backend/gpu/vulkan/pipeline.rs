@@ -1760,6 +1760,559 @@ impl GpuImagePipeline {
     }
 }
 
+const QUAD_VERT_SPIRV: &[u8] = include_bytes!("../shaders/quad.vert.spv");
+const BLUR_FRAG_SPIRV: &[u8] = include_bytes!("../shaders/blur.frag.spv");
+const COMPOSITE_FRAG_SPIRV: &[u8] = include_bytes!("../shaders/composite.frag.spv");
+const BLEND_FRAG_SPIRV: &[u8] = include_bytes!("../shaders/blend.frag.spv");
+const TINT_FRAG_SPIRV: &[u8] = include_bytes!("../shaders/tint.frag.spv");
+const SHADOW_EXTRACT_FRAG_SPIRV: &[u8] = include_bytes!("../shaders/shadow_extract.frag.spv");
+const SHADOW_ANALYTIC_FRAG_SPIRV: &[u8] = include_bytes!("../shaders/shadow_analytic.frag.spv");
+const MASK_GRAD_FRAG_SPIRV: &[u8] = include_bytes!("../shaders/mask_grad.frag.spv");
+const MASK_RASTER_FRAG_SPIRV: &[u8] = include_bytes!("../shaders/mask_raster.frag.spv");
+const VECTOR_BLEND_VERT_SPIRV: &[u8] = include_bytes!("../shaders/vector_blend.vert.spv");
+const VECTOR_BLEND_FRAG_SPIRV: &[u8] = include_bytes!("../shaders/vector_blend.frag.spv");
+
+/// Fixed-function blending kinds for effect pipelines.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum QuadBlend {
+    /// No blending (shader output replaces destination).
+    Disabled,
+    /// Premultiplied SourceOver: ONE / ONE_MINUS_SRC_ALPHA.
+    PremultSourceOver,
+    /// Straight-alpha SourceOver: SRC_ALPHA / ONE_MINUS_SRC_ALPHA.
+    StraightSourceOver,
+}
+
+/// Quad vertex layout (18 floats): see quad.vert.
+const QUAD_ATTRS: [(u32, u32, u32); 6] = [
+    (0, VK_FORMAT_R32G32_SFLOAT, 0),
+    (1, VK_FORMAT_R32G32_SFLOAT, 8),
+    (2, VK_FORMAT_R32G32_SFLOAT, 16),
+    (3, VK_FORMAT_R32G32B32A32_SFLOAT, 24),
+    (4, VK_FORMAT_R32G32B32A32_SFLOAT, 40),
+    (5, VK_FORMAT_R32G32B32A32_SFLOAT, 56),
+];
+
+fn vector_attributes() -> Vec<(u32, u32, u32)> {
+    let mut attrs = vec![
+        (0, VK_FORMAT_R32G32_SFLOAT, 0),
+        (1, VK_FORMAT_R32G32_SFLOAT, 8),
+        (2, VK_FORMAT_R32G32_SFLOAT, 16),
+        (3, VK_FORMAT_R32G32_SFLOAT, 24),
+        (4, VK_FORMAT_R32G32_SFLOAT, 32),
+        (5, VK_FORMAT_R32G32_SFLOAT, 40),
+        (6, VK_FORMAT_R32_SFLOAT, 48),
+        (7, VK_FORMAT_R32_SFLOAT, 52),
+    ];
+    for i in 0..8u32 {
+        attrs.push((8 + i, VK_FORMAT_R32G32B32A32_SFLOAT, 56 + i * 16));
+    }
+    attrs.push((16, VK_FORMAT_R32G32B32A32_SFLOAT, 184));
+    attrs.push((17, VK_FORMAT_R32G32B32A32_SFLOAT, 200));
+    attrs.push((18, VK_FORMAT_R32_SFLOAT, 216));
+    attrs
+}
+
+fn vector_blend_attributes() -> Vec<(u32, u32, u32)> {
+    let mut attrs = vector_attributes();
+    attrs.push((19, VK_FORMAT_R32_SFLOAT, 224));
+    attrs.push((20, VK_FORMAT_R32G32B32A32_SFLOAT, 228));
+    attrs
+}
+
+impl GpuImagePipeline {
+    /// Generic effect-pipeline creator (Phase 05D): one
+    /// descriptor set layout from `bindings`
+    /// (binding, descriptor type) pairs in fragment stage,
+    /// or no sets when empty.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_quad_pipeline(
+        ctx: &VulkanContext,
+        render_pass: VkRenderPass,
+        subpass: u32,
+        stencil: StencilMode,
+        blend: QuadBlend,
+        bindings: &[(u32, u32)],
+        vert_spv: &[u8],
+        frag_spv: &[u8],
+        stride: u32,
+        attributes: &[(u32, u32, u32)],
+        label: &'static str,
+    ) -> GpuResult<Self> {
+        // SAFETY: stack create-infos; modules destroyed after
+        // pipeline creation; partial failures unwind in order.
+        unsafe {
+            let lib = &ctx.lib;
+            let mut set_layout: VkDescriptorSetLayout = VK_NULL_HANDLE;
+            if !bindings.is_empty() {
+                let layout_bindings: Vec<VkDescriptorSetLayoutBinding> = bindings
+                    .iter()
+                    .map(|&(binding, ty)| VkDescriptorSetLayoutBinding {
+                        binding,
+                        descriptor_type: ty,
+                        descriptor_count: 1,
+                        stage_flags: VK_SHADER_STAGE_FRAGMENT_BIT,
+                        p_immutable_samplers: ptr::null(),
+                    })
+                    .collect();
+                let set_layout_info = VkDescriptorSetLayoutCreateInfo {
+                    s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                    p_next: ptr::null(),
+                    flags: 0,
+                    binding_count: layout_bindings.len() as u32,
+                    p_bindings: layout_bindings.as_ptr(),
+                };
+                let create_set_layout = lib.dev(
+                    &lib.create_descriptor_set_layout,
+                    "vkCreateDescriptorSetLayout",
+                )?;
+                check(
+                    create_set_layout(ctx.device, &set_layout_info, ptr::null(), &mut set_layout),
+                    "vkCreateDescriptorSetLayout(effect)",
+                )?;
+            }
+            let vert = match shader_module(ctx, vert_spv, "vkCreateShaderModule(effect.vert)") {
+                Ok(module) => module,
+                Err(error) => {
+                    if !set_layout.is_null()
+                        && let Some(destroy) = lib.destroy_descriptor_set_layout
+                    {
+                        destroy(ctx.device, set_layout, ptr::null());
+                    }
+                    return Err(error);
+                }
+            };
+            let frag = match shader_module(ctx, frag_spv, "vkCreateShaderModule(effect.frag)") {
+                Ok(module) => module,
+                Err(error) => {
+                    if let Some(destroy) = lib.destroy_shader_module {
+                        destroy(ctx.device, vert, ptr::null());
+                    }
+                    if !set_layout.is_null()
+                        && let Some(destroy) = lib.destroy_descriptor_set_layout
+                    {
+                        destroy(ctx.device, set_layout, ptr::null());
+                    }
+                    return Err(error);
+                }
+            };
+            let layout_info = VkPipelineLayoutCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                set_layout_count: if set_layout.is_null() { 0 } else { 1 },
+                p_set_layouts: if set_layout.is_null() {
+                    ptr::null()
+                } else {
+                    &set_layout
+                },
+                push_constant_range_count: 0,
+                p_push_constant_ranges: ptr::null(),
+            };
+            let mut layout: VkPipelineLayout = VK_NULL_HANDLE;
+            let create_layout = lib.dev(&lib.create_pipeline_layout, "vkCreatePipelineLayout")?;
+            if let Err(error) = check(
+                create_layout(ctx.device, &layout_info, ptr::null(), &mut layout),
+                "vkCreatePipelineLayout(effect)",
+            ) {
+                if let Some(destroy) = lib.destroy_shader_module {
+                    destroy(ctx.device, vert, ptr::null());
+                    destroy(ctx.device, frag, ptr::null());
+                }
+                if !set_layout.is_null()
+                    && let Some(destroy) = lib.destroy_descriptor_set_layout
+                {
+                    destroy(ctx.device, set_layout, ptr::null());
+                }
+                return Err(error);
+            }
+            let entry = c"main".as_ptr();
+            let stages = [
+                VkPipelineShaderStageCreateInfo {
+                    s_type: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    p_next: ptr::null(),
+                    flags: 0,
+                    stage: VK_SHADER_STAGE_VERTEX_BIT,
+                    module: vert,
+                    p_name: entry,
+                    p_specialization_info: ptr::null(),
+                },
+                VkPipelineShaderStageCreateInfo {
+                    s_type: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    p_next: ptr::null(),
+                    flags: 0,
+                    stage: VK_SHADER_STAGE_FRAGMENT_BIT,
+                    module: frag,
+                    p_name: entry,
+                    p_specialization_info: ptr::null(),
+                },
+            ];
+            let binding_desc = VkVertexInputBindingDescription {
+                binding: 0,
+                stride,
+                input_rate: VK_VERTEX_INPUT_RATE_VERTEX,
+            };
+            let attr_descs: Vec<VkVertexInputAttributeDescription> = attributes
+                .iter()
+                .map(
+                    |&(location, format, offset)| VkVertexInputAttributeDescription {
+                        location,
+                        binding: 0,
+                        format,
+                        offset,
+                    },
+                )
+                .collect();
+            let vertex_input = VkPipelineVertexInputStateCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                vertex_binding_description_count: 1,
+                p_vertex_binding_descriptions: &binding_desc,
+                vertex_attribute_description_count: attr_descs.len() as u32,
+                p_vertex_attribute_descriptions: attr_descs.as_ptr(),
+            };
+            let input_assembly = VkPipelineInputAssemblyStateCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                primitive_restart_enable: VK_FALSE,
+            };
+            let viewport_state = VkPipelineViewportStateCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                viewport_count: 1,
+                p_viewports: ptr::null(),
+                scissor_count: 1,
+                p_scissors: ptr::null(),
+            };
+            let rasterization = VkPipelineRasterizationStateCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                depth_clamp_enable: VK_FALSE,
+                rasterizer_discard_enable: VK_FALSE,
+                polygon_mode: VK_POLYGON_MODE_FILL,
+                cull_mode: VK_CULL_MODE_NONE,
+                front_face: VK_FRONT_FACE_COUNTER_CLOCKWISE,
+                depth_bias_enable: VK_FALSE,
+                depth_bias_constant_factor: 0.0,
+                depth_bias_clamp: 0.0,
+                depth_bias_slope_factor: 0.0,
+                line_width: 1.0,
+            };
+            let multisample = VkPipelineMultisampleStateCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                rasterization_samples: VK_SAMPLE_COUNT_1_BIT,
+                sample_shading_enable: VK_FALSE,
+                min_sample_shading: 1.0,
+                p_sample_mask: ptr::null(),
+                alpha_to_coverage_enable: VK_FALSE,
+                alpha_to_one_enable: VK_FALSE,
+            };
+            let (blend_enable, src_c, dst_c, src_a) = match blend {
+                QuadBlend::Disabled => (
+                    VK_FALSE,
+                    VK_BLEND_FACTOR_ONE,
+                    VK_BLEND_FACTOR_ZERO,
+                    VK_BLEND_FACTOR_ONE,
+                ),
+                QuadBlend::PremultSourceOver => (
+                    VK_TRUE,
+                    VK_BLEND_FACTOR_ONE,
+                    VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                    VK_BLEND_FACTOR_ONE,
+                ),
+                QuadBlend::StraightSourceOver => (
+                    VK_TRUE,
+                    VK_BLEND_FACTOR_SRC_ALPHA,
+                    VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                    VK_BLEND_FACTOR_ONE,
+                ),
+            };
+            let blend_attachment = VkPipelineColorBlendAttachmentState {
+                blend_enable,
+                src_color_blend_factor: src_c,
+                dst_color_blend_factor: dst_c,
+                color_blend_op: VK_BLEND_OP_ADD,
+                src_alpha_blend_factor: src_a,
+                dst_alpha_blend_factor: VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                alpha_blend_op: VK_BLEND_OP_ADD,
+                color_write_mask: VK_COLOR_COMPONENT_RED_BIT
+                    | VK_COLOR_COMPONENT_GREEN_BIT
+                    | VK_COLOR_COMPONENT_BLUE_BIT
+                    | VK_COLOR_COMPONENT_ALPHA_BIT,
+            };
+            let color_blend = VkPipelineColorBlendStateCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                logic_op_enable: VK_FALSE,
+                logic_op: 0,
+                attachment_count: 1,
+                p_attachments: &blend_attachment,
+                blend_constants: [0.0; 4],
+            };
+            let mut dynamic_states = vec![VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
+            if stencil != StencilMode::Disabled {
+                dynamic_states.push(VK_DYNAMIC_STATE_STENCIL_REFERENCE);
+            }
+            let dynamic_state = VkPipelineDynamicStateCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                dynamic_state_count: dynamic_states.len() as u32,
+                p_dynamic_states: dynamic_states.as_ptr(),
+            };
+            let ds_state = depth_stencil_state(stencil);
+            let pipeline_info = VkGraphicsPipelineCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                stage_count: stages.len() as u32,
+                p_stages: stages.as_ptr(),
+                p_vertex_input_state: &vertex_input,
+                p_input_assembly_state: &input_assembly,
+                p_tessellation_state: ptr::null(),
+                p_viewport_state: &viewport_state,
+                p_rasterization_state: &rasterization,
+                p_multisample_state: &multisample,
+                p_depth_stencil_state: &ds_state,
+                p_color_blend_state: &color_blend,
+                p_dynamic_state: &dynamic_state,
+                layout,
+                render_pass,
+                subpass,
+                base_pipeline_handle: VK_NULL_HANDLE,
+                base_pipeline_index: -1,
+            };
+            let mut pipeline: VkPipeline = VK_NULL_HANDLE;
+            let create_pipelines =
+                lib.dev(&lib.create_graphics_pipelines, "vkCreateGraphicsPipelines")?;
+            let created = create_pipelines(
+                ctx.device,
+                VK_NULL_HANDLE,
+                1,
+                &pipeline_info,
+                ptr::null(),
+                &mut pipeline,
+            );
+            if let Some(destroy) = lib.destroy_shader_module {
+                destroy(ctx.device, vert, ptr::null());
+                destroy(ctx.device, frag, ptr::null());
+            }
+            if created != VK_SUCCESS {
+                if let Some(destroy) = lib.destroy_pipeline_layout {
+                    destroy(ctx.device, layout, ptr::null());
+                }
+                if !set_layout.is_null()
+                    && let Some(destroy) = lib.destroy_descriptor_set_layout
+                {
+                    destroy(ctx.device, set_layout, ptr::null());
+                }
+                return Err(super::loader::GpuError::Vk(created, label));
+            }
+            Ok(Self {
+                pipeline,
+                layout,
+                set_layout,
+                device: ctx.device,
+                fns: Some(ImagePipeFns {
+                    destroy_pipeline: lib.destroy_pipeline,
+                    destroy_layout: lib.destroy_pipeline_layout,
+                    destroy_set_layout: lib.destroy_descriptor_set_layout,
+                }),
+            })
+        }
+    }
+
+    pub(crate) fn create_blur(ctx: &VulkanContext, render_pass: VkRenderPass) -> GpuResult<Self> {
+        Self::create_quad_pipeline(
+            ctx,
+            render_pass,
+            0,
+            StencilMode::Disabled,
+            QuadBlend::Disabled,
+            &[(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)],
+            QUAD_VERT_SPIRV,
+            BLUR_FRAG_SPIRV,
+            72,
+            &QUAD_ATTRS,
+            "vkCreateGraphicsPipelines(blur)",
+        )
+    }
+
+    pub(crate) fn create_composite(
+        ctx: &VulkanContext,
+        render_pass: VkRenderPass,
+        stencil: StencilMode,
+    ) -> GpuResult<Self> {
+        Self::create_quad_pipeline(
+            ctx,
+            render_pass,
+            0,
+            stencil,
+            QuadBlend::PremultSourceOver,
+            &[(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)],
+            QUAD_VERT_SPIRV,
+            COMPOSITE_FRAG_SPIRV,
+            72,
+            &QUAD_ATTRS,
+            "vkCreateGraphicsPipelines(composite)",
+        )
+    }
+
+    pub(crate) fn create_blend(
+        ctx: &VulkanContext,
+        render_pass_text: VkRenderPass,
+        stencil: StencilMode,
+    ) -> GpuResult<Self> {
+        Self::create_quad_pipeline(
+            ctx,
+            render_pass_text,
+            1,
+            stencil,
+            QuadBlend::Disabled,
+            &[
+                (0, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT),
+                (1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+            ],
+            QUAD_VERT_SPIRV,
+            BLEND_FRAG_SPIRV,
+            72,
+            &QUAD_ATTRS,
+            "vkCreateGraphicsPipelines(blend)",
+        )
+    }
+
+    pub(crate) fn create_tint(
+        ctx: &VulkanContext,
+        render_pass: VkRenderPass,
+        stencil: StencilMode,
+    ) -> GpuResult<Self> {
+        Self::create_quad_pipeline(
+            ctx,
+            render_pass,
+            0,
+            stencil,
+            QuadBlend::PremultSourceOver,
+            &[(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)],
+            QUAD_VERT_SPIRV,
+            TINT_FRAG_SPIRV,
+            72,
+            &QUAD_ATTRS,
+            "vkCreateGraphicsPipelines(tint)",
+        )
+    }
+
+    pub(crate) fn create_shadow_extract(
+        ctx: &VulkanContext,
+        render_pass: VkRenderPass,
+    ) -> GpuResult<Self> {
+        Self::create_quad_pipeline(
+            ctx,
+            render_pass,
+            0,
+            StencilMode::Disabled,
+            QuadBlend::Disabled,
+            &[(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)],
+            QUAD_VERT_SPIRV,
+            SHADOW_EXTRACT_FRAG_SPIRV,
+            72,
+            &QUAD_ATTRS,
+            "vkCreateGraphicsPipelines(shadow-extract)",
+        )
+    }
+
+    pub(crate) fn create_shadow_analytic(
+        ctx: &VulkanContext,
+        render_pass: VkRenderPass,
+        stencil: StencilMode,
+    ) -> GpuResult<Self> {
+        Self::create_quad_pipeline(
+            ctx,
+            render_pass,
+            0,
+            stencil,
+            QuadBlend::StraightSourceOver,
+            &[],
+            QUAD_VERT_SPIRV,
+            SHADOW_ANALYTIC_FRAG_SPIRV,
+            72,
+            &QUAD_ATTRS,
+            "vkCreateGraphicsPipelines(shadow-analytic)",
+        )
+    }
+
+    pub(crate) fn create_mask_grad(
+        ctx: &VulkanContext,
+        render_pass: VkRenderPass,
+    ) -> GpuResult<Self> {
+        Self::create_quad_pipeline(
+            ctx,
+            render_pass,
+            0,
+            StencilMode::Disabled,
+            QuadBlend::Disabled,
+            &[(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)],
+            VECTOR_VERT_SPIRV,
+            MASK_GRAD_FRAG_SPIRV,
+            224,
+            &vector_attributes(),
+            "vkCreateGraphicsPipelines(mask-grad)",
+        )
+    }
+
+    pub(crate) fn create_mask_raster(
+        ctx: &VulkanContext,
+        render_pass: VkRenderPass,
+    ) -> GpuResult<Self> {
+        Self::create_quad_pipeline(
+            ctx,
+            render_pass,
+            0,
+            StencilMode::Disabled,
+            QuadBlend::Disabled,
+            &[
+                (0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+                (1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+            ],
+            QUAD_VERT_SPIRV,
+            MASK_RASTER_FRAG_SPIRV,
+            72,
+            &QUAD_ATTRS,
+            "vkCreateGraphicsPipelines(mask-raster)",
+        )
+    }
+
+    pub(crate) fn create_vector_blend(
+        ctx: &VulkanContext,
+        render_pass_text: VkRenderPass,
+        stencil: StencilMode,
+    ) -> GpuResult<Self> {
+        Self::create_quad_pipeline(
+            ctx,
+            render_pass_text,
+            1,
+            stencil,
+            QuadBlend::Disabled,
+            &[
+                (0, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT),
+                (1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+            ],
+            VECTOR_BLEND_VERT_SPIRV,
+            VECTOR_BLEND_FRAG_SPIRV,
+            244,
+            &vector_blend_attributes(),
+            "vkCreateGraphicsPipelines(vector-blend)",
+        )
+    }
+}
+
 /// Creates a framebuffer from attachment views
 /// ([color, depth-stencil] in this backend).
 pub(crate) fn create_framebuffer(

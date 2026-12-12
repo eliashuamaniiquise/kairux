@@ -639,18 +639,37 @@ semantics — fill rules, stroke outlines, one blend per
 pixel) with per-fragment brush evaluation, and
 transformed clips through the stencil attachment
 (increment/decrement writers plus stencil-tested reader
-variants of every pipeline). On Linux it can present
-natively via an Xlib swapchain (2 frames in flight, no
-per-frame readback; readback stays available on demand
-for `pixels()`/PPM).
+variants of every pipeline), and — since Phase 05D —
+offscreen layers on a bounded pool of GPU render
+targets (nested layers, group opacity applied once,
+all seven blend modes including snapshot-read advanced
+blends for layer composites and path paints, separable
+GPU Gaussian blur, drop shadows both as a layer filter
+and as the legacy elevation `DrawShadow`, gradient and
+path opacity masks, and region-scoped backdrop blur —
+experimental, like the CPU path). Layer contents render
+entirely on GPU (text and images included) with no
+per-frame readback; layer/clip/blend semantics and
+fractional densities match the CPU backend (verified
+max channel error 1 on the evaluated scenes). On Linux
+it can present natively via an Xlib swapchain (2 frames
+in flight, no per-frame readback; readback stays
+available on demand for `pixels()`/PPM).
 `Frame::with_backend_preference(..., BackendPreference::Gpu)`
 selects it strictly — scenes with unsupported operations
-(layers/effects, shadows, backdrop blur, opacity masks,
-non-SourceOver path blends, more than 8 gradient stops,
-non-finite geometry, or more than 200 nested transformed
-clips) are rejected with an explicit error instead of
-being partially rendered — and `Auto` stays on CPU until
-GPU parity is sufficient.
+(more than 8 gradient stops, non-finite geometry,
+layers deeper than 8 or beyond the CPU pixel cap, more
+than 200 nested transformed clips) are rejected with an
+explicit error instead of being partially rendered —
+and `Auto` stays on CPU until GPU parity is sufficient.
+Known limitations: Vulkan validation layers were not
+available in the development environment (validation
+pending); llvmpipe crashes on the input-attachment
+snapshot paths (text/advanced blends — pre-existing
+since 05C, verified at that commit) while SourceOver
+content paths work there; backdrop blur under a
+transformed clip is stencil-restricted on GPU where the
+CPU path only honors the axis clip.
 Unsupported operations are always counted in the
 diagnostics, never silently approximated. The CLI is
 a separate repo (`../kairux-cli`, package `kairux-cli`) that

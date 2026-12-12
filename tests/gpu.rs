@@ -318,11 +318,17 @@ impl CustomPaint for BlendScene {
     fn paint(&self, canvas: &mut dyn PaintSink) {
         let mut c = Path::new();
         c.add_circle(Point::new(40.0, 30.0), 20.0);
+        // 9-stop gradient: beyond the GPU shader's fixed
+        // 8 stops — strict mode must reject explicitly.
+        let stops: Vec<_> = (0..9)
+            .map(|i| kairux::GradientStop::new(i as f32 / 8.0, Color(200, 100, 50)))
+            .collect();
         canvas.draw_path(
             &c,
             &Paint {
                 blend_mode: BlendMode::Multiply,
-                ..Paint::solid(Color(200, 100, 50))
+                brush: Brush::linear_multi(Point::new(20.0, 10.0), Point::new(60.0, 50.0), stops),
+                ..Paint::default()
             },
         );
     }
@@ -340,6 +346,205 @@ fn gpu_strict_rejects_unsupported_blend_path() {
     let result = gpu.render(&view);
     assert!(
         result.is_err(),
-        "strict GPU must reject non-SourceOver path blends explicitly"
+        "strict GPU must reject >8-stop path gradients explicitly"
+    );
+}
+
+struct LayerScene;
+impl CustomPaint for LayerScene {
+    fn measure(&self) -> (usize, usize) {
+        (240, 300)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        canvas.draw_rect(
+            Rect::new(0.0, 0.0, 240.0, 300.0),
+            &Paint::solid(Color(40, 44, 60)),
+        );
+        // Group opacity: overlap must blend once as a group.
+        canvas.save_layer(&kairux::LayerOptions::default().with_opacity(128));
+        canvas.draw_rect(
+            Rect::new(10.0, 10.0, 70.0, 50.0),
+            &Paint::solid(Color(255, 0, 0)),
+        );
+        canvas.draw_circle(
+            Point::new(60.0, 45.0),
+            25.0,
+            &Paint::solid(Color(0, 0, 255)),
+        );
+        canvas.restore_layer();
+        // Nested layers.
+        canvas.save_layer(&kairux::LayerOptions::default().with_opacity(200));
+        canvas.draw_rect(
+            Rect::new(110.0, 10.0, 80.0, 60.0),
+            &Paint::solid(Color(255, 255, 0)),
+        );
+        canvas.save_layer(&kairux::LayerOptions::default().with_opacity(128));
+        canvas.draw_rect(
+            Rect::new(130.0, 25.0, 50.0, 40.0),
+            &Paint::solid(Color(0, 200, 0)),
+        );
+        canvas.restore_layer();
+        canvas.restore_layer();
+        // Gaussian blur layer.
+        canvas.save_layer(
+            &kairux::LayerOptions::default()
+                .with_filter(kairux::ImageFilter::GaussianBlur { sigma: 3.0 }),
+        );
+        canvas.draw_rect(
+            Rect::new(20.0, 90.0, 60.0, 40.0),
+            &Paint::solid(Color(255, 255, 255)),
+        );
+        canvas.restore_layer();
+        // Drop shadow layer.
+        canvas.save_layer(&kairux::LayerOptions::default().with_filter(
+            kairux::ImageFilter::DropShadow {
+                color: kairux::ColorA::new(0, 0, 0, 200),
+                offset: kairux::Vector::new(6.0, 4.0),
+                blur_sigma: 2.0,
+                spread: 2.0,
+            },
+        ));
+        canvas.draw_rect(
+            Rect::new(170.0, 90.0, 50.0, 40.0),
+            &Paint::solid(Color(230, 230, 255)),
+        );
+        canvas.restore_layer();
+        // Gradient opacity mask.
+        canvas.push_opacity_mask(&kairux::OpacityMask::linear_gradient(
+            Point::new(10.0, 150.0),
+            Point::new(110.0, 150.0),
+            vec![
+                kairux::GradientStop::new(0.0, Color(255, 255, 255)),
+                kairux::GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
+            ],
+        ));
+        canvas.save_layer(&kairux::LayerOptions::default());
+        canvas.draw_rect(
+            Rect::new(10.0, 150.0, 100.0, 40.0),
+            &Paint::solid(Color(80, 255, 140)),
+        );
+        canvas.restore_layer();
+        canvas.pop_opacity_mask();
+        // Path opacity mask.
+        let mut mp = Path::new();
+        mp.add_circle(Point::new(180.0, 170.0), 30.0);
+        canvas.push_opacity_mask(&kairux::OpacityMask::path(
+            mp,
+            kairux::Transform2D::IDENTITY,
+        ));
+        canvas.save_layer(&kairux::LayerOptions::default());
+        canvas.draw_rect(
+            Rect::new(140.0, 140.0, 90.0, 70.0),
+            &Paint::solid(Color(255, 170, 60)),
+        );
+        canvas.restore_layer();
+        canvas.pop_opacity_mask();
+        // Multiply layer blend.
+        canvas.save_layer(&kairux::LayerOptions::default().with_blend_mode(BlendMode::Multiply));
+        canvas.draw_rect(
+            Rect::new(20.0, 220.0, 90.0, 50.0),
+            &Paint::solid(Color(255, 120, 120)),
+        );
+        canvas.restore_layer();
+        // Backdrop blur over drawn content.
+        canvas.draw_backdrop_blur(Rect::new(120.0, 220.0, 90.0, 50.0), 3.0, 255);
+        canvas.draw_rect(
+            Rect::new(130.0, 230.0, 30.0, 30.0),
+            &Paint::solid(Color(255, 255, 255)),
+        );
+    }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_layers_effects_match_cpu() {
+    let view = Column::new()
+        .child(Custom::from_paint(LayerScene).build())
+        .child(
+            Text::new("texto en capa 0123")
+                .size(16.0)
+                .color(Color(255, 255, 255))
+                .build()
+                .opacity(180),
+        )
+        .build();
+    let mut gpu =
+        match Frame::with_backend_preference(240, 330, Color(12, 12, 16), BackendPreference::Gpu) {
+            Ok(frame) => frame,
+            Err(_) => return,
+        };
+    gpu.render(&view).expect("GPU layers render");
+    let info = gpu.gpu_info();
+    assert!(
+        info.layers_completed >= 6,
+        "layers completed: {}",
+        info.layers_completed
+    );
+    assert!(
+        info.layer_depth_max >= 2,
+        "nesting depth: {}",
+        info.layer_depth_max
+    );
+    assert!(
+        info.targets_allocated >= 6,
+        "targets allocated: {}",
+        info.targets_allocated
+    );
+    assert!(
+        info.effect_passes >= 6,
+        "effect passes: {}",
+        info.effect_passes
+    );
+    gpu.render(&view).expect("GPU layers render 2");
+    let info2 = gpu.gpu_info();
+    assert!(
+        info2.targets_reused > 0 || info2.targets_allocated == info.targets_allocated,
+        "second frame reuses pooled targets (reused={}, allocated {}->{})",
+        info2.targets_reused,
+        info.targets_allocated,
+        info2.targets_allocated
+    );
+    let mut cpu = Frame::new(240, 330, Color(12, 12, 16)).unwrap();
+    cpu.render(&view).unwrap();
+    let (mean, max_err, over) = channel_error(gpu.pixels(), cpu.pixels());
+    assert!(mean < 2.0, "layers mean error {mean} (max {max_err})");
+    assert!(
+        over * 100 < (240 * 330 * 3) * 2,
+        "layers samples over tolerance: {over}"
+    );
+}
+
+struct DeepLayerScene;
+impl CustomPaint for DeepLayerScene {
+    fn measure(&self) -> (usize, usize) {
+        (240, 200)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        // 9 nested layers: beyond the GPU depth limit (8).
+        for _ in 0..9 {
+            canvas.save_layer(&kairux::LayerOptions::default().with_opacity(200));
+        }
+        canvas.draw_rect(
+            Rect::new(10.0, 10.0, 20.0, 20.0),
+            &Paint::solid(Color(255, 0, 0)),
+        );
+        for _ in 0..9 {
+            canvas.restore_layer();
+        }
+    }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_strict_rejects_excessive_layer_depth() {
+    let view = Custom::from_paint(DeepLayerScene).build();
+    let mut gpu =
+        match Frame::with_backend_preference(240, 200, Color(12, 12, 16), BackendPreference::Gpu) {
+            Ok(frame) => frame,
+            Err(_) => return,
+        };
+    assert!(
+        gpu.render(&view).is_err(),
+        "strict GPU must reject >8 nested layers explicitly"
     );
 }

@@ -299,6 +299,8 @@ pub(crate) type PFN_vkCmdPushConstants =
     unsafe extern "system" fn(VkCommandBuffer, VkFlags, u32, u32, *const c_void);
 pub(crate) type PFN_vkCmdDrawIndexed =
     unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32, i32, u32);
+pub(crate) type PFN_vkCmdCopyBuffer =
+    unsafe extern "system" fn(VkCommandBuffer, VkBuffer, VkBuffer, u32, *const VkBufferCopy);
 pub(crate) type PFN_vkCmdCopyBufferToImage = unsafe extern "system" fn(
     VkCommandBuffer,
     VkBuffer,
@@ -548,6 +550,7 @@ pub(crate) struct VulkanLib {
     pub(crate) cmd_draw_indexed: Option<PFN_vkCmdDrawIndexed>,
     pub(crate) cmd_copy_image_to_buffer: Option<PFN_vkCmdCopyImageToBuffer>,
     pub(crate) cmd_copy_image: Option<PFN_vkCmdCopyImage>,
+    pub(crate) cmd_copy_buffer: Option<PFN_vkCmdCopyBuffer>,
     pub(crate) cmd_copy_buffer_to_image: Option<PFN_vkCmdCopyBufferToImage>,
     pub(crate) create_fence: Option<PFN_vkCreateFence>,
     pub(crate) destroy_fence: Option<PFN_vkDestroyFence>,
@@ -674,6 +677,7 @@ impl VulkanLib {
                 cmd_draw_indexed: None,
                 cmd_copy_image_to_buffer: None,
                 cmd_copy_image: None,
+                cmd_copy_buffer: None,
                 cmd_copy_buffer_to_image: None,
                 create_fence: None,
                 destroy_fence: None,
@@ -889,6 +893,7 @@ impl VulkanLib {
             self.cmd_draw_indexed = dev!("vkCmdDrawIndexed", PFN_vkCmdDrawIndexed);
             self.cmd_copy_image_to_buffer =
                 dev!("vkCmdCopyImageToBuffer", PFN_vkCmdCopyImageToBuffer);
+            self.cmd_copy_buffer = dev!("vkCmdCopyBuffer", PFN_vkCmdCopyBuffer);
             self.cmd_copy_buffer_to_image =
                 dev!("vkCmdCopyBufferToImage", PFN_vkCmdCopyBufferToImage);
             self.cmd_copy_image = dev!("vkCmdCopyImage", PFN_vkCmdCopyImage);

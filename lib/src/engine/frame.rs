@@ -90,6 +90,12 @@ pub struct FrameStats {
     pub gpu_vector_triangles: usize,
     /// CPU mask rasterization time in the last frame.
     pub gpu_tessellation_duration: Duration,
+    /// Layers composited in the last frame.
+    pub gpu_layers_completed: usize,
+    /// Text/blend segment copies in the last frame.
+    pub gpu_text_segment_copies_frame: u64,
+    /// Peak pooled render-target bytes in the last frame.
+    pub gpu_target_bytes_peak: usize,
 }
 
 /// Real GPU facts of the active backend (diagnostics).
@@ -170,6 +176,47 @@ pub struct GpuInfo {
     pub vector_triangles: usize,
     /// CPU mask rasterization time in the last frame.
     pub tessellation_duration: Duration,
+    /// Text/blend segment snapshot copies (backend lifetime).
+    pub text_segment_copies: u64,
+    /// Text/blend segment snapshot copies in the last frame.
+    pub text_segment_copies_frame: u64,
+    /// Bytes copied by segment snapshots (backend lifetime).
+    pub text_segment_bytes: u64,
+    /// Layers composited in the last frame.
+    pub layers_completed: usize,
+    /// Deepest layer nesting in the last frame.
+    pub layer_depth_max: usize,
+    /// Effect passes recorded in the last frame.
+    pub effect_passes: usize,
+    /// GPU time in Gaussian blur passes (timestamps;
+    /// zero = unavailable or no such passes).
+    pub blur_duration: Duration,
+    /// GPU time in shadow passes (timestamps).
+    pub shadow_duration: Duration,
+    /// GPU time in opacity-mask passes (timestamps).
+    pub mask_duration: Duration,
+    /// GPU time in backdrop blur (timestamps).
+    pub backdrop_duration: Duration,
+    /// GPU time in layer compositing (timestamps).
+    pub composite_duration: Duration,
+    /// Pixels touched by layer/effect processing (last frame).
+    pub pixels_processed: u64,
+    /// Render targets currently checked out by layers.
+    pub targets_active: usize,
+    /// Render targets allocated (backend lifetime).
+    pub targets_allocated: u64,
+    /// Render target checkouts served by reuse (lifetime).
+    pub targets_reused: u64,
+    /// Bytes in targets currently in use by layers.
+    pub target_bytes_in_use: usize,
+    /// Bytes in retained (free) pooled targets.
+    pub target_bytes_retained: usize,
+    /// Bytes in targets pending deferred destruction.
+    pub target_bytes_pending: usize,
+    /// Peak pooled target bytes during the last frame.
+    pub target_bytes_peak: usize,
+    /// Descriptor sets currently live across all caches.
+    pub descriptor_sets_live: usize,
     /// Texture cache hits (lifetime).
     pub texture_hits: u64,
     /// Texture cache misses / uploads (lifetime).
@@ -519,6 +566,9 @@ impl Frame {
             gpu_atlas_glyphs: gpu.atlas_glyphs,
             gpu_vector_triangles: gpu.vector_triangles,
             gpu_tessellation_duration: gpu.tessellation_duration,
+            gpu_layers_completed: gpu.layers_completed,
+            gpu_text_segment_copies_frame: gpu.text_segment_copies_frame,
+            gpu_target_bytes_peak: gpu.target_bytes_peak,
         };
         result
     }

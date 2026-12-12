@@ -109,6 +109,19 @@ impl TextureCache {
         self.entries.contains_key(key)
     }
 
+    /// Live descriptor sets (plain + stencil, entries +
+    /// retired) for diagnostics utilization.
+    pub(crate) fn set_count(&self) -> usize {
+        let count_one =
+            |t: &GpuTexture| usize::from(!t.set.is_null()) + usize::from(!t.set_stencil.is_null());
+        self.entries.values().map(count_one).sum::<usize>()
+            + self
+                .retired
+                .iter()
+                .map(|(_, t)| count_one(t))
+                .sum::<usize>()
+    }
+
     pub(crate) fn insert(&mut self, key: TextureKey, texture: GpuTexture) {
         self.bytes += texture.bytes;
         self.entries.insert(key, texture);

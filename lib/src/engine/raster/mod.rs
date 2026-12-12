@@ -87,7 +87,8 @@ pub(super) fn draw_path(
 
 /// Rasterizes a path's coverage mask in device physical
 /// pixels (fill: the paint's fill rule; stroke: outlines
-/// filled NonZero) bounded to the full physical surface.
+/// filled NonZero) bounded to `clip` (physical pixels,
+/// already clamped to the surface by the caller).
 /// Returns (x, y, width, height, coverage 0.0..=1.0
 /// row-major). Used by the GPU backend to upload the exact
 /// CPU coverage as a texture and composite it on device.
@@ -98,14 +99,9 @@ pub(super) fn rasterize_path_mask(
     paint: &Paint,
     density: f32,
     physical: (usize, usize),
+    clip: Clip,
 ) -> (usize, usize, usize, usize, Vec<f32>) {
     let (width, height) = physical;
-    let clip = Clip {
-        left: 0,
-        top: 0,
-        right: width,
-        bottom: height,
-    };
     if paint.opacity == 0 || !paint.is_finite() || width == 0 || height == 0 {
         return (0, 0, 0, 0, Vec::new());
     }

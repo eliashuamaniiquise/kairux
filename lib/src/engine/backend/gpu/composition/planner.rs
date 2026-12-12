@@ -1,0 +1,579 @@
+//! Linear layer planner (Phase 05D).
+//!
+//! One deterministic scan of the DisplayList mirrors the
+//! CPU backend's layer bookkeeping: bounds math is
+//! reproduced exactly (`layer_bounds` follows
+//! `CpuBackend::begin_layer`), the scan assigns pooled
+//! render targets to layer/filter/backdrop/shadow
+//! scratch needs, and compatibility limits are reported
+//! as the first unsupported operation. No reordering:
+//! plans are indexed by command position, recording
+//! walks the same order.
+
+use crate::core::{ImageFilter, LayerOptions, Rect};
+
+use super::render_target::{MAX_POOL_BYTES, TargetCreateParams, TargetPool};
+use crate::engine::commands::DrawCommand;
+use crate::engine::surface::Clip;
+
+/// Deepest supported simultaneous layer nesting.
+pub(crate) const MAX_LAYER_DEPTH: usize = 8;
+/// Same pixel cap as the CPU backend's layer surfaces.
+pub(crate) const MAX_LAYER_PIXELS: usize = 16_777_216;
+/// Entry index marking a degenerate (empty) layer plan:
+/// its content is skipped, compositing is a no-op —
+/// exactly the CPU behavior for a zero-size surface.
+pub(crate) const NO_ENTRY: usize = usize::MAX;
+
+#[derive(Clone)]
+pub(crate) struct LayerPlan {
+    pub(crate) entry: usize,
+    /// Filter temporaries (blur: [tmp]; drop shadow:
+    /// [silhouette, blur, final]).
+    pub(crate) filter_tmps: Vec<usize>,
+    /// Mask-pass destination when a mask applies.
+    pub(crate) mask_tmp: Option<usize>,
+    pub(crate) origin_x: i64,
+    pub(crate) origin_y: i64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) options: LayerOptions,
+    /// Command index of the captured `PushOpacityMask`.
+    pub(crate) mask_cmd: Option<usize>,
+    /// Global index of the matching `EndLayer`
+    /// (`commands.len()` when unclosed).
+    pub(crate) end_idx: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BackdropPlan {
+    pub(crate) entry: usize,
+    /// Second (blur ping-pong) temporary, same size.
+    pub(crate) tmp2: usize,
+    pub(crate) origin_x: i64,
+    pub(crate) origin_y: i64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) sigma_phys: f32,
+    pub(crate) opacity: u8,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShadowPlan {
+    pub(crate) tmp_a: usize,
+    pub(crate) tmp_b: usize,
+    pub(crate) sigma_phys: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct PlanOutput {
+    pub(crate) layers: Vec<Option<LayerPlan>>,
+    pub(crate) backdrops: Vec<Option<BackdropPlan>>,
+    /// In-layer shadow temporaries (main-target shadows
+    /// are analytic and need no plan).
+    pub(crate) shadows: Vec<Option<ShadowPlan>>,
+    /// First compatibility error, if any.
+    pub(crate) unsupported: Option<&'static str>,
+    /// Upper bound of effect quads to prescan for.
+    pub(crate) effect_quads: usize,
+}
+
+/// Effective axis clip (logical) from the push stack.
+fn effective_axis(stack: &[Clip], logical: (usize, usize)) -> Clip {
+    let mut clip = Clip {
+        left: 0,
+        top: 0,
+        right: logical.0,
+        bottom: logical.1,
+    };
+    for entry in stack {
+        clip.left = clip.left.max(entry.left);
+        clip.top = clip.top.max(entry.top);
+        clip.right = clip.right.min(entry.right);
+        clip.bottom = clip.bottom.min(entry.bottom);
+    }
+    clip
+}
+
+/// CPU-identical layer bounds: requested rect (or the
+/// current axis clip) expanded by the filter margin,
+/// intersected with the current axis clip, then to
+/// physical pixels (floor origin, ceil far edge).
+/// Returns (origin_x, origin_y, width, height) physical.
+pub(crate) fn layer_bounds(
+    requested: Option<Rect>,
+    options: LayerOptions,
+    axis_clip: Clip,
+    density: f32,
+    physical: (usize, usize),
+) -> (i64, i64, u32, u32) {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let req = requested.unwrap_or_else(|| {
+        Rect::new(
+            axis_clip.left as f32,
+            axis_clip.top as f32,
+            axis_clip.right.saturating_sub(axis_clip.left) as f32,
+            axis_clip.bottom.saturating_sub(axis_clip.top) as f32,
+        )
+    });
+    let (ml, mt, mr, mb) = options
+        .filter
+        .map(|filter| filter.margin())
+        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+    let lo_x = (finite(req.x) - ml).max(axis_clip.left as f32);
+    let lo_y = (finite(req.y) - mt).max(axis_clip.top as f32);
+    let hi_x = (finite(req.right()) + mr).min(axis_clip.right as f32);
+    let hi_y = (finite(req.bottom()) + mb).min(axis_clip.bottom as f32);
+    let origin_x = (lo_x * density).floor().max(0.0) as i64;
+    let origin_y = (lo_y * density).floor().max(0.0) as i64;
+    let right = ((hi_x * density).ceil().max(0.0) as i64).min(physical.0 as i64);
+    let bottom = ((hi_y * density).ceil().max(0.0) as i64).min(physical.1 as i64);
+    let width = (right - origin_x).max(0) as u32;
+    let height = (bottom - origin_y).max(0) as u32;
+    (origin_x, origin_y, width, height)
+}
+
+/// CPU-identical backdrop region (rect + 3σ margin,
+/// intersected with the axis clip), physical pixels.
+pub(crate) fn backdrop_region(
+    rect: Rect,
+    sigma: f32,
+    axis_clip: Clip,
+    density: f32,
+    physical: (usize, usize),
+) -> Option<(i64, i64, u32, u32)> {
+    let margin = (3.0 * sigma.max(0.0)).ceil();
+    let lo_x = (rect.x - margin).max(axis_clip.left as f32);
+    let lo_y = (rect.y - margin).max(axis_clip.top as f32);
+    let hi_x = (rect.right() + margin).min(axis_clip.right as f32);
+    let hi_y = (rect.bottom() + margin).min(axis_clip.bottom as f32);
+    let origin_x = (lo_x * density).floor().max(0.0) as i64;
+    let origin_y = (lo_y * density).floor().max(0.0) as i64;
+    let right = ((hi_x * density).ceil().max(0.0) as i64).min(physical.0 as i64);
+    let bottom = ((hi_y * density).ceil().max(0.0) as i64).min(physical.1 as i64);
+    let width = (right - origin_x).max(0) as u32;
+    let height = (bottom - origin_y).max(0) as u32;
+    if width == 0 || height == 0 {
+        None
+    } else {
+        Some((origin_x, origin_y, width, height))
+    }
+}
+
+fn entry_est_bytes(width: u32, height: u32) -> u64 {
+    (width as u64) * (height as u64) * 12
+}
+
+struct OpenLayer {
+    begin_idx: usize,
+    entry: usize,
+    origin_x: i64,
+    origin_y: i64,
+    width: u32,
+    height: u32,
+    options: LayerOptions,
+    mask_cmd: Option<usize>,
+    bytes: u64,
+}
+
+/// Pure compatibility scan for layer/mask/backdrop
+/// operations (no pool side effects). Returns the first
+/// unsupported operation name, mirroring the planner's
+/// limits so strict mode rejects before any recording.
+pub(crate) fn layer_compat_error(
+    commands: &[DrawCommand<'_>],
+    density: f32,
+    logical: (usize, usize),
+    physical: (usize, usize),
+) -> Option<&'static str> {
+    let mut axis_stack: Vec<Clip> = Vec::new();
+    let mut depth: usize = 0;
+    let mut open_bytes: u64 = 0;
+    for command in commands {
+        match command {
+            DrawCommand::PushClip(clip) => axis_stack.push(*clip),
+            DrawCommand::PopClip => {
+                axis_stack.pop();
+            }
+            DrawCommand::PushTransformedClip { rect, transform } => {
+                let bounds = transform.map_rect(*rect);
+                axis_stack.push(Clip {
+                    left: bounds.x.floor().max(0.0) as usize,
+                    top: bounds.y.floor().max(0.0) as usize,
+                    right: bounds.right().ceil().max(0.0) as usize,
+                    bottom: bounds.bottom().ceil().max(0.0) as usize,
+                });
+            }
+            DrawCommand::BeginLayer { options, bounds } => {
+                if !options.is_finite()
+                    || bounds.is_some_and(|b| {
+                        !(b.x.is_finite()
+                            && b.y.is_finite()
+                            && b.width.is_finite()
+                            && b.height.is_finite())
+                    })
+                {
+                    return Some("BeginLayer");
+                }
+                if depth >= MAX_LAYER_DEPTH {
+                    return Some("BeginLayer");
+                }
+                let axis = effective_axis(&axis_stack, logical);
+                let (_, _, w, h) = layer_bounds(*bounds, *options, axis, density, physical);
+                if (w as u64) * (h as u64) > MAX_LAYER_PIXELS as u64 {
+                    return Some("BeginLayer");
+                }
+                let mut est = entry_est_bytes(w, h);
+                if options.filter.is_some() {
+                    est *= 4; // entry + up to 3 filter temporaries
+                }
+                open_bytes += est;
+                if open_bytes > (MAX_POOL_BYTES as u64) / 2 {
+                    return Some("BeginLayer");
+                }
+                depth += 1;
+            }
+            DrawCommand::EndLayer => {
+                depth = depth.saturating_sub(1);
+                open_bytes = 0;
+            }
+            DrawCommand::PushOpacityMask(mask) => {
+                use crate::core::OpacityMask;
+                match mask {
+                    OpacityMask::Gradient(paint) => {
+                        if !paint.is_finite() || super::super::gradient_stop_count(paint) > 8 {
+                            return Some("PushOpacityMask");
+                        }
+                    }
+                    OpacityMask::Path(path, _) => {
+                        if !path.is_finite() {
+                            return Some("PushOpacityMask");
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Runs the planning scan, acquiring pooled targets for
+/// every layer/filter/backdrop/shadow need. `shadow_mask_sizes`
+/// is aligned by command index with the coverage-mask
+/// bounding boxes prepared for in-layer `DrawShadow`s.
+/// Acquired entries are released (accounting) at their
+/// matching end points; recording uses them this frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_layers(
+    pool: &mut TargetPool,
+    params: &TargetCreateParams<'_>,
+    commands: &[DrawCommand<'_>],
+    density: f32,
+    logical: (usize, usize),
+    physical: (usize, usize),
+    frame: u64,
+    shadow_mask_sizes: &[Option<(u32, u32)>],
+) -> PlanOutput {
+    let mut out = PlanOutput {
+        layers: (0..commands.len()).map(|_| None).collect(),
+        backdrops: (0..commands.len()).map(|_| None).collect(),
+        shadows: (0..commands.len()).map(|_| None).collect(),
+        unsupported: None,
+        effect_quads: 0,
+    };
+    let mut axis_stack: Vec<Clip> = Vec::new();
+    let mut mask_stack: Vec<usize> = Vec::new();
+    let mut open: Vec<OpenLayer> = Vec::new();
+
+    let mut acquire = |pool: &mut TargetPool, w: u32, h: u32| -> usize {
+        if w == 0 || h == 0 {
+            return NO_ENTRY;
+        }
+        match pool.acquire(params, w, h, frame) {
+            Ok(idx) => idx,
+            Err(_) => NO_ENTRY,
+        }
+    };
+
+    for (idx, command) in commands.iter().enumerate() {
+        match command {
+            DrawCommand::PushClip(clip) => axis_stack.push(*clip),
+            DrawCommand::PopClip => {
+                axis_stack.pop();
+            }
+            DrawCommand::PushTransformedClip { rect, transform } => {
+                let bounds = transform.map_rect(*rect);
+                axis_stack.push(Clip {
+                    left: bounds.x.floor().max(0.0) as usize,
+                    top: bounds.y.floor().max(0.0) as usize,
+                    right: bounds.right().ceil().max(0.0) as usize,
+                    bottom: bounds.bottom().ceil().max(0.0) as usize,
+                });
+            }
+            DrawCommand::PushOpacityMask(_) => mask_stack.push(idx),
+            DrawCommand::PopOpacityMask => {
+                mask_stack.pop();
+            }
+            DrawCommand::BeginLayer { options, bounds } => {
+                let axis = effective_axis(&axis_stack, logical);
+                let (ox, oy, w, h) = layer_bounds(*bounds, *options, axis, density, physical);
+                let degenerate = w == 0
+                    || h == 0
+                    || (w as u64) * (h as u64) > MAX_LAYER_PIXELS as u64
+                    || open.len() >= MAX_LAYER_DEPTH;
+                let entry = if degenerate {
+                    NO_ENTRY
+                } else {
+                    acquire(pool, w, h)
+                };
+                if entry == NO_ENTRY && w > 0 && h > 0 && out.unsupported.is_none() {
+                    out.unsupported = Some("BeginLayer");
+                }
+                let mut quads = 1usize; // composite
+                match options.filter {
+                    Some(ImageFilter::GaussianBlur { .. }) => quads += 2,
+                    Some(ImageFilter::DropShadow { .. }) => quads += 5,
+                    None => {}
+                }
+                let mask_cmd = mask_stack.last().copied();
+                if mask_cmd.is_some() {
+                    quads += 1;
+                }
+                out.effect_quads += quads;
+                open.push(OpenLayer {
+                    begin_idx: idx,
+                    entry,
+                    origin_x: ox,
+                    origin_y: oy,
+                    width: w,
+                    height: h,
+                    options: *options,
+                    mask_cmd,
+                    bytes: entry_est_bytes(w, h),
+                });
+            }
+            DrawCommand::EndLayer => {
+                if let Some(layer) = open.pop() {
+                    finish_layer(pool, &mut out, layer, idx, frame, &mut acquire);
+                }
+            }
+            DrawCommand::DrawBackdropBlur {
+                rect,
+                sigma,
+                opacity,
+            } => {
+                if *opacity == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
+                    continue;
+                }
+                let axis = effective_axis(&axis_stack, logical);
+                let Some((ox, oy, w, h)) = backdrop_region(*rect, *sigma, axis, density, physical)
+                else {
+                    continue;
+                };
+                if (w as u64) * (h as u64) > MAX_LAYER_PIXELS as u64 {
+                    continue; // CPU drops oversize regions too
+                }
+                let entry = acquire(pool, w, h);
+                if entry == NO_ENTRY {
+                    continue;
+                }
+                let tmp2 = acquire(pool, w, h);
+                if tmp2 == NO_ENTRY {
+                    pool.release(entry, frame);
+                    continue;
+                }
+                let sigma_phys = if sigma.is_finite() {
+                    (sigma * density).clamp(0.0, 64.0)
+                } else {
+                    0.0
+                };
+                out.backdrops[idx] = Some(BackdropPlan {
+                    entry,
+                    tmp2,
+                    origin_x: ox,
+                    origin_y: oy,
+                    width: w,
+                    height: h,
+                    sigma_phys,
+                    opacity: *opacity,
+                });
+                out.effect_quads += 3;
+                pool.release(entry, frame);
+                pool.release(tmp2, frame);
+            }
+            DrawCommand::DrawShadow { .. } => {
+                if !open.is_empty()
+                    && let Some(Some((mw, mh))) = shadow_mask_sizes.get(idx)
+                {
+                    let tmp_a = acquire(pool, *mw, *mh);
+                    let tmp_b = acquire(pool, *mw, *mh);
+                    if tmp_a != NO_ENTRY && tmp_b != NO_ENTRY {
+                        let DrawCommand::DrawShadow { depth, .. } = command else {
+                            unreachable!()
+                        };
+                        out.shadows[idx] = Some(ShadowPlan {
+                            tmp_a,
+                            tmp_b,
+                            sigma_phys: f32::from(*depth) * density * 0.6,
+                        });
+                        out.effect_quads += 3;
+                        pool.release(tmp_a, frame);
+                        pool.release(tmp_b, frame);
+                    }
+                } else {
+                    out.effect_quads += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    // Auto-close unclosed layers (CPU defensive behavior).
+    while let Some(layer) = open.pop() {
+        finish_layer(pool, &mut out, layer, commands.len(), frame, &mut acquire);
+    }
+    out
+}
+
+fn finish_layer(
+    pool: &mut TargetPool,
+    out: &mut PlanOutput,
+    layer: OpenLayer,
+    end_idx: usize,
+    frame: u64,
+    acquire: &mut dyn FnMut(&mut TargetPool, u32, u32) -> usize,
+) {
+    let mut filter_tmps: Vec<usize> = Vec::new();
+    if layer.entry != NO_ENTRY {
+        let tmp_count = match layer.options.filter {
+            Some(ImageFilter::GaussianBlur { .. }) => 1,
+            Some(ImageFilter::DropShadow { .. }) => 3,
+            None => 0,
+        };
+        for _ in 0..tmp_count {
+            let tmp = acquire(pool, layer.width, layer.height);
+            if tmp != NO_ENTRY {
+                filter_tmps.push(tmp);
+            }
+        }
+    }
+    let mask_tmp = if layer.mask_cmd.is_some() && layer.entry != NO_ENTRY {
+        let tmp = acquire(pool, layer.width, layer.height);
+        (tmp != NO_ENTRY).then_some(tmp)
+    } else {
+        None
+    };
+    // Incomplete acquisitions degrade the whole layer to
+    // the degenerate (dropped) plan instead of panicking
+    // downstream; compatibility pre-checks normally reject
+    // such scenes before recording anyway.
+    let needed_tmps = match layer.options.filter {
+        Some(ImageFilter::GaussianBlur { .. }) => 1,
+        Some(ImageFilter::DropShadow { .. }) => 3,
+        None => 0,
+    };
+    let incomplete = layer.entry != NO_ENTRY
+        && (filter_tmps.len() < needed_tmps || (layer.mask_cmd.is_some() && mask_tmp.is_none()));
+    out.layers[layer.begin_idx] = Some(LayerPlan {
+        entry: if incomplete { NO_ENTRY } else { layer.entry },
+        filter_tmps: filter_tmps.clone(),
+        mask_tmp,
+        origin_x: layer.origin_x,
+        origin_y: layer.origin_y,
+        width: layer.width,
+        height: layer.height,
+        options: layer.options,
+        mask_cmd: layer.mask_cmd,
+        end_idx,
+    });
+    for tmp in filter_tmps {
+        pool.release(tmp, frame);
+    }
+    if let Some(tmp) = mask_tmp {
+        pool.release(tmp, frame);
+    }
+    if layer.entry != NO_ENTRY {
+        pool.release(layer.entry, frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Transform2D;
+
+    fn axis(l: usize, t: usize, r: usize, b: usize) -> Clip {
+        Clip {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        }
+    }
+
+    #[test]
+    fn layer_bounds_expand_by_filter_margin_and_intersect_clip() {
+        let options = LayerOptions {
+            filter: Some(ImageFilter::GaussianBlur { sigma: 2.0 }),
+            ..LayerOptions::default()
+        };
+        // margin = ceil(3*2) = 6 each side; clip cuts left/top.
+        let (ox, oy, w, h) = layer_bounds(
+            Some(Rect::new(10.0, 10.0, 20.0, 10.0)),
+            options,
+            axis(5, 5, 100, 100),
+            1.0,
+            (200, 200),
+        );
+        // lo=(10-6,10-6)=(4,4) -> clipped to (5,5); hi=(36,26)
+        assert_eq!((ox, oy, w, h), (5, 5, 31, 21));
+    }
+
+    #[test]
+    fn layer_bounds_none_uses_clip_and_density() {
+        let (ox, oy, w, h) = layer_bounds(
+            None,
+            LayerOptions::default(),
+            axis(10, 20, 110, 220),
+            2.0,
+            (400, 600),
+        );
+        assert_eq!((ox, oy, w, h), (20, 40, 200, 400));
+    }
+
+    #[test]
+    fn backdrop_region_includes_margin() {
+        let region = backdrop_region(
+            Rect::new(50.0, 50.0, 20.0, 20.0),
+            2.0,
+            axis(0, 0, 240, 200),
+            1.0,
+            (240, 200),
+        );
+        // margin 6: (44,44)..(76,76)
+        assert_eq!(region, Some((44, 44, 32, 32)));
+    }
+
+    #[test]
+    fn compat_rejects_oversize_and_deep_layers() {
+        let big = vec![DrawCommand::BeginLayer {
+            options: LayerOptions::default(),
+            bounds: Some(Rect::new(0.0, 0.0, 5000.0, 5000.0)),
+        }];
+        assert_eq!(
+            layer_compat_error(&big, 1.0, (6000, 6000), (6000, 6000)),
+            Some("BeginLayer")
+        );
+        let deep: Vec<DrawCommand<'_>> = (0..(MAX_LAYER_DEPTH + 1))
+            .map(|_| DrawCommand::BeginLayer {
+                options: LayerOptions::default(),
+                bounds: None,
+            })
+            .collect();
+        assert_eq!(
+            layer_compat_error(&deep, 1.0, (100, 100), (100, 100)),
+            Some("BeginLayer")
+        );
+        let _ = Transform2D::IDENTITY;
+    }
+}

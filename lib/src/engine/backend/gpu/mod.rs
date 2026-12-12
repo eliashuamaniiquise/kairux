@@ -17,6 +17,8 @@
 
 #![allow(dead_code)]
 
+mod composition;
+mod effects;
 mod glyph_atlas;
 mod path_mask_cache;
 mod texture_cache;
@@ -42,8 +44,8 @@ use self::vulkan::pipeline::{
 use super::super::commands::DrawCommand;
 use super::super::frame::GpuInfo;
 use super::super::painter::RoundedRect;
-use super::super::surface::scaled_coord;
 use super::super::surface::{Clip, Surface};
+use super::super::surface::{scaled_coord, scaled_size};
 use super::RenderBackend;
 
 /// Initial vertex buffer capacity (bytes); grows on demand
@@ -72,8 +74,23 @@ struct GpuStats {
     text_draw_calls: usize,
     glyph_errors: u64,
     text_segment_copies: u64,
+    text_segment_copies_frame: u64,
+    text_segment_bytes: u64,
     vector_triangles: usize,
     tessellation_duration: Duration,
+    // Phase 05D effect/layer counters (last frame unless noted).
+    layers_completed: usize,
+    layer_depth_max: usize,
+    effect_passes: usize,
+    blur_duration: Duration,
+    shadow_duration: Duration,
+    mask_duration: Duration,
+    backdrop_duration: Duration,
+    composite_duration: Duration,
+    pixels_processed: u64,
+    targets_allocated: u64,
+    targets_reused: u64,
+    target_bytes_peak: usize,
     batches: usize,
     errors: u64,
     last_error: String,
@@ -174,6 +191,52 @@ pub(crate) struct GpuBackend {
     vector_vertices: Vec<f32>,
     vector_indices: Vec<u32>,
     mask_cache: PathMaskCache,
+    /// Phase 05D pooled render targets + deferred set frees.
+    target_pool: self::composition::TargetPool,
+    pending_set_frees: Vec<(u64, Vec<VkDescriptorSet>)>,
+    passes_pool_present: Option<GpuRenderPasses>,
+    /// Current recording target rectangle (device-physical
+    /// origin + size); set by record_into, restored after.
+    rec_origin_x: i32,
+    rec_origin_y: i32,
+    rec_width: u32,
+    rec_height: u32,
+    // Phase 05D effect pipelines: main-format group
+    // (offscreen RGBA or swapchain) and pool-format group
+    // (pool-target render passes share the format).
+    composite_pipeline: Option<GpuImagePipeline>,
+    composite_stencil_pipeline: Option<GpuImagePipeline>,
+    blend_pipeline: Option<GpuImagePipeline>,
+    blend_stencil_pipeline: Option<GpuImagePipeline>,
+    shadow_analytic_pipeline: Option<GpuImagePipeline>,
+    shadow_analytic_stencil_pipeline: Option<GpuImagePipeline>,
+    vector_blend_pipeline: Option<GpuImagePipeline>,
+    vector_blend_stencil_pipeline: Option<GpuImagePipeline>,
+    effect_main_format: u32,
+    blur_pipeline: Option<GpuImagePipeline>,
+    mask_grad_pipeline: Option<GpuImagePipeline>,
+    mask_raster_pipeline: Option<GpuImagePipeline>,
+    tint_pipeline: Option<GpuImagePipeline>,
+    tint_stencil_pipeline: Option<GpuImagePipeline>,
+    shadow_extract_pipeline: Option<GpuImagePipeline>,
+    effect_pool_format: u32,
+    effect_vertex_buffer: Option<GpuBuffer>,
+    effect_index_buffer: Option<GpuBuffer>,
+    effect_vertices: Vec<f32>,
+    effect_indices: Vec<u32>,
+    vector_blend_vertex_buffer: Option<GpuBuffer>,
+    vector_blend_index_buffer: Option<GpuBuffer>,
+    vector_blend_vertices: Vec<f32>,
+    vector_blend_indices: Vec<u32>,
+    /// Lazily allocated blend descriptor sets keyed by
+    /// (snapshot view, layer/mask view, stencil variant).
+    blend_sets: std::collections::HashMap<(usize, usize, bool), VkDescriptorSet>,
+    vector_blend_sets: std::collections::HashMap<(usize, usize, bool), VkDescriptorSet>,
+    /// Timestamp segment labels for the current/last frame:
+    /// (begin slot, end slot, category 0..4).
+    ts_labels: Vec<(u32, u32, u8)>,
+    ts_next: u32,
+    ts_open: Option<(u32, u8)>,
     text_pipeline: Option<GpuImagePipeline>,
     text_stencil_pipeline: Option<GpuImagePipeline>,
     text_stencil_format: u32,
@@ -292,6 +355,42 @@ impl GpuBackend {
             vector_vertices: Vec::new(),
             vector_indices: Vec::new(),
             mask_cache: PathMaskCache::new(),
+            target_pool: self::composition::TargetPool::new(),
+            pending_set_frees: Vec::new(),
+            passes_pool_present: None,
+            rec_origin_x: 0,
+            rec_origin_y: 0,
+            rec_width: physical.0 as u32,
+            rec_height: physical.1 as u32,
+            composite_pipeline: None,
+            composite_stencil_pipeline: None,
+            blend_pipeline: None,
+            blend_stencil_pipeline: None,
+            shadow_analytic_pipeline: None,
+            shadow_analytic_stencil_pipeline: None,
+            vector_blend_pipeline: None,
+            vector_blend_stencil_pipeline: None,
+            effect_main_format: 0,
+            blur_pipeline: None,
+            mask_grad_pipeline: None,
+            mask_raster_pipeline: None,
+            tint_pipeline: None,
+            tint_stencil_pipeline: None,
+            shadow_extract_pipeline: None,
+            effect_pool_format: 0,
+            effect_vertex_buffer: None,
+            effect_index_buffer: None,
+            effect_vertices: Vec::new(),
+            effect_indices: Vec::new(),
+            vector_blend_vertex_buffer: None,
+            vector_blend_index_buffer: None,
+            vector_blend_vertices: Vec::new(),
+            vector_blend_indices: Vec::new(),
+            blend_sets: std::collections::HashMap::new(),
+            vector_blend_sets: std::collections::HashMap::new(),
+            ts_labels: Vec::new(),
+            ts_next: 2,
+            ts_open: None,
             text_pipeline: None,
             text_stencil_pipeline: None,
             text_stencil_format: 0,
@@ -514,16 +613,67 @@ impl GpuBackend {
         let physical = logical
             .scaled_f32(self.density)
             .clamped(self.physical.0, self.physical.1);
+        // Map device-physical clip into the recording
+        // target's local pixels (identity for the main
+        // target, origin-offset for layer targets).
+        if self.rec_width == 0 || self.rec_height == 0 {
+            return VkRect2D {
+                offset: VkOffset2D {
+                    x: physical.left as i32,
+                    y: physical.top as i32,
+                },
+                extent: VkExtent2D {
+                    width: (physical.right - physical.left) as u32,
+                    height: (physical.bottom - physical.top) as u32,
+                },
+            };
+        }
+        let left =
+            (physical.left as i32 - self.rec_origin_x).clamp(0, self.rec_width as i32) as u32;
+        let top = (physical.top as i32 - self.rec_origin_y).clamp(0, self.rec_height as i32) as u32;
+        let right =
+            (physical.right as i32 - self.rec_origin_x).clamp(0, self.rec_width as i32) as u32;
+        let bottom =
+            (physical.bottom as i32 - self.rec_origin_y).clamp(0, self.rec_height as i32) as u32;
         VkRect2D {
             offset: VkOffset2D {
-                x: physical.left as i32,
-                y: physical.top as i32,
+                x: left as i32,
+                y: top as i32,
             },
             extent: VkExtent2D {
-                width: (physical.right - physical.left) as u32,
-                height: (physical.bottom - physical.top) as u32,
+                width: right.saturating_sub(left),
+                height: bottom.saturating_sub(top),
             },
         }
+    }
+
+    /// Device-physical x to NDC x in the recording target.
+    fn rec_ndc_x(&self, dev_phys_x: f32) -> f32 {
+        let w = if self.rec_width == 0 {
+            self.physical.0.max(1)
+        } else {
+            self.rec_width as usize
+        };
+        let ox = if self.rec_width == 0 {
+            0
+        } else {
+            self.rec_origin_x
+        };
+        (dev_phys_x - ox as f32) / w as f32 * 2.0 - 1.0
+    }
+
+    fn rec_ndc_y(&self, dev_phys_y: f32) -> f32 {
+        let h = if self.rec_height == 0 {
+            self.physical.1.max(1)
+        } else {
+            self.rec_height as usize
+        };
+        let oy = if self.rec_height == 0 {
+            0
+        } else {
+            self.rec_origin_y
+        };
+        (dev_phys_y - oy as f32) / h as f32 * 2.0 - 1.0
     }
 
     fn unsupported(&mut self, op: &'static str) {
@@ -563,6 +713,14 @@ impl Drop for GpuBackend {
             }
         }
         self.destroy_present_text_fbs();
+        {
+            let mut sets = Vec::new();
+            for (_, pending) in self.pending_set_frees.drain(..) {
+                sets.extend(pending);
+            }
+            self.free_sets_filtered(&sets);
+        }
+        self.target_pool.clear_all();
         if !self.descriptor_pool.is_null() {
             if let Some(destroy) = self.ctx.lib.destroy_descriptor_pool {
                 // SAFETY: pool created by new(); device idle.
@@ -603,6 +761,17 @@ impl RenderBackend for GpuBackend {
         self.stats.draw_calls = 0;
         self.stats.text_draw_calls = 0;
         self.stats.vector_triangles = 0;
+        self.stats.text_segment_copies_frame = 0;
+        self.stats.layers_completed = 0;
+        self.stats.layer_depth_max = 0;
+        self.stats.effect_passes = 0;
+        self.stats.blur_duration = Duration::ZERO;
+        self.stats.shadow_duration = Duration::ZERO;
+        self.stats.mask_duration = Duration::ZERO;
+        self.stats.backdrop_duration = Duration::ZERO;
+        self.stats.composite_duration = Duration::ZERO;
+        self.stats.pixels_processed = 0;
+        self.stats.target_bytes_peak = 0;
     }
 
     fn execute(
@@ -639,7 +808,22 @@ impl RenderBackend for GpuBackend {
     }
 
     fn layer_stats(&self) -> super::super::composition::LayerStats {
-        super::super::composition::LayerStats::default()
+        let mut stats = super::super::composition::LayerStats::default();
+        stats.active_layers_max = self.stats.layer_depth_max;
+        stats.layers_completed = self.stats.layers_completed;
+        stats.surfaces_allocated = self.stats.targets_allocated;
+        stats.surfaces_reused = self.stats.targets_reused;
+        stats.intermediate_bytes = self.target_pool.bytes_in_use()
+            + self.target_pool.bytes_retained()
+            + self.target_pool.bytes_pending();
+        stats.peak_intermediate_bytes = self.stats.target_bytes_peak;
+        stats.composite_duration = self.stats.composite_duration;
+        stats.filter_duration = self.stats.blur_duration
+            + self.stats.shadow_duration
+            + self.stats.mask_duration
+            + self.stats.backdrop_duration;
+        stats.pixels_processed = self.stats.pixels_processed;
+        stats
     }
 
     fn gpu_info(&self) -> GpuInfo {
@@ -686,6 +870,33 @@ impl RenderBackend for GpuBackend {
             mask_misses: self.mask_cache.misses(),
             vector_triangles: self.stats.vector_triangles,
             tessellation_duration: self.stats.tessellation_duration,
+            text_segment_copies: self.stats.text_segment_copies,
+            text_segment_copies_frame: self.stats.text_segment_copies_frame,
+            text_segment_bytes: self.stats.text_segment_bytes,
+            layers_completed: self.stats.layers_completed,
+            layer_depth_max: self.stats.layer_depth_max,
+            effect_passes: self.stats.effect_passes,
+            blur_duration: self.stats.blur_duration,
+            shadow_duration: self.stats.shadow_duration,
+            mask_duration: self.stats.mask_duration,
+            backdrop_duration: self.stats.backdrop_duration,
+            composite_duration: self.stats.composite_duration,
+            pixels_processed: self.stats.pixels_processed,
+            targets_active: self.target_pool.active_count(),
+            targets_allocated: self.stats.targets_allocated,
+            targets_reused: self.stats.targets_reused,
+            target_bytes_in_use: self.target_pool.bytes_in_use(),
+            target_bytes_retained: self.target_pool.bytes_retained(),
+            target_bytes_pending: self.target_pool.bytes_pending(),
+            target_bytes_peak: self.stats.target_bytes_peak,
+            descriptor_sets_live: self.text_fb_sets.len()
+                + self.texture_cache.set_count()
+                + self.mask_cache.set_count()
+                + self
+                    .pending_set_frees
+                    .iter()
+                    .map(|(_, sets)| sets.len())
+                    .sum::<usize>(),
             textures: self.texture_cache.len(),
             texture_hits: self.texture_cache.hits(),
             texture_misses: self.texture_cache.misses(),
@@ -729,7 +940,7 @@ impl RenderBackend for GpuBackend {
         {
             return Some("DrawText");
         }
-        scene_unsupported_op(commands, self.density)
+        scene_unsupported_op(commands, self.density, self.logical, self.physical)
     }
 
     fn resize_with_density(&mut self, width: usize, height: usize, density: f32) -> io::Result<()> {
@@ -906,6 +1117,28 @@ impl GpuBackend {
             None
         };
         let render_pass = passes_present.clear;
+        // Pool render passes (swapchain format, TransferSrc
+        // final layout for offscreen pool images) plus a
+        // clean slate for pooled targets/effect sets.
+        let passes_pool_present = match self::vulkan::pipeline::GpuRenderPasses::create(
+            &self.ctx,
+            format,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        ) {
+            Ok(passes) => passes,
+            Err(_) => {
+                if let Some(destroy) = self.ctx.lib.destroy_surface {
+                    unsafe {
+                        destroy(self.ctx.instance, query.surface, std::ptr::null());
+                    }
+                }
+                return false;
+            }
+        };
+        self.idle();
+        self.target_pool.clear_all();
+        self.flush_lazy_blend_sets();
+        self.passes_pool_present = Some(passes_pool_present);
         if self
             .ensure_image_pipeline_for_format(format, passes_present.clear)
             .is_err()
@@ -949,6 +1182,32 @@ impl GpuBackend {
                 }
             }
             return false;
+        }
+        if self
+            .ensure_effect_main_pipelines(format, passes_present.clear, passes_present.text)
+            .is_err()
+        {
+            if let Some(destroy) = self.ctx.lib.destroy_surface {
+                unsafe {
+                    destroy(self.ctx.instance, query.surface, std::ptr::null());
+                }
+            }
+            return false;
+        }
+        {
+            let rp_pool_clear = self
+                .passes_pool_present
+                .as_ref()
+                .expect("pool passes created above")
+                .clear;
+            if self.ensure_pool_pipelines(format, rp_pool_clear).is_err() {
+                if let Some(destroy) = self.ctx.lib.destroy_surface {
+                    unsafe {
+                        destroy(self.ctx.instance, query.surface, std::ptr::null());
+                    }
+                }
+                return false;
+            }
         }
         let depth_view = self
             .depth_image
@@ -1085,6 +1344,13 @@ impl GpuBackend {
             StencilMode::ClipDecrement,
         )?);
         self.clip_pipeline_format = VK_FORMAT_R8G8B8A8_UNORM;
+        self.init_effect_pipelines(
+            self.passes_off.clear,
+            self.passes_off.text,
+            self.passes_off.clear,
+        )?;
+        self.effect_main_format = VK_FORMAT_R8G8B8A8_UNORM;
+        self.effect_pool_format = VK_FORMAT_R8G8B8A8_UNORM;
         // Atlas availability: R8_UNORM sampled support +
         // a sane page size for this device.
         let sampled = {
@@ -1177,6 +1443,203 @@ impl GpuBackend {
                 );
             }
         }
+    }
+
+    /// Creates all Phase 05D effect pipelines (main-format
+    /// group against the main passes, pool group against
+    /// the pool passes). Caller idles when replacing live
+    /// pipelines (see the ensure_* wrappers).
+    fn init_effect_pipelines(
+        &mut self,
+        rp_main_clear: VkRenderPass,
+        rp_main_text: VkRenderPass,
+        rp_pool_clear: VkRenderPass,
+    ) -> GpuResult<()> {
+        self.composite_pipeline = Some(GpuImagePipeline::create_composite(
+            &self.ctx,
+            rp_main_clear,
+            StencilMode::Disabled,
+        )?);
+        self.composite_stencil_pipeline = Some(GpuImagePipeline::create_composite(
+            &self.ctx,
+            rp_main_clear,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.blend_pipeline = Some(GpuImagePipeline::create_blend(
+            &self.ctx,
+            rp_main_text,
+            StencilMode::Disabled,
+        )?);
+        self.blend_stencil_pipeline = Some(GpuImagePipeline::create_blend(
+            &self.ctx,
+            rp_main_text,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.shadow_analytic_pipeline = Some(GpuImagePipeline::create_shadow_analytic(
+            &self.ctx,
+            rp_main_clear,
+            StencilMode::Disabled,
+        )?);
+        self.shadow_analytic_stencil_pipeline = Some(GpuImagePipeline::create_shadow_analytic(
+            &self.ctx,
+            rp_main_clear,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.vector_blend_pipeline = Some(GpuImagePipeline::create_vector_blend(
+            &self.ctx,
+            rp_main_text,
+            StencilMode::Disabled,
+        )?);
+        self.vector_blend_stencil_pipeline = Some(GpuImagePipeline::create_vector_blend(
+            &self.ctx,
+            rp_main_text,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.blur_pipeline = Some(GpuImagePipeline::create_blur(&self.ctx, rp_pool_clear)?);
+        self.mask_grad_pipeline = Some(GpuImagePipeline::create_mask_grad(
+            &self.ctx,
+            rp_pool_clear,
+        )?);
+        self.mask_raster_pipeline = Some(GpuImagePipeline::create_mask_raster(
+            &self.ctx,
+            rp_pool_clear,
+        )?);
+        self.tint_pipeline = Some(GpuImagePipeline::create_tint(
+            &self.ctx,
+            rp_pool_clear,
+            StencilMode::Disabled,
+        )?);
+        self.tint_stencil_pipeline = Some(GpuImagePipeline::create_tint(
+            &self.ctx,
+            rp_pool_clear,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.shadow_extract_pipeline = Some(GpuImagePipeline::create_shadow_extract(
+            &self.ctx,
+            rp_pool_clear,
+        )?);
+        Ok(())
+    }
+
+    /// Frees lazy blend/vector-blend descriptor sets (their
+    /// pipeline layouts are being replaced). Caller idles first.
+    fn flush_lazy_blend_sets(&mut self) {
+        let mut all: Vec<VkDescriptorSet> = Vec::new();
+        for set in self.blend_sets.values() {
+            all.push(*set);
+        }
+        for set in self.vector_blend_sets.values() {
+            all.push(*set);
+        }
+        self.blend_sets.clear();
+        self.vector_blend_sets.clear();
+        self.free_sets_filtered(&all);
+    }
+
+    /// (Re)creates main-format effect pipelines for a new
+    /// render-pass format (attach), idling first when any
+    /// live pipeline is replaced.
+    fn ensure_effect_main_pipelines(
+        &mut self,
+        format: u32,
+        rp_clear: VkRenderPass,
+        rp_text: VkRenderPass,
+    ) -> GpuResult<()> {
+        let needs = self.effect_main_format != format
+            || self.composite_pipeline.is_none()
+            || self.blend_pipeline.is_none()
+            || self.vector_blend_pipeline.is_none();
+        if !needs {
+            return Ok(());
+        }
+        self.idle();
+        self.flush_lazy_blend_sets();
+        // Flush deferred effect sets (old layouts).
+        let mut pending: Vec<VkDescriptorSet> = Vec::new();
+        for (_, sets) in self.pending_set_frees.drain(..) {
+            pending.extend(sets);
+        }
+        self.free_sets_filtered(&pending);
+        self.composite_pipeline = Some(GpuImagePipeline::create_composite(
+            &self.ctx,
+            rp_clear,
+            StencilMode::Disabled,
+        )?);
+        self.composite_stencil_pipeline = Some(GpuImagePipeline::create_composite(
+            &self.ctx,
+            rp_clear,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.blend_pipeline = Some(GpuImagePipeline::create_blend(
+            &self.ctx,
+            rp_text,
+            StencilMode::Disabled,
+        )?);
+        self.blend_stencil_pipeline = Some(GpuImagePipeline::create_blend(
+            &self.ctx,
+            rp_text,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.shadow_analytic_pipeline = Some(GpuImagePipeline::create_shadow_analytic(
+            &self.ctx,
+            rp_clear,
+            StencilMode::Disabled,
+        )?);
+        self.shadow_analytic_stencil_pipeline = Some(GpuImagePipeline::create_shadow_analytic(
+            &self.ctx,
+            rp_clear,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.vector_blend_pipeline = Some(GpuImagePipeline::create_vector_blend(
+            &self.ctx,
+            rp_text,
+            StencilMode::Disabled,
+        )?);
+        self.vector_blend_stencil_pipeline = Some(GpuImagePipeline::create_vector_blend(
+            &self.ctx,
+            rp_text,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.effect_main_format = format;
+        Ok(())
+    }
+
+    /// (Re)creates pool-format effect pipelines for the
+    /// pool render passes (attach), idling when replacing.
+    fn ensure_pool_pipelines(&mut self, format: u32, rp_pool_clear: VkRenderPass) -> GpuResult<()> {
+        let needs = self.effect_pool_format != format
+            || self.blur_pipeline.is_none()
+            || self.mask_grad_pipeline.is_none()
+            || self.tint_pipeline.is_none();
+        if !needs {
+            return Ok(());
+        }
+        self.idle();
+        self.blur_pipeline = Some(GpuImagePipeline::create_blur(&self.ctx, rp_pool_clear)?);
+        self.mask_grad_pipeline = Some(GpuImagePipeline::create_mask_grad(
+            &self.ctx,
+            rp_pool_clear,
+        )?);
+        self.mask_raster_pipeline = Some(GpuImagePipeline::create_mask_raster(
+            &self.ctx,
+            rp_pool_clear,
+        )?);
+        self.tint_pipeline = Some(GpuImagePipeline::create_tint(
+            &self.ctx,
+            rp_pool_clear,
+            StencilMode::Disabled,
+        )?);
+        self.tint_stencil_pipeline = Some(GpuImagePipeline::create_tint(
+            &self.ctx,
+            rp_pool_clear,
+            StencilMode::TestAtLeastDepth,
+        )?);
+        self.shadow_extract_pipeline = Some(GpuImagePipeline::create_shadow_extract(
+            &self.ctx,
+            rp_pool_clear,
+        )?);
+        self.effect_pool_format = format;
+        Ok(())
     }
 
     /// (Re)creates every stencil-variant pipeline for a
@@ -1627,8 +2090,11 @@ impl GpuBackend {
             let byte_offset = (self.image_vertices.len() * 4) as VkDeviceSize;
             let (x, y) = (logical.x, logical.y);
             let (x1, y1) = (logical.x + logical.width, logical.y + logical.height);
-            let phys_w = self.physical.0.max(1) as f32;
-            let phys_h = self.physical.1.max(1) as f32;
+            let density = if self.density > 0.0 {
+                self.density
+            } else {
+                1.0
+            };
             let corners = [
                 (x, y, 0.0f32, 0.0f32),
                 (x1, y, 1.0, 0.0),
@@ -1637,8 +2103,8 @@ impl GpuBackend {
             ];
             for (px, py, cu, cv) in corners {
                 self.image_vertices.extend_from_slice(&[
-                    px / phys_w * 2.0 - 1.0,
-                    py / phys_h * 2.0 - 1.0,
+                    self.rec_ndc_x(px * density),
+                    self.rec_ndc_y(py * density),
                     px,
                     py,
                     logical.x,
@@ -2193,18 +2659,27 @@ impl GpuBackend {
         layout: VkPipelineLayout,
         fb_color_view: VkImageView,
         stencil_variant: bool,
+        force_encoded: bool,
     ) -> GpuResult<()> {
         // SAFETY: in text subpass with text pipeline bound;
         // descriptor sets from ensure_text_fb_set.
         unsafe {
-            let phys_w = self.physical.0.max(1) as f32;
-            let phys_h = self.physical.1.max(1) as f32;
             let color = [
                 f32::from(run.color.0) / 255.0,
                 f32::from(run.color.1) / 255.0,
                 f32::from(run.color.2) / 255.0,
             ];
-            let gamma = if run.gamma_linear { 1.0 } else { 0.0 };
+            // Layer targets blend text premultiplied
+            // (encoded), matching draw_text_rgba on CPU;
+            // the gamma table applies only on the opaque
+            // main surface.
+            let gamma = if force_encoded {
+                0.0
+            } else if run.gamma_linear {
+                1.0
+            } else {
+                0.0
+            };
             let mut cur_page: Option<usize> = None;
             let mut first_index = 0u32;
             let mut count = 0u32;
@@ -2253,8 +2728,8 @@ impl GpuBackend {
                 ];
                 for (px, py, u, v) in corners {
                     self.text_vertices.extend_from_slice(&[
-                        px / phys_w * 2.0 - 1.0,
-                        py / phys_h * 2.0 - 1.0,
+                        self.rec_ndc_x(px),
+                        self.rec_ndc_y(py),
                         u,
                         v,
                         color[0],
@@ -2384,51 +2859,24 @@ impl GpuBackend {
         }
     }
 
-    /// Copies the current target into the text scratch and
-    /// leaves both images in the text render pass's initial
-    /// layouts ([scratch]=TRANSFER_SRC input snapshot,
-    /// [target]=final layout color destination). Called
-    /// between pass instances at each text segment start.
-    fn prepare_text_segment(
+    /// Copies a whole target into its scratch snapshot and
+    /// leaves both images in the input-attachment render
+    /// pass's initial layouts ([scratch]=TRANSFER_SRC,
+    /// [target]=its final layout). Returns the scratch's
+    /// new tracked layout (TRANSFER_SRC). Called between
+    /// pass instances at each text/blend segment start.
+    fn snapshot_segment(
         &mut self,
         cmd: VkCommandBuffer,
-        present_image: Option<usize>,
-    ) -> GpuResult<()> {
-        let (target_image, target_final, scratch_image, scratch_layout) = match present_image {
-            None => {
-                let image = self
-                    .scratch_off
-                    .as_ref()
-                    .map_or(VK_NULL_HANDLE, |scratch| scratch.image);
-                (
-                    self.color_image
-                        .as_ref()
-                        .map_or(VK_NULL_HANDLE, |img| img.image),
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    image,
-                    self.scratch_off_layout,
-                )
-            }
-            Some(image_index) => {
-                let sc = self.swapchain.as_ref().expect("present path");
-                let image = self
-                    .scratch_present
-                    .as_ref()
-                    .map_or(VK_NULL_HANDLE, |scratch| scratch.image);
-                (
-                    sc.images[image_index],
-                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                    image,
-                    self.scratch_present_layout,
-                )
-            }
-        };
+        target_image: VkImage,
+        target_final: u32,
+        scratch_image: VkImage,
+        scratch_layout: u32,
+        extent: (u32, u32),
+    ) -> GpuResult<u32> {
         if target_image.is_null() || scratch_image.is_null() {
-            return Err(GpuError::Unsupported(
-                "DrawText (text scratch unavailable)".into(),
-            ));
+            return Err(GpuError::Unsupported("segment snapshot unavailable".into()));
         }
-        let extent = (self.physical.0 as u32, self.physical.1 as u32);
         // Between pass instances; tracked layouts match
         // the actual image states (see segment flow).
         {
@@ -2444,20 +2892,24 @@ impl GpuBackend {
                     VK_ACCESS_TRANSFER_WRITE_BIT,
                 )?;
             }
-            if target_final != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL {
-                self.barrier_image(
-                    cmd,
-                    target_image,
-                    target_final,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    0,
-                    VK_ACCESS_TRANSFER_READ_BIT,
-                )?;
-            }
+            // Always barrier the target before the copy:
+            // when layouts already match this is a pure
+            // execution/memory dependency (previous B-segment
+            // color writes -> this copy read).
+            self.barrier_image(
+                cmd,
+                target_image,
+                target_final,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+            )?;
             self.copy_image(cmd, target_image, scratch_image, extent)?;
             self.stats.text_segment_copies += 1;
+            self.stats.text_segment_copies_frame += 1;
+            self.stats.text_segment_bytes += (extent.0 as u64) * (extent.1 as u64) * 4;
             self.barrier_image(
                 cmd,
                 scratch_image,
@@ -2481,11 +2933,30 @@ impl GpuBackend {
                 )?;
             }
         }
-        match present_image {
-            None => self.scratch_off_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            Some(_) => self.scratch_present_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        Ok(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+    }
+
+    /// Tracked scratch layout of a recording target.
+    fn scratch_layout_of(&self, target: &self::composition::RecordTarget) -> u32 {
+        match target.scratch_owner {
+            self::composition::ScratchOwner::OffscreenMain => self.scratch_off_layout,
+            self::composition::ScratchOwner::PresentMain => self.scratch_present_layout,
+            self::composition::ScratchOwner::Pool(idx) => self.target_pool.get(idx).scratch_layout,
         }
-        Ok(())
+    }
+
+    fn store_scratch_layout(&mut self, target: &self::composition::RecordTarget, layout: u32) {
+        match target.scratch_owner {
+            self::composition::ScratchOwner::OffscreenMain => {
+                self.scratch_off_layout = layout;
+            }
+            self::composition::ScratchOwner::PresentMain => {
+                self.scratch_present_layout = layout;
+            }
+            self::composition::ScratchOwner::Pool(idx) => {
+                self.target_pool.get_mut(idx).scratch_layout = layout;
+            }
+        }
     }
 
     fn destroy_present_text_fbs(&mut self) {
@@ -2555,6 +3026,50 @@ impl GpuBackend {
         self.present_text_fbs = fbs;
         self.refresh_memory_stat();
         Ok(())
+    }
+
+    /// Opens a timestamp segment (effect category 0..4:
+    /// blur/shadow/mask/backdrop/composite). No-op when
+    /// the pool is null or slots are exhausted.
+    fn ts_begin(&mut self, cmd: VkCommandBuffer, pool: VkQueryPool, cat: u8) {
+        if pool.is_null() || self.ts_next + 1 > 63 {
+            return;
+        }
+        let slot = self.ts_next;
+        self.ts_next += 1;
+        // SAFETY: cmd recording; pool owned by this backend.
+        unsafe {
+            if let Ok(write) = self
+                .ctx
+                .lib
+                .dev(&self.ctx.lib.cmd_write_timestamp, "vkCmdWriteTimestamp")
+            {
+                write(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool, slot);
+            }
+        }
+        self.ts_open = Some((slot, cat));
+    }
+
+    fn ts_end(&mut self, cmd: VkCommandBuffer, pool: VkQueryPool) {
+        let Some((slot, cat)) = self.ts_open.take() else {
+            return;
+        };
+        if pool.is_null() || self.ts_next > 63 {
+            return;
+        }
+        let end_slot = self.ts_next;
+        self.ts_next += 1;
+        // SAFETY: cmd recording; pool owned by this backend.
+        unsafe {
+            if let Ok(write) = self
+                .ctx
+                .lib
+                .dev(&self.ctx.lib.cmd_write_timestamp, "vkCmdWriteTimestamp")
+            {
+                write(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, end_slot);
+            }
+        }
+        self.ts_labels.push((slot, end_slot, cat));
     }
 
     fn idle(&mut self) {
@@ -2628,6 +3143,21 @@ impl GpuBackend {
         if ready.is_empty() {
             return;
         }
+        {
+            // Lazy blend sets referencing retired mask views
+            // die with them (views may be reused afterwards).
+            let mut stale: Vec<VkDescriptorSet> = Vec::new();
+            let retired_views: Vec<usize> = ready.iter().map(|m| m.image.view as usize).collect();
+            self.vector_blend_sets.retain(|key, set| {
+                if retired_views.contains(&key.1) {
+                    stale.push(*set);
+                    false
+                } else {
+                    true
+                }
+            });
+            self.free_sets_filtered(&stale);
+        }
         if let Some(free_sets) = self.ctx.lib.free_descriptor_sets {
             for mask in &ready {
                 // SAFETY: sets allocated from this pool; the
@@ -2649,73 +3179,270 @@ impl GpuBackend {
     /// the CPU with the shared rasterizer and upload in one
     /// staging batch. Rect paths keep the fast rect path at
     /// record time and are skipped here.
-    fn prepare_paths(
+    fn prepare_masks(
         &mut self,
         commands: &[DrawCommand<'_>],
-    ) -> GpuResult<Vec<Option<PreparedPath>>> {
-        let mut out: Vec<Option<PreparedPath>> = (0..commands.len()).map(|_| None).collect();
+    ) -> GpuResult<MaskOutputs> {
+        let mut out_paths: Vec<Option<PreparedPath>> = (0..commands.len()).map(|_| None).collect();
+        let mut out_shadows: Vec<Option<PreparedPath>> =
+            (0..commands.len()).map(|_| None).collect();
+        let mut out_masks: Vec<Option<PreparedMask>> = (0..commands.len()).map(|_| None).collect();
         self.process_retired_masks();
-        struct Pending {
-            key: MaskKey,
-            indices: Vec<usize>,
+        // Raster source for a pending mask: borrowed from
+        // the command stream (paths) or synthesized owned
+        // geometry (in-layer shadow silhouettes).
+        enum RasterSource<'a> {
+            Borrowed(&'a crate::core::Path, crate::core::Transform2D, &'a Paint),
+            Owned(crate::core::Path, crate::core::Transform2D, Paint),
         }
-        let mut pending: Vec<Pending> = Vec::new();
+        struct Pending<'a> {
+            key: MaskKey,
+            dsts: Vec<MaskDst>,
+            source: RasterSource<'a>,
+            clip: (u32, u32, u32, u32),
+        }
+        let mut pending: Vec<Pending<'_>> = Vec::new();
         let mut pending_pos: std::collections::HashMap<MaskKey, usize> =
             std::collections::HashMap::new();
-        for (idx, command) in commands.iter().enumerate() {
-            let DrawCommand::DrawPath {
-                path,
-                transform,
-                paint,
-            } = command
-            else {
-                continue;
+        let mut axis_stack: Vec<Clip> = Vec::new();
+        let mut layer_depth: usize = 0;
+        let full_clip = (0u32, 0u32, self.physical.0 as u32, self.physical.1 as u32);
+        let device_clip = |axis_stack: &[Clip]| -> (u32, u32, u32, u32) {
+            let mut clip = Clip {
+                left: 0,
+                top: 0,
+                right: self.logical.0,
+                bottom: self.logical.1,
             };
-            let rect_fast = paint.style == crate::core::PaintStyle::Fill
-                && paint.blend_mode == crate::core::BlendMode::SourceOver
-                && path_rect_logical(path, *transform, self.density).is_some()
-                && pack_gradient(paint, *transform).is_some();
-            if rect_fast
-                || !paint.is_finite()
-                || !path.is_finite()
-                || paint.blend_mode != crate::core::BlendMode::SourceOver
-                || pack_gradient(paint, *transform).is_none()
-            {
-                continue;
+            for entry in axis_stack {
+                clip.left = clip.left.max(entry.left);
+                clip.top = clip.top.max(entry.top);
+                clip.right = clip.right.min(entry.right);
+                clip.bottom = clip.bottom.min(entry.bottom);
             }
-            let key = self::path_mask_cache::mask_key(
-                path,
-                *transform,
-                paint,
-                self.density,
-                self.physical,
-            );
-            if let Some(mask) = self.mask_cache.get_mut(&key, self.frame_no) {
-                out[idx] = Some(PreparedPath {
-                    set: mask.set,
-                    set_stencil: mask.set_stencil,
-                    x: mask.x,
-                    y: mask.y,
-                    w: mask.width,
-                    h: mask.height,
-                });
-            } else if let Some(&pos) = pending_pos.get(&key) {
-                pending[pos].indices.push(idx);
+            let scaled = clip
+                .scaled_f32(self.density)
+                .clamped(self.physical.0, self.physical.1);
+            (
+                scaled.left as u32,
+                scaled.top as u32,
+                scaled.right as u32,
+                scaled.bottom as u32,
+            )
+        };
+        let solid_white = Paint::solid(Color(255, 255, 255));
+        for (idx, command) in commands.iter().enumerate() {
+            match command {
+                DrawCommand::PushClip(clip) => axis_stack.push(*clip),
+                DrawCommand::PopClip => {
+                    axis_stack.pop();
+                }
+                DrawCommand::PushTransformedClip { rect, transform } => {
+                    let bounds = transform.map_rect(*rect);
+                    axis_stack.push(Clip {
+                        left: bounds.x.floor().max(0.0) as usize,
+                        top: bounds.y.floor().max(0.0) as usize,
+                        right: bounds.right().ceil().max(0.0) as usize,
+                        bottom: bounds.bottom().ceil().max(0.0) as usize,
+                    });
+                }
+                DrawCommand::BeginLayer { .. } => layer_depth += 1,
+                DrawCommand::EndLayer => layer_depth = layer_depth.saturating_sub(1),
+                DrawCommand::DrawPath {
+                    path,
+                    transform,
+                    paint,
+                } => {
+                    let rect_fast = paint.style == crate::core::PaintStyle::Fill
+                        && paint.blend_mode == crate::core::BlendMode::SourceOver
+                        && path_rect_logical(path, *transform, self.density).is_some()
+                        && pack_gradient(paint, *transform).is_some();
+                    if rect_fast
+                        || !paint.is_finite()
+                        || !path.is_finite()
+                        || pack_gradient(paint, *transform).is_none()
+                    {
+                        continue;
+                    }
+                    let key = self::path_mask_cache::mask_key(
+                        path,
+                        *transform,
+                        paint,
+                        self.density,
+                        self.physical,
+                        full_clip,
+                    );
+                    if let Some(mask) = self.mask_cache.get_mut(&key, self.frame_no) {
+                        out_paths[idx] = Some(PreparedPath {
+                            set: mask.set,
+                            set_stencil: mask.set_stencil,
+                            set_blend: VK_NULL_HANDLE,
+                            set_blend_stencil: VK_NULL_HANDLE,
+                            view: mask.image.view,
+                            x: mask.x,
+                            y: mask.y,
+                            w: mask.width,
+                            h: mask.height,
+                        });
+                    } else if let Some(&pos) = pending_pos.get(&key) {
+                        pending[pos].dsts.push(MaskDst::Path(idx));
+                    } else {
+                        pending_pos.insert(key.clone(), pending.len());
+                        pending.push(Pending {
+                            key,
+                            dsts: vec![MaskDst::Path(idx)],
+                            source: RasterSource::Borrowed(path, *transform, paint),
+                            clip: full_clip,
+                        });
+                    }
+                }
+                DrawCommand::DrawShadow { rect, depth } if layer_depth > 0 => {
+                    // In-layer shadow silhouette (CPU semantics:
+                    // expanded rounded rect, mask bounded by the
+                    // current device clip).
+                    let expand = f32::from(*depth);
+                    let logical = Rect::new(
+                        rect.x as f32 - expand,
+                        rect.y as f32 - expand * 0.5,
+                        rect.width as f32 + 2.0 * expand,
+                        rect.height as f32 + 2.0 * expand,
+                    );
+                    let mut owned_path = crate::core::Path::new();
+                    owned_path.add_rounded_rect(logical, rect.radius as f32 + expand);
+                    let clip = device_clip(&axis_stack);
+                    let key = self::path_mask_cache::mask_key(
+                        &owned_path,
+                        crate::core::Transform2D::IDENTITY,
+                        &solid_white,
+                        self.density,
+                        self.physical,
+                        clip,
+                    );
+                    if let Some(mask) = self.mask_cache.get_mut(&key, self.frame_no) {
+                        out_shadows[idx] = Some(PreparedPath {
+                            set: mask.set,
+                            set_stencil: mask.set_stencil,
+                            set_blend: VK_NULL_HANDLE,
+                            set_blend_stencil: VK_NULL_HANDLE,
+                            view: mask.image.view,
+                            x: mask.x,
+                            y: mask.y,
+                            w: mask.width,
+                            h: mask.height,
+                        });
+                    } else if let Some(&pos) = pending_pos.get(&key) {
+                        pending[pos].dsts.push(MaskDst::Shadow(idx));
+                    } else {
+                        pending_pos.insert(key.clone(), pending.len());
+                        pending.push(Pending {
+                            key,
+                            dsts: vec![MaskDst::Shadow(idx)],
+                            source: RasterSource::Owned(
+                                owned_path,
+                                crate::core::Transform2D::IDENTITY,
+                                solid_white.clone(),
+                            ),
+                            clip,
+                        });
+                    }
+                }
+                DrawCommand::PushOpacityMask(mask) => {
+                    match mask {
+                        crate::core::OpacityMask::Gradient(paint) => {
+                            // CPU sample_alpha ignores paint
+                            // opacity; normalize it away so the
+                            // packed stops carry true alphas.
+                            let mut normalized = paint.clone();
+                            normalized.opacity = 255;
+                            out_masks[idx] = Some(PreparedMask::Gradient(normalized));
+                        }
+                        crate::core::OpacityMask::Path(path, transform) => {
+                            if !path.is_finite() {
+                                continue;
+                            }
+                            let clip = device_clip(&axis_stack);
+                            let key = self::path_mask_cache::mask_key(
+                                path,
+                                *transform,
+                                &solid_white,
+                                self.density,
+                                self.physical,
+                                clip,
+                            );
+                            if let Some(mask) = self.mask_cache.get_mut(&key, self.frame_no) {
+                                out_masks[idx] = Some(PreparedMask::Raster(PreparedPath {
+                                    set: mask.set,
+                                    set_stencil: mask.set_stencil,
+                                    set_blend: VK_NULL_HANDLE,
+                                    set_blend_stencil: VK_NULL_HANDLE,
+                                    view: mask.image.view,
+                                    x: mask.x,
+                                    y: mask.y,
+                                    w: mask.width,
+                                    h: mask.height,
+                                }));
+                            } else if let Some(&pos) = pending_pos.get(&key) {
+                                pending[pos].dsts.push(MaskDst::Opacity(idx));
+                            } else {
+                                pending_pos.insert(key.clone(), pending.len());
+                                pending.push(Pending {
+                                    key,
+                                    dsts: vec![MaskDst::Opacity(idx)],
+                                    source: RasterSource::Borrowed(path, *transform, &solid_white),
+                                    clip,
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Pre-allocate advanced-blend descriptor sets for
+        // main-target paths (allocation during recording is
+        // avoided for these; layer paths allocate lazily).
+        {
+            let main_scratch_view = if self.swapchain.is_some() {
+                self.scratch_present
+                    .as_ref()
+                    .map_or(VK_NULL_HANDLE, |img| img.view)
             } else {
-                pending_pos.insert(key.clone(), pending.len());
-                pending.push(Pending {
-                    key,
-                    indices: vec![idx],
-                });
+                self.scratch_off
+                    .as_ref()
+                    .map_or(VK_NULL_HANDLE, |img| img.view)
+            };
+            if !main_scratch_view.is_null() {
+                let mut depth = 0usize;
+                for (idx, command) in commands.iter().enumerate() {
+                    match command {
+                        DrawCommand::BeginLayer { .. } => depth += 1,
+                        DrawCommand::EndLayer => depth = depth.saturating_sub(1),
+                        DrawCommand::DrawPath { paint, .. }
+                            if depth == 0
+                                && paint.blend_mode != crate::core::BlendMode::SourceOver =>
+                        {
+                            if let Some(pp) = out_paths[idx].as_mut() {
+                                pp.set_blend = self.ensure_vector_blend_set(
+                                    main_scratch_view,
+                                    pp.view,
+                                    false,
+                                )?;
+                                pp.set_blend_stencil =
+                                    self.ensure_vector_blend_set(main_scratch_view, pp.view, true)?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         if pending.is_empty() {
-            return Ok(out);
+            return Ok((out_paths, out_shadows, out_masks));
         }
         // CPU rasterization (shared rasterizer semantics).
         struct ReadyMask {
             key: MaskKey,
-            indices: Vec<usize>,
+            dsts: Vec<MaskDst>,
             x: u32,
             y: u32,
             w: u32,
@@ -2725,29 +3452,45 @@ impl GpuBackend {
         let tess_started = Instant::now();
         let mut ready: Vec<ReadyMask> = Vec::new();
         for item in pending {
-            let first = item.indices[0];
-            let DrawCommand::DrawPath {
-                path,
-                transform,
-                paint,
-            } = &commands[first]
-            else {
-                continue;
+            let (x, y, w, h, values) = match &item.source {
+                RasterSource::Borrowed(path, transform, paint) => {
+                    super::super::raster::rasterize_path_mask(
+                        path,
+                        *transform,
+                        paint,
+                        self.density,
+                        self.physical,
+                        Clip {
+                            left: item.clip.0 as usize,
+                            top: item.clip.1 as usize,
+                            right: item.clip.2 as usize,
+                            bottom: item.clip.3 as usize,
+                        },
+                    )
+                }
+                RasterSource::Owned(path, transform, paint) => {
+                    super::super::raster::rasterize_path_mask(
+                        path,
+                        *transform,
+                        paint,
+                        self.density,
+                        self.physical,
+                        Clip {
+                            left: item.clip.0 as usize,
+                            top: item.clip.1 as usize,
+                            right: item.clip.2 as usize,
+                            bottom: item.clip.3 as usize,
+                        },
+                    )
+                }
             };
-            let (x, y, w, h, values) = super::super::raster::rasterize_path_mask(
-                path,
-                *transform,
-                paint,
-                self.density,
-                self.physical,
-            );
             let bytes: Vec<u8> = values
                 .iter()
                 .map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
                 .collect();
             ready.push(ReadyMask {
                 key: item.key,
-                indices: item.indices,
+                dsts: item.dsts,
                 x: x as u32,
                 y: y as u32,
                 w: w as u32,
@@ -2888,13 +3631,22 @@ impl GpuBackend {
                     let empty = PreparedPath {
                         set: VK_NULL_HANDLE,
                         set_stencil: VK_NULL_HANDLE,
+                        set_blend: VK_NULL_HANDLE,
+                        set_blend_stencil: VK_NULL_HANDLE,
+                        view: VK_NULL_HANDLE,
                         x: item.x,
                         y: item.y,
                         w: 0,
                         h: 0,
                     };
-                    for &idx in &item.indices {
-                        out[idx] = Some(empty);
+                    for dst in item.dsts {
+                        assign_prepared(
+                            dst,
+                            empty,
+                            &mut out_paths,
+                            &mut out_shadows,
+                            &mut out_masks,
+                        );
                     }
                 }
                 Some(image) => {
@@ -2920,6 +3672,9 @@ impl GpuBackend {
                     let prepared = PreparedPath {
                         set,
                         set_stencil,
+                        set_blend: VK_NULL_HANDLE,
+                        set_blend_stencil: VK_NULL_HANDLE,
+                        view: image.view,
                         x: item.x,
                         y: item.y,
                         w: item.w,
@@ -2939,14 +3694,52 @@ impl GpuBackend {
                             height: item.h,
                         },
                     );
-                    for &idx in &item.indices {
-                        out[idx] = Some(prepared);
+                    {
+                        let mut prepared = prepared;
+                        // Main-target blend paths get their
+                        // blend sets pre-allocated here (the
+                        // pre-pass above only covers cache hits).
+                        let main_scratch_view = if self.swapchain.is_some() {
+                            self.scratch_present
+                                .as_ref()
+                                .map_or(VK_NULL_HANDLE, |img| img.view)
+                        } else {
+                            self.scratch_off
+                                .as_ref()
+                                .map_or(VK_NULL_HANDLE, |img| img.view)
+                        };
+                        let needs_blend = item.dsts.iter().any(|dst| {
+                            matches!(dst, MaskDst::Path(i)
+                                if matches!(&commands[*i], DrawCommand::DrawPath { paint, .. }
+                                    if paint.blend_mode != crate::core::BlendMode::SourceOver))
+                        });
+                        if needs_blend && !main_scratch_view.is_null() {
+                            prepared.set_blend = self.ensure_vector_blend_set(
+                                main_scratch_view,
+                                prepared.view,
+                                false,
+                            )?;
+                            prepared.set_blend_stencil = self.ensure_vector_blend_set(
+                                main_scratch_view,
+                                prepared.view,
+                                true,
+                            )?;
+                        }
+                        for dst in item.dsts {
+                            assign_prepared(
+                                dst,
+                                prepared,
+                                &mut out_paths,
+                                &mut out_shadows,
+                                &mut out_masks,
+                            );
+                        }
                     }
                 }
             }
         }
         self.refresh_memory_stat();
-        Ok(out)
+        Ok((out_paths, out_shadows, out_masks))
     }
 
     fn ensure_vector_capacity(
@@ -2984,6 +3777,343 @@ impl GpuBackend {
         Ok(())
     }
 
+    fn process_pending_set_frees(&mut self) {
+        let mut due: Vec<VkDescriptorSet> = Vec::new();
+        let mut keep: Vec<(u64, Vec<VkDescriptorSet>)> = Vec::new();
+        for (ready, sets) in self.pending_set_frees.drain(..) {
+            if self.frame_no >= ready {
+                due.extend(sets);
+            } else {
+                keep.push((ready, sets));
+            }
+        }
+        self.pending_set_frees = keep;
+        self.free_sets_filtered(&due);
+    }
+
+    /// Allocates a two-image descriptor set (both bindings
+    /// combined samplers unless types say otherwise).
+    fn alloc_two_sets(
+        &mut self,
+        set_layout: VkDescriptorSetLayout,
+        view0: VkImageView,
+        type0: u32,
+        view1: VkImageView,
+        type1: u32,
+    ) -> GpuResult<VkDescriptorSet> {
+        let alloc_info = VkDescriptorSetAllocateInfo {
+            s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            p_next: std::ptr::null(),
+            descriptor_pool: self.descriptor_pool,
+            descriptor_set_count: 1,
+            p_set_layouts: &set_layout,
+        };
+        let mut set: VkDescriptorSet = VK_NULL_HANDLE;
+        let allocate = self.ctx.lib.dev(
+            &self.ctx.lib.allocate_descriptor_sets,
+            "vkAllocateDescriptorSets",
+        )?;
+        // SAFETY: pool/layout from this backend.
+        unsafe {
+            if let Err(error) = check(
+                allocate(self.ctx.device, &alloc_info, &mut set),
+                "vkAllocateDescriptorSets",
+            ) {
+                self.idle();
+                self.process_retired_forced();
+                check(
+                    allocate(self.ctx.device, &alloc_info, &mut set),
+                    "vkAllocateDescriptorSets(retry)",
+                )
+                .map_err(|_| error)?;
+            }
+        }
+        let info0 = VkDescriptorImageInfo {
+            sampler: self.sampler,
+            image_view: view0,
+            image_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        let info1 = VkDescriptorImageInfo {
+            sampler: self.sampler,
+            image_view: view1,
+            image_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        let writes = [
+            VkWriteDescriptorSet {
+                s_type: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                p_next: std::ptr::null(),
+                dst_set: set,
+                dst_binding: 0,
+                dst_array_element: 0,
+                descriptor_count: 1,
+                descriptor_type: type0,
+                p_image_info: &info0,
+                p_buffer_info: std::ptr::null(),
+                p_texel_buffer_view: std::ptr::null(),
+            },
+            VkWriteDescriptorSet {
+                s_type: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                p_next: std::ptr::null(),
+                dst_set: set,
+                dst_binding: 1,
+                dst_array_element: 0,
+                descriptor_count: 1,
+                descriptor_type: type1,
+                p_image_info: &info1,
+                p_buffer_info: std::ptr::null(),
+                p_texel_buffer_view: std::ptr::null(),
+            },
+        ];
+        // SAFETY: set freshly allocated; writes complete.
+        unsafe {
+            self.ctx.lib.dev(
+                &self.ctx.lib.update_descriptor_sets,
+                "vkUpdateDescriptorSets",
+            )?(
+                self.ctx.device,
+                writes.len() as u32,
+                writes.as_ptr(),
+                0,
+                std::ptr::null(),
+            );
+        }
+        Ok(set)
+    }
+
+    fn ensure_effect_capacity(
+        &mut self,
+        verts_bytes: usize,
+        indices_bytes: usize,
+    ) -> GpuResult<()> {
+        let cur_v = self
+            .effect_vertex_buffer
+            .as_ref()
+            .map_or(0, |b| b.size as usize);
+        if cur_v < verts_bytes {
+            self.effect_vertex_buffer = None;
+            self.effect_vertex_buffer = Some(GpuBuffer::create(
+                &self.ctx,
+                verts_bytes.max(72) as VkDeviceSize,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            )?);
+        }
+        let cur_i = self
+            .effect_index_buffer
+            .as_ref()
+            .map_or(0, |b| b.size as usize);
+        if cur_i < indices_bytes {
+            self.effect_index_buffer = None;
+            self.effect_index_buffer = Some(GpuBuffer::create(
+                &self.ctx,
+                indices_bytes.max(24) as VkDeviceSize,
+                VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            )?);
+        }
+        self.refresh_memory_stat();
+        Ok(())
+    }
+
+    fn ensure_vector_blend_capacity(
+        &mut self,
+        verts_bytes: usize,
+        indices_bytes: usize,
+    ) -> GpuResult<()> {
+        let cur_v = self
+            .vector_blend_vertex_buffer
+            .as_ref()
+            .map_or(0, |b| b.size as usize);
+        if cur_v < verts_bytes {
+            self.vector_blend_vertex_buffer = None;
+            self.vector_blend_vertex_buffer = Some(GpuBuffer::create(
+                &self.ctx,
+                verts_bytes.max(244) as VkDeviceSize,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            )?);
+        }
+        let cur_i = self
+            .vector_blend_index_buffer
+            .as_ref()
+            .map_or(0, |b| b.size as usize);
+        if cur_i < indices_bytes {
+            self.vector_blend_index_buffer = None;
+            self.vector_blend_index_buffer = Some(GpuBuffer::create(
+                &self.ctx,
+                indices_bytes.max(24) as VkDeviceSize,
+                VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            )?);
+        }
+        self.refresh_memory_stat();
+        Ok(())
+    }
+
+    /// Allocates descriptor sets for every planned layer
+    /// filter/mask/composite and backdrop/shadow pass.
+    /// Sets are freed deferred at frame + 3 (both slots
+    /// waited by then); pool exhaustion retries after an
+    /// idle forced-retire flush (see alloc_sampler_set).
+    #[allow(clippy::field_reassign_with_default)]
+    fn prepare_effect_sets(
+        &mut self,
+        _commands: &[DrawCommand<'_>],
+        plan: &self::composition::PlanOutput,
+        opacity_masks: &[Option<PreparedMask>],
+    ) -> GpuResult<EffectSets> {
+        let command_count = plan.layers.len();
+        let mut layer_sets: Vec<Option<LayerSets>> = (0..command_count).map(|_| None).collect();
+        let mut backdrop_sets: Vec<Option<BackdropSets>> =
+            (0..command_count).map(|_| None).collect();
+        let mut shadow_sets: Vec<Option<ShadowSets>> = (0..command_count).map(|_| None).collect();
+        let mut pending: Vec<VkDescriptorSet> = Vec::new();
+        macro_rules! alloc1 {
+            ($layout:expr, $view:expr) => {{
+                let set = self.alloc_sampler_set($layout, $view)?;
+                pending.push(set);
+                set
+            }};
+        }
+        let blur_layout = self
+            .blur_pipeline
+            .as_ref()
+            .expect("created in new")
+            .set_layout;
+        let extract_layout = self
+            .shadow_extract_pipeline
+            .as_ref()
+            .expect("created in new")
+            .set_layout;
+        let tint_layout = self
+            .tint_pipeline
+            .as_ref()
+            .expect("created in new")
+            .set_layout;
+        let tint_stencil_layout = self
+            .tint_stencil_pipeline
+            .as_ref()
+            .expect("created in new")
+            .set_layout;
+        let composite_layout = self
+            .composite_pipeline
+            .as_ref()
+            .expect("created in new")
+            .set_layout;
+        let composite_stencil_layout = self
+            .composite_stencil_pipeline
+            .as_ref()
+            .expect("created in new")
+            .set_layout;
+        let mask_grad_layout = self
+            .mask_grad_pipeline
+            .as_ref()
+            .expect("created in new")
+            .set_layout;
+        let mask_raster_layout = self
+            .mask_raster_pipeline
+            .as_ref()
+            .expect("created in new")
+            .set_layout;
+
+        for (idx, plan_opt) in plan.layers.iter().enumerate() {
+            let Some(lp) = plan_opt else { continue };
+            if lp.entry == self::composition::NO_ENTRY {
+                continue;
+            }
+            let mut sets = LayerSets::default();
+            let layer_view = self.target_pool.get(lp.entry).color.view;
+            let cur_entry = match lp.options.filter {
+                Some(crate::core::ImageFilter::DropShadow { .. }) => {
+                    lp.filter_tmps.get(2).copied().unwrap_or(lp.entry)
+                }
+                _ => lp.entry,
+            };
+            let cur_view = self.target_pool.get(cur_entry).color.view;
+            match lp.options.filter {
+                Some(crate::core::ImageFilter::GaussianBlur { .. }) => {
+                    if let Some(&tmp0) = lp.filter_tmps.first() {
+                        let tmp_view = self.target_pool.get(tmp0).color.view;
+                        sets.set_layer_blur = alloc1!(blur_layout, layer_view);
+                        sets.set_tmp_blur = alloc1!(blur_layout, tmp_view);
+                    }
+                }
+                Some(crate::core::ImageFilter::DropShadow { .. }) => {
+                    if let (Some(&ta), Some(&tb), Some(&tc)) = (
+                        lp.filter_tmps.first(),
+                        lp.filter_tmps.get(1),
+                        lp.filter_tmps.get(2),
+                    ) {
+                        let _ = tc;
+                        let va = self.target_pool.get(ta).color.view;
+                        let vb = self.target_pool.get(tb).color.view;
+                        sets.set_layer_extract = alloc1!(extract_layout, layer_view);
+                        sets.set_tmp_a_blur = alloc1!(blur_layout, va);
+                        sets.set_tmp_b_blur = alloc1!(blur_layout, vb);
+                        sets.set_tmp_a_tint = alloc1!(tint_layout, va);
+                        sets.set_layer_composite = alloc1!(composite_layout, layer_view);
+                    }
+                }
+                None => {}
+            }
+            if let Some(mask_cmd) = lp.mask_cmd
+                && let Some(mask) = opacity_masks.get(mask_cmd).and_then(|m| m.as_ref())
+            {
+                match mask {
+                    PreparedMask::Gradient(_) => {
+                        sets.set_cur_mask_grad = alloc1!(mask_grad_layout, cur_view);
+                    }
+                    PreparedMask::Raster(pp) => {
+                        let set = self.alloc_two_sets(
+                            mask_raster_layout,
+                            cur_view,
+                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                            pp.view,
+                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                        )?;
+                        pending.push(set);
+                        sets.set_cur_mask_raster = set;
+                    }
+                }
+            }
+            // Composite samples the post-mask surface when a
+            // mask pass runs (mask_tmp), else the post-filter one.
+            let comp_view = match lp.mask_tmp {
+                Some(tmp) if lp.mask_cmd.is_some() => self.target_pool.get(tmp).color.view,
+                _ => cur_view,
+            };
+            sets.set_cur_composite = alloc1!(composite_layout, comp_view);
+            sets.set_cur_composite_stencil = alloc1!(composite_stencil_layout, comp_view);
+            layer_sets[idx] = Some(sets);
+        }
+        for (idx, plan_opt) in plan.backdrops.iter().enumerate() {
+            let Some(bp) = plan_opt else { continue };
+            let snap_view = self.target_pool.get(bp.entry).color.view;
+            let tmp_view = self.target_pool.get(bp.tmp2).color.view;
+            let mut sets = BackdropSets::default();
+            sets.set_snap_blur = alloc1!(blur_layout, snap_view);
+            sets.set_tmp_blur = alloc1!(blur_layout, tmp_view);
+            sets.set_snap_composite = alloc1!(composite_layout, snap_view);
+            sets.set_snap_composite_stencil = alloc1!(composite_stencil_layout, snap_view);
+            backdrop_sets[idx] = Some(sets);
+        }
+        for (idx, plan_opt) in plan.shadows.iter().enumerate() {
+            let Some(sp) = plan_opt else { continue };
+            let va = self.target_pool.get(sp.tmp_a).color.view;
+            let vb = self.target_pool.get(sp.tmp_b).color.view;
+            let mut sets = ShadowSets::default();
+            sets.set_tmp_a_blur = alloc1!(blur_layout, va);
+            sets.set_tmp_b_blur = alloc1!(blur_layout, vb);
+            sets.set_tmp_a_tint = alloc1!(tint_layout, va);
+            sets.set_tmp_a_tint_stencil = alloc1!(tint_stencil_layout, va);
+            shadow_sets[idx] = Some(sets);
+        }
+        if !pending.is_empty() {
+            self.pending_set_frees.push((self.frame_no + 3, pending));
+        }
+        Ok((layer_sets, backdrop_sets, shadow_sets))
+    }
+
     fn prepare_vertices(
         &mut self,
         commands: &[DrawCommand<'_>],
@@ -2997,6 +4127,7 @@ impl GpuBackend {
         let mut image_quads = 0usize;
         let mut vector_quads = 0usize;
         let mut clip_quads = 0usize;
+        let mut blend_quads = 0usize;
         for command in commands {
             match command {
                 DrawCommand::Clear(_) | DrawCommand::FillRoundedRect { .. } => quads += 1,
@@ -3006,11 +4137,17 @@ impl GpuBackend {
                     transform,
                     paint,
                 } if paint.style == crate::core::PaintStyle::Fill
+                    && paint.blend_mode == crate::core::BlendMode::SourceOver
                     && path_rect_logical(path, *transform, self.density).is_some() =>
                 {
                     quads += 1;
                 }
-                DrawCommand::DrawPath { .. } => vector_quads += 1,
+                DrawCommand::DrawPath { paint, .. } => {
+                    vector_quads += 1;
+                    if paint.blend_mode != crate::core::BlendMode::SourceOver {
+                        blend_quads += 1;
+                    }
+                }
                 DrawCommand::PushTransformedClip { .. } => clip_quads += 1,
                 _ => {}
             }
@@ -3030,10 +4167,105 @@ impl GpuBackend {
         self.vector_indices.clear();
         self.clip_vertices.clear();
         self.clip_indices.clear();
+        self.effect_vertices.clear();
+        self.effect_indices.clear();
+        self.vector_blend_vertices.clear();
+        self.vector_blend_indices.clear();
+        self.process_pending_set_frees();
         self.prepare_textures(commands)?;
         let text = self.prepare_glyphs(commands, fonts)?;
-        let paths = self.prepare_paths(commands)?;
-        Ok(PreparedScene { text, paths })
+        let (paths, shadow_masks, opacity_masks) = self.prepare_masks(commands)?;
+        // Layer planning (pool acquisitions + bounds).
+        // Offscreen execute waited the previous fence, so
+        // every retirement is GPU-safe to reclaim now.
+        if self.swapchain.is_none() {
+            self.target_pool.sweep_all_retired();
+        }
+        let shadow_mask_sizes: Vec<Option<(u32, u32)>> = shadow_masks
+            .iter()
+            .map(|m| {
+                m.as_ref()
+                    .filter(|pp| pp.w > 0 && pp.h > 0)
+                    .map(|pp| (pp.w, pp.h))
+            })
+            .collect();
+        let plan = {
+            let (rp_clear, rp_load, rp_text) = if self.swapchain.is_some() {
+                let passes = self
+                    .passes_pool_present
+                    .as_ref()
+                    .expect("pool passes created at attach");
+                (passes.clear, passes.load, passes.text)
+            } else {
+                (
+                    self.passes_off.clear,
+                    self.passes_off.load,
+                    self.passes_off.text,
+                )
+            };
+            let params = self::composition::TargetCreateParams {
+                ctx: &self.ctx,
+                rp_clear,
+                rp_load,
+                rp_text,
+                format: self.effect_pool_format,
+                destroy_fb: self.destroy_framebuffer,
+            };
+            self::composition::planner::plan_layers(
+                &mut self.target_pool,
+                &params,
+                commands,
+                self.density,
+                self.logical,
+                self.physical,
+                self.frame_no,
+                &shadow_mask_sizes,
+            )
+        };
+        self.stats.targets_allocated = self.target_pool.allocated();
+        self.stats.targets_reused = self.target_pool.reused();
+        self.stats.target_bytes_peak = self
+            .stats
+            .target_bytes_peak
+            .max(self.target_pool.total_bytes());
+        if plan.unsupported.is_some() {
+            // Record will note it per-command; allocation
+            // failures above already surfaced as errors.
+        }
+        // Effect/blend buffer capacities from the plan.
+        self.ensure_effect_capacity(plan.effect_quads * 4 * 72 + 72, plan.effect_quads * 24 + 24)?;
+        self.ensure_vector_blend_capacity(blend_quads * 4 * 244 + 244, blend_quads * 24 + 24)?;
+        {
+            let extra_vec = plan.shadows.iter().filter(|s| s.is_some()).count()
+                + plan
+                    .layers
+                    .iter()
+                    .flatten()
+                    .filter(|lp| {
+                        lp.mask_cmd.is_some_and(|mc| {
+                            matches!(opacity_masks.get(mc), Some(Some(PreparedMask::Gradient(_))))
+                        })
+                    })
+                    .count();
+            if extra_vec > 0 {
+                let total = vector_quads + extra_vec;
+                self.ensure_vector_capacity(total * 4 * 224 + 224, total * 24 + 24)?;
+            }
+        }
+        let (layer_sets, backdrop_sets, shadow_sets) =
+            self.prepare_effect_sets(commands, &plan, &opacity_masks)?;
+        Ok(PreparedScene {
+            text,
+            paths,
+            layers: plan.layers,
+            layer_sets,
+            backdrops: plan.backdrops,
+            backdrop_sets,
+            shadows: plan.shadows,
+            shadow_sets,
+            shadow_masks,
+            opacity_masks,
+        })
     }
 
     /// Records one scene into `cmd` (already begun) against
@@ -3050,158 +4282,18 @@ impl GpuBackend {
         query_pool: VkQueryPool,
         prepared: Option<&PreparedScene>,
     ) -> GpuResult<()> {
-        // SAFETY: cmd is in recording state (caller began it);
-        // handles belong to this backend's context. Segment
-        // state machine: A instances (subpass 0, clear first
-        // then load) carry rects/images/vector; text runs
-        // switch to the two-subpass text render pass (B) so
-        // gamma-correct blending can read the destination —
-        // order is strictly preserved across switches.
+        let target = self.main_record_target(present_image);
+        self.ts_labels.clear();
+        self.ts_next = 2;
+        self.ts_open = None;
+        // SAFETY: cmd is in recording state (caller began
+        // it); query pool owned by this backend.
         unsafe {
-            let (
-                rp_clear,
-                rp_load,
-                rp_text,
-                fb_clear,
-                fb_load,
-                fb_text,
-                rect_pipeline,
-                text_pipeline_handle,
-                text_layout_h,
-                input_view,
-                vector_pipeline_handle,
-                vector_layout_h,
-                rect_stencil_h,
-                image_stencil_h,
-                image_stencil_layout,
-                text_stencil_h,
-                text_stencil_layout,
-                vector_stencil_h,
-                vector_stencil_layout,
-                clip_inc_h,
-                clip_dec_h,
-            ) = match present_image {
-                None => {
-                    let (tp, tl) = self
-                        .text_pipeline
-                        .as_ref()
-                        .map_or((VK_NULL_HANDLE, VK_NULL_HANDLE), |pipe| {
-                            (pipe.pipeline, pipe.layout)
-                        });
-                    (
-                        self.passes_off.clear,
-                        self.passes_off.load,
-                        self.passes_off.text,
-                        self.framebuffers_off[0],
-                        self.framebuffers_off[1],
-                        self.framebuffers_off[2],
-                        self.pipeline.pipeline,
-                        tp,
-                        tl,
-                        self.scratch_off
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |img| img.view),
-                        self.vector_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.vector_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.layout),
-                        self.rect_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.image_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.image_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.layout),
-                        self.text_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.text_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.layout),
-                        self.vector_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.vector_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.layout),
-                        self.clip_inc_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.clip_dec_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                    )
-                }
-                Some(image_index) => {
-                    let passes = self.passes_present.as_ref().expect("present passes");
-                    let sc = self.swapchain.as_ref().expect("present path");
-                    let (tp, tl) = self
-                        .text_pipeline
-                        .as_ref()
-                        .map_or((VK_NULL_HANDLE, VK_NULL_HANDLE), |pipe| {
-                            (pipe.pipeline, pipe.layout)
-                        });
-                    (
-                        passes.clear,
-                        passes.load,
-                        passes.text,
-                        sc.framebuffers[image_index][0],
-                        sc.framebuffers[image_index][1],
-                        self.present_text_fbs
-                            .get(image_index)
-                            .copied()
-                            .unwrap_or(VK_NULL_HANDLE),
-                        self.present_pipeline_handle(),
-                        tp,
-                        tl,
-                        self.scratch_present
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |img| img.view),
-                        self.vector_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.vector_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.layout),
-                        self.rect_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.image_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.image_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.layout),
-                        self.text_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.text_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.layout),
-                        self.vector_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.vector_stencil_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.layout),
-                        self.clip_inc_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                        self.clip_dec_pipeline
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline),
-                    )
-                }
-            };
             if !query_pool.is_null() {
                 self.ctx
                     .lib
                     .dev(&self.ctx.lib.cmd_reset_query_pool, "vkCmdResetQueryPool")?(
-                    cmd, query_pool, 0, 2,
+                    cmd, query_pool, 0, 64,
                 );
                 self.ctx
                     .lib
@@ -3212,9 +4304,225 @@ impl GpuBackend {
                     0,
                 );
             }
+        }
+        self.record_into(cmd, &target, commands, 0, prepared, query_pool, true, 0)
+    }
+
+    /// Builds the recording target for the main surface
+    /// (offscreen image or the acquired swapchain image).
+    fn main_record_target(&self, present_image: Option<usize>) -> self::composition::RecordTarget {
+        match present_image {
+            None => self::composition::RecordTarget {
+                rp_clear: self.passes_off.clear,
+                rp_load: self.passes_off.load,
+                rp_text: self.passes_off.text,
+                fb_clear: self.framebuffers_off[0],
+                fb_load: self.framebuffers_off[1],
+                fb_text: self.framebuffers_off[2],
+                color_image: self
+                    .color_image
+                    .as_ref()
+                    .map_or(VK_NULL_HANDLE, |img| img.image),
+                scratch_image: self
+                    .scratch_off
+                    .as_ref()
+                    .map_or(VK_NULL_HANDLE, |img| img.image),
+                input_view: self
+                    .scratch_off
+                    .as_ref()
+                    .map_or(VK_NULL_HANDLE, |img| img.view),
+                scratch_owner: self::composition::ScratchOwner::OffscreenMain,
+                final_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                origin_x: 0,
+                origin_y: 0,
+                width: self.physical.0 as u32,
+                height: self.physical.1 as u32,
+                is_layer: false,
+                rect_pipeline: self.pipeline.pipeline,
+            },
+            Some(image_index) => {
+                let passes = self.passes_present.as_ref().expect("present passes");
+                let sc = self.swapchain.as_ref().expect("present path");
+                self::composition::RecordTarget {
+                    rp_clear: passes.clear,
+                    rp_load: passes.load,
+                    rp_text: passes.text,
+                    fb_clear: sc.framebuffers[image_index][0],
+                    fb_load: sc.framebuffers[image_index][1],
+                    fb_text: self
+                        .present_text_fbs
+                        .get(image_index)
+                        .copied()
+                        .unwrap_or(VK_NULL_HANDLE),
+                    color_image: sc.images[image_index],
+                    scratch_image: self
+                        .scratch_present
+                        .as_ref()
+                        .map_or(VK_NULL_HANDLE, |img| img.image),
+                    input_view: self
+                        .scratch_present
+                        .as_ref()
+                        .map_or(VK_NULL_HANDLE, |img| img.view),
+                    scratch_owner: self::composition::ScratchOwner::PresentMain,
+                    final_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    origin_x: 0,
+                    origin_y: 0,
+                    width: self.physical.0 as u32,
+                    height: self.physical.1 as u32,
+                    is_layer: false,
+                    rect_pipeline: self.present_pipeline_handle(),
+                }
+            }
+        }
+    }
+
+    /// Builds the recording target for one pooled layer.
+    fn layer_record_target(
+        &self,
+        plan: &self::composition::LayerPlan,
+    ) -> self::composition::RecordTarget {
+        let entry = self.target_pool.get(plan.entry);
+        self::composition::RecordTarget {
+            rp_clear: entry.rp_clear,
+            rp_load: entry.rp_load,
+            rp_text: entry.rp_text,
+            fb_clear: entry.fb_clear,
+            fb_load: entry.fb_load,
+            fb_text: entry.fb_text,
+            color_image: entry.color.image,
+            scratch_image: entry.scratch.image,
+            input_view: entry.scratch.view,
+            scratch_owner: self::composition::ScratchOwner::Pool(plan.entry),
+            final_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            origin_x: plan.origin_x as i32,
+            origin_y: plan.origin_y as i32,
+            width: plan.width,
+            height: plan.height,
+            is_layer: true,
+            rect_pipeline: if self.swapchain.is_some() {
+                self.present_pipeline_handle()
+            } else {
+                self.pipeline.pipeline
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, unused_assignments)]
+    fn record_into(
+        &mut self,
+        cmd: VkCommandBuffer,
+        target: &self::composition::RecordTarget,
+        commands: &[DrawCommand<'_>],
+        base: usize,
+        prepared: Option<&PreparedScene>,
+        query_pool: VkQueryPool,
+        top_level: bool,
+        depth: usize,
+    ) -> GpuResult<()> {
+        // SAFETY: cmd is in recording state (caller began it);
+        // handles belong to this backend's context. Segment
+        // state machine: A instances (subpass 0, clear first
+        // then load) carry rects/images/vector; B segments
+        // (text render pass subpass 1) carry text runs and
+        // advanced-blend paths so gamma/blend math can read
+        // the destination snapshot — order is strictly
+        // preserved across switches. Layers recurse into
+        // pooled targets with their own stencil state.
+        unsafe {
+            let rp_clear = target.rp_clear;
+            let rp_load = target.rp_load;
+            let rp_text = target.rp_text;
+            let fb_clear = target.fb_clear;
+            let fb_load = target.fb_load;
+            let fb_text = target.fb_text;
+            let rect_pipeline = target.rect_pipeline;
+            let input_view = target.input_view;
+            let tw = target.width;
+            let th = target.height;
+            let (text_pipeline_handle, text_layout_h) = self
+                .text_pipeline
+                .as_ref()
+                .map_or((VK_NULL_HANDLE, VK_NULL_HANDLE), |pipe| {
+                    (pipe.pipeline, pipe.layout)
+                });
+            let vector_pipeline_handle = self
+                .vector_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline);
+            let vector_layout_h = self
+                .vector_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.layout);
+            let rect_stencil_h = self
+                .rect_stencil_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline);
+            let image_stencil_h = self
+                .image_stencil_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline);
+            let image_stencil_layout = self
+                .image_stencil_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.layout);
+            let text_stencil_h = self
+                .text_stencil_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline);
+            let text_stencil_layout = self
+                .text_stencil_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.layout);
+            let vector_stencil_h = self
+                .vector_stencil_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline);
+            let vector_stencil_layout = self
+                .vector_stencil_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.layout);
+            let vector_blend_h = self
+                .vector_blend_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline);
+            let vector_blend_layout = self
+                .vector_blend_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.layout);
+            let vector_blend_stencil_h = self
+                .vector_blend_stencil_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline);
+            let vector_blend_stencil_layout = self
+                .vector_blend_stencil_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.layout);
+            let clip_inc_h = self
+                .clip_inc_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline);
+            let clip_dec_h = self
+                .clip_dec_pipeline
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |pipe| pipe.pipeline);
+            let saved_rec = (
+                self.rec_origin_x,
+                self.rec_origin_y,
+                self.rec_width,
+                self.rec_height,
+            );
+            self.rec_origin_x = target.origin_x;
+            self.rec_origin_y = target.origin_y;
+            self.rec_width = tw;
+            self.rec_height = th;
             let mut clear_color = self.background;
             let mut started = false;
             let mut in_text = false;
+            let mut b_kind: Option<BKind> = None;
+            // Global command index through which the loop
+            // is inside a just-recorded layer range (the
+            // parent loop must not re-execute layer content).
+            let mut skip_until: i64 = -1;
             let mut first_instance = true;
             let mut image_bound = false;
             let mut vector_bound = false;
@@ -3237,7 +4545,11 @@ impl GpuBackend {
                         let clear_vals = [
                             VkClearValue {
                                 color: VkClearColorValueF32 {
-                                    float32: color_to_f32(clear_color),
+                                    float32: if target.is_layer {
+                                        [0.0; 4]
+                                    } else {
+                                        color_to_f32(clear_color)
+                                    },
                                 },
                             },
                             VkClearValue {
@@ -3252,8 +4564,8 @@ impl GpuBackend {
                             render_area: VkRect2D {
                                 offset: VkOffset2D { x: 0, y: 0 },
                                 extent: VkExtent2D {
-                                    width: self.physical.0 as u32,
-                                    height: self.physical.1 as u32,
+                                    width: tw,
+                                    height: th,
                                 },
                             },
                             clear_value_count: if first_instance { 2 } else { 0 },
@@ -3291,8 +4603,8 @@ impl GpuBackend {
                         let viewport = VkViewport {
                             x: 0.0,
                             y: 0.0,
-                            width: self.physical.0 as f32,
-                            height: self.physical.1 as f32,
+                            width: tw as f32,
+                            height: th as f32,
                             min_depth: 0.0,
                             max_depth: 1.0,
                         };
@@ -3468,8 +4780,8 @@ impl GpuBackend {
                     let full = VkRect2D {
                         offset: VkOffset2D { x: 0, y: 0 },
                         extent: VkExtent2D {
-                            width: self.physical.0 as u32,
-                            height: self.physical.1 as u32,
+                            width: tw,
+                            height: th,
                         },
                     };
                     self.ctx
@@ -3485,10 +4797,24 @@ impl GpuBackend {
                 }};
             }
 
-            for (cmd_idx, command) in commands.iter().enumerate() {
+            for (local_idx, command) in commands.iter().enumerate() {
+                let cmd_idx = base + local_idx;
+                if (cmd_idx as i64) <= skip_until {
+                    continue;
+                }
                 let was_text = in_text;
-                if in_text && !matches!(command, DrawCommand::DrawText { .. }) {
+                let b_continues = in_text
+                    && ((b_kind == Some(BKind::Text)
+                        && matches!(command, DrawCommand::DrawText { .. }))
+                        || (b_kind == Some(BKind::VectorBlend)
+                            && matches!(
+                                command,
+                                DrawCommand::DrawPath { paint, .. }
+                                    if paint.blend_mode != crate::core::BlendMode::SourceOver
+                            )));
+                if in_text && !b_continues {
                     end_pass!();
+                    b_kind = None;
                 }
                 match command {
                     DrawCommand::Clear(color) => {
@@ -3540,8 +4866,6 @@ impl GpuBackend {
                             } else {
                                 1.0
                             };
-                            let phys_w = self.physical.0.max(1) as f32;
-                            let phys_h = self.physical.1.max(1) as f32;
                             let mut corners = [(0.0f32, 0.0f32); 4];
                             let raw = [
                                 (rect.x, rect.y),
@@ -3551,10 +4875,8 @@ impl GpuBackend {
                             ];
                             for (i, (lx, ly)) in raw.iter().enumerate() {
                                 let p = transform.map_point(Point::new(*lx, *ly));
-                                corners[i] = (
-                                    p.x * density / phys_w * 2.0 - 1.0,
-                                    p.y * density / phys_h * 2.0 - 1.0,
-                                );
+                                corners[i] =
+                                    (self.rec_ndc_x(p.x * density), self.rec_ndc_y(p.y * density));
                             }
                             let first = self.append_clip_quad(corners);
                             draw_clip_writer!(clip_inc_h, first);
@@ -3579,7 +4901,192 @@ impl GpuBackend {
                             vector_bound = false;
                         }
                     }
-                    DrawCommand::DrawShadow { .. } => self.unsupported("DrawShadow"),
+                    DrawCommand::DrawShadow { rect, depth } => {
+                        let mut shadow_drawn = false;
+                        if target.is_layer {
+                            let plan = prepared
+                                .and_then(|scene| scene.shadows.get(cmd_idx))
+                                .and_then(|plan| plan.as_ref())
+                                .copied();
+                            let pp = prepared
+                                .and_then(|scene| scene.shadow_masks.get(cmd_idx))
+                                .and_then(|pp| pp.as_ref())
+                                .copied();
+                            let sets = prepared
+                                .and_then(|scene| scene.shadow_sets.get(cmd_idx))
+                                .and_then(|sets| sets.as_ref())
+                                .copied();
+                            match (plan, pp, sets) {
+                                (Some(sp), Some(pp), Some(sets)) if pp.w > 0 && pp.h > 0 => {
+                                    flush_batch!();
+                                    if in_text {
+                                        end_pass!();
+                                        b_kind = None;
+                                    }
+                                    self.ts_begin(cmd, query_pool, self::effects::TS_SHADOW);
+                                    self.draw_shadow_silhouette(cmd, sp.tmp_a, &pp)?;
+                                    self.blur_passes(
+                                        cmd,
+                                        sp.tmp_a,
+                                        sp.tmp_b,
+                                        sets.set_tmp_a_blur,
+                                        sets.set_tmp_b_blur,
+                                        sp.sigma_phys,
+                                    )?;
+                                    self.ensure_entry_sampled(cmd, sp.tmp_a)?;
+                                    begin_a!();
+                                    let stencil = clip_depth > 0;
+                                    let pipe = if stencil {
+                                        self.tint_stencil_pipeline.as_ref()
+                                    } else {
+                                        self.tint_pipeline.as_ref()
+                                    }
+                                    .expect("created in new");
+                                    self.bind_pipeline_only(cmd, pipe.pipeline)?;
+                                    if stencil {
+                                        self.ctx.lib.dev(
+                                            &self.ctx.lib.cmd_set_stencil_reference,
+                                            "vkCmdSetStencilReference",
+                                        )?(
+                                            cmd, VK_STENCIL_FACE_FRONT_AND_BACK_BIT, clip_depth
+                                        );
+                                    }
+                                    let set = if stencil {
+                                        sets.set_tmp_a_tint_stencil
+                                    } else {
+                                        sets.set_tmp_a_tint
+                                    };
+                                    self.bind_set_only(cmd, pipe.layout, set)?;
+                                    self.bind_effect_buffers(cmd)?;
+                                    let scissor = self.effective_scissor();
+                                    self.ctx
+                                        .lib
+                                        .dev(&self.ctx.lib.cmd_set_scissor, "vkCmdSetScissor")?(
+                                        cmd, 0, 1, &scissor,
+                                    );
+                                    let tint =
+                                        crate::core::ColorA::new(0, 15, 11, 200).premultiplied();
+                                    let ndc = Self::dev_rect_ndc(
+                                        target,
+                                        pp.x as f32,
+                                        pp.y as f32,
+                                        pp.w as f32,
+                                        pp.h as f32,
+                                    );
+                                    let first = self.append_effect_quad(
+                                        ndc,
+                                        Self::FULL_UV,
+                                        Self::ZERO_LOGICAL,
+                                        [0.0; 4],
+                                        [0.0; 4],
+                                        [
+                                            f32::from(tint.r) / 255.0,
+                                            f32::from(tint.g) / 255.0,
+                                            f32::from(tint.b) / 255.0,
+                                            f32::from(tint.a) / 255.0,
+                                        ],
+                                    );
+                                    self.draw_quad(cmd, first)?;
+                                    self.stats.draw_calls += 1;
+                                    self.stats.effect_passes += 1;
+                                    self.ts_end(cmd, query_pool);
+                                    image_bound = false;
+                                    vector_bound = false;
+                                    clip_bound = true;
+                                    shadow_drawn = true;
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            // Analytic elevation shadow (Painter::shadow
+                            // semantics on the opaque main surface).
+                            flush_batch!();
+                            begin_a!();
+                            self.ts_begin(cmd, query_pool, self::effects::TS_SHADOW);
+                            let stencil = clip_depth > 0;
+                            let pipe = if stencil {
+                                self.shadow_analytic_stencil_pipeline.as_ref()
+                            } else {
+                                self.shadow_analytic_pipeline.as_ref()
+                            }
+                            .expect("created in new");
+                            self.bind_pipeline_only(cmd, pipe.pipeline)?;
+                            if stencil {
+                                self.ctx.lib.dev(
+                                    &self.ctx.lib.cmd_set_stencil_reference,
+                                    "vkCmdSetStencilReference",
+                                )?(
+                                    cmd, VK_STENCIL_FACE_FRONT_AND_BACK_BIT, clip_depth
+                                );
+                            }
+                            self.bind_effect_buffers(cmd)?;
+                            let scissor = self.effective_scissor();
+                            self.ctx
+                                .lib
+                                .dev(&self.ctx.lib.cmd_set_scissor, "vkCmdSetScissor")?(
+                                cmd, 0, 1, &scissor,
+                            );
+                            let density = self.density;
+                            let x = scaled_coord(rect.x, density);
+                            let y = scaled_coord(rect.y, density);
+                            let w = scaled_size(rect.width, density);
+                            let h = scaled_size(rect.height, density);
+                            let radius = scaled_size(rect.radius, density);
+                            let offset = scaled_size(usize::from(*depth), density);
+                            let spread = offset.saturating_mul(2);
+                            let area_left = (x - spread as i128).max(scissor.offset.x as i128);
+                            let area_top =
+                                (y + offset as i128 - spread as i128).max(scissor.offset.y as i128);
+                            let area_right = (x + w as i128 + spread as i128)
+                                .min(scissor.offset.x as i128 + scissor.extent.width as i128);
+                            let area_bottom = (y + h as i128 + spread as i128)
+                                .min(scissor.offset.y as i128 + scissor.extent.height as i128);
+                            if area_right > area_left && area_bottom > area_top {
+                                let left_edge =
+                                    (x + radius as i128).clamp(area_left, area_right) as f32;
+                                let right_edge = (x + w as i128 - radius as i128)
+                                    .clamp(area_left, area_right)
+                                    as f32;
+                                let ndc = Self::dev_rect_ndc(
+                                    target,
+                                    area_left as f32,
+                                    area_top as f32,
+                                    (area_right - area_left) as f32,
+                                    (area_bottom - area_top) as f32,
+                                );
+                                let logical = [
+                                    (area_left as f32, area_top as f32),
+                                    (area_right as f32, area_top as f32),
+                                    (area_right as f32, area_bottom as f32),
+                                    (area_left as f32, area_bottom as f32),
+                                ];
+                                let peak = 24.0 + f32::from((*depth).min(16)) * 3.0;
+                                let first = self.append_effect_quad(
+                                    ndc,
+                                    [
+                                        (left_edge, right_edge),
+                                        (left_edge, right_edge),
+                                        (left_edge, right_edge),
+                                        (left_edge, right_edge),
+                                    ],
+                                    logical,
+                                    [x as f32, y as f32, w as f32, h as f32],
+                                    [radius as f32, offset as f32, spread as f32, peak],
+                                    [0.0, 15.0 / 255.0, 11.0 / 255.0, 1.0],
+                                );
+                                self.draw_quad(cmd, first)?;
+                                self.stats.draw_calls += 1;
+                                shadow_drawn = true;
+                            }
+                            self.ts_end(cmd, query_pool);
+                            image_bound = false;
+                            vector_bound = false;
+                            clip_bound = true;
+                        }
+                        if !shadow_drawn {
+                            self.unsupported("DrawShadow");
+                        }
+                    }
                     DrawCommand::DrawImage {
                         image,
                         rect,
@@ -3668,7 +5175,18 @@ impl GpuBackend {
                                     // the scratch (input
                                     // attachment source) before
                                     // blending into the target.
-                                    self.prepare_text_segment(cmd, present_image)?;
+                                    {
+                                        let layout = self.scratch_layout_of(target);
+                                        let new_layout = self.snapshot_segment(
+                                            cmd,
+                                            target.color_image,
+                                            target.final_layout,
+                                            target.scratch_image,
+                                            layout,
+                                            (tw, th),
+                                        )?;
+                                        self.store_scratch_layout(target, new_layout);
+                                    }
                                     let begin_info = VkRenderPassBeginInfo {
                                         s_type: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                                         p_next: std::ptr::null(),
@@ -3677,8 +5195,8 @@ impl GpuBackend {
                                         render_area: VkRect2D {
                                             offset: VkOffset2D { x: 0, y: 0 },
                                             extent: VkExtent2D {
-                                                width: self.physical.0 as u32,
-                                                height: self.physical.1 as u32,
+                                                width: tw,
+                                                height: th,
                                             },
                                         },
                                         clear_value_count: 0,
@@ -3719,8 +5237,8 @@ impl GpuBackend {
                                     let viewport = VkViewport {
                                         x: 0.0,
                                         y: 0.0,
-                                        width: self.physical.0 as f32,
-                                        height: self.physical.1 as f32,
+                                        width: tw as f32,
+                                        height: th as f32,
                                         min_depth: 0.0,
                                         max_depth: 1.0,
                                     };
@@ -3759,6 +5277,7 @@ impl GpuBackend {
                                         cmd, index_buffer, 0, VK_INDEX_TYPE_UINT32
                                     );
                                     in_text = true;
+                                    b_kind = Some(BKind::Text);
                                 }
                                 self.draw_text_run(
                                     cmd,
@@ -3770,6 +5289,7 @@ impl GpuBackend {
                                     },
                                     input_view,
                                     clip_depth > 0,
+                                    target.is_layer,
                                 )?;
                             }
                             _ => self.unsupported("DrawText"),
@@ -3780,140 +5300,437 @@ impl GpuBackend {
                         transform,
                         paint,
                     } => {
-                        let rect_grad = if paint.style == crate::core::PaintStyle::Fill
-                            && paint.blend_mode == crate::core::BlendMode::SourceOver
-                        {
-                            path_rect_logical(path, *transform, self.density).and_then(|rect| {
-                                pack_gradient(paint, *transform).map(|grad| (rect, grad))
-                            })
-                        } else {
-                            None
-                        };
-                        match rect_grad {
-                            Some((rect, grad)) => {
-                                append_batched!(rect, grad, 0.0);
-                            }
-                            None => {
-                                let prepared_path = prepared
-                                    .and_then(|scene| scene.paths.get(cmd_idx))
-                                    .and_then(|path| path.as_ref());
-                                let mut drawn = false;
-                                if let Some(pp) = prepared_path
-                                    && !vector_pipeline_handle.is_null()
-                                {
-                                    if pp.w == 0 || pp.h == 0 {
-                                        // Prepared empty mask:
-                                        // CPU draws nothing too.
-                                        drawn = true;
-                                    } else if let Some(grad) = pack_gradient(paint, *transform) {
-                                        flush_batch!();
-                                        begin_a!();
-                                        if !vector_bound || clip_bound {
-                                            self.ctx.lib.dev(
-                                                &self.ctx.lib.cmd_bind_pipeline,
-                                                "vkCmdBindPipeline",
-                                            )?(
+                        if paint.blend_mode != crate::core::BlendMode::SourceOver {
+                            // Advanced blend: B-segment with the
+                            // destination snapshot (input
+                            // attachment), like text.
+                            flush_batch!();
+                            let prepared_path = prepared
+                                .and_then(|scene| scene.paths.get(cmd_idx))
+                                .and_then(|path| path.as_ref());
+                            let mut drawn = false;
+                            if let Some(pp) = prepared_path
+                                && !vector_blend_h.is_null()
+                            {
+                                if pp.w == 0 || pp.h == 0 {
+                                    drawn = true;
+                                } else if let Some(grad) = pack_gradient(paint, *transform) {
+                                    // One snapshot per blend draw: consecutive
+                                    // blend draws must read the destination
+                                    // updated by previous draws (no stale reads).
+                                    if in_text {
+                                        end_pass!();
+                                        b_kind = None;
+                                    }
+                                    {
+                                        if started {
+                                            end_pass!();
+                                        } else if first_instance {
+                                            begin_a!();
+                                            end_pass!();
+                                        }
+                                        {
+                                            let layout = self.scratch_layout_of(target);
+                                            let new_layout = self.snapshot_segment(
                                                 cmd,
-                                                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                                if clip_depth > 0 {
-                                                    vector_stencil_h
-                                                } else {
-                                                    vector_pipeline_handle
+                                                target.color_image,
+                                                target.final_layout,
+                                                target.scratch_image,
+                                                layout,
+                                                (tw, th),
+                                            )?;
+                                            self.store_scratch_layout(target, new_layout);
+                                        }
+                                        let begin_info = VkRenderPassBeginInfo {
+                                            s_type: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                                            p_next: std::ptr::null(),
+                                            render_pass: rp_text,
+                                            framebuffer: fb_text,
+                                            render_area: VkRect2D {
+                                                offset: VkOffset2D { x: 0, y: 0 },
+                                                extent: VkExtent2D {
+                                                    width: tw,
+                                                    height: th,
                                                 },
-                                            );
+                                            },
+                                            clear_value_count: 0,
+                                            p_clear_values: std::ptr::null(),
+                                        };
+                                        self.ctx.lib.dev(
+                                            &self.ctx.lib.cmd_begin_render_pass,
+                                            "vkCmdBeginRenderPass",
+                                        )?(
+                                            cmd, &begin_info, VK_SUBPASS_CONTENTS_INLINE
+                                        );
+                                        self.ctx.lib.dev(
+                                            &self.ctx.lib.cmd_next_subpass,
+                                            "vkCmdNextSubpass",
+                                        )?(
+                                            cmd, VK_SUBPASS_CONTENTS_INLINE
+                                        );
+                                        self.ctx.lib.dev(
+                                            &self.ctx.lib.cmd_bind_pipeline,
+                                            "vkCmdBindPipeline",
+                                        )?(
+                                            cmd,
+                                            VK_PIPELINE_BIND_POINT_GRAPHICS,
                                             if clip_depth > 0 {
+                                                vector_blend_stencil_h
+                                            } else {
+                                                vector_blend_h
+                                            },
+                                        );
+                                        if clip_depth > 0 {
+                                            self.ctx.lib.dev(
+                                                &self.ctx.lib.cmd_set_stencil_reference,
+                                                "vkCmdSetStencilReference",
+                                            )?(
+                                                cmd, VK_STENCIL_FACE_FRONT_AND_BACK_BIT, clip_depth
+                                            );
+                                        }
+                                        let viewport = VkViewport {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            width: tw as f32,
+                                            height: th as f32,
+                                            min_depth: 0.0,
+                                            max_depth: 1.0,
+                                        };
+                                        self.ctx.lib.dev(
+                                            &self.ctx.lib.cmd_set_viewport,
+                                            "vkCmdSetViewport",
+                                        )?(
+                                            cmd, 0, 1, &viewport
+                                        );
+                                        let scissor = self.effective_scissor();
+                                        self.ctx.lib.dev(
+                                            &self.ctx.lib.cmd_set_scissor,
+                                            "vkCmdSetScissor",
+                                        )?(
+                                            cmd, 0, 1, &scissor
+                                        );
+                                        let vertex_buffer = self
+                                            .vector_blend_vertex_buffer
+                                            .as_ref()
+                                            .expect("capacity ensured")
+                                            .buffer;
+                                        let zero_offset: VkDeviceSize = 0;
+                                        self.ctx.lib.dev(
+                                            &self.ctx.lib.cmd_bind_vertex_buffers,
+                                            "vkCmdBindVertexBuffers",
+                                        )?(
+                                            cmd, 0, 1, &vertex_buffer, &zero_offset
+                                        );
+                                        let index_buffer = self
+                                            .vector_blend_index_buffer
+                                            .as_ref()
+                                            .expect("capacity ensured")
+                                            .buffer;
+                                        self.ctx.lib.dev(
+                                            &self.ctx.lib.cmd_bind_index_buffer,
+                                            "vkCmdBindIndexBuffer",
+                                        )?(
+                                            cmd, index_buffer, 0, VK_INDEX_TYPE_UINT32
+                                        );
+                                        in_text = true;
+                                        b_kind = Some(BKind::VectorBlend);
+                                    }
+                                    let set = self.ensure_vector_blend_set(
+                                        input_view,
+                                        pp.view,
+                                        clip_depth > 0,
+                                    )?;
+                                    self.ctx.lib.dev(
+                                        &self.ctx.lib.cmd_bind_descriptor_sets,
+                                        "vkCmdBindDescriptorSets",
+                                    )?(
+                                        cmd,
+                                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                        if clip_depth > 0 {
+                                            vector_blend_stencil_layout
+                                        } else {
+                                            vector_blend_layout
+                                        },
+                                        0,
+                                        1,
+                                        &set,
+                                        0,
+                                        std::ptr::null(),
+                                    );
+                                    let scissor = self.effective_scissor();
+                                    self.ctx
+                                        .lib
+                                        .dev(&self.ctx.lib.cmd_set_scissor, "vkCmdSetScissor")?(
+                                        cmd, 0, 1, &scissor,
+                                    );
+                                    let first_index = self.append_vector_blend_quad(
+                                        pp,
+                                        &grad,
+                                        paint.blend_mode,
+                                        !target.is_layer,
+                                    );
+                                    self.ctx
+                                        .lib
+                                        .dev(&self.ctx.lib.cmd_draw_indexed, "vkCmdDrawIndexed")?(
+                                        cmd,
+                                        6,
+                                        1,
+                                        first_index,
+                                        0,
+                                        0,
+                                    );
+                                    self.stats.draw_calls += 1;
+                                    self.stats.vector_triangles += 2;
+                                    drawn = true;
+                                }
+                            }
+                            if !drawn {
+                                self.unsupported("DrawPath");
+                            }
+                        } else {
+                            let rect_grad = if paint.style == crate::core::PaintStyle::Fill
+                                && paint.blend_mode == crate::core::BlendMode::SourceOver
+                            {
+                                path_rect_logical(path, *transform, self.density).and_then(|rect| {
+                                    pack_gradient(paint, *transform).map(|grad| (rect, grad))
+                                })
+                            } else {
+                                None
+                            };
+                            match rect_grad {
+                                Some((rect, grad)) => {
+                                    append_batched!(rect, grad, 0.0);
+                                }
+                                None => {
+                                    let prepared_path = prepared
+                                        .and_then(|scene| scene.paths.get(cmd_idx))
+                                        .and_then(|path| path.as_ref());
+                                    let mut drawn = false;
+                                    if let Some(pp) = prepared_path
+                                        && !vector_pipeline_handle.is_null()
+                                    {
+                                        if pp.w == 0 || pp.h == 0 {
+                                            // Prepared empty mask:
+                                            // CPU draws nothing too.
+                                            drawn = true;
+                                        } else if let Some(grad) = pack_gradient(paint, *transform)
+                                        {
+                                            flush_batch!();
+                                            begin_a!();
+                                            if !vector_bound || clip_bound {
                                                 self.ctx.lib.dev(
-                                                    &self.ctx.lib.cmd_set_stencil_reference,
-                                                    "vkCmdSetStencilReference",
+                                                    &self.ctx.lib.cmd_bind_pipeline,
+                                                    "vkCmdBindPipeline",
                                                 )?(
                                                     cmd,
-                                                    VK_STENCIL_FACE_FRONT_AND_BACK_BIT,
-                                                    clip_depth,
+                                                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                                    if clip_depth > 0 {
+                                                        vector_stencil_h
+                                                    } else {
+                                                        vector_pipeline_handle
+                                                    },
                                                 );
-                                            }
-                                            let vertex_buffer = self
-                                                .vector_vertex_buffer
-                                                .as_ref()
-                                                .expect("capacity ensured")
-                                                .buffer;
-                                            let zero_offset: VkDeviceSize = 0;
-                                            self.ctx.lib.dev(
-                                                &self.ctx.lib.cmd_bind_vertex_buffers,
-                                                "vkCmdBindVertexBuffers",
-                                            )?(
-                                                cmd, 0, 1, &vertex_buffer, &zero_offset
-                                            );
-                                            let index_buffer = self
-                                                .vector_index_buffer
-                                                .as_ref()
-                                                .expect("capacity ensured")
-                                                .buffer;
-                                            self.ctx.lib.dev(
-                                                &self.ctx.lib.cmd_bind_index_buffer,
-                                                "vkCmdBindIndexBuffer",
-                                            )?(
-                                                cmd, index_buffer, 0, VK_INDEX_TYPE_UINT32
-                                            );
-                                            vector_bound = true;
-                                            image_bound = false;
-                                            clip_bound = false;
-                                        }
-                                        let chosen_set = if clip_depth > 0 {
-                                            pp.set_stencil
-                                        } else {
-                                            pp.set
-                                        };
-                                        if chosen_set.is_null() {
-                                            drawn = false;
-                                        } else {
-                                            self.ctx.lib.dev(
-                                                &self.ctx.lib.cmd_bind_descriptor_sets,
-                                                "vkCmdBindDescriptorSets",
-                                            )?(
-                                                cmd,
-                                                VK_PIPELINE_BIND_POINT_GRAPHICS,
                                                 if clip_depth > 0 {
-                                                    vector_stencil_layout
-                                                } else {
-                                                    vector_layout_h
-                                                },
-                                                0,
-                                                1,
-                                                &chosen_set,
-                                                0,
-                                                std::ptr::null(),
-                                            );
-                                            let scissor = self.effective_scissor();
-                                            self.ctx.lib.dev(
-                                                &self.ctx.lib.cmd_set_scissor,
-                                                "vkCmdSetScissor",
-                                            )?(
-                                                cmd, 0, 1, &scissor
-                                            );
-                                            let first_index = self.append_vector_quad(pp, &grad);
-                                            self.ctx.lib.dev(
-                                                &self.ctx.lib.cmd_draw_indexed,
-                                                "vkCmdDrawIndexed",
-                                            )?(
-                                                cmd, 6, 1, first_index, 0, 0
-                                            );
-                                            self.stats.draw_calls += 1;
-                                            self.stats.vector_triangles += 2;
-                                            drawn = true;
+                                                    self.ctx.lib.dev(
+                                                        &self.ctx.lib.cmd_set_stencil_reference,
+                                                        "vkCmdSetStencilReference",
+                                                    )?(
+                                                        cmd,
+                                                        VK_STENCIL_FACE_FRONT_AND_BACK_BIT,
+                                                        clip_depth,
+                                                    );
+                                                }
+                                                let vertex_buffer = self
+                                                    .vector_vertex_buffer
+                                                    .as_ref()
+                                                    .expect("capacity ensured")
+                                                    .buffer;
+                                                let zero_offset: VkDeviceSize = 0;
+                                                self.ctx.lib.dev(
+                                                    &self.ctx.lib.cmd_bind_vertex_buffers,
+                                                    "vkCmdBindVertexBuffers",
+                                                )?(
+                                                    cmd, 0, 1, &vertex_buffer, &zero_offset
+                                                );
+                                                let index_buffer = self
+                                                    .vector_index_buffer
+                                                    .as_ref()
+                                                    .expect("capacity ensured")
+                                                    .buffer;
+                                                self.ctx.lib.dev(
+                                                    &self.ctx.lib.cmd_bind_index_buffer,
+                                                    "vkCmdBindIndexBuffer",
+                                                )?(
+                                                    cmd, index_buffer, 0, VK_INDEX_TYPE_UINT32
+                                                );
+                                                vector_bound = true;
+                                                image_bound = false;
+                                                clip_bound = false;
+                                            }
+                                            let chosen_set = if clip_depth > 0 {
+                                                pp.set_stencil
+                                            } else {
+                                                pp.set
+                                            };
+                                            if chosen_set.is_null() {
+                                                drawn = false;
+                                            } else {
+                                                self.ctx.lib.dev(
+                                                    &self.ctx.lib.cmd_bind_descriptor_sets,
+                                                    "vkCmdBindDescriptorSets",
+                                                )?(
+                                                    cmd,
+                                                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                                    if clip_depth > 0 {
+                                                        vector_stencil_layout
+                                                    } else {
+                                                        vector_layout_h
+                                                    },
+                                                    0,
+                                                    1,
+                                                    &chosen_set,
+                                                    0,
+                                                    std::ptr::null(),
+                                                );
+                                                let scissor = self.effective_scissor();
+                                                self.ctx.lib.dev(
+                                                    &self.ctx.lib.cmd_set_scissor,
+                                                    "vkCmdSetScissor",
+                                                )?(
+                                                    cmd, 0, 1, &scissor
+                                                );
+                                                let first_index =
+                                                    self.append_vector_quad(pp, &grad);
+                                                self.ctx.lib.dev(
+                                                    &self.ctx.lib.cmd_draw_indexed,
+                                                    "vkCmdDrawIndexed",
+                                                )?(
+                                                    cmd, 6, 1, first_index, 0, 0
+                                                );
+                                                self.stats.draw_calls += 1;
+                                                self.stats.vector_triangles += 2;
+                                                drawn = true;
+                                            }
                                         }
                                     }
-                                }
-                                if !drawn {
-                                    self.unsupported("DrawPath");
+                                    if !drawn {
+                                        self.unsupported("DrawPath");
+                                    }
                                 }
                             }
                         }
                     }
-                    DrawCommand::BeginLayer { .. } => self.unsupported("BeginLayer"),
-                    DrawCommand::EndLayer => self.unsupported("EndLayer"),
-                    DrawCommand::DrawBackdropBlur { .. } => self.unsupported("DrawBackdropBlur"),
-                    DrawCommand::PushOpacityMask(_) => self.unsupported("PushOpacityMask"),
-                    DrawCommand::PopOpacityMask => self.unsupported("PopOpacityMask"),
+                    DrawCommand::BeginLayer { .. } => {
+                        flush_batch!();
+                        if in_text {
+                            end_pass!();
+                            b_kind = None;
+                        } else if started {
+                            end_pass!();
+                        }
+                        let plan = prepared
+                            .and_then(|scene| scene.layers.get(cmd_idx))
+                            .and_then(|plan| plan.as_ref());
+                        match plan {
+                            Some(plan) if plan.entry != self::composition::NO_ENTRY => {
+                                skip_until = plan.end_idx as i64;
+                                self.stats.layer_depth_max =
+                                    self.stats.layer_depth_max.max(depth + 1);
+                                let saved_clip_len = self.clip_stack.len();
+                                let end_global = plan.end_idx.min(base + commands.len());
+                                let local_begin = cmd_idx + 1 - base;
+                                let local_end = end_global - base;
+                                let layer_target = self.layer_record_target(plan);
+                                let sets = prepared
+                                    .and_then(|scene| scene.layer_sets.get(cmd_idx))
+                                    .and_then(|sets| sets.as_ref())
+                                    .copied();
+                                self.record_into(
+                                    cmd,
+                                    &layer_target,
+                                    &commands[local_begin..local_end],
+                                    cmd_idx + 1,
+                                    prepared,
+                                    query_pool,
+                                    false,
+                                    depth + 1,
+                                )?;
+                                self.clip_stack.truncate(saved_clip_len);
+                                first_instance = self.end_layer_composite(
+                                    cmd,
+                                    target,
+                                    plan,
+                                    sets.as_ref(),
+                                    prepared,
+                                    clip_depth,
+                                    first_instance,
+                                    query_pool,
+                                )?;
+                                started = false;
+                                in_text = false;
+                                b_kind = None;
+                                image_bound = false;
+                                vector_bound = false;
+                                clip_bound = false;
+                                rect_stencil_bound = false;
+                                self.stats.layers_completed += 1;
+                            }
+                            Some(plan) => {
+                                // Degenerate layer: CPU drops the
+                                // content (empty surface).
+                                skip_until = plan.end_idx as i64;
+                            }
+                            None => self.unsupported("BeginLayer"),
+                        }
+                    }
+                    DrawCommand::EndLayer => {
+                        // Handled by BeginLayer ranges; a stray
+                        // EndLayer is ignored (like the CPU path).
+                    }
+                    DrawCommand::DrawBackdropBlur { .. } => {
+                        let plan = prepared
+                            .and_then(|scene| scene.backdrops.get(cmd_idx))
+                            .and_then(|plan| plan.as_ref())
+                            .copied();
+                        if let Some(bp) = plan {
+                            let sets = prepared
+                                .and_then(|scene| scene.backdrop_sets.get(cmd_idx))
+                                .and_then(|sets| sets.as_ref())
+                                .copied();
+                            flush_batch!();
+                            if in_text {
+                                end_pass!();
+                                b_kind = None;
+                            } else if started {
+                                end_pass!();
+                            } else if first_instance {
+                                begin_a!();
+                                end_pass!();
+                            }
+                            if let Some(sets) = sets {
+                                first_instance = self.run_backdrop(
+                                    cmd,
+                                    target,
+                                    &bp,
+                                    &sets,
+                                    clip_depth,
+                                    first_instance,
+                                    query_pool,
+                                )?;
+                            }
+                            started = false;
+                            in_text = false;
+                            b_kind = None;
+                            image_bound = false;
+                            vector_bound = false;
+                            clip_bound = false;
+                            rect_stencil_bound = false;
+                        }
+                    }
+                    DrawCommand::PushOpacityMask(_) | DrawCommand::PopOpacityMask => {
+                        // Captured by the planner at BeginLayer;
+                        // no recording-time effect.
+                    }
                 }
             }
             flush_batch!();
@@ -3923,7 +5740,7 @@ impl GpuBackend {
                 begin_a!();
                 end_pass!();
             }
-            if !query_pool.is_null() {
+            if top_level && !query_pool.is_null() {
                 self.ctx
                     .lib
                     .dev(&self.ctx.lib.cmd_write_timestamp, "vkCmdWriteTimestamp")?(
@@ -3933,6 +5750,13 @@ impl GpuBackend {
                     1,
                 );
             }
+            if let self::composition::ScratchOwner::Pool(idx) = target.scratch_owner {
+                self.target_pool.get_mut(idx).color_layout = target.final_layout;
+            }
+            self.rec_origin_x = saved_rec.0;
+            self.rec_origin_y = saved_rec.1;
+            self.rec_width = saved_rec.2;
+            self.rec_height = saved_rec.3;
             Ok(())
         }
     }
@@ -3940,6 +5764,58 @@ impl GpuBackend {
     /// Uploads the CPU-built vertex slice (host-coherent:
     /// map+copy is the whole transfer, no flush by design).
     fn upload_vertices(&mut self) -> GpuResult<()> {
+        if !self.vector_blend_vertices.is_empty() {
+            if let Some(buffer) = self.vector_blend_vertex_buffer.as_mut() {
+                let mapped = buffer.map(&self.ctx)?;
+                // SAFETY: mapped region sized by prescan.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        self.vector_blend_vertices.as_ptr().cast::<u8>(),
+                        mapped,
+                        self.vector_blend_vertices.len() * 4,
+                    );
+                }
+                buffer.unmap(&self.ctx);
+            }
+            if let Some(buffer) = self.vector_blend_index_buffer.as_mut() {
+                let mapped = buffer.map(&self.ctx)?;
+                // SAFETY: mapped region sized by prescan.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        self.vector_blend_indices.as_ptr().cast::<u8>(),
+                        mapped,
+                        self.vector_blend_indices.len() * 4,
+                    );
+                }
+                buffer.unmap(&self.ctx);
+            }
+        }
+        if !self.effect_vertices.is_empty() {
+            if let Some(buffer) = self.effect_vertex_buffer.as_mut() {
+                let mapped = buffer.map(&self.ctx)?;
+                // SAFETY: mapped region sized by prescan.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        self.effect_vertices.as_ptr().cast::<u8>(),
+                        mapped,
+                        self.effect_vertices.len() * 4,
+                    );
+                }
+                buffer.unmap(&self.ctx);
+            }
+            if let Some(buffer) = self.effect_index_buffer.as_mut() {
+                let mapped = buffer.map(&self.ctx)?;
+                // SAFETY: mapped region sized by prescan.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        self.effect_indices.as_ptr().cast::<u8>(),
+                        mapped,
+                        self.effect_indices.len() * 4,
+                    );
+                }
+                buffer.unmap(&self.ctx);
+            }
+        }
         if !self.clip_vertices.is_empty() {
             if let Some(buffer) = self.clip_vertex_buffer.as_mut() {
                 let mapped = buffer.map(&self.ctx)?;
@@ -4283,6 +6159,227 @@ impl GpuBackend {
         Ok(())
     }
 
+    /// Appends one advanced-blend vector quad (61-float
+    /// stride: vector layout + blend mode + opaque/bg).
+    fn append_vector_blend_quad(
+        &mut self,
+        pp: &PreparedPath,
+        grad: &GradAttrs,
+        blend_mode: crate::core::BlendMode,
+        opaque_dst: bool,
+    ) -> u32 {
+        let base = (self.vector_blend_vertices.len() / 61) as u32;
+        let first_index = self.vector_blend_indices.len() as u32;
+        let density = if self.density > 0.0 {
+            self.density
+        } else {
+            1.0
+        };
+        let (x, y) = (pp.x as f32, pp.y as f32);
+        let (x1, y1) = (x + pp.w as f32, y + pp.h as f32);
+        let (mut stops, mut positions, mut count, mut kind) =
+            (grad.stops, grad.positions, grad.count, grad.kind);
+        if kind < 0.5 {
+            let a = grad.top[3];
+            let pm = [grad.top[0] * a, grad.top[1] * a, grad.top[2] * a, a];
+            stops[0] = pm;
+            stops[1] = pm;
+            positions = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            count = 2.0;
+            kind = 1.0;
+        }
+        let mode = self::composition::blend::blend_mode_index(blend_mode);
+        let bg = self.background;
+        let tail = [
+            mode,
+            f32::from(bg.0) / 255.0,
+            f32::from(bg.1) / 255.0,
+            f32::from(bg.2) / 255.0,
+            if opaque_dst { 1.0 } else { 0.0 },
+        ];
+        let corners = [
+            (x, y, 0.0f32, 0.0f32),
+            (x1, y, 1.0, 0.0),
+            (x1, y1, 1.0, 1.0),
+            (x, y1, 0.0, 1.0),
+        ];
+        for (px, py, u, v) in corners {
+            self.vector_blend_vertices.extend_from_slice(&[
+                self.rec_ndc_x(px),
+                self.rec_ndc_y(py),
+                px / density,
+                py / density,
+                u,
+                v,
+                grad.from[0],
+                grad.from[1],
+                grad.to[0],
+                grad.to[1],
+                grad.center[0],
+                grad.center[1],
+                grad.radius,
+                kind,
+            ]);
+            for stop in &stops {
+                self.vector_blend_vertices.extend_from_slice(stop);
+            }
+            self.vector_blend_vertices
+                .extend_from_slice(&positions[0..4]);
+            self.vector_blend_vertices
+                .extend_from_slice(&positions[4..8]);
+            self.vector_blend_vertices.extend_from_slice(&[count, 0.0]);
+            self.vector_blend_vertices.extend_from_slice(&tail);
+        }
+        self.vector_blend_indices.extend_from_slice(&[
+            base,
+            base + 1,
+            base + 2,
+            base,
+            base + 2,
+            base + 3,
+        ]);
+        first_index
+    }
+
+    /// Allocates a two-binding set: input attachment
+    /// (binding 0, null sampler) + combined sampler.
+    fn alloc_input_sampler_set(
+        &mut self,
+        set_layout: VkDescriptorSetLayout,
+        input_view: VkImageView,
+        tex_view: VkImageView,
+    ) -> GpuResult<VkDescriptorSet> {
+        let alloc_info = VkDescriptorSetAllocateInfo {
+            s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            p_next: std::ptr::null(),
+            descriptor_pool: self.descriptor_pool,
+            descriptor_set_count: 1,
+            p_set_layouts: &set_layout,
+        };
+        let mut set: VkDescriptorSet = VK_NULL_HANDLE;
+        let allocate = self.ctx.lib.dev(
+            &self.ctx.lib.allocate_descriptor_sets,
+            "vkAllocateDescriptorSets",
+        )?;
+        // SAFETY: pool/layout from this backend.
+        unsafe {
+            if let Err(error) = check(
+                allocate(self.ctx.device, &alloc_info, &mut set),
+                "vkAllocateDescriptorSets",
+            ) {
+                self.idle();
+                self.process_retired_forced();
+                check(
+                    allocate(self.ctx.device, &alloc_info, &mut set),
+                    "vkAllocateDescriptorSets(retry)",
+                )
+                .map_err(|_| error)?;
+            }
+        }
+        let input_info = VkDescriptorImageInfo {
+            sampler: VK_NULL_HANDLE,
+            image_view: input_view,
+            image_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        let tex_info = VkDescriptorImageInfo {
+            sampler: self.sampler,
+            image_view: tex_view,
+            image_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        let writes = [
+            VkWriteDescriptorSet {
+                s_type: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                p_next: std::ptr::null(),
+                dst_set: set,
+                dst_binding: 0,
+                dst_array_element: 0,
+                descriptor_count: 1,
+                descriptor_type: VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
+                p_image_info: &input_info,
+                p_buffer_info: std::ptr::null(),
+                p_texel_buffer_view: std::ptr::null(),
+            },
+            VkWriteDescriptorSet {
+                s_type: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                p_next: std::ptr::null(),
+                dst_set: set,
+                dst_binding: 1,
+                dst_array_element: 0,
+                descriptor_count: 1,
+                descriptor_type: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                p_image_info: &tex_info,
+                p_buffer_info: std::ptr::null(),
+                p_texel_buffer_view: std::ptr::null(),
+            },
+        ];
+        // SAFETY: set freshly allocated; writes complete.
+        unsafe {
+            self.ctx.lib.dev(
+                &self.ctx.lib.update_descriptor_sets,
+                "vkUpdateDescriptorSets",
+            )?(
+                self.ctx.device,
+                writes.len() as u32,
+                writes.as_ptr(),
+                0,
+                std::ptr::null(),
+            );
+        }
+        Ok(set)
+    }
+
+    fn ensure_vector_blend_set(
+        &mut self,
+        scratch_view: VkImageView,
+        mask_view: VkImageView,
+        stencil_variant: bool,
+    ) -> GpuResult<VkDescriptorSet> {
+        let key = (scratch_view as usize, mask_view as usize, stencil_variant);
+        if let Some(set) = self.vector_blend_sets.get(&key) {
+            return Ok(*set);
+        }
+        let layout = if stencil_variant {
+            self.vector_blend_stencil_pipeline
+                .as_ref()
+                .expect("created in new")
+                .set_layout
+        } else {
+            self.vector_blend_pipeline
+                .as_ref()
+                .expect("created in new")
+                .set_layout
+        };
+        let set = self.alloc_input_sampler_set(layout, scratch_view, mask_view)?;
+        self.vector_blend_sets.insert(key, set);
+        Ok(set)
+    }
+
+    fn ensure_blend_set(
+        &mut self,
+        scratch_view: VkImageView,
+        tex_view: VkImageView,
+        stencil_variant: bool,
+    ) -> GpuResult<VkDescriptorSet> {
+        let key = (scratch_view as usize, tex_view as usize, stencil_variant);
+        if let Some(set) = self.blend_sets.get(&key) {
+            return Ok(*set);
+        }
+        let layout = if stencil_variant {
+            self.blend_stencil_pipeline
+                .as_ref()
+                .expect("created in new")
+                .set_layout
+        } else {
+            self.blend_pipeline
+                .as_ref()
+                .expect("created in new")
+                .set_layout
+        };
+        let set = self.alloc_input_sampler_set(layout, scratch_view, tex_view)?;
+        self.blend_sets.insert(key, set);
+        Ok(set)
+    }
+
     /// Appends one coverage-mask quad (56-float vertices +
     /// 6 indices) and returns its first index. Solid brushes
     /// (grad kind 0) are encoded as a two-stop linear ramp
@@ -4290,8 +6387,6 @@ impl GpuBackend {
     fn append_vector_quad(&mut self, pp: &PreparedPath, grad: &GradAttrs) -> u32 {
         let base = (self.vector_vertices.len() / 56) as u32;
         let first_index = self.vector_indices.len() as u32;
-        let phys_w = self.physical.0.max(1) as f32;
-        let phys_h = self.physical.1.max(1) as f32;
         let density = if self.density > 0.0 {
             self.density
         } else {
@@ -4318,8 +6413,8 @@ impl GpuBackend {
         ];
         for (px, py, u, v) in corners {
             self.vector_vertices.extend_from_slice(&[
-                px / phys_w * 2.0 - 1.0,
-                py / phys_h * 2.0 - 1.0,
+                self.rec_ndc_x(px),
+                self.rec_ndc_y(py),
                 px / density,
                 py / density,
                 u,
@@ -4358,11 +6453,16 @@ impl GpuBackend {
         let base = (self.vertices.len() / RECT_VERTEX_FLOATS) as u32;
         let (x, y) = (rect.x, rect.y);
         let (x1, y1) = (rect.x + rect.width, rect.y + rect.height);
-        let phys_w = self.physical.0.max(1) as f32;
-        let phys_h = self.physical.1.max(1) as f32;
+        let density = if self.density > 0.0 {
+            self.density
+        } else {
+            1.0
+        };
         for (px, py) in [(x, y), (x1, y), (x1, y1), (x, y1)] {
-            let nx = px / phys_w * 2.0 - 1.0;
-            let ny = py / phys_h * 2.0 - 1.0;
+            // px/py are logical; NDC needs physical pixels
+            // in the recording target.
+            let nx = self.rec_ndc_x(px * density);
+            let ny = self.rec_ndc_y(py * density);
             self.vertices.extend_from_slice(&[
                 nx,
                 ny,
@@ -4626,6 +6726,48 @@ impl GpuBackend {
                     (ticks[1] - ticks[0]) as f64 * f64::from(self.ctx.info.timestamp_period);
                 self.stats.gpu_time_ns = delta.round() as u64;
             }
+            // Per-effect segment durations (labels recorded
+            // during the frame that just finished). Only
+            // slots up to the last written one are read:
+            // WAIT_BIT on never-written queries would block
+            // forever.
+            if !self.ts_labels.is_empty() {
+                let written = self
+                    .ts_labels
+                    .iter()
+                    .map(|&(_, end, _)| end + 1)
+                    .max()
+                    .unwrap_or(2)
+                    .max(2);
+                let mut all = [0u64; 64];
+                let read = get_results(
+                    self.ctx.device,
+                    pool,
+                    0,
+                    written,
+                    std::mem::size_of_val(&all),
+                    all.as_mut_ptr().cast::<std::os::raw::c_void>(),
+                    8,
+                    VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT,
+                );
+                if read == VK_SUCCESS {
+                    let labels = std::mem::take(&mut self.ts_labels);
+                    let period = f64::from(self.ctx.info.timestamp_period);
+                    for (begin, end, cat) in labels {
+                        if (end as usize) < all.len() && all[end as usize] >= all[begin as usize] {
+                            let ns = (all[end as usize] - all[begin as usize]) as f64 * period;
+                            let dur = Duration::from_nanos(ns.round() as u64);
+                            match cat {
+                                0 => self.stats.blur_duration += dur,
+                                1 => self.stats.shadow_duration += dur,
+                                2 => self.stats.mask_duration += dur,
+                                3 => self.stats.backdrop_duration += dur,
+                                _ => self.stats.composite_duration += dur,
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -4805,7 +6947,7 @@ fn create_query_pool(ctx: &VulkanContext) -> GpuResult<VkQueryPool> {
             p_next: std::ptr::null(),
             flags: 0,
             query_type: VK_QUERY_TYPE_TIMESTAMP,
-            query_count: 2,
+            query_count: 64,
             pipeline_statistics: 0,
         };
         let mut pool: VkQueryPool = VK_NULL_HANDLE;
@@ -4838,52 +6980,154 @@ fn make_frame_slot(ctx: &VulkanContext) -> GpuResult<FrameSlot> {
 /// callers; support no longer depends on it.)
 pub(crate) fn scene_unsupported_op(
     commands: &[DrawCommand<'_>],
-    _density: f32,
+    density: f32,
+    logical: (usize, usize),
+    physical: (usize, usize),
 ) -> Option<&'static str> {
     // Clip-kind stack (true = transformed): stencil depth
     // is an 8-bit counter; nesting beyond the limit below
     // is rejected explicitly instead of clamping silently.
     let mut clip_kinds: Vec<bool> = Vec::new();
+    let mut axis_stack: Vec<Clip> = Vec::new();
+    let mut layer_bytes: Vec<u64> = Vec::new();
+    let mut open_bytes: u64 = 0;
+    let mut entry_estimate: u64 = 0;
+    let mut seen_opacity_mask = false;
+    let effective_axis = |stack: &[Clip]| {
+        let mut clip = Clip {
+            left: 0,
+            top: 0,
+            right: logical.0,
+            bottom: logical.1,
+        };
+        for entry in stack {
+            clip.left = clip.left.max(entry.left);
+            clip.top = clip.top.max(entry.top);
+            clip.right = clip.right.min(entry.right);
+            clip.bottom = clip.bottom.min(entry.bottom);
+        }
+        clip
+    };
     for command in commands {
         let unsupported = match command {
             DrawCommand::Clear(_) | DrawCommand::FillRoundedRect { .. } => None,
-            DrawCommand::PushClip(_) => {
+            DrawCommand::PushClip(clip) => {
                 clip_kinds.push(false);
+                axis_stack.push(*clip);
                 None
             }
             DrawCommand::PopClip => {
                 clip_kinds.pop();
+                axis_stack.pop();
                 None
             }
-            DrawCommand::PushTransformedClip { .. } => {
+            DrawCommand::PushTransformedClip { rect, transform } => {
                 let depth = clip_kinds.iter().filter(|&&t| t).count();
                 clip_kinds.push(true);
+                let bounds = transform.map_rect(*rect);
+                axis_stack.push(Clip {
+                    left: bounds.x.floor().max(0.0) as usize,
+                    top: bounds.y.floor().max(0.0) as usize,
+                    right: bounds.right().ceil().max(0.0) as usize,
+                    bottom: bounds.bottom().ceil().max(0.0) as usize,
+                });
                 if depth >= 200 {
                     Some("TransformedClip")
                 } else {
                     None
                 }
             }
-            DrawCommand::DrawImage { .. } => None,
-            DrawCommand::DrawText { .. } => None,
+            DrawCommand::DrawImage { .. } | DrawCommand::DrawText { .. } => None,
+            DrawCommand::DrawShadow { .. } => {
+                if !layer_bytes.is_empty() {
+                    entry_estimate += 2;
+                }
+                if entry_estimate > 2048 {
+                    Some("DrawShadow")
+                } else {
+                    None
+                }
+            }
             DrawCommand::DrawPath {
                 path,
                 transform,
                 paint,
             } => {
-                let ok = paint.blend_mode == crate::core::BlendMode::SourceOver
-                    && paint.is_finite()
+                // All seven blend modes are supported
+                // (advanced modes via snapshot blending).
+                let ok = paint.is_finite()
                     && path.is_finite()
                     && gradient_stop_count(paint) <= 8
                     && pack_gradient(paint, *transform).is_some();
                 if ok { None } else { Some("DrawPath") }
             }
-            DrawCommand::DrawShadow { .. } => Some("DrawShadow"),
-            DrawCommand::BeginLayer { .. } => Some("BeginLayer"),
-            DrawCommand::EndLayer => Some("EndLayer"),
-            DrawCommand::DrawBackdropBlur { .. } => Some("DrawBackdropBlur"),
-            DrawCommand::PushOpacityMask(_) => Some("PushOpacityMask"),
-            DrawCommand::PopOpacityMask => Some("PopOpacityMask"),
+            DrawCommand::BeginLayer { options, bounds } => {
+                let bad_bounds = bounds.is_some_and(|b| {
+                    !(b.x.is_finite()
+                        && b.y.is_finite()
+                        && b.width.is_finite()
+                        && b.height.is_finite())
+                });
+                if !options.is_finite()
+                    || bad_bounds
+                    || layer_bytes.len() >= self::composition::MAX_LAYER_DEPTH
+                {
+                    Some("BeginLayer")
+                } else {
+                    let axis = effective_axis(&axis_stack);
+                    let (_, _, w, h) =
+                        self::composition::layer_bounds(*bounds, *options, axis, density, physical);
+                    if (w as u64) * (h as u64) > self::composition::MAX_LAYER_PIXELS as u64 {
+                        Some("BeginLayer")
+                    } else {
+                        let mut est = (w as u64) * (h as u64) * 12;
+                        if options.filter.is_some() {
+                            est *= 4;
+                        }
+                        open_bytes += est;
+                        layer_bytes.push(est);
+                        entry_estimate +=
+                            1 + match options.filter {
+                                Some(crate::core::ImageFilter::GaussianBlur { .. }) => 1,
+                                Some(crate::core::ImageFilter::DropShadow { .. }) => 3,
+                                None => 0,
+                            } + if seen_opacity_mask { 1 } else { 0 };
+                        if open_bytes > (self::composition::MAX_POOL_BYTES as u64) / 2
+                            || entry_estimate > 2048
+                        {
+                            Some("BeginLayer")
+                        } else {
+                            None
+                        }
+                    }
+                }
+            }
+            DrawCommand::EndLayer => {
+                if let Some(est) = layer_bytes.pop() {
+                    open_bytes = open_bytes.saturating_sub(est);
+                }
+                None
+            }
+            DrawCommand::DrawBackdropBlur { .. } => {
+                entry_estimate += 2;
+                if entry_estimate > 2048 {
+                    Some("DrawBackdropBlur")
+                } else {
+                    None
+                }
+            }
+            DrawCommand::PushOpacityMask(mask) => {
+                seen_opacity_mask = true;
+                use crate::core::OpacityMask;
+                let ok = match mask {
+                    OpacityMask::Gradient(paint) => {
+                        paint.is_finite() && gradient_stop_count(paint) <= 8
+                    }
+                    OpacityMask::Path(path, _) => path.is_finite(),
+                };
+                if ok { None } else { Some("PushOpacityMask") }
+            }
+            DrawCommand::PopOpacityMask => None,
         };
         if let Some(op) = unsupported {
             return Some(op);
@@ -4915,9 +7159,14 @@ struct PreparedRun {
 /// plus the mask's physical rect (origin/extent). A zero
 /// width/height means "prepared, rasterizes to nothing".
 #[derive(Clone, Copy)]
-struct PreparedPath {
+pub(crate) struct PreparedPath {
     set: VkDescriptorSet,
     set_stencil: VkDescriptorSet,
+    /// Pre-allocated advanced-blend sets (main target
+    /// only; layers allocate lazily at record time).
+    set_blend: VkDescriptorSet,
+    set_blend_stencil: VkDescriptorSet,
+    view: VkImageView,
     x: u32,
     y: u32,
     w: u32,
@@ -4927,16 +7176,107 @@ struct PreparedPath {
 /// One entry of the record-time clip stack (mirrors the
 /// backend axis clip stack; transformed entries reference
 /// their clip-writer quad in the clip vertex buffers).
+#[derive(Clone, Copy, PartialEq)]
+enum BKind {
+    Text,
+    VectorBlend,
+}
+
+/// Segment kind (see ClipEntry above).
 enum ClipEntry {
     Axis,
     Transformed { first_index: u32 },
 }
 
+/// Destination of one rasterized coverage mask.
+#[derive(Clone, Copy)]
+enum MaskDst {
+    Path(usize),
+    Shadow(usize),
+    Opacity(usize),
+}
+
+/// One resolved opacity mask for the prepare phase.
+#[derive(Clone)]
+pub(crate) enum PreparedMask {
+    Gradient(crate::core::Paint),
+    Raster(PreparedPath),
+}
+
+fn assign_prepared(
+    dst: MaskDst,
+    value: PreparedPath,
+    paths: &mut [Option<PreparedPath>],
+    shadows: &mut [Option<PreparedPath>],
+    masks: &mut [Option<PreparedMask>],
+) {
+    match dst {
+        MaskDst::Path(i) => paths[i] = Some(value),
+        MaskDst::Shadow(i) => shadows[i] = Some(value),
+        MaskDst::Opacity(i) => masks[i] = Some(PreparedMask::Raster(value)),
+    }
+}
+
 /// Per-command prepared data for one frame (text runs and
 /// vector-path masks, aligned with the command stream).
-struct PreparedScene {
+/// Descriptor sets allocated for one layer's filter /
+/// mask / composite passes (plain layouts; stencil
+/// variants where the composite can run under a
+/// transformed clip). Freed deferred (frame + 3).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LayerSets {
+    set_layer_blur: VkDescriptorSet,
+    set_tmp_blur: VkDescriptorSet,
+    set_layer_extract: VkDescriptorSet,
+    set_tmp_a_blur: VkDescriptorSet,
+    set_tmp_b_blur: VkDescriptorSet,
+    set_tmp_a_tint: VkDescriptorSet,
+    set_layer_composite: VkDescriptorSet,
+    set_cur_composite: VkDescriptorSet,
+    set_cur_composite_stencil: VkDescriptorSet,
+    set_cur_mask_grad: VkDescriptorSet,
+    set_cur_mask_raster: VkDescriptorSet,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BackdropSets {
+    set_snap_blur: VkDescriptorSet,
+    set_tmp_blur: VkDescriptorSet,
+    set_snap_composite: VkDescriptorSet,
+    set_snap_composite_stencil: VkDescriptorSet,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ShadowSets {
+    set_tmp_a_blur: VkDescriptorSet,
+    set_tmp_b_blur: VkDescriptorSet,
+    set_tmp_a_tint: VkDescriptorSet,
+    set_tmp_a_tint_stencil: VkDescriptorSet,
+}
+
+type MaskOutputs = (
+    Vec<Option<PreparedPath>>,
+    Vec<Option<PreparedPath>>,
+    Vec<Option<PreparedMask>>,
+);
+
+type EffectSets = (
+    Vec<Option<LayerSets>>,
+    Vec<Option<BackdropSets>>,
+    Vec<Option<ShadowSets>>,
+);
+
+pub(crate) struct PreparedScene {
     text: Vec<Option<PreparedRun>>,
     paths: Vec<Option<PreparedPath>>,
+    layers: Vec<Option<self::composition::LayerPlan>>,
+    layer_sets: Vec<Option<LayerSets>>,
+    backdrops: Vec<Option<self::composition::BackdropPlan>>,
+    backdrop_sets: Vec<Option<BackdropSets>>,
+    shadows: Vec<Option<self::composition::ShadowPlan>>,
+    shadow_sets: Vec<Option<ShadowSets>>,
+    shadow_masks: Vec<Option<PreparedPath>>,
+    opacity_masks: Vec<Option<PreparedMask>>,
 }
 
 /// Packed gradient data for one rect vertex group
@@ -5006,10 +7346,10 @@ fn pack_vertical(top: Color, bottom: Color, opacity: u8) -> GradAttrs {
 /// fixed 8 (never truncated silently: the caller counts it
 /// as unsupported and strict mode rejects the scene).
 fn pack_gradient(paint: &Paint, transform: crate::core::Transform2D) -> Option<GradAttrs> {
-    use crate::core::{BlendMode, Brush};
-    if paint.blend_mode != BlendMode::SourceOver {
-        return None;
-    }
+    use crate::core::Brush;
+    // Blend mode is a record-time routing decision (rect
+    // fast path requires SourceOver; advanced blends go
+    // through the blend pipelines) — not a packing gate.
     let map = |point: crate::core::Point| {
         let p = transform.map_point(point);
         [p.x, p.y]
@@ -5083,7 +7423,7 @@ fn pack_gradient(paint: &Paint, transform: crate::core::Transform2D) -> Option<G
 
 /// Stop count of a paint's brush (compat checks; 0/2 for
 /// solid/linear, stops.len() for multi/radial).
-fn gradient_stop_count(paint: &Paint) -> usize {
+pub(crate) fn gradient_stop_count(paint: &Paint) -> usize {
     use crate::core::Brush;
     match &paint.brush {
         Brush::Solid(_) => 0,
@@ -5274,7 +7614,7 @@ mod tests {
 
     #[test]
     fn scene_compat_classifies_operations() {
-        assert_eq!(scene_unsupported_op(&[], 1.0), None);
+        assert_eq!(scene_unsupported_op(&[], 1.0, (100, 100), (100, 100)), None);
         let mut path = Path::new();
         path.add_circle(Point::new(5.0, 5.0), 3.0);
         // Vector paths (05C coverage masks) are supported.
@@ -5283,17 +7623,43 @@ mod tests {
             transform: crate::core::Transform2D::IDENTITY,
             paint: Paint::solid(Color(1, 2, 3)),
         }];
-        assert_eq!(scene_unsupported_op(&scene, 1.0), None);
-        // Non-SourceOver blends stay explicitly unsupported.
+        assert_eq!(
+            scene_unsupported_op(&scene, 1.0, (100, 100), (100, 100)),
+            None
+        );
+        // Advanced blends are supported in 05D (snapshot
+        // blending); >8 gradient stops stay unsupported.
         let scene = vec![DrawCommand::DrawPath {
-            path,
+            path: path.clone(),
             transform: crate::core::Transform2D::IDENTITY,
             paint: Paint {
                 blend_mode: crate::core::BlendMode::Multiply,
                 ..Paint::solid(Color(1, 2, 3))
             },
         }];
-        assert_eq!(scene_unsupported_op(&scene, 1.0), Some("DrawPath"));
+        assert_eq!(
+            scene_unsupported_op(&scene, 1.0, (100, 100), (100, 100)),
+            None
+        );
+        let stops: Vec<_> = (0..9)
+            .map(|i| crate::core::GradientStop::new(i as f32 / 8.0, Color(1, 2, 3)))
+            .collect();
+        let scene = vec![DrawCommand::DrawPath {
+            path,
+            transform: crate::core::Transform2D::IDENTITY,
+            paint: Paint {
+                brush: crate::core::Brush::linear_multi(
+                    Point::new(0.0, 0.0),
+                    Point::new(10.0, 0.0),
+                    stops,
+                ),
+                ..Paint::default()
+            },
+        }];
+        assert_eq!(
+            scene_unsupported_op(&scene, 1.0, (100, 100), (100, 100)),
+            Some("DrawPath")
+        );
         // Transformed clips (stencil) are supported.
         let scene = vec![
             DrawCommand::PushTransformedClip {
@@ -5302,12 +7668,27 @@ mod tests {
             },
             DrawCommand::PopClip,
         ];
-        assert_eq!(scene_unsupported_op(&scene, 1.0), None);
-        // Layers remain unsupported on GPU.
+        assert_eq!(
+            scene_unsupported_op(&scene, 1.0, (100, 100), (100, 100)),
+            None
+        );
+        // Layers are supported in 05D; oversize layers
+        // (beyond the CPU pixel cap) are rejected explicitly.
         let scene = vec![DrawCommand::BeginLayer {
             options: crate::core::LayerOptions::default(),
             bounds: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
         }];
-        assert_eq!(scene_unsupported_op(&scene, 1.0), Some("BeginLayer"));
+        assert_eq!(
+            scene_unsupported_op(&scene, 1.0, (100, 100), (100, 100)),
+            None
+        );
+        let scene = vec![DrawCommand::BeginLayer {
+            options: crate::core::LayerOptions::default(),
+            bounds: Some(Rect::new(0.0, 0.0, 5000.0, 5000.0)),
+        }];
+        assert_eq!(
+            scene_unsupported_op(&scene, 1.0, (6000, 6000), (6000, 6000)),
+            Some("BeginLayer")
+        );
     }
 }

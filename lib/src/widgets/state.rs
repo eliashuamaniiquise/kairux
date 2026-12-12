@@ -380,6 +380,35 @@ pub struct DiagnosticsInfo {
     pub gpu_vector_triangles: usize,
     /// CPU mask rasterization time in the last frame.
     pub gpu_tessellation_duration: std::time::Duration,
+    /// Text/blend segment snapshot copies (lifetime / last frame).
+    pub gpu_text_segment_copies: u64,
+    pub gpu_text_segment_copies_frame: u64,
+    /// Bytes copied by segment snapshots (lifetime).
+    pub gpu_text_segment_bytes: u64,
+    /// Layers composited / deepest nesting (last frame).
+    pub gpu_layers_completed: usize,
+    pub gpu_layer_depth_max: usize,
+    /// Effect passes recorded (last frame).
+    pub gpu_effect_passes: usize,
+    /// GPU timestamps: blur / shadow / mask / backdrop / composite.
+    pub gpu_blur_duration: std::time::Duration,
+    pub gpu_shadow_duration: std::time::Duration,
+    pub gpu_mask_duration: std::time::Duration,
+    pub gpu_backdrop_duration: std::time::Duration,
+    pub gpu_composite_duration: std::time::Duration,
+    /// Pixels touched by layer/effect processing (last frame).
+    pub gpu_pixels_processed: u64,
+    /// Render targets active / allocated / reused (pooled).
+    pub gpu_targets_active: usize,
+    pub gpu_targets_allocated: u64,
+    pub gpu_targets_reused: u64,
+    /// Pooled target bytes: in use / retained / pending / peak.
+    pub gpu_target_bytes_in_use: usize,
+    pub gpu_target_bytes_retained: usize,
+    pub gpu_target_bytes_pending: usize,
+    pub gpu_target_bytes_peak: usize,
+    /// Live descriptor sets across caches.
+    pub gpu_descriptor_sets_live: usize,
     /// Active backend name (e.g. `"cpu"`).
     pub backend: String,
     /// Estados locales retenidos *antes* de esta construcción

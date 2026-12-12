@@ -798,6 +798,86 @@ fn bench_gpu_rects() {
             checksum(&frame),
         );
     }
+
+    // GPU layers & effects (Phase 05D): the Phase-04 scenarios
+    // through pooled render targets (no readback in mode A
+    // is not toggled here; timings include the explicit
+    // readback only when median_p95 samples after checksum).
+    for (name, scene) in [
+        (
+            "layers-100",
+            PrimScene {
+                count: 100,
+                kind: PrimKind::SmallLayers,
+            },
+        ),
+        (
+            "nested-100",
+            PrimScene {
+                count: 100,
+                kind: PrimKind::NestedLayers,
+            },
+        ),
+        (
+            "blur-100",
+            PrimScene {
+                count: 100,
+                kind: PrimKind::BlurRegions,
+            },
+        ),
+        (
+            "shadow-100",
+            PrimScene {
+                count: 100,
+                kind: PrimKind::ShadowLayers,
+            },
+        ),
+        (
+            "mask-100",
+            PrimScene {
+                count: 100,
+                kind: PrimKind::MaskLayers,
+            },
+        ),
+        (
+            "backdrop-100",
+            PrimScene {
+                count: 100,
+                kind: PrimKind::BackdropRegions,
+            },
+        ),
+    ] {
+        let view = Custom::from_paint(scene).build();
+        let cold_start = Instant::now();
+        frame.render(&view).expect("cold layer render");
+        let cold = cold_start.elapsed();
+        let mut times = Vec::new();
+        for _ in 0..15 {
+            let start = Instant::now();
+            frame.render(&view).expect("render layers");
+            times.push(start.elapsed());
+        }
+        let (median, p95) = median_p95(times);
+        let info = frame.gpu_info();
+        println!(
+            "gpu {name}: cold={:.3} ms warm mediana={:.3} ms p95={:.3} ms layers={} depth={} effect_passes={} targets_alloc={} reused={} bytes_peak={} blur={:.3}ms shadow={:.3}ms mask={:.3}ms backdrop={:.3}ms composite={:.3}ms checksum={}",
+            cold.as_secs_f64() * 1e3,
+            median.as_secs_f64() * 1e3,
+            p95.as_secs_f64() * 1e3,
+            info.layers_completed,
+            info.layer_depth_max,
+            info.effect_passes,
+            info.targets_allocated,
+            info.targets_reused,
+            info.target_bytes_peak,
+            info.blur_duration.as_secs_f64() * 1e3,
+            info.shadow_duration.as_secs_f64() * 1e3,
+            info.mask_duration.as_secs_f64() * 1e3,
+            info.backdrop_duration.as_secs_f64() * 1e3,
+            info.composite_duration.as_secs_f64() * 1e3,
+            checksum(&frame),
+        );
+    }
 }
 
 fn main() {

@@ -62,7 +62,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
             theme,
             "GPU (Vulkan, experimental)",
             if d.gpu_available {
-                "Backend Vulkan activo: primitivas, gradientes, imágenes, texto (atlas de glifos) y vectores (máscaras de cobertura) en GPU; presentación nativa Xlib cuando la ventana la acepta y readback explícito en modo espejo. Tiempo de envío = CPU en vkQueueSubmit, no tiempo de ejecución GPU."
+                "Backend Vulkan activo: primitivas, gradientes, imágenes, texto (atlas de glifos), vectores (máscaras de cobertura), capas con filtros/máscaras/sombras y blend modes en GPU; presentación nativa Xlib cuando la ventana la acepta y readback explícito en modo espejo. Tiempo de envío = CPU en vkQueueSubmit, no tiempo de ejecución GPU."
             } else {
                 "El backend activo es CPU. El backend Vulkan (feature `vulkan`) renderiza en GPU con readback o presentación nativa; Auto selecciona CPU hasta alcanzar paridad."
             },
@@ -89,6 +89,19 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Aciertos/fallos de máscaras", format!("{}/{}", d.gpu_mask_hits, d.gpu_mask_misses)))
                 .child(row("Triángulos vectoriales (último frame)", d.gpu_vector_triangles.to_string()))
                 .child(row("Rasterización de máscaras", format!("{:.3} ms", d.gpu_tessellation_duration.as_secs_f64() * 1e3)))
+                .child(row("Capas completadas (GPU)", d.gpu_layers_completed.to_string()))
+                .child(row("Profundidad máx. de capas", d.gpu_layer_depth_max.to_string()))
+                .child(row("Pases de efecto (último frame)", d.gpu_effect_passes.to_string()))
+                .child(row("Targets asignados/reutilizados", format!("{}/{}", d.gpu_targets_allocated, d.gpu_targets_reused)))
+                .child(row("Memoria de targets (uso/retenida/pendiente/pico)", format!("{} / {} / {} / {} B", d.gpu_target_bytes_in_use, d.gpu_target_bytes_retained, d.gpu_target_bytes_pending, d.gpu_target_bytes_peak)))
+                .child(row("Blur GPU (timestamps)", format!("{:.3} ms", d.gpu_blur_duration.as_secs_f64() * 1e3)))
+                .child(row("Sombras GPU (timestamps)", format!("{:.3} ms", d.gpu_shadow_duration.as_secs_f64() * 1e3)))
+                .child(row("Máscaras GPU (timestamps)", format!("{:.3} ms", d.gpu_mask_duration.as_secs_f64() * 1e3)))
+                .child(row("Backdrop GPU (timestamps)", format!("{:.3} ms", d.gpu_backdrop_duration.as_secs_f64() * 1e3)))
+                .child(row("Composición GPU (timestamps)", format!("{:.3} ms", d.gpu_composite_duration.as_secs_f64() * 1e3)))
+                .child(row("Copias ping-pong (frame/total)", format!("{}/{}", d.gpu_text_segment_copies_frame, d.gpu_text_segment_copies)))
+                .child(row("Bytes ping-pong (total)", format!("{} B", d.gpu_text_segment_bytes)))
+                .child(row("Sets de descriptores vivos", d.gpu_descriptor_sets_live.to_string()))
                 .child(row("Ops. no soportadas (GPU)", if d.gpu_unsupported_ops.is_empty() { "—".to_string() } else { d.gpu_unsupported_ops.clone() })),
         ))
         .child(section(

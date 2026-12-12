@@ -797,6 +797,14 @@ pub(crate) struct VkImageSubresourceLayers {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+pub(crate) struct VkBufferCopy {
+    pub src_offset: VkDeviceSize,
+    pub dst_offset: VkDeviceSize,
+    pub size: VkDeviceSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct VkBufferImageCopy {
     pub buffer_offset: VkDeviceSize,
     pub buffer_row_length: u32,

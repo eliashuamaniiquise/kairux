@@ -48,6 +48,7 @@ pub struct AppConfig {
     height: usize,
     scale: usize,
     theme: MaterialTheme,
+    backend_preference: crate::BackendPreference,
 }
 
 impl AppConfig {
@@ -66,6 +67,17 @@ impl AppConfig {
     pub fn theme(&self) -> &MaterialTheme {
         &self.theme
     }
+
+    /// Backend preference for the app's `Frame` (builder
+    /// style; keeps `Auto` unless changed).
+    pub fn with_backend_preference(mut self, preference: crate::BackendPreference) -> Self {
+        self.backend_preference = preference;
+        self
+    }
+
+    pub fn backend_preference(&self) -> crate::BackendPreference {
+        self.backend_preference
+    }
 }
 
 impl Default for AppConfig {
@@ -76,6 +88,7 @@ impl Default for AppConfig {
             height: 420,
             scale: 1,
             theme: MaterialTheme::light(),
+            backend_preference: crate::BackendPreference::Auto,
         }
     }
 }
@@ -134,6 +147,12 @@ impl FromStr for AppConfig {
                 "font" => match value {
                     "roboto" => font = FontFamily::Roboto,
                     _ => return Err(invalid("font admite roboto")),
+                },
+                "backend" => match value {
+                    "auto" => config.backend_preference = crate::BackendPreference::Auto,
+                    "cpu" => config.backend_preference = crate::BackendPreference::Cpu,
+                    "gpu" => config.backend_preference = crate::BackendPreference::Gpu,
+                    _ => return Err(invalid("backend admite auto, cpu o gpu")),
                 },
                 _ => return Err(invalid("clave desconocida")),
             }
@@ -313,7 +332,12 @@ impl<A: Application> Runtime<A> {
     /// raíz con el tema configurado y la renderiza una vez.
     pub fn new(config: AppConfig, application: A) -> io::Result<Self> {
         let (width, height) = config.dimensions();
-        let mut frame = Frame::new(width, height, config.theme().colors.surface)?;
+        let mut frame = Frame::with_backend_preference(
+            width,
+            height,
+            config.theme().colors.surface,
+            config.backend_preference(),
+        )?;
         let mut store = StateStore::default();
         let diagnostics = {
             let (logical_width, logical_height) = frame.dimensions();
@@ -385,6 +409,26 @@ impl<A: Application> Runtime<A> {
                 gpu_mask_misses: gpu.mask_misses,
                 gpu_vector_triangles: gpu.vector_triangles,
                 gpu_tessellation_duration: gpu.tessellation_duration,
+                gpu_text_segment_copies: gpu.text_segment_copies,
+                gpu_text_segment_copies_frame: gpu.text_segment_copies_frame,
+                gpu_text_segment_bytes: gpu.text_segment_bytes,
+                gpu_layers_completed: gpu.layers_completed,
+                gpu_layer_depth_max: gpu.layer_depth_max,
+                gpu_effect_passes: gpu.effect_passes,
+                gpu_blur_duration: gpu.blur_duration,
+                gpu_shadow_duration: gpu.shadow_duration,
+                gpu_mask_duration: gpu.mask_duration,
+                gpu_backdrop_duration: gpu.backdrop_duration,
+                gpu_composite_duration: gpu.composite_duration,
+                gpu_pixels_processed: gpu.pixels_processed,
+                gpu_targets_active: gpu.targets_active,
+                gpu_targets_allocated: gpu.targets_allocated,
+                gpu_targets_reused: gpu.targets_reused,
+                gpu_target_bytes_in_use: gpu.target_bytes_in_use,
+                gpu_target_bytes_retained: gpu.target_bytes_retained,
+                gpu_target_bytes_pending: gpu.target_bytes_pending,
+                gpu_target_bytes_peak: gpu.target_bytes_peak,
+                gpu_descriptor_sets_live: gpu.descriptor_sets_live,
                 backend: frame.backend_name().to_string(),
             }
         };
@@ -952,6 +996,26 @@ impl<A: Application> Runtime<A> {
             gpu_mask_misses: gpu.mask_misses,
             gpu_vector_triangles: gpu.vector_triangles,
             gpu_tessellation_duration: gpu.tessellation_duration,
+            gpu_text_segment_copies: gpu.text_segment_copies,
+            gpu_text_segment_copies_frame: gpu.text_segment_copies_frame,
+            gpu_text_segment_bytes: gpu.text_segment_bytes,
+            gpu_layers_completed: gpu.layers_completed,
+            gpu_layer_depth_max: gpu.layer_depth_max,
+            gpu_effect_passes: gpu.effect_passes,
+            gpu_blur_duration: gpu.blur_duration,
+            gpu_shadow_duration: gpu.shadow_duration,
+            gpu_mask_duration: gpu.mask_duration,
+            gpu_backdrop_duration: gpu.backdrop_duration,
+            gpu_composite_duration: gpu.composite_duration,
+            gpu_pixels_processed: gpu.pixels_processed,
+            gpu_targets_active: gpu.targets_active,
+            gpu_targets_allocated: gpu.targets_allocated,
+            gpu_targets_reused: gpu.targets_reused,
+            gpu_target_bytes_in_use: gpu.target_bytes_in_use,
+            gpu_target_bytes_retained: gpu.target_bytes_retained,
+            gpu_target_bytes_pending: gpu.target_bytes_pending,
+            gpu_target_bytes_peak: gpu.target_bytes_peak,
+            gpu_descriptor_sets_live: gpu.descriptor_sets_live,
             backend: self.frame.backend_name().to_string(),
         }
     }
