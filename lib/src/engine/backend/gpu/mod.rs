@@ -17,6 +17,7 @@
 
 #![allow(dead_code)]
 
+mod budget;
 mod composition;
 mod effects;
 mod glyph_atlas;
@@ -71,6 +72,7 @@ struct GpuStats {
     transfer_bytes: u64,
     present_duration: Duration,
     skipped_frames: u64,
+    swapchain_recreations: u64,
     text_draw_calls: usize,
     glyph_errors: u64,
     text_segment_copies: u64,
@@ -260,6 +262,8 @@ pub(crate) struct GpuBackend {
     image_indices: Vec<u32>,
     staging_scratch: Vec<u8>,
     frame_no: u64,
+    /// Aggregate cache/pool ceilings (05E.0 budget).
+    budget: self::budget::MemoryBudget,
     ctx: VulkanContext,
 }
 
@@ -271,6 +275,7 @@ impl GpuBackend {
         density: f32,
     ) -> GpuResult<Self> {
         let ctx = VulkanContext::create()?;
+        let budget = self::budget::MemoryBudget::for_target_os();
         let passes_off = GpuRenderPasses::create(
             &ctx,
             VK_FORMAT_R8G8B8A8_UNORM,
@@ -354,8 +359,14 @@ impl GpuBackend {
             vector_index_buffer: None,
             vector_vertices: Vec::new(),
             vector_indices: Vec::new(),
-            mask_cache: PathMaskCache::new(),
-            target_pool: self::composition::TargetPool::new(),
+            mask_cache: PathMaskCache::with_limits(
+                self::path_mask_cache::MAX_MASKS,
+                budget.mask_bytes,
+            ),
+            target_pool: self::composition::TargetPool::with_limits(
+                budget.pool_entries,
+                budget.pool_bytes,
+            ),
             pending_set_frees: Vec::new(),
             passes_pool_present: None,
             rec_origin_x: 0,
@@ -395,7 +406,7 @@ impl GpuBackend {
             text_stencil_pipeline: None,
             text_stencil_format: 0,
             text_pipeline_format: 0,
-            atlas: self::glyph_atlas::GlyphAtlas::new(1024),
+            atlas: self::glyph_atlas::GlyphAtlas::with_pages(1024, budget.atlas_pages),
             atlas_available: false,
             atlas_config: None,
             text_fb_sets: std::collections::HashMap::new(),
@@ -407,13 +418,17 @@ impl GpuBackend {
             image_pipeline_format: 0,
             sampler: VK_NULL_HANDLE,
             descriptor_pool: VK_NULL_HANDLE,
-            texture_cache: TextureCache::new(),
+            texture_cache: TextureCache::with_limits(
+                self::texture_cache::MAX_TEXTURES,
+                budget.texture_bytes,
+            ),
             image_vertex_buffer: None,
             image_index_buffer: None,
             image_vertices: Vec::new(),
             image_indices: Vec::new(),
             staging_scratch: Vec::new(),
             frame_no: 0,
+            budget,
             ctx,
         };
         backend.create_target(physical)?;
@@ -713,6 +728,9 @@ impl Drop for GpuBackend {
             }
         }
         self.destroy_present_text_fbs();
+        // Offscreen framebuffers were leaked here until
+        // 05E.0 validation (3 objects at vkDestroyDevice).
+        self.destroy_offscreen_fbs();
         {
             let mut sets = Vec::new();
             for (_, pending) in self.pending_set_frees.drain(..) {
@@ -857,6 +875,17 @@ impl RenderBackend for GpuBackend {
                 1
             },
             skipped_frames: self.stats.skipped_frames,
+            swapchain_recreations: self.stats.swapchain_recreations,
+            surface_format: self
+                .swapchain
+                .as_ref()
+                .map(|sc| format_name(sc.format))
+                .unwrap_or_default(),
+            surface_transform: self
+                .swapchain
+                .as_ref()
+                .map(|sc| transform_name(sc.caps.current_transform))
+                .unwrap_or_default(),
             atlas_pages: self.atlas.page_count(),
             atlas_glyphs: self.atlas.glyph_count(),
             atlas_hits: self.atlas.hits(),
@@ -910,6 +939,10 @@ impl RenderBackend for GpuBackend {
         self.attach_native(surface)
     }
 
+    fn clear_native_surface(&mut self) {
+        self.detach_native();
+    }
+
     fn present_mode(&self) -> crate::PresentMode {
         if self.swapchain.is_some() {
             crate::PresentMode::Native
@@ -940,7 +973,14 @@ impl RenderBackend for GpuBackend {
         {
             return Some("DrawText");
         }
-        scene_unsupported_op(commands, self.density, self.logical, self.physical)
+        scene_unsupported_op_budget(
+            commands,
+            self.density,
+            self.logical,
+            self.physical,
+            self.budget.pool_bytes,
+            self.budget.pool_entries,
+        )
     }
 
     fn resize_with_density(&mut self, width: usize, height: usize, density: f32) -> io::Result<()> {
@@ -1035,15 +1075,36 @@ impl GpuBackend {
     /// frame slots. Returns false (keeping the mirror
     /// presentation path) when WSI is unavailable or any
     /// creation step fails — never a partial attach.
+    /// Detaches the native surface (05E.1 lifecycle):
+    /// idles the device, destroys text framebuffers bound
+    /// to swapchain views, then drops swapchain, present
+    /// passes and present scratch. Safe to call when
+    /// nothing is attached. Offscreen resources and
+    /// caches survive (they are surface-independent).
+    fn detach_native(&mut self) {
+        if self.swapchain.is_none() {
+            return;
+        }
+        self.idle();
+        self.free_all_text_fb_sets();
+        self.destroy_present_text_fbs();
+        self.swapchain = None;
+        self.passes_present = None;
+        self.scratch_present = None;
+        self.scratch_present_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        self.pending_present = None;
+        self.swapchain_dirty = false;
+        self.refresh_memory_stat();
+    }
+
     fn attach_native(&mut self, surface: &crate::NativeSurface) -> bool {
         if self.swapchain.is_some() {
             return true;
         }
-        let crate::NativeSurface::Xlib { display, window } = surface;
         if !self.ctx.surface_supported || !self.ctx.swapchain_supported {
             return false;
         }
-        let query = match self::vulkan::swapchain::query_surface(&self.ctx, *display, *window) {
+        let query = match self::vulkan::wsi::query_surface(&self.ctx, surface) {
             Ok(query) => query,
             Err(_) => {
                 return false;
@@ -1368,7 +1429,8 @@ impl GpuBackend {
         let page_dim = page_dim_for_device(self.ctx.info.max_image_dimension_2d);
         self.atlas_available = sampled && page_dim >= 256;
         if self.atlas_available {
-            self.atlas = self::glyph_atlas::GlyphAtlas::new(page_dim);
+            self.atlas =
+                self::glyph_atlas::GlyphAtlas::with_pages(page_dim, self.budget.atlas_pages);
             self.text_pipeline = Some(GpuImagePipeline::create_text(
                 &self.ctx,
                 self.passes_off.text,
@@ -3179,10 +3241,7 @@ impl GpuBackend {
     /// the CPU with the shared rasterizer and upload in one
     /// staging batch. Rect paths keep the fast rect path at
     /// record time and are skipped here.
-    fn prepare_masks(
-        &mut self,
-        commands: &[DrawCommand<'_>],
-    ) -> GpuResult<MaskOutputs> {
+    fn prepare_masks(&mut self, commands: &[DrawCommand<'_>]) -> GpuResult<MaskOutputs> {
         let mut out_paths: Vec<Option<PreparedPath>> = (0..commands.len()).map(|_| None).collect();
         let mut out_shadows: Vec<Option<PreparedPath>> =
             (0..commands.len()).map(|_| None).collect();
@@ -6094,6 +6153,7 @@ impl GpuBackend {
         if needs_text_rebuild {
             self.rebuild_present_text()?;
         }
+        self.stats.swapchain_recreations += 1;
         self.swapchain_dirty = false;
         Ok(())
     }
@@ -6701,8 +6761,13 @@ impl GpuBackend {
             return;
         }
         // SAFETY: pool/results are this backend's own; the
-        // owning fence was waited, results are ready (WAIT
-        // flag belt-and-braces).
+        // owning fence was waited before this call (slot
+        // or offscreen), so written results are ready.
+        // WAIT_BIT is deliberately NOT used: on a fresh
+        // pool the first read has no written queries and
+        // Adreno blocks forever waiting for them (RADV
+        // happened to return zeros). A non-waiting read
+        // returns NOT_READY there and stats stay put.
         unsafe {
             let Ok(get_results) = self.ctx.lib.dev(
                 &self.ctx.lib.get_query_pool_results,
@@ -6719,7 +6784,7 @@ impl GpuBackend {
                 std::mem::size_of_val(&ticks),
                 ticks.as_mut_ptr().cast::<std::os::raw::c_void>(),
                 8,
-                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT,
+                VK_QUERY_RESULT_64_BIT,
             );
             if result == VK_SUCCESS && ticks[1] >= ticks[0] {
                 let delta =
@@ -6748,7 +6813,7 @@ impl GpuBackend {
                     std::mem::size_of_val(&all),
                     all.as_mut_ptr().cast::<std::os::raw::c_void>(),
                     8,
-                    VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT,
+                    VK_QUERY_RESULT_64_BIT,
                 );
                 if read == VK_SUCCESS {
                     let labels = std::mem::take(&mut self.ts_labels);
@@ -6800,6 +6865,31 @@ impl Drop for FrameSlot {
                 self.query_pool = VK_NULL_HANDLE;
             }
         }
+    }
+}
+
+/// Human-readable VkFormat name for diagnostics.
+fn format_name(format: u32) -> String {
+    match format {
+        37 => "R8G8B8A8_UNORM".to_string(),
+        44 => "B8G8R8A8_UNORM".to_string(),
+        43 => "R8G8B8A8_SRGB".to_string(),
+        50 => "B8G8R8A8_SRGB".to_string(),
+        other => format!("VK_FORMAT_{other}"),
+    }
+}
+
+/// Human-readable VkSurfaceTransformFlagBitsKHR name.
+fn transform_name(bits: u32) -> String {
+    match bits {
+        1 => "IDENTITY".to_string(),
+        2 => "ROTATE_90".to_string(),
+        4 => "ROTATE_180".to_string(),
+        8 => "ROTATE_270".to_string(),
+        16 => "HORIZONTAL_FLIP".to_string(),
+        32 => "HORIZONTAL_MIRROR_ROTATE_90".to_string(),
+        64 => "HORIZONTAL_MIRROR_ROTATE_270".to_string(),
+        other => format!("TRANSFORM_{other}"),
     }
 }
 
@@ -6984,6 +7074,24 @@ pub(crate) fn scene_unsupported_op(
     logical: (usize, usize),
     physical: (usize, usize),
 ) -> Option<&'static str> {
+    scene_unsupported_op_budget(
+        commands,
+        density,
+        logical,
+        physical,
+        self::composition::MAX_POOL_BYTES,
+        self::composition::MAX_POOL_ENTRIES,
+    )
+}
+
+pub(crate) fn scene_unsupported_op_budget(
+    commands: &[DrawCommand<'_>],
+    density: f32,
+    logical: (usize, usize),
+    physical: (usize, usize),
+    pool_max_bytes: usize,
+    pool_max_entries: usize,
+) -> Option<&'static str> {
     // Clip-kind stack (true = transformed): stencil depth
     // is an 8-bit counter; nesting beyond the limit below
     // is rejected explicitly instead of clamping silently.
@@ -7042,7 +7150,7 @@ pub(crate) fn scene_unsupported_op(
                 if !layer_bytes.is_empty() {
                     entry_estimate += 2;
                 }
-                if entry_estimate > 2048 {
+                if entry_estimate > (pool_max_entries / 2) as u64 {
                     Some("DrawShadow")
                 } else {
                     None
@@ -7092,8 +7200,8 @@ pub(crate) fn scene_unsupported_op(
                                 Some(crate::core::ImageFilter::DropShadow { .. }) => 3,
                                 None => 0,
                             } + if seen_opacity_mask { 1 } else { 0 };
-                        if open_bytes > (self::composition::MAX_POOL_BYTES as u64) / 2
-                            || entry_estimate > 2048
+                        if open_bytes > (pool_max_bytes as u64) / 2
+                            || entry_estimate > (pool_max_entries / 2) as u64
                         {
                             Some("BeginLayer")
                         } else {
@@ -7110,7 +7218,7 @@ pub(crate) fn scene_unsupported_op(
             }
             DrawCommand::DrawBackdropBlur { .. } => {
                 entry_estimate += 2;
-                if entry_estimate > 2048 {
+                if entry_estimate > (pool_max_entries / 2) as u64 {
                     Some("DrawBackdropBlur")
                 } else {
                     None

@@ -10,7 +10,9 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-kairux = { path = "../../.." }
+# The Vulkan backend is compiled in but runtime-selected
+# (Auto stays CPU); `debug.kairux.backend=gpu` enables it.
+kairux = { path = "../../..", features = ["vulkan"] }
 
 # Keep debug builds reloadable while optimizing the CPU rasterizer.
 [profile.dev.package.kairux]

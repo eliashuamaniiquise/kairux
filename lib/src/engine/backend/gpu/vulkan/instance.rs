@@ -32,6 +32,12 @@ pub(crate) struct DeviceInfo {
     pub(crate) vendor_id: u32,
     pub(crate) queue_family: u32,
     pub(crate) max_image_dimension_2d: u32,
+    /// Depth/stencil format chosen for this device (the
+    /// first candidate the driver actually exposes with
+    /// depth-stencil attachment support; RADV, for
+    /// example, reports zero features for D24S8, so the
+    /// format must never be assumed).
+    pub(crate) depth_stencil_format: u32,
     pub(crate) max_push_constants_size: u32,
     /// GPU timestamp tick period in nanoseconds.
     pub(crate) timestamp_period: f32,
@@ -62,6 +68,76 @@ impl DeviceInfo {
     }
 }
 
+/// Structured validation callback (Phase 05E.0): prints
+/// severity, type, VUID/message id, message and involved
+/// objects to stderr. Never aborts the failing call
+/// (returns VK_FALSE): validation must report, not hide.
+unsafe extern "system" fn validation_callback(
+    severity: u32,
+    message_type: u32,
+    data: *const VkDebugUtilsMessengerCallbackDataEXT,
+    _user_data: *mut c_void,
+) -> u32 {
+    // SAFETY: `data` is owned by the validation layer for
+    // the duration of the callback; strings are valid
+    // C strings for that duration.
+    unsafe {
+        let severity_name = if severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT != 0 {
+            "ERROR"
+        } else if severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT != 0 {
+            "WARNING"
+        } else if severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT != 0 {
+            "INFO"
+        } else {
+            "VERBOSE"
+        };
+        let type_name = if message_type & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT != 0 {
+            "validation"
+        } else if message_type & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT != 0 {
+            "performance"
+        } else {
+            "general"
+        };
+        if data.is_null() {
+            eprintln!("[kairux-vulkan] {severity_name} ({type_name})");
+            return 0;
+        }
+        let id_name = if (*data).p_message_id_name.is_null() {
+            "(no-id)".to_string()
+        } else {
+            std::ffi::CStr::from_ptr((*data).p_message_id_name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let message = if (*data).p_message.is_null() {
+            String::new()
+        } else {
+            std::ffi::CStr::from_ptr((*data).p_message)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let mut objects = String::new();
+        if !(*data).p_objects.is_null() {
+            for i in 0..(*data).object_count.min(4) {
+                let obj = (*data).p_objects.add(i as usize);
+                objects.push_str(&format!(
+                    " [type={:#x} handle={:#x}]",
+                    (*obj).object_type,
+                    (*obj).object_handle
+                ));
+            }
+        }
+        eprintln!(
+            "[kairux-vulkan] {severity_name} ({type_name}) {}#{}: {}{}",
+            id_name,
+            (*data).message_id_number,
+            message,
+            objects
+        );
+    }
+    0
+}
+
 /// Score for device selection (higher wins). Pure so the
 /// policy is unit-testable without hardware.
 pub(crate) fn device_score(device_type: i32) -> i32 {
@@ -86,6 +162,9 @@ pub(crate) struct VulkanContext {
     pub(crate) info: DeviceInfo,
     pub(crate) memory_props: VkPhysicalDeviceMemoryProperties,
     pub(crate) validation_enabled: bool,
+    /// Debug messenger handle (0 when validation is off or
+    /// the extension is unavailable).
+    pub(crate) debug_messenger: VkDebugUtilsMessengerEXT,
     /// VK_KHR_surface + xlib surface were available/enabled.
     pub(crate) surface_supported: bool,
     /// VK_KHR_swapchain was available/enabled on the device.
@@ -175,6 +254,11 @@ impl VulkanContext {
                     Some(enumerate) => enumerate(&mut count, ptr::null_mut()),
                     None => -1,
                 };
+                if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
+                    eprintln!(
+                        "[vulkan] validation requested={want_validation} layers_result={layers_result} count={count}"
+                    );
+                }
                 if layers_result == VK_SUCCESS && count > 0 {
                     let mut layers = vec![VkLayerProperties::default(); count as usize];
                     let listed =
@@ -223,14 +307,31 @@ impl VulkanContext {
                                 })
                             };
                             let has_surface = has(b"VK_KHR_surface\0");
+                            // Platform surface extension for
+                            // this target (05E.1): Xlib on
+                            // Linux, Android surface on
+                            // Android; elsewhere none.
                             #[cfg(target_os = "linux")]
-                            let has_xlib = has(b"VK_KHR_xlib_surface\0");
-                            #[cfg(not(target_os = "linux"))]
-                            let has_xlib = false;
+                            let platform_ext = if has(b"VK_KHR_xlib_surface\0") {
+                                Some("VK_KHR_xlib_surface")
+                            } else {
+                                None
+                            };
+                            #[cfg(target_os = "android")]
+                            let platform_ext = if has(b"VK_KHR_android_surface\0") {
+                                Some("VK_KHR_android_surface")
+                            } else {
+                                None
+                            };
+                            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                            let platform_ext: Option<&str> = None;
+                            if want_validation && has(b"VK_EXT_debug_utils\0") {
+                                ext_names.push(CString::new("VK_EXT_debug_utils").unwrap());
+                            }
                             if has_surface {
                                 ext_names.push(CString::new("VK_KHR_surface").unwrap());
-                                if has_xlib {
-                                    ext_names.push(CString::new("VK_KHR_xlib_surface").unwrap());
+                                if let Some(platform) = platform_ext {
+                                    ext_names.push(CString::new(platform).unwrap());
                                     surface_supported = true;
                                 }
                             }
@@ -275,11 +376,57 @@ impl VulkanContext {
                 return Err(error);
             }
             let destroy_instance = lib.destroy_instance;
-            let chosen =
-                Self::choose_and_create(lib, instance, validation_enabled, surface_supported);
+            // Structured validation capture (05E.0). Failure
+            // here leaves the layer's default output in
+            // place; it is reported in debug mode, not hidden.
+            let mut debug_messenger: VkDebugUtilsMessengerEXT = 0;
+            if validation_enabled && let Some(create_messenger) = lib.create_debug_messenger {
+                let messenger_info = VkDebugUtilsMessengerCreateInfoEXT {
+                    s_type: VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+                    p_next: ptr::null(),
+                    flags: 0,
+                    // INFO is excluded: the loader emits
+                    // generic INFO chatter on every call and
+                    // it drowns real diagnostics.
+                    message_severity: VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT
+                        | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT,
+                    message_type: VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT
+                        | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
+                        | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+                    pfn_user_callback: validation_callback,
+                    p_user_data: ptr::null_mut(),
+                };
+                match create_messenger(instance, &messenger_info, ptr::null(), &mut debug_messenger)
+                {
+                    VK_SUCCESS => {
+                        if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
+                            eprintln!("[vulkan] debug messenger created");
+                        }
+                    }
+                    result => {
+                        debug_messenger = 0;
+                        if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
+                            eprintln!("[vulkan] vkCreateDebugUtilsMessengerEXT failed: {result}");
+                        }
+                    }
+                }
+            }
+            let destroy_messenger_fn = lib.destroy_debug_messenger;
+            let chosen = Self::choose_and_create(
+                lib,
+                instance,
+                validation_enabled,
+                debug_messenger,
+                surface_supported,
+            );
             match chosen {
                 Ok(context) => Ok(context),
                 Err(error) => {
+                    if debug_messenger != 0
+                        && let Some(destroy_messenger) = destroy_messenger_fn
+                    {
+                        destroy_messenger(instance, debug_messenger, ptr::null());
+                    }
                     if let Some(destroy) = destroy_instance {
                         destroy(instance, ptr::null());
                     }
@@ -296,6 +443,7 @@ impl VulkanContext {
         mut lib: VulkanLib,
         instance: VkInstance,
         validation_enabled: bool,
+        debug_messenger: VkDebugUtilsMessengerEXT,
         surface_supported: bool,
     ) -> GpuResult<VulkanContext> {
         let enumerate_devices = lib.dev(
@@ -376,6 +524,30 @@ impl VulkanContext {
                 }
                 continue;
             }
+            // Depth/stencil format: probe candidates for
+            // real attachment support instead of assuming
+            // D24S8 everywhere.
+            let mut depth_stencil_format = 0u32;
+            for candidate in [
+                VK_FORMAT_D24_UNORM_S8_UINT,
+                VK_FORMAT_D32_SFLOAT_S8_UINT,
+                VK_FORMAT_D16_UNORM_S8_UINT,
+            ] {
+                let mut ds_props = VkFormatProperties::default();
+                get_format_props(physical, candidate, &mut ds_props);
+                if ds_props.optimal_tiling_features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
+                    != 0
+                {
+                    depth_stencil_format = candidate;
+                    break;
+                }
+            }
+            if depth_stencil_format == 0 {
+                if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
+                    eprintln!("[vulkan] {name:?}: no depth/stencil format supported");
+                }
+                continue;
+            }
             let score = device_score(device_type);
             let info = DeviceInfo {
                 name,
@@ -384,6 +556,7 @@ impl VulkanContext {
                 vendor_id,
                 queue_family: queue_family as u32,
                 max_image_dimension_2d: max_dim_2d,
+                depth_stencil_format,
                 max_push_constants_size: max_push,
                 timestamp_period,
             };
@@ -481,6 +654,7 @@ impl VulkanContext {
             info,
             memory_props,
             validation_enabled,
+            debug_messenger,
             surface_supported,
             swapchain_supported,
         })
@@ -500,6 +674,12 @@ impl VulkanContext {
                     destroy(self.device, ptr::null());
                 }
                 self.device = VK_NULL_HANDLE;
+            }
+            if self.debug_messenger != 0 {
+                if let Some(destroy_messenger) = self.lib.destroy_debug_messenger {
+                    destroy_messenger(self.instance, self.debug_messenger, ptr::null());
+                }
+                self.debug_messenger = 0;
             }
             if !self.instance.is_null() {
                 if let Some(destroy) = self.lib.destroy_instance {

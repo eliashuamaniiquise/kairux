@@ -654,7 +654,39 @@ fractional densities match the CPU backend (verified
 max channel error 1 on the evaluated scenes). On Linux
 it can present natively via an Xlib swapchain (2 frames
 in flight, no per-frame readback; readback stays
-available on demand for `pixels()`/PPM).
+available on demand for `pixels()`/PPM). Since Phase
+05E it also presents natively on Android through
+`VK_KHR_android_surface` (the same backend, pipelines
+and swapchain code as Linux Xlib — surface creation is
+the only platform step), verified on a physical
+Adreno 619 device (Android 13, 1080x2400): the Widget
+Gallery runs on Vulkan including text, vector paths,
+layers/blends/blur/shadows/masks, scrolling, Focus &
+Input with IME text entry, and Home/relaunch surface
+recreation. Select it on Android with
+`kairux run android --backend gpu` (the CLI sets the
+`debug.kairux.backend` system property; the host also
+accepts `KAIRUX_BACKEND`) or programmatically with
+`BackendPreference::Gpu`; the Android host compiles
+the `vulkan` feature in but stays on CPU by default.
+Vulkan validation layers (`VK_LAYER_KHRONOS_validation`
+1.4.363, object/sync/descriptor/layout checks via a
+`VK_EXT_debug_utils` messenger) run clean over the
+05A-05D scenes on RADV and llvmpipe — fixing, among
+others, a wrong vertex-format constant, missing
+`INPUT_ATTACHMENT`/`SAMPLED` image usage (this also
+fixed the llvmpipe input-attachment crash), an
+unsupported depth format assumption (RADV reports no
+D24S8 features; the backend now probes D24S8/D32F-S8/
+D16S8 per device), a missing
+TRANSFER_DST->SHADER_READ_ONLY barrier after backdrop
+snapshots, leaked offscreen framebuffers, and a
+`WAIT_BIT` timestamp read that blocked forever on
+Adreno. GPU memory is budget-bounded with real
+`VkMemoryRequirements` bytes: desktop caps
+(256 MiB textures + 256 MiB masks + 256 MiB layer
+pool) shrink to a mobile profile on Android
+(64/64/96 MiB, 4 atlas pages).
 `Frame::with_backend_preference(..., BackendPreference::Gpu)`
 selects it strictly — scenes with unsupported operations
 (more than 8 gradient stops, non-finite geometry,
@@ -662,14 +694,14 @@ layers deeper than 8 or beyond the CPU pixel cap, more
 than 200 nested transformed clips) are rejected with an
 explicit error instead of being partially rendered —
 and `Auto` stays on CPU until GPU parity is sufficient.
-Known limitations: Vulkan validation layers were not
-available in the development environment (validation
-pending); llvmpipe crashes on the input-attachment
-snapshot paths (text/advanced blends — pre-existing
-since 05C, verified at that commit) while SourceOver
-content paths work there; backdrop blur under a
-transformed clip is stencil-restricted on GPU where the
-CPU path only honors the axis clip.
+Known limitations: backdrop blur under a transformed
+clip is stencil-restricted on GPU where the CPU path
+only honors the axis clip; physical rotation was not
+exercised (device settings changes require explicit
+authorization), so Android orientation handling is
+verified at the current portrait orientation only;
+Windows/macOS GPU execution remains unverified
+(cross-compilation only).
 Unsupported operations are always counted in the
 diagnostics, never silently approximated. The CLI is
 a separate repo (`../kairux-cli`, package `kairux-cli`) that

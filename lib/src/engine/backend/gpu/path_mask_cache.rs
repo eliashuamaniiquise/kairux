@@ -161,10 +161,11 @@ pub(crate) struct MaskTexture {
     pub(crate) height: u32,
 }
 
-#[derive(Default)]
 pub(crate) struct PathMaskCache {
     entries: HashMap<MaskKey, MaskTexture>,
     bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
     retired: Vec<(u64, MaskTexture)>,
     hits: u64,
     misses: u64,
@@ -172,7 +173,20 @@ pub(crate) struct PathMaskCache {
 
 impl PathMaskCache {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self::with_limits(MAX_MASKS, MAX_MASK_BYTES)
+    }
+
+    /// Cache with explicit caps (Phase 05E.0 budget).
+    pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            max_entries,
+            max_bytes,
+            retired: Vec::new(),
+            hits: 0,
+            misses: 0,
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -234,8 +248,8 @@ impl PathMaskCache {
     /// Retired masks become destroyable at `frame + 3`.
     pub(crate) fn retire_to_fit(&mut self, incoming_bytes: usize, keep: &MaskKey, frame: u64) {
         loop {
-            let over_count = self.entries.len() >= MAX_MASKS;
-            let over_bytes = self.bytes + incoming_bytes > MAX_MASK_BYTES;
+            let over_count = self.entries.len() >= self.max_entries;
+            let over_bytes = self.bytes + incoming_bytes > self.max_bytes;
             if !over_count && !over_bytes {
                 break;
             }

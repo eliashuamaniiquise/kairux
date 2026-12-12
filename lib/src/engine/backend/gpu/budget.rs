@@ -1,0 +1,112 @@
+//! Aggregate GPU memory budget (Phase 05E.0).
+//!
+//! Every pool/cache is individually bounded by real
+//! `VkMemoryRequirements` bytes (see `vulkan::memory`), but
+//! independent caps can add up: desktop caps alone sum to
+//! ~776 MiB if textures, masks and layer targets all fill
+//! simultaneously. The budget centralizes the caps so the
+//! aggregate is explicit, and shrinks them on Android
+//! where graphics memory shares the phone's RAM. The
+//! budget is a ceiling per subsystem plus a documented
+//! aggregate upper bound (`aggregate_bytes`); eviction
+//! under pressure is LRU retirement inside each cache
+//! (never destroy-in-use: retirements are frame+3 deferred).
+
+pub(crate) const MIB: usize = 1024 * 1024;
+
+/// Per-subsystem ceilings for one backend instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MemoryBudget {
+    /// DrawImage texture cache bytes.
+    pub texture_bytes: usize,
+    /// Vector/path mask cache bytes.
+    pub mask_bytes: usize,
+    /// Layer render-target pool bytes.
+    pub pool_bytes: usize,
+    /// Glyph atlas pages (1024x1024 R8 each).
+    pub atlas_pages: usize,
+    /// Render-target pool entries.
+    pub pool_entries: usize,
+}
+
+impl MemoryBudget {
+    /// Desktop profile (the 05A-05D caps, unchanged).
+    pub(crate) fn desktop() -> Self {
+        Self {
+            texture_bytes: 256 * MIB,
+            mask_bytes: 256 * MIB,
+            pool_bytes: 256 * MIB,
+            atlas_pages: 8,
+            pool_entries: 4096,
+        }
+    }
+
+    /// Mobile profile: roughly a quarter of the desktop
+    /// texture/mask caps and a smaller pool, because the
+    /// GPU shares system memory on phones.
+    pub(crate) fn mobile() -> Self {
+        Self {
+            texture_bytes: 64 * MIB,
+            mask_bytes: 64 * MIB,
+            pool_bytes: 96 * MIB,
+            atlas_pages: 4,
+            pool_entries: 1024,
+        }
+    }
+
+    /// Budget for the current target OS.
+    pub(crate) fn for_target_os() -> Self {
+        #[cfg(target_os = "android")]
+        {
+            Self::mobile()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Self::desktop()
+        }
+    }
+
+    /// Documented worst-case aggregate of the bounded
+    /// caches (atlas pages are 1 MiB R8 each). Main/screen
+    /// targets and staging buffers are on top of this and
+    /// sized by the framebuffer extent, not by the budget.
+    pub(crate) fn aggregate_bytes(&self) -> usize {
+        self.texture_bytes + self.mask_bytes + self.pool_bytes + self.atlas_pages * MIB
+    }
+
+    pub(crate) fn is_mobile(&self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            true
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mobile_budget_is_smaller_than_desktop() {
+        let d = MemoryBudget::desktop();
+        let m = MemoryBudget::mobile();
+        assert!(m.texture_bytes < d.texture_bytes);
+        assert!(m.mask_bytes < d.mask_bytes);
+        assert!(m.pool_bytes < d.pool_bytes);
+        assert!(m.atlas_pages <= d.atlas_pages);
+        assert!(m.aggregate_bytes() < d.aggregate_bytes());
+    }
+
+    #[test]
+    fn aggregate_is_sum_of_subsystems() {
+        let b = MemoryBudget::desktop();
+        assert_eq!(
+            b.aggregate_bytes(),
+            b.texture_bytes + b.mask_bytes + b.pool_bytes + b.atlas_pages * MIB
+        );
+    }
+}

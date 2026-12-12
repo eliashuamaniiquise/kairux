@@ -157,7 +157,11 @@ pub(crate) const VK_FORMAT_UNDEFINED: u32 = 0;
 pub(crate) const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
 pub(crate) const VK_FORMAT_R32G32_SFLOAT: u32 = 103;
 pub(crate) const VK_FORMAT_R8_UNORM: u32 = 9;
-pub(crate) const VK_FORMAT_R32G32B32_SFLOAT: u32 = 107;
+pub(crate) const VK_FORMAT_R32G32B32_SFLOAT: u32 = 106;
+pub(crate) const VK_FORMAT_D16_UNORM_S8_UINT: u32 = 128;
+pub(crate) const VK_FORMAT_D32_SFLOAT_S8_UINT: u32 = 130;
+pub(crate) const VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x0000_0200;
+pub(crate) const VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT: VkFlags = 0x0000_0080;
 pub(crate) const VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: u32 = 10;
 pub(crate) const VK_FORMAT_R32_SFLOAT: u32 = 100;
 pub(crate) const VK_FORMAT_R32G32B32A32_SFLOAT: u32 = 109;
@@ -830,8 +834,72 @@ pub(crate) struct VkLayerProperties {
     pub layer_name: [c_char; 256],
     pub spec_version: u32,
     pub implementation_version: u32,
-    pub description: [c_char; 512],
+    pub description: [c_char; 256],
 }
+
+/// `VK_EXT_debug_utils` messenger (Phase 05E.0 structured
+/// validation capture; handle is a non-dispatchable u64).
+pub(crate) type VkDebugUtilsMessengerEXT = u64;
+pub(crate) const VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT: c_int = 1_000_128_004;
+pub(crate) const VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT: u32 = 0x0000_0001;
+pub(crate) const VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT: u32 = 0x0000_0010;
+pub(crate) const VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT: u32 = 0x0000_0100;
+pub(crate) const VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT: u32 = 0x0000_1000;
+pub(crate) const VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT: u32 = 0x0000_0001;
+pub(crate) const VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT: u32 = 0x0000_0002;
+pub(crate) const VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT: u32 = 0x0000_0004;
+
+pub(crate) type PFN_vkDebugUtilsMessengerCallbackEXT = unsafe extern "system" fn(
+    u32,
+    u32,
+    *const VkDebugUtilsMessengerCallbackDataEXT,
+    *mut c_void,
+) -> u32;
+
+#[repr(C)]
+pub(crate) struct VkDebugUtilsMessengerCreateInfoEXT {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub message_severity: u32,
+    pub message_type: u32,
+    pub pfn_user_callback: PFN_vkDebugUtilsMessengerCallbackEXT,
+    pub p_user_data: *mut c_void,
+}
+
+#[repr(C)]
+pub(crate) struct VkDebugUtilsObjectNameInfoEXT {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub object_type: u32,
+    pub object_handle: u64,
+    pub p_object_name: *const c_char,
+}
+
+#[repr(C)]
+pub(crate) struct VkDebugUtilsMessengerCallbackDataEXT {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub p_message_id_name: *const c_char,
+    pub message_id_number: i32,
+    pub p_message: *const c_char,
+    pub queue_label_count: u32,
+    pub p_queue_labels: *const c_void,
+    pub command_buffer_label_count: u32,
+    pub p_command_buffer_labels: *const c_void,
+    pub object_count: u32,
+    pub p_objects: *const VkDebugUtilsObjectNameInfoEXT,
+}
+
+pub(crate) type PFN_vkCreateDebugUtilsMessengerEXT = unsafe extern "system" fn(
+    VkInstance,
+    *const VkDebugUtilsMessengerCreateInfoEXT,
+    *const c_void,
+    *mut VkDebugUtilsMessengerEXT,
+) -> VkResult;
+pub(crate) type PFN_vkDestroyDebugUtilsMessengerEXT =
+    unsafe extern "system" fn(VkInstance, VkDebugUtilsMessengerEXT, *const c_void);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -846,7 +914,7 @@ impl Default for VkLayerProperties {
             layer_name: [0; 256],
             spec_version: 0,
             implementation_version: 0,
-            description: [0; 512],
+            description: [0; 256],
         }
     }
 }
@@ -869,6 +937,18 @@ pub(crate) struct VkQueryPoolCreateInfo {
     pub query_type: u32,
     pub query_count: u32,
     pub pipeline_statistics: VkFlags,
+}
+
+pub(crate) const VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR: c_int = 1_000_008_000;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkAndroidSurfaceCreateInfoKHR {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    /// `ANativeWindow*` owned by the Android host.
+    pub window: *mut c_void,
 }
 
 #[repr(C)]
@@ -1117,5 +1197,74 @@ mod abi_tests {
         assert_eq!(size_of::<VkImageMemoryBarrier>(), 72);
         assert_eq!(size_of::<VkStencilOpState>(), 28);
         assert_eq!(size_of::<VkPipelineDepthStencilStateCreateInfo>(), 104);
+        // 05E.0: sizes/offsets verified against
+        // vulkan_core.h (the description field is 256, not
+        // 512 — that bug broke layer enumeration).
+        assert_eq!(size_of::<VkLayerProperties>(), 520);
+        assert_eq!(size_of::<VkDebugUtilsMessengerCreateInfoEXT>(), 48);
+        assert_eq!(size_of::<VkDebugUtilsMessengerCallbackDataEXT>(), 96);
+        assert_eq!(
+            std::mem::offset_of!(VkDebugUtilsMessengerCallbackDataEXT, p_message_id_name),
+            24
+        );
+        assert_eq!(
+            std::mem::offset_of!(VkDebugUtilsMessengerCallbackDataEXT, message_id_number),
+            32
+        );
+        assert_eq!(
+            std::mem::offset_of!(VkDebugUtilsMessengerCallbackDataEXT, p_message),
+            40
+        );
+        assert_eq!(
+            std::mem::offset_of!(VkDebugUtilsMessengerCallbackDataEXT, object_count),
+            80
+        );
+        assert_eq!(
+            std::mem::offset_of!(VkDebugUtilsMessengerCallbackDataEXT, p_objects),
+            88
+        );
+        assert_eq!(size_of::<VkDebugUtilsObjectNameInfoEXT>(), 40);
+        // Android surface create info (05E.2), verified
+        // against the NDK vulkan headers: sType+pNext+
+        // flags+window with padding = 32 bytes.
+        assert_eq!(size_of::<VkAndroidSurfaceCreateInfoKHR>(), 32);
+        assert_eq!(
+            std::mem::offset_of!(VkAndroidSurfaceCreateInfoKHR, window),
+            24
+        );
+        assert_eq!(
+            VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+            1_000_008_000
+        );
+    }
+
+    #[test]
+    fn format_and_usage_constants_match_the_spec() {
+        // Pinned against vulkan_core.h (VK_FORMAT_* /
+        // VK_IMAGE_USAGE_* / feature bits). The R32G32B32
+        // SFLOAT entry was 107 (vec4 UINT) until 05E.0.
+        assert_eq!(VK_FORMAT_R8_UNORM, 9);
+        assert_eq!(VK_FORMAT_R8G8B8A8_UNORM, 37);
+        assert_eq!(VK_FORMAT_B8G8R8A8_UNORM, 44);
+        assert_eq!(VK_FORMAT_R32_SFLOAT, 100);
+        assert_eq!(VK_FORMAT_R32G32_SFLOAT, 103);
+        assert_eq!(VK_FORMAT_R32G32B32_SFLOAT, 106);
+        assert_eq!(VK_FORMAT_R32G32B32A32_SFLOAT, 109);
+        assert_eq!(VK_FORMAT_D16_UNORM_S8_UINT, 128);
+        assert_eq!(VK_FORMAT_D24_UNORM_S8_UINT, 129);
+        assert_eq!(VK_FORMAT_D32_SFLOAT_S8_UINT, 130);
+        assert_eq!(VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0x1);
+        assert_eq!(VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0x2);
+        assert_eq!(VK_IMAGE_USAGE_SAMPLED_BIT, 0x4);
+        assert_eq!(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0x10);
+        assert_eq!(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0x20);
+        assert_eq!(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, 0x80);
+        assert_eq!(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, 0x1);
+        assert_eq!(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, 0x80);
+        assert_eq!(VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, 0x200);
+        assert_eq!(
+            VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+            1_000_128_004
+        );
     }
 }

@@ -10,3 +10,4 @@ pub(crate) mod loader;
 pub(crate) mod memory;
 pub(crate) mod pipeline;
 pub(crate) mod swapchain;
+pub(crate) mod wsi;

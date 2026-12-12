@@ -254,6 +254,14 @@ pub trait Application {
 /// aceptado la raíz se reconstruye sin renderizar, y el host
 /// decide cuándo llamar a `render` (misma secuencia que los
 /// hosts nativos antes de esta extracción).
+fn backend_requested_name(preference: crate::BackendPreference) -> String {
+    match preference {
+        crate::BackendPreference::Auto => "auto".to_string(),
+        crate::BackendPreference::Cpu => "cpu".to_string(),
+        crate::BackendPreference::Gpu => "gpu".to_string(),
+    }
+}
+
 pub struct Runtime<A: Application> {
     live_text: Vec<(String, String)>,
     live_layouts: std::collections::BTreeMap<String, crate::live_layout::LiveLayout>,
@@ -429,6 +437,10 @@ impl<A: Application> Runtime<A> {
                 gpu_target_bytes_pending: gpu.target_bytes_pending,
                 gpu_target_bytes_peak: gpu.target_bytes_peak,
                 gpu_descriptor_sets_live: gpu.descriptor_sets_live,
+                backend_requested: backend_requested_name(config.backend_preference()),
+                gpu_swapchain_recreations: gpu.swapchain_recreations,
+                gpu_surface_format: gpu.surface_format.clone(),
+                gpu_surface_transform: gpu.surface_transform.clone(),
                 backend: frame.backend_name().to_string(),
             }
         };
@@ -1016,6 +1028,10 @@ impl<A: Application> Runtime<A> {
             gpu_target_bytes_pending: gpu.target_bytes_pending,
             gpu_target_bytes_peak: gpu.target_bytes_peak,
             gpu_descriptor_sets_live: gpu.descriptor_sets_live,
+            backend_requested: backend_requested_name(self.config.backend_preference()),
+            gpu_swapchain_recreations: gpu.swapchain_recreations,
+            gpu_surface_format: gpu.surface_format.clone(),
+            gpu_surface_transform: gpu.surface_transform.clone(),
             backend: self.frame.backend_name().to_string(),
         }
     }

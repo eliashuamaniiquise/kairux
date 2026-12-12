@@ -16,8 +16,9 @@ use std::ptr;
 
 use super::ffi::*;
 use super::instance::VulkanContext;
-use super::loader::{GpuError, GpuResult, check};
+use super::loader::{GpuResult, check};
 use super::pipeline::{GpuRenderPasses, create_framebuffer};
+use super::wsi::SurfaceQuery;
 
 /// Preferred surface format: BGRA over RGBA (both UNORM, the
 /// sRGB variants are used only if nothing else is offered —
@@ -74,121 +75,34 @@ pub(crate) fn clamp_extent(
     )
 }
 
-/// Result of querying a freshly created surface.
-pub(crate) struct SurfaceQuery {
-    pub(crate) surface: VkSurfaceKHR,
-    pub(crate) format: u32,
-    pub(crate) present_mode: u32,
-    pub(crate) caps: VkSurfaceCapabilitiesKHR,
+/// Composite alpha: opaque preferred (the backend
+/// never needs the window contents outside its frames);
+/// otherwise the first supported bit in spec order.
+pub(crate) fn select_composite_alpha(supported: u32) -> u32 {
+    for bit in [
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        0x2, // PRE_MULTIPLIED
+        0x4, // POST_MULTIPLIED
+        0x8, // INHERIT
+    ] {
+        if supported & bit != 0 {
+            return bit;
+        }
+    }
+    VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
 }
 
-/// Creates the Xlib surface and queries format/mode/caps.
-/// Caller owns the returned surface (Swapchain takes it).
-pub(crate) fn query_surface(
-    ctx: &VulkanContext,
-    display: *mut std::os::raw::c_void,
-    window: u64,
-) -> GpuResult<SurfaceQuery> {
-    // SAFETY: display/window come from the live X11 host that
-    // calls attach; results checked.
-    unsafe {
-        let lib = &ctx.lib;
-        let create_surface = lib.dev(&lib.create_xlib_surface, "vkCreateXlibSurfaceKHR")?;
-        let info = VkXlibSurfaceCreateInfoKHR {
-            s_type: VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR,
-            p_next: ptr::null(),
-            flags: 0,
-            display,
-            window,
-        };
-        let mut surface: VkSurfaceKHR = VK_NULL_HANDLE;
-        check(
-            create_surface(ctx.instance, &info, ptr::null(), &mut surface),
-            "vkCreateXlibSurfaceKHR",
-        )?;
-        let cleanup = |error: GpuError| {
-            if let Some(destroy) = lib.destroy_surface {
-                destroy(ctx.instance, surface, ptr::null());
-            }
-            error
-        };
-        let mut supported: VkBool32 = VK_FALSE;
-        let support_fn = match lib.dev(
-            &lib.get_physical_device_surface_support,
-            "vkGetPhysicalDeviceSurfaceSupportKHR",
-        ) {
-            Ok(f) => f,
-            Err(error) => return Err(cleanup(error)),
-        };
-        let queried = support_fn(ctx.physical, ctx.info.queue_family, surface, &mut supported);
-        if queried != VK_SUCCESS || supported == VK_FALSE {
-            return Err(cleanup(GpuError::Unsupported(
-                "queue family cannot present to this surface".into(),
-            )));
-        }
-        let mut caps = VkSurfaceCapabilitiesKHR::default();
-        let get_caps = match lib.dev(
-            &lib.get_physical_device_surface_capabilities,
-            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
-        ) {
-            Ok(f) => f,
-            Err(error) => return Err(cleanup(error)),
-        };
-        if let Err(error) = check(
-            get_caps(ctx.physical, surface, &mut caps),
-            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
-        ) {
-            return Err(cleanup(error));
-        }
-        let get_formats = match lib.dev(
-            &lib.get_physical_device_surface_formats,
-            "vkGetPhysicalDeviceSurfaceFormatsKHR",
-        ) {
-            Ok(f) => f,
-            Err(error) => return Err(cleanup(error)),
-        };
-        let mut format_count = 0u32;
-        let _ = get_formats(ctx.physical, surface, &mut format_count, ptr::null_mut());
-        if format_count == 0 {
-            return Err(cleanup(GpuError::NoSuitableDevice));
-        }
-        let mut format_list = vec![VkSurfaceFormatKHR::default(); format_count as usize];
-        let _ = get_formats(
-            ctx.physical,
-            surface,
-            &mut format_count,
-            format_list.as_mut_ptr(),
-        );
-        format_list.truncate(format_count as usize);
-        let pairs: Vec<(u32, u32)> = format_list
-            .iter()
-            .map(|f| (f.format, f.color_space))
-            .collect();
-        let Some((format, _)) = select_surface_format(&pairs) else {
-            return Err(cleanup(GpuError::NoSuitableDevice));
-        };
-        let get_modes = match lib.dev(
-            &lib.get_physical_device_surface_present_modes,
-            "vkGetPhysicalDeviceSurfacePresentModesKHR",
-        ) {
-            Ok(f) => f,
-            Err(error) => return Err(cleanup(error)),
-        };
-        let mut mode_count = 0u32;
-        let _ = get_modes(ctx.physical, surface, &mut mode_count, ptr::null_mut());
-        let mut modes = vec![0u32; mode_count.max(1) as usize];
-        let _ = get_modes(ctx.physical, surface, &mut mode_count, modes.as_mut_ptr());
-        modes.truncate(mode_count as usize);
-        let Some(present_mode) = select_present_mode(&modes) else {
-            return Err(cleanup(GpuError::NoSuitableDevice));
-        };
-        Ok(SurfaceQuery {
-            surface,
-            format,
-            present_mode,
-            caps,
-        })
+/// Swapchain image usage: color attachment always;
+/// transfer-source when the surface supports it (the
+/// text/blend snapshot path copies out of the present
+/// target). Drivers that reject the combination fall
+/// back to color-only at creation (checked result).
+pub(crate) fn select_image_usage(supported: u32) -> u32 {
+    let mut usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if supported & VK_IMAGE_USAGE_TRANSFER_SRC_BIT != 0 {
+        usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     }
+    usage
 }
 
 pub(crate) struct Swapchain {
@@ -271,12 +185,12 @@ impl Swapchain {
                     height: extent.1,
                 },
                 image_array_layers: 1,
-                image_usage: VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                image_usage: select_image_usage(query.caps.supported_usage_flags),
                 image_sharing_mode: 0,
                 queue_family_index_count: 0,
                 p_queue_family_indices: ptr::null(),
                 pre_transform: query.caps.current_transform,
-                composite_alpha: VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+                composite_alpha: select_composite_alpha(query.caps.supported_composite_alpha),
                 present_mode: query.present_mode,
                 clipped: VK_TRUE,
                 old_swapchain: old_handle,
@@ -343,7 +257,15 @@ impl Swapchain {
                     )?;
                     views.push(view);
                     let mut triple = [VK_NULL_HANDLE; 3];
-                    for (slot, rp) in [passes.clear, passes.load, passes.text].iter().enumerate() {
+                    // Only clear/load framebuffers belong to
+                    // the swapchain. The text renderpass has
+                    // three attachments ([scratch, depth,
+                    // target]) and its framebuffers are built
+                    // separately (backend present_text_fbs);
+                    // creating a 2-attachment text framebuffer
+                    // here is invalid — RADV tolerated it,
+                    // Adreno crashed (05E.2 on-device find).
+                    for (slot, rp) in [passes.clear, passes.load].iter().enumerate() {
                         triple[slot] =
                             create_framebuffer(ctx, *rp, &[view, depth_view], extent.0, extent.1)?;
                     }
@@ -549,6 +471,28 @@ mod tests {
             select_surface_format(&[(VK_FORMAT_R8G8B8A8_UNORM, 0)]),
             Some((VK_FORMAT_R8G8B8A8_UNORM, 0))
         );
+    }
+
+    #[test]
+    fn composite_alpha_prefers_opaque_then_falls_back() {
+        assert_eq!(
+            select_composite_alpha(0x1 | 0x2),
+            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+        );
+        assert_eq!(select_composite_alpha(0x2 | 0x4), 0x2);
+        assert_eq!(select_composite_alpha(0x8), 0x8);
+        // Nothing supported: still returns a defined bit
+        // (creation will fail explicitly and be reported).
+        assert_eq!(select_composite_alpha(0), VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR);
+    }
+
+    #[test]
+    fn image_usage_adds_transfer_src_only_when_supported() {
+        assert_eq!(
+            select_image_usage(VK_IMAGE_USAGE_TRANSFER_SRC_BIT),
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        );
+        assert_eq!(select_image_usage(0), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     }
 
     #[test]

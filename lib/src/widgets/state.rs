@@ -409,6 +409,14 @@ pub struct DiagnosticsInfo {
     pub gpu_target_bytes_peak: usize,
     /// Live descriptor sets across caches.
     pub gpu_descriptor_sets_live: usize,
+    /// Backend requested via AppConfig ("auto"/"cpu"/"gpu").
+    pub backend_requested: String,
+    /// Swapchain recreations (lifetime; 0 in mirror mode).
+    pub gpu_swapchain_recreations: u64,
+    /// Swapchain format name (empty in mirror mode).
+    pub gpu_surface_format: String,
+    /// Surface pre-transform name (empty in mirror mode).
+    pub gpu_surface_transform: String,
     /// Active backend name (e.g. `"cpu"`).
     pub backend: String,
     /// Estados locales retenidos *antes* de esta construcción

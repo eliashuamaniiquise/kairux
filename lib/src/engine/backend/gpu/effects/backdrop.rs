@@ -90,6 +90,23 @@ impl GpuBackend {
                 dst_off,
                 extent,
             )?;
+            // The snapshot now must transition to sampled
+            // layout before blur reads it. (Previously the
+            // tracked layout was set without emitting this
+            // barrier — caught by validation VUID-...-00344.)
+            {
+                let snap_image = self.target_pool.get(plan.entry).color.image;
+                self.barrier_image(
+                    cmd,
+                    snap_image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT,
+                )?;
+            }
             self.target_pool.get_mut(plan.entry).color_layout =
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             if target.final_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL {

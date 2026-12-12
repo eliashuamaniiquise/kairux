@@ -23,6 +23,25 @@ pub(crate) const MAX_POOL_ENTRIES: usize = 4096;
 pub(crate) const MAX_POOL_BYTES: usize = 256 * 1024 * 1024;
 /// Frames a retired target stays untouched (both
 /// frames-in-flight slots fence-waited by then).
+///
+/// Formal basis (Phase 05E.0 audit): every submission goes
+/// to the single graphics queue, which executes in
+/// submission order, so a fence signaled by submission N
+/// implies all submissions < N completed. Offscreen mode
+/// has one slot (waited before prepare); present mode has
+/// two slots rotated per frame (slot fence waited before
+/// prepare). A resource retired at frame K was last used
+/// by a submission <= K-1; retirements are only processed
+/// during prepare, after the current slot's fence wait, so
+/// at frame K+3 the waited submission is >= K+1 (present)
+/// or K+2 (offscreen) — strictly after the last use. Edge
+/// cases: skipped frames (acquire timeout) submit nothing
+/// and only make the wait older (conservative); swapchain
+/// recreation idles the device first; forced flushes run
+/// only after `vkDeviceWaitIdle`. Device loss poisons the
+/// queue: fence waits then fail with
+/// `VK_ERROR_DEVICE_LOST` and the backend must be dropped
+/// rather than reused (no silent recovery is attempted).
 pub(crate) const RETIRE_FRAMES: u64 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,16 +112,32 @@ pub(crate) struct TargetCreateParams<'a> {
     pub(crate) destroy_fb: Option<PFN_vkDestroyFramebuffer>,
 }
 
-#[derive(Default)]
 pub(crate) struct TargetPool {
     entries: Vec<PoolTarget>,
     allocated: u64,
     reused: u64,
+    max_entries: usize,
+    max_bytes: usize,
 }
 
 impl TargetPool {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self::with_limits(MAX_POOL_ENTRIES, MAX_POOL_BYTES)
+    }
+
+    /// Pool with explicit caps (Phase 05E.0 budget).
+    pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            allocated: 0,
+            reused: 0,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    pub(crate) fn max_bytes(&self) -> usize {
+        self.max_bytes
     }
 
     pub(crate) fn allocated(&self) -> u64 {
@@ -208,8 +243,8 @@ impl TargetPool {
         }
         // Make room: evict Free entries (largest first)
         // until the new entry fits both caps.
-        while self.entries.len() >= MAX_POOL_ENTRIES
-            || self.total_bytes() + want_bytes > MAX_POOL_BYTES
+        while self.entries.len() >= self.max_entries
+            || self.total_bytes() + want_bytes > self.max_bytes
         {
             let Some(victim) = self
                 .entries
@@ -223,8 +258,8 @@ impl TargetPool {
             };
             self.entries.remove(victim);
         }
-        if self.entries.len() >= MAX_POOL_ENTRIES
-            || self.total_bytes() + want_bytes > MAX_POOL_BYTES
+        if self.entries.len() >= self.max_entries
+            || self.total_bytes() + want_bytes > self.max_bytes
         {
             return Err(GpuError::Unsupported(format!(
                 "render target pool exhausted ({width}x{height}, {} entries, {} bytes)",

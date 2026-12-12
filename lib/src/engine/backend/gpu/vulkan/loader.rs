@@ -348,6 +348,12 @@ pub(crate) type PFN_vkEnumerateDeviceExtensionProperties = unsafe extern "system
     *mut u32,
     *mut VkExtensionProperties,
 ) -> VkResult;
+pub(crate) type PFN_vkCreateAndroidSurfaceKHR = unsafe extern "system" fn(
+    VkInstance,
+    *const VkAndroidSurfaceCreateInfoKHR,
+    *const c_void,
+    *mut VkSurfaceKHR,
+) -> VkResult;
 pub(crate) type PFN_vkCreateXlibSurfaceKHR = unsafe extern "system" fn(
     VkInstance,
     *const VkXlibSurfaceCreateInfoKHR,
@@ -490,6 +496,9 @@ pub(crate) struct VulkanLib {
     pub(crate) get_device_proc_addr: Option<PFN_vkGetDeviceProcAddr>,
     pub(crate) enumerate_device_extension_properties:
         Option<PFN_vkEnumerateDeviceExtensionProperties>,
+    pub(crate) create_debug_messenger: Option<PFN_vkCreateDebugUtilsMessengerEXT>,
+    pub(crate) destroy_debug_messenger: Option<PFN_vkDestroyDebugUtilsMessengerEXT>,
+    pub(crate) create_android_surface: Option<PFN_vkCreateAndroidSurfaceKHR>,
     pub(crate) create_xlib_surface: Option<PFN_vkCreateXlibSurfaceKHR>,
     pub(crate) destroy_surface: Option<PFN_vkDestroySurfaceKHR>,
     pub(crate) get_physical_device_surface_support:
@@ -622,6 +631,9 @@ impl VulkanLib {
                 create_device: None,
                 get_device_proc_addr: None,
                 enumerate_device_extension_properties: None,
+                create_debug_messenger: None,
+                destroy_debug_messenger: None,
+                create_android_surface: None,
                 create_xlib_surface: None,
                 destroy_surface: None,
                 get_physical_device_surface_support: None,
@@ -731,16 +743,27 @@ impl VulkanLib {
                 };
             }
             inst!(destroy_instance, "vkDestroyInstance", PFN_vkDestroyInstance);
-            inst!(
-                enumerate_instance_layer_properties,
-                "vkEnumerateInstanceLayerProperties",
-                PFN_vkEnumerateInstanceLayerProperties
-            );
-            inst!(
-                enumerate_instance_extension_properties,
-                "vkEnumerateInstanceExtensionProperties",
-                PFN_vkEnumerateInstanceExtensionProperties
-            );
+            // Optional on Android: its loader only exposes
+            // layer/extension enumeration pre-instance
+            // (resolved there in instance::create); a
+            // missing post-instance pointer must not fail
+            // device setup (found on physical hardware).
+            if let Ok(pointer) = from_instance("vkEnumerateInstanceLayerProperties") {
+                self.enumerate_instance_layer_properties =
+                    resolve::<PFN_vkEnumerateInstanceLayerProperties>(
+                        pointer,
+                        "vkEnumerateInstanceLayerProperties",
+                    )
+                    .ok();
+            }
+            if let Ok(pointer) = from_instance("vkEnumerateInstanceExtensionProperties") {
+                self.enumerate_instance_extension_properties =
+                    resolve::<PFN_vkEnumerateInstanceExtensionProperties>(
+                        pointer,
+                        "vkEnumerateInstanceExtensionProperties",
+                    )
+                    .ok();
+            }
             inst!(
                 enumerate_physical_devices,
                 "vkEnumeratePhysicalDevices",
@@ -777,11 +800,32 @@ impl VulkanLib {
                 "vkEnumerateDeviceExtensionProperties",
                 PFN_vkEnumerateDeviceExtensionProperties
             );
-            inst!(
-                create_xlib_surface,
-                "vkCreateXlibSurfaceKHR",
-                PFN_vkCreateXlibSurfaceKHR
-            );
+            // Optional entry points (platform/extension
+            // dependent): absence must not fail instance
+            // setup — surface support is negotiated later.
+            if let Ok(pointer) = from_instance("vkCreateAndroidSurfaceKHR") {
+                self.create_android_surface =
+                    resolve::<PFN_vkCreateAndroidSurfaceKHR>(pointer, "vkCreateAndroidSurfaceKHR")
+                        .ok();
+            }
+            if let Ok(pointer) = from_instance("vkCreateXlibSurfaceKHR") {
+                self.create_xlib_surface =
+                    resolve::<PFN_vkCreateXlibSurfaceKHR>(pointer, "vkCreateXlibSurfaceKHR").ok();
+            }
+            if let Ok(pointer) = from_instance("vkCreateDebugUtilsMessengerEXT") {
+                self.create_debug_messenger = resolve::<PFN_vkCreateDebugUtilsMessengerEXT>(
+                    pointer,
+                    "vkCreateDebugUtilsMessengerEXT",
+                )
+                .ok();
+            }
+            if let Ok(pointer) = from_instance("vkDestroyDebugUtilsMessengerEXT") {
+                self.destroy_debug_messenger = resolve::<PFN_vkDestroyDebugUtilsMessengerEXT>(
+                    pointer,
+                    "vkDestroyDebugUtilsMessengerEXT",
+                )
+                .ok();
+            }
             inst!(
                 destroy_surface,
                 "vkDestroySurfaceKHR",

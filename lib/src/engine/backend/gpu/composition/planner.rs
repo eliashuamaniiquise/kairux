@@ -185,6 +185,7 @@ pub(crate) fn layer_compat_error(
     density: f32,
     logical: (usize, usize),
     physical: (usize, usize),
+    pool_max_bytes: usize,
 ) -> Option<&'static str> {
     let mut axis_stack: Vec<Clip> = Vec::new();
     let mut depth: usize = 0;
@@ -228,7 +229,7 @@ pub(crate) fn layer_compat_error(
                     est *= 4; // entry + up to 3 filter temporaries
                 }
                 open_bytes += est;
-                if open_bytes > (MAX_POOL_BYTES as u64) / 2 {
+                if open_bytes > (pool_max_bytes as u64) / 2 {
                     return Some("BeginLayer");
                 }
                 depth += 1;
@@ -561,7 +562,7 @@ mod tests {
             bounds: Some(Rect::new(0.0, 0.0, 5000.0, 5000.0)),
         }];
         assert_eq!(
-            layer_compat_error(&big, 1.0, (6000, 6000), (6000, 6000)),
+            layer_compat_error(&big, 1.0, (6000, 6000), (6000, 6000), MAX_POOL_BYTES),
             Some("BeginLayer")
         );
         let deep: Vec<DrawCommand<'_>> = (0..(MAX_LAYER_DEPTH + 1))
@@ -571,7 +572,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            layer_compat_error(&deep, 1.0, (100, 100), (100, 100)),
+            layer_compat_error(&deep, 1.0, (100, 100), (100, 100), MAX_POOL_BYTES),
             Some("BeginLayer")
         );
         let _ = Transform2D::IDENTITY;

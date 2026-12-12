@@ -62,7 +62,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
             theme,
             "GPU (Vulkan, experimental)",
             if d.gpu_available {
-                "Backend Vulkan activo: primitivas, gradientes, imágenes, texto (atlas de glifos), vectores (máscaras de cobertura), capas con filtros/máscaras/sombras y blend modes en GPU; presentación nativa Xlib cuando la ventana la acepta y readback explícito en modo espejo. Tiempo de envío = CPU en vkQueueSubmit, no tiempo de ejecución GPU."
+                "Backend Vulkan activo: primitivas, gradientes, imágenes, texto (atlas de glifos), vectores (máscaras de cobertura), capas con filtros/máscaras/sombras y blend modes en GPU; presentación nativa (Xlib en Linux, ANativeWindow en Android) cuando la ventana la acepta y readback explícito en modo espejo. Tiempo de envío = CPU en vkQueueSubmit, no tiempo de ejecución GPU."
             } else {
                 "El backend activo es CPU. El backend Vulkan (feature `vulkan`) renderiza en GPU con readback o presentación nativa; Auto selecciona CPU hasta alcanzar paridad."
             },
@@ -78,6 +78,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Presentación", if d.gpu_present_mode.is_empty() { "—".to_string() } else { d.gpu_present_mode.clone() }))
                 .child(row("Imágenes de swapchain", d.gpu_swapchain_images.to_string()))
                 .child(row("Frames in flight", d.gpu_frames_in_flight.to_string()))
+                .child(row("Formato de superficie", if d.gpu_surface_format.is_empty() { "—".to_string() } else { d.gpu_surface_format.clone() }))
+                .child(row("Transform de superficie", if d.gpu_surface_transform.is_empty() { "—".to_string() } else { d.gpu_surface_transform.clone() }))
+                .child(row("Recreaciones de swapchain", d.gpu_swapchain_recreations.to_string()))
+                .child(row("Backend solicitado", if d.backend_requested.is_empty() { "—".to_string() } else { d.backend_requested.clone() }))
+                .child(row("Backend efectivo", d.backend.clone()))
                 .child(row("Batches (último frame)", d.gpu_batches.to_string()))
                 .child(row("Texturas en caché", d.gpu_textures.to_string()))
                 .child(row("Aciertos/fallos de caché", format!("{}/{}", d.gpu_texture_hits, d.gpu_texture_misses)))
@@ -126,7 +131,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Estados retenidos antes", d.retained_states.to_string()))
                 .child(row("Reclamados en esta construcción", ctx.claimed_count().to_string()))
                 .child(row("Plataforma", format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH)))
-                .child(row("Renderer", "Software propio (CPU, sin GPU)".to_string())),
+                .child(row("Renderer", if d.gpu_available { format!("Vulkan ({})", d.gpu_device_name) } else { "Software propio (CPU, sin GPU)".to_string() })),
         ))
         .child(Text::new(
             "Navega o toca un botón para reconstruir y refrescar estos valores.",

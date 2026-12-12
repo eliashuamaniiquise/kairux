@@ -548,3 +548,35 @@ fn gpu_strict_rejects_excessive_layer_depth() {
         "strict GPU must reject >8 nested layers explicitly"
     );
 }
+
+#[test]
+fn cpu_backend_rejects_native_surface_attach() {
+    // The CPU backend has no native presentation: attach
+    // must report false and stay in mirror mode (the
+    // Android CPU path then presents via ANativeWindow_lock).
+    let mut frame = Frame::new(16, 16, Color(0, 0, 0)).unwrap();
+    let surface = kairux::NativeSurface::Android {
+        window: std::ptr::null_mut(),
+    };
+    assert!(!frame.set_native_surface(&surface));
+    assert!(!frame.presents_natively());
+    // Detach with nothing attached is a safe no-op.
+    frame.clear_native_surface();
+    assert!(!frame.presents_natively());
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_detach_without_attach_is_noop() {
+    let mut gpu =
+        match Frame::with_backend_preference(64, 64, Color(12, 12, 16), BackendPreference::Gpu) {
+            Ok(frame) => frame,
+            Err(_) => return,
+        };
+    gpu.clear_native_surface();
+    assert!(!gpu.presents_natively());
+    let info = gpu.gpu_info();
+    assert_eq!(info.surface_format, "");
+    assert_eq!(info.surface_transform, "");
+    assert_eq!(info.swapchain_recreations, 0);
+}

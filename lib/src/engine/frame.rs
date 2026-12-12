@@ -148,6 +148,12 @@ pub struct GpuInfo {
     pub frames_in_flight: usize,
     /// Frames skipped at acquire (timeout/hidden window).
     pub skipped_frames: u64,
+    /// Swapchain recreations (backend lifetime; 0 in mirror mode).
+    pub swapchain_recreations: u64,
+    /// Swapchain format name (e.g. "B8G8R8A8_UNORM"; empty in mirror mode).
+    pub surface_format: String,
+    /// Surface pre-transform name (e.g. "IDENTITY"; empty in mirror mode).
+    pub surface_transform: String,
     /// Textures currently in the GPU texture cache.
     pub textures: usize,
     /// Glyph atlas pages alive.
@@ -439,6 +445,14 @@ impl Frame {
     /// backend accepted it; false keeps mirror presenting.
     pub fn set_native_surface(&mut self, surface: &crate::NativeSurface) -> bool {
         self.backend.set_native_surface(surface)
+    }
+
+    /// Detaches the native presentation surface, if any
+    /// (device idled, swapchain destroyed). Hosts must
+    /// call this before releasing the native window
+    /// reference (e.g. Android `onNativeWindowDestroyed`).
+    pub fn clear_native_surface(&mut self) {
+        self.backend.clear_native_surface();
     }
 
     /// True when the backend presents natively (swapchain):

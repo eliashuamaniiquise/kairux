@@ -69,10 +69,16 @@ pub(crate) struct GlyphAtlas {
     upload_bytes: u64,
     evictions: u64,
     page_dim: u32,
+    max_pages: usize,
 }
 
 impl GlyphAtlas {
     pub(crate) fn new(page_dim: u32) -> Self {
+        Self::with_pages(page_dim, MAX_ATLAS_PAGES)
+    }
+
+    /// Atlas with an explicit page cap (05E.0 budget).
+    pub(crate) fn with_pages(page_dim: u32, max_pages: usize) -> Self {
         Self {
             pages: Vec::new(),
             map: HashMap::new(),
@@ -84,6 +90,7 @@ impl GlyphAtlas {
             upload_bytes: 0,
             evictions: 0,
             page_dim,
+            max_pages,
         }
     }
 
@@ -239,7 +246,7 @@ impl GlyphAtlas {
         if let Some(rect) = self.try_place(&key, padded_w, padded_h, w, h) {
             return Ok(rect);
         }
-        if self.pages.len() < MAX_ATLAS_PAGES {
+        if self.pages.len() < self.max_pages {
             self.new_page(ctx)?;
             let rect = self
                 .try_place(&key, padded_w, padded_h, w, h)

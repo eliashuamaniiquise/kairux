@@ -1,12 +1,13 @@
-//! Declaraciones FFI mínimas del NDK, contrastadas campo a
-//! campo con los headers instalados (ver `tests_abi/probe.c`,
-//! ejecutada en el teléfono para fijar tamaños y offsets).
+//! Minimal NDK FFI declarations, cross-checked field by
+//! field against the installed headers (see
+//! `tests_abi/probe.c`, run on the phone to pin sizes and
+//! offsets).
 //!
-//! Solo se declaran estructuras/funciones con consumidor real
-//! en el host. Los tipos opacos ajenos (`ANativeWindow`,
+//! Only structs/functions with a real consumer in the host
+//! are declared. Foreign opaque types (`ANativeWindow`,
 //! `AInputQueue`, `AInputEvent`, `ALooper`, `AConfiguration`)
-//! se representan como `*mut c_void`: nunca se copia su
-//! representación ni se dereferencia su interior.
+//! are represented as `*mut c_void`: their representation
+//! is never copied nor dereferenced.
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -22,8 +23,7 @@ pub(super) struct ANativeActivityCallbacks {
     pub(super) on_pause: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
     pub(super) on_stop: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
     pub(super) on_destroy: Option<unsafe extern "C" fn(*mut ANativeActivity)>,
-    pub(super) on_window_focus_changed:
-        Option<unsafe extern "C" fn(*mut ANativeActivity, c_int)>,
+    pub(super) on_window_focus_changed: Option<unsafe extern "C" fn(*mut ANativeActivity, c_int)>,
     pub(super) on_native_window_created:
         Option<unsafe extern "C" fn(*mut ANativeActivity, *mut c_void)>,
     pub(super) on_native_window_resized:
@@ -155,15 +155,15 @@ unsafe extern "C" {
     pub(super) fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
 }
 
-/// Instrumentación opt-in vía propiedad de sistema de depuración
-/// `debug.kairux.perf=1` (leída una sola vez al instalar; sin
-/// efecto en funcionamiento normal). Solo Android.
+/// Opt-in instrumentation via the `debug.kairux.perf=1`
+/// debug system property (read once at install; no effect
+/// in normal operation). Android only.
 pub(super) fn perf_property_enabled() -> bool {
     #[cfg(target_os = "android")]
     {
         let mut value = [0u8; 8];
-        // SAFETY: name es un literal C válido y value tiene
-        // PROP_VALUE_MAX de sobra para "1".
+        // SAFETY: name is a valid C literal and value has
+        // PROP_VALUE_MAX to spare for "1".
         let len = unsafe {
             __system_property_get(c"debug.kairux.perf".as_ptr(), value.as_mut_ptr().cast())
         };
@@ -175,15 +175,75 @@ pub(super) fn perf_property_enabled() -> bool {
     }
 }
 
-/// Log mínimo con etiqueta del host (solo Android; fuera es no-op).
+/// Backend override for the host (Phase 05E.2): the
+/// `KAIRUX_BACKEND` environment variable or the
+/// `debug.kairux.backend` system property (`gpu`, `cpu`
+/// or `auto`), read once at install. The CLI sets the
+/// property for `kairux run android --backend gpu`.
+#[cfg(target_os = "android")]
+pub(super) fn backend_override() -> Option<kairux::BackendPreference> {
+    let parse = parse_backend_value;
+    if let Ok(value) = std::env::var("KAIRUX_BACKEND")
+        && let Some(pref) = parse(value.trim())
+    {
+        return Some(pref);
+    }
+    let mut buffer = [0u8; 16];
+    // SAFETY: literal C name; buffer holds PROP_VALUE_MAX.
+    let len = unsafe {
+        __system_property_get(c"debug.kairux.backend".as_ptr(), buffer.as_mut_ptr().cast())
+    };
+    if len <= 0 {
+        return None;
+    }
+    let text = std::str::from_utf8(&buffer[..len as usize]).ok()?;
+    parse(text.trim())
+}
+
+#[cfg(not(target_os = "android"))]
+pub(super) fn backend_override() -> Option<kairux::BackendPreference> {
+    None
+}
+
+/// Pure parser for backend override values (shared by
+/// the env var and the system property).
+pub(super) fn parse_backend_value(value: &str) -> Option<kairux::BackendPreference> {
+    match value {
+        "gpu" => Some(kairux::BackendPreference::Gpu),
+        "cpu" => Some(kairux::BackendPreference::Cpu),
+        "auto" => Some(kairux::BackendPreference::Auto),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod backend_parse_tests {
+    use super::parse_backend_value;
+    use kairux::BackendPreference;
+
+    #[test]
+    fn parses_backend_override_values() {
+        assert_eq!(parse_backend_value("gpu"), Some(BackendPreference::Gpu));
+        assert_eq!(parse_backend_value("cpu"), Some(BackendPreference::Cpu));
+        assert_eq!(parse_backend_value("auto"), Some(BackendPreference::Auto));
+        assert_eq!(parse_backend_value("metal"), None);
+        assert_eq!(parse_backend_value(""), None);
+    }
+}
+
+/// Minimal host-tagged log (Android only; no-op elsewhere).
 pub(super) fn log_info(message: &str) {
     #[cfg(target_os = "android")]
     {
         use std::ffi::CString;
-        let Ok(tag) = CString::new("kairux") else { return };
-        let Ok(text) = CString::new(message) else { return };
-        // SAFETY: tag/text/format son CStrings vivos locales con
-        // "%s\0"; el único argumento variádico es el texto.
+        let Ok(tag) = CString::new("kairux") else {
+            return;
+        };
+        let Ok(text) = CString::new(message) else {
+            return;
+        };
+        // SAFETY: tag/text/format are live local CStrings with
+        // "%s\0"; the only variadic argument is the text.
         unsafe {
             __android_log_print(
                 ANDROID_LOG_INFO,
@@ -204,8 +264,8 @@ mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
 
-    // Valores fijados por platforms/android/host/tests_abi/probe.c
-    // compilada con el NDK y ejecutada en el teléfono físico.
+    // Values pinned by platforms/android/host/tests_abi/probe.c
+    // built with the NDK and run on the physical phone.
     #[test]
     fn abi_activity_layout_matches_ndk() {
         assert_eq!(size_of::<ANativeActivity>(), 80);
@@ -228,19 +288,49 @@ mod tests {
         assert_eq!(align_of::<ANativeActivityCallbacks>(), 8);
         assert_eq!(offset_of!(ANativeActivityCallbacks, on_start), 0);
         assert_eq!(offset_of!(ANativeActivityCallbacks, on_resume), 8);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_save_instance_state), 16);
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_save_instance_state),
+            16
+        );
         assert_eq!(offset_of!(ANativeActivityCallbacks, on_pause), 24);
         assert_eq!(offset_of!(ANativeActivityCallbacks, on_stop), 32);
         assert_eq!(offset_of!(ANativeActivityCallbacks, on_destroy), 40);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_window_focus_changed), 48);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_native_window_created), 56);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_native_window_resized), 64);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_native_window_redraw_needed), 72);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_native_window_destroyed), 80);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_input_queue_created), 88);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_input_queue_destroyed), 96);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_content_rect_changed), 104);
-        assert_eq!(offset_of!(ANativeActivityCallbacks, on_configuration_changed), 112);
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_window_focus_changed),
+            48
+        );
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_native_window_created),
+            56
+        );
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_native_window_resized),
+            64
+        );
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_native_window_redraw_needed),
+            72
+        );
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_native_window_destroyed),
+            80
+        );
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_input_queue_created),
+            88
+        );
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_input_queue_destroyed),
+            96
+        );
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_content_rect_changed),
+            104
+        );
+        assert_eq!(
+            offset_of!(ANativeActivityCallbacks, on_configuration_changed),
+            112
+        );
         assert_eq!(offset_of!(ANativeActivityCallbacks, on_low_memory), 120);
     }
 
@@ -273,6 +363,4 @@ mod tests {
         assert!(buffer.bits.is_null());
         assert_eq!(buffer.reserved, [0; 6]);
     }
-
-
 }

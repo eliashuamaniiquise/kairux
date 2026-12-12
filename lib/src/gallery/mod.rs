@@ -9,9 +9,9 @@
 //! pantalla principal con el botón Volver (`NAV_BACK_ID`).
 
 mod animation;
-mod focus_screen;
 mod basic;
 pub mod diagnostics;
+mod focus_screen;
 mod interactive;
 mod layers;
 mod layout;
@@ -25,7 +25,7 @@ mod vector;
 
 use crate::app::Application;
 use crate::material::MaterialTheme;
-use crate::runtime::{TickOutcome};
+use crate::runtime::TickOutcome;
 use crate::widgets::BuildContext;
 use crate::widgets::Text;
 use crate::{ButtonId, Column, ScrollId, State, Transition, VerticalScroll, View, widgets};
@@ -219,11 +219,9 @@ impl GalleryApp {
                 GalleryScreen::Typography,
                 typography::build(self, theme),
             ),
-            GalleryScreen::Layout => self.with_header(
-                theme,
-                GalleryScreen::Layout,
-                layout::build(self, theme),
-            ),
+            GalleryScreen::Layout => {
+                self.with_header(theme, GalleryScreen::Layout, layout::build(self, theme))
+            }
             GalleryScreen::BasicComponents => self.with_header(
                 theme,
                 GalleryScreen::BasicComponents,
@@ -239,11 +237,9 @@ impl GalleryApp {
                 GalleryScreen::Scrolling,
                 scrolling::build(self, theme, ctx),
             ),
-            GalleryScreen::Lists => self.with_header(
-                theme,
-                GalleryScreen::Lists,
-                lists::build(self, theme, ctx),
-            ),
+            GalleryScreen::Lists => {
+                self.with_header(theme, GalleryScreen::Lists, lists::build(self, theme, ctx))
+            }
             GalleryScreen::FocusInput => self.with_header(
                 theme,
                 GalleryScreen::FocusInput,
@@ -299,55 +295,52 @@ impl GalleryApp {
 
     fn overview(&self, theme: &MaterialTheme, ctx: &BuildContext) -> View {
         let d = ctx.diagnostics();
-        let mut column = Column::new()
-            .spacing(10)
-            .stretch()
-            .child(
-                Column::new()
-                    .spacing(4)
-                    .child(
-                        Text::new("Kairux Widget Gallery")
-                            .style(theme.typography.headline)
-                            .color(theme.colors.primary),
-                    )
-                    .child(theme.text(format!(
-                        "Laboratorio de pruebas · v{} · {} demostraciones registradas",
-                        env!("CARGO_PKG_VERSION"),
-                        registry_len()
-                    )))
-                    .child(theme.text(format!(
-                        "Plataforma: {} · Arquitectura: {}",
-                        std::env::consts::OS,
-                        std::env::consts::ARCH
-                    )))
-                    .child(theme.text("Renderer: software propio (CPU)"))
-                    .child(theme.text(format!(
-                        "Densidad: {:.2} · Lógico: {}×{} · Físico: {}×{}",
-                        d.density,
-                        d.logical_width,
-                        d.logical_height,
-                        d.physical_width,
-                        d.physical_height
-                    )))
-                    .child(theme.text(format!(
-                        "Último evento: {}",
-                        self.last_event.get()
-                    ))),
-            );
+        let mut column = Column::new().spacing(10).stretch().child(
+            Column::new()
+                .spacing(4)
+                .child(
+                    Text::new("Kairux Widget Gallery")
+                        .style(theme.typography.headline)
+                        .color(theme.colors.primary),
+                )
+                .child(theme.text(format!(
+                    "Laboratorio de pruebas · v{} · {} demostraciones registradas",
+                    env!("CARGO_PKG_VERSION"),
+                    registry_len()
+                )))
+                .child(theme.text(format!(
+                    "Plataforma: {} · Arquitectura: {}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                )))
+                .child(theme.text(if d.gpu_available {
+                    format!("Renderer: Vulkan ({})", d.gpu_device_name)
+                } else {
+                    "Renderer: software propio (CPU)".to_string()
+                }))
+                .child(theme.text(format!(
+                    "Densidad: {:.2} · Lógico: {}×{} · Físico: {}×{}",
+                    d.density,
+                    d.logical_width,
+                    d.logical_height,
+                    d.physical_width,
+                    d.physical_height
+                )))
+                .child(theme.text(format!("Último evento: {}", self.last_event.get()))),
+        );
         for screen in GalleryScreen::NAVIGABLE {
             let count = registry_count_in(screen.title());
-            column = column.child(theme.filled_tonal_button(
-                screen.nav_id(),
-                format!("{} ({count})", screen.title()),
-            ));
+            column = column.child(
+                theme.filled_tonal_button(screen.nav_id(), format!("{} ({count})", screen.title())),
+            );
         }
         // Scrollable so every category stays reachable on short
         // viewports (e.g. Android phones), not only at 640x900.
         VerticalScroll::new(ScrollId(51))
             .flex(1)
-            .child(column.child(theme.text(
-                "Toca una categoría para abrir su demostración. Volver regresa aquí.",
-            )))
+            .child(column.child(
+                theme.text("Toca una categoría para abrir su demostración. Volver regresa aquí."),
+            ))
             .build()
     }
 }
@@ -408,8 +401,7 @@ impl Application for GalleryApp {
                 self.note("Reordenar contadores");
             }
             ButtonId(72) => {
-                self.order
-                    .retain(|key| key.name() != "c");
+                self.order.retain(|key| key.name() != "c");
                 self.note("Eliminar contador c");
             }
             ButtonId(73) => {
@@ -426,8 +418,7 @@ impl Application for GalleryApp {
             }
             ButtonId(82) => {
                 self.transition = Transition::new(0);
-                self.transition
-                    .retarget(u16::MAX, self.anim_duration_ms);
+                self.transition.retarget(u16::MAX, self.anim_duration_ms);
                 self.animating = true;
                 self.note("Reiniciar animación");
             }
@@ -472,14 +463,11 @@ impl Application for GalleryApp {
             }
             ButtonId(353) => self.persist_ids.reverse(),
             ButtonId(401) => self.pending_focus = Some(crate::runtime::FocusCommand::Next),
-            ButtonId(402) => {
-                self.pending_focus = Some(crate::runtime::FocusCommand::Previous)
-            }
+            ButtonId(402) => self.pending_focus = Some(crate::runtime::FocusCommand::Previous),
             ButtonId(403) => self.pending_focus = Some(crate::runtime::FocusCommand::Clear),
             ButtonId(404) => self.focus_order.reverse(),
             ButtonId(405) => {
-                self.focus_order
-                    .retain(|key| key.name() != "a");
+                self.focus_order.retain(|key| key.name() != "a");
             }
             ButtonId(406) => {
                 if self.focus_order.iter().all(|key| key.name() != "a") {
@@ -561,7 +549,11 @@ pub(super) fn section(
     Column::new()
         .spacing(6)
         .stretch()
-        .child(Text::new(title).style(theme.typography.title).color(theme.colors.on_surface))
+        .child(
+            Text::new(title)
+                .style(theme.typography.title)
+                .color(theme.colors.on_surface),
+        )
         .child(
             Text::new(description)
                 .style(theme.typography.supporting)
@@ -571,4 +563,3 @@ pub(super) fn section(
         .child(body.build())
         .build()
 }
-

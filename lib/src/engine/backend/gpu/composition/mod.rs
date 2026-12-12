@@ -14,5 +14,5 @@ pub(super) use planner::{
     layer_bounds, layer_compat_error, plan_layers,
 };
 pub(super) use render_target::{
-    MAX_POOL_BYTES, RecordTarget, ScratchOwner, TargetCreateParams, TargetPool,
+    MAX_POOL_BYTES, MAX_POOL_ENTRIES, RecordTarget, ScratchOwner, TargetCreateParams, TargetPool,
 };

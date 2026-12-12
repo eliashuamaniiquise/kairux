@@ -34,10 +34,19 @@ pub(super) use gpu::GpuBackend;
 #[derive(Clone, Copy, Debug)]
 pub enum NativeSurface {
     /// X11 window via Xlib (`VK_KHR_xlib_surface`).
+    /// Invariant: the host keeps the display/window alive
+    /// until it detaches (see `clear_native_surface`).
     Xlib {
         display: *mut std::os::raw::c_void,
         window: u64,
     },
+    /// Android `ANativeWindow*` (`VK_KHR_android_surface`).
+    /// Invariant: the host acquired the window reference
+    /// in `onNativeWindowCreated` and releases it only
+    /// after detaching; the backend never acquires or
+    /// releases it. While attached, the host must not
+    /// present through `ANativeWindow_lock` on it.
+    Android { window: *mut std::os::raw::c_void },
 }
 
 /// How finished frames reach the screen.
@@ -99,6 +108,13 @@ pub(super) trait RenderBackend {
     fn set_native_surface(&mut self, _surface: &NativeSurface) -> bool {
         false
     }
+
+    /// Detaches a previously attached native surface:
+    /// idles the device and destroys presentation
+    /// resources (surface/swapchain). The host calls this
+    /// *before* releasing the native window reference.
+    /// No-op when nothing is attached.
+    fn clear_native_surface(&mut self) {}
 
     /// Current presentation mode (see `PresentMode`).
     fn present_mode(&self) -> PresentMode {

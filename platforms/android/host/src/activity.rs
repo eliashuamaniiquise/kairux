@@ -1,11 +1,11 @@
-//! Estado del host y callbacks de `NativeActivity`.
+//! Host state and `NativeActivity` callbacks.
 //!
-//! Propiedad: `install` crea **un** `HostState<A>` en un `Box`
-//! cuyo puntero crudo queda en `ANativeActivity.instance`
-//! (campo pensado por el NDK para estado de la aplicación).
-//! Entrada, ciclo de vida y callbacks de cuadros se ejecutan en el
-//! hilo principal de la actividad. Al destruirla se anula la referencia
-//! JNI y el puntero de `instance` antes de liberar el estado.
+//! Ownership: `install` creates **one** `HostState<A>` in a
+//! `Box` whose raw pointer lives in `ANativeActivity.instance`
+//! (the field the NDK intends for app state). Input, lifecycle
+//! and frame callbacks run on the activity main thread. On
+//! destroy, the JNI reference and the `instance` pointer are
+//! nulled before the state is freed.
 
 use std::ffi::{c_int, c_void};
 use std::panic::AssertUnwindSafe;
@@ -13,27 +13,27 @@ use std::time::Instant;
 #[cfg(all(target_os = "android", debug_assertions))]
 use std::{ffi::CStr, fs, io, path::PathBuf};
 
-use kairux::app::Application;
-use kairux::runtime::{Event, EventOutcome, Runtime};
 #[cfg(target_os = "android")]
 use kairux::Color;
+use kairux::app::Application;
+use kairux::runtime::{Event, EventOutcome, Runtime};
 
 use super::ffi::*;
 use super::input;
 
 use super::window::{self, NativeWindow};
 
-/// Estado único del host para una actividad.
+/// Single host state for one activity.
 pub(super) struct HostState<A: Application> {
     pub(super) runtime: Runtime<A>,
     pub(super) window: Option<NativeWindow>,
     pub(super) input_queue: *mut c_void,
     pub(super) density: f32,
-    /// Rectángulo físico de contenido (left, top, right, bottom)
-    /// notificado por onContentRectChanged; sin notificar, la
-    /// ventana completa.
+    /// Physical content rectangle (left, top, right, bottom)
+    /// reported by onContentRectChanged; the full window when
+    /// never reported.
     pub(super) content_rect: Option<(i32, i32, i32, i32)>,
-    /// Ancho y altura física del contenido antes de que lo recorte el IME.
+    /// Physical content size before the IME cropped it.
     keyboard_viewport: Option<(usize, usize)>,
     pub(super) touch: super::input::TouchTranslator,
     pub(super) perf_enabled: bool,
@@ -74,8 +74,8 @@ impl<A: Application> HostState<A> {
         }
     }
 
-    /// Presenta el framebuffer vigente si hay ventana y el
-    /// runtime está activo. Los errores se registran, no se ocultan.
+    /// Presents the current framebuffer when there is a window
+    /// and the runtime is active. Errors are logged, not hidden.
     pub(super) fn present_current(&mut self) {
         #[cfg(target_os = "android")]
         {
@@ -83,6 +83,14 @@ impl<A: Application> HostState<A> {
                 return;
             }
             let Some(window) = &self.window else { return };
+            // GPU native presentation already happened in
+            // finish_frame during render; presenting the
+            // (stale) CPU mirror here would double-present
+            // and must never touch the window with
+            // ANativeWindow_lock while Vulkan owns it.
+            if self.runtime.frame().presents_natively() {
+                return;
+            }
             let (window_width, window_height) = (window.width(), window.height());
             if window_width <= 0 || window_height <= 0 {
                 return;
@@ -113,20 +121,35 @@ impl<A: Application> HostState<A> {
                 },
                 perf,
             ) {
-                log_info(&format!("present falló: {error}"));
+                log_info(&format!("present failed: {error}"));
             }
         }
     }
 
-    /// Rectángulo físico de contenido efectivo, recortado a la
-    /// ventana: `(left, top, right, bottom)`.
+    /// Present path for moments with no preceding render
+    /// (resume, surface redraw): the CPU path re-presents
+    /// the mirror, but native GPU presentation needs a
+    /// fresh render+present (05E.3 black-screen fix).
+    pub(super) fn render_for_present(&mut self) {
+        if self.runtime.is_active() && self.runtime.frame().presents_natively() {
+            if let Err(error) = self.render_timed() {
+                log_info(&format!("render for present failed: {error}"));
+            }
+        } else {
+            self.present_current();
+        }
+    }
+
+    /// Effective physical content rectangle, clamped to the
+    /// window: `(left, top, right, bottom)`.
     pub(super) fn effective_rect(
         &self,
         window_width: i32,
         window_height: i32,
     ) -> (i32, i32, i32, i32) {
         let (mut left, mut top, mut right, mut bottom) =
-            self.content_rect.unwrap_or((0, 0, window_width, window_height));
+            self.content_rect
+                .unwrap_or((0, 0, window_width, window_height));
         let max_x = window_width.max(0);
         let max_y = window_height.max(0);
         left = left.clamp(0, max_x);
@@ -136,10 +159,14 @@ impl<A: Application> HostState<A> {
         (left, top, right, bottom)
     }
 
-    /// `Runtime::rebuild` con medición opcional (mismo contador
-    /// que `render_timed`: reconstrucción + composición).
+    /// `Runtime::rebuild` with optional timing (same counter
+    /// as `render_timed`: rebuild + composition).
     fn rebuild_timed(&mut self, keyboard: Option<bool>) -> std::io::Result<()> {
-        let started = if self.perf_enabled { Some(Instant::now()) } else { None };
+        let started = if self.perf_enabled {
+            Some(Instant::now())
+        } else {
+            None
+        };
         let result = match keyboard {
             Some(open) => self.runtime.rebuild_for_keyboard(open, Instant::now()),
             None => self.runtime.rebuild(),
@@ -150,9 +177,13 @@ impl<A: Application> HostState<A> {
         result
     }
 
-    /// `Runtime::render` con medición opcional de composición.
+    /// `Runtime::render` with optional composition timing.
     pub(super) fn render_timed(&mut self) -> std::io::Result<()> {
-        let started = if self.perf_enabled { Some(Instant::now()) } else { None };
+        let started = if self.perf_enabled {
+            Some(Instant::now())
+        } else {
+            None
+        };
         let result = self.runtime.render();
         if let Some(start) = started {
             self.perf.record_render(start.elapsed());
@@ -160,8 +191,8 @@ impl<A: Application> HostState<A> {
         result
     }
 
-    /// Tras un outcome de dispatch: un único render si lo pide
-    /// y hay actividad, su presentación, y rearmado del timer.
+    /// After a dispatch outcome: one render if requested and
+    /// active, its presentation, and timer re-arming.
     pub(super) fn after_outcome(&mut self, outcome: EventOutcome) {
         #[cfg(all(target_os = "android", debug_assertions))]
         if outcome.rebuilt {
@@ -170,20 +201,20 @@ impl<A: Application> HostState<A> {
         if outcome.render_needed && self.runtime.is_active() {
             match self.render_timed() {
                 Ok(()) => self.present_current(),
-                Err(error) => log_info(&format!("render tras evento falló: {error}")),
+                Err(error) => log_info(&format!("render after event failed: {error}")),
             }
         }
-        // Descubrir trabajo temporal iniciado por el evento
-        // (p. ej. una animación lanzada en on_click): sin este
-        // tick nadie llamaría a Application::tick la primera vez
-        // y frame_wait seguiría sin saber que hay animación.
-        // El render de arriba ya ancló la referencia temporal,
-        // así que este tick apenas avanza tiempo.
+        // Discover temporal work started by the event (e.g.
+        // an animation launched from on_click): without this
+        // tick nobody would call Application::tick the first
+        // time and frame_wait would not know there is an
+        // animation. The render above already anchored the
+        // time reference, so this tick barely advances time.
         if self.runtime.is_active() {
             match self.runtime.tick(Instant::now()) {
                 Ok(tick) if tick.rendered => self.present_current(),
                 Ok(_) => {}
-                Err(error) => log_info(&format!("tick tras evento falló: {error}")),
+                Err(error) => log_info(&format!("tick after event failed: {error}")),
             }
         }
         self.request_frame();
@@ -192,17 +223,21 @@ impl<A: Application> HostState<A> {
 
     #[cfg(all(target_os = "android", debug_assertions))]
     fn checkpoint_reload_state(&mut self) {
-        let Some((path, previous)) = &mut self.reload_state else { return };
-        let Some(snapshot) = self.runtime.application().save_reload_state() else { return };
+        let Some((path, previous)) = &mut self.reload_state else {
+            return;
+        };
+        let Some(snapshot) = self.runtime.application().save_reload_state() else {
+            return;
+        };
         if previous.as_ref() == Some(&snapshot) {
             return;
         }
-        // La reinstalación puede terminar el proceso sin un callback final.
-        // Un renombrado evita que el próximo proceso lea un archivo a medias.
+        // Reinstall can end the process without a final callback.
+        // A rename prevents the next process reading a partial file.
         let temp = path.with_extension("tmp");
         match fs::write(&temp, &snapshot).and_then(|()| fs::rename(&temp, path)) {
             Ok(()) => *previous = Some(snapshot),
-            Err(error) => log_info(&format!("no se pudo guardar el estado de recarga: {error}")),
+            Err(error) => log_info(&format!("could not save reload state: {error}")),
         }
     }
 
@@ -211,7 +246,9 @@ impl<A: Application> HostState<A> {
         if !self.runtime.is_active() {
             return;
         }
-        let Some(path) = &self.live_text_file else { return };
+        let Some(path) = &self.live_text_file else {
+            return;
+        };
         let consumed = path.with_extension("reading");
         if fs::rename(path, &consumed).is_err() {
             return;
@@ -220,24 +257,29 @@ impl<A: Application> HostState<A> {
         let _ = fs::remove_file(consumed);
         let ack = path.with_extension("ack");
         let applied = patch.map_err(|error| error.to_string()).and_then(|patch| {
-            if let Some((region, source)) = patch.strip_prefix("layout\t").and_then(|body| body.split_once('\n')) {
+            if let Some((region, source)) = patch
+                .strip_prefix("layout\t")
+                .and_then(|body| body.split_once('\n'))
+            {
                 self.runtime.patch_live_layout(region, source)
-            } else if patch.split_once('\t')
-                .is_some_and(|(before, after)| self.runtime.patch_live_text(before, after)) {
+            } else if patch
+                .split_once('\t')
+                .is_some_and(|(before, after)| self.runtime.patch_live_text(before, after))
+            {
                 Ok(())
             } else {
-                Err("el texto anterior no es único o no está en la vista abierta".into())
+                Err("previous text is not unique or not in the open view".into())
             }
         });
         if applied.is_ok() {
             match self.runtime.flush() {
                 Ok(()) => self.present_current(),
-                Err(error) => log_info(&format!("no se pudo presentar el texto en vivo: {error}")),
+                Err(error) => log_info(&format!("could not present live text: {error}")),
             }
         }
         let ack_text = applied.err().unwrap_or_else(|| "ok".into());
         if let Err(error) = fs::write(ack, ack_text) {
-            log_info(&format!("no se pudo confirmar el cambio de texto: {error}"));
+            log_info(&format!("could not acknowledge text change: {error}"));
         }
     }
 
@@ -281,7 +323,7 @@ impl<A: Application> HostState<A> {
     fn request_frame(&self) {
         #[cfg(target_os = "android")]
         if self.window.is_some() && self.runtime.frame_wait(Instant::now()).is_some() {
-            // SAFETY: este estado pertenece a la actividad viva en el hilo principal.
+            // SAFETY: this state belongs to the live activity on the main thread.
             unsafe { super::jni_bridge::request_frame(self.activity.cast()) };
         }
     }
@@ -290,7 +332,11 @@ impl<A: Application> HostState<A> {
         if self.window.is_none() || !self.runtime.is_active() {
             return;
         }
-        let started = if self.perf_enabled { Some(Instant::now()) } else { None };
+        let started = if self.perf_enabled {
+            Some(Instant::now())
+        } else {
+            None
+        };
         match self.runtime.tick(Instant::now()) {
             Ok(outcome) => {
                 if outcome.rendered {
@@ -298,7 +344,7 @@ impl<A: Application> HostState<A> {
                 }
                 self.request_frame();
             }
-            Err(error) => log_info(&format!("tick falló: {error}")),
+            Err(error) => log_info(&format!("tick failed: {error}")),
         }
         if let Some(start) = started {
             self.perf.record_tick(start.elapsed());
@@ -311,37 +357,70 @@ impl<A: Application> HostState<A> {
         }
     }
 
-    /// Lleva el `Frame` a las dimensiones físicas del rectángulo
-    /// de contenido vigente y presenta si está activo.
+    /// Attaches Vulkan native presentation to the current
+    /// window when the app requested the GPU backend
+    /// (Phase 05E.2). Failure keeps the CPU mirror path
+    /// and is logged with the effective mode; the CPU
+    /// path and the Vulkan path are mutually exclusive.
+    fn try_attach_gpu(&mut self) {
+        #[cfg(target_os = "android")]
+        {
+            use kairux::BackendPreference;
+            if self.runtime.config().backend_preference() != BackendPreference::Gpu {
+                return;
+            }
+            let Some(window) = &self.window else { return };
+            let raw = window.raw();
+            let surface = kairux::NativeSurface::Android { window: raw };
+            let attached = self.runtime.frame_mut().set_native_surface(&surface);
+            let info = self.runtime.frame().gpu_info();
+            log_info(&format!(
+                "gpu attach: attached={attached} available={} device={:?} error={:?}",
+                info.available, info.device_name, info.last_error
+            ));
+        }
+    }
+
+    /// Brings the `Frame` to the physical dimensions of the
+    /// current content rectangle and presents when active.
     fn resize_to_window(&mut self) {
         #[cfg(target_os = "android")]
         {
-            let Some(window) = &self.window else { return };
+            let Some(window) = &self.window else {
+                log_info("resize_to_window: no window");
+                return;
+            };
+            log_info(&format!(
+                "resize_to_window: win={}x{} active={} native={}",
+                window.width(),
+                window.height(),
+                self.runtime.is_active(),
+                self.runtime.frame().presents_natively()
+            ));
             let (window_width, window_height) = (window.width(), window.height());
             if window_width <= 0 || window_height <= 0 {
                 return;
             }
-            let (left, top, right, bottom) =
-                self.effective_rect(window_width, window_height);
+            let (left, top, right, bottom) = self.effective_rect(window_width, window_height);
             let (content_w, content_h) = (right - left, bottom - top);
             if content_w <= 0 || content_h <= 0 {
                 return;
             }
             let (previous_width, previous_height) = self.runtime.pixel_dimensions();
             let (width, height) = (content_w as usize, content_h as usize);
-            if let Err(error) = self.runtime.resize_physical_with_density(
-                width,
-                height,
-                self.density,
-            ) {
-                log_info(&format!("resize físico falló: {error}"));
+            log_info("resize_to_window: resizing frame");
+            if let Err(error) =
+                self.runtime
+                    .resize_physical_with_density(width, height, self.density)
+            {
+                log_info(&format!("physical resize failed: {error}"));
                 return;
             }
-            // El resize limpia el búfer al fondo y la raíz se
-            // construyó con el tamaño/densidad de creación: hay
-            // que reconstruir (no solo repintar) para que el
-            // layout y el diagnóstico sean los de la ventana
-            // real antes de presentar.
+            // Resize clears the buffer to the background and
+            // the root was built with the creation size/density:
+            // a rebuild (not just a repaint) is required so
+            // layout and diagnostics use the real window before
+            // presenting.
             if self.runtime.is_active() {
                 let keyboard = if let Some((full_width, full_height)) = self.keyboard_viewport {
                     if width != full_width || height >= full_height {
@@ -352,7 +431,8 @@ impl<A: Application> HostState<A> {
                     } else {
                         None
                     }
-                } else if width == previous_width && height < previous_height
+                } else if width == previous_width
+                    && height < previous_height
                     && self.runtime.has_active_text_editor()
                 {
                     self.keyboard_viewport = Some((width, previous_height));
@@ -360,23 +440,35 @@ impl<A: Application> HostState<A> {
                 } else {
                     None
                 };
+                log_info("resize_to_window: rebuilding");
                 if let Err(error) = self.rebuild_timed(keyboard) {
-                    log_info(&format!("rebuild tras resize falló: {error}"));
+                    log_info(&format!("rebuild after resize failed: {error}"));
                     return;
                 }
                 self.present_current();
+                {
+                    let info = self.runtime.frame().gpu_info();
+                    log_info(&format!(
+                        "after resize render: mode={} errors={} last={:?} skipped={} draw_calls={} swapchain_images={}",
+                        info.present_mode,
+                        info.errors,
+                        info.last_error,
+                        info.skipped_frames,
+                        info.draw_calls,
+                        info.swapchain_images
+                    ));
+                }
                 self.request_frame();
             }
         }
     }
-
 }
 
-/// Recupera el estado desde `activity.instance`.
-/// SAFETY: el puntero solo se instala en `install` antes de
-/// registrar callbacks, se pone a null en `onDestroy` antes de
-/// liberar la caja, y todos los callbacks corren en el hilo
-/// del glue (secuenciales entre sí).
+/// Recovers the state from `activity.instance`.
+/// SAFETY: the pointer is only installed in `install`
+/// before callbacks are registered, nulled in `onDestroy`
+/// before the box is freed, and all callbacks run on the
+/// glue thread (sequential with each other).
 unsafe fn state_mut<'a, A: Application>(
     activity: *mut ANativeActivity,
 ) -> Option<&'a mut HostState<A>> {
@@ -406,38 +498,38 @@ macro_rules! lifecycle_callback {
 
 lifecycle_callback!(cb_on_resume, |state: &mut HostState<A>| {
     if let Err(error) = state.runtime.resume() {
-        log_info(&format!("resume falló: {error}"));
+        log_info(&format!("resume failed: {error}"));
     }
-    state.present_current();
+    state.render_for_present();
     state.request_frame();
 });
 
 lifecycle_callback!(cb_on_pause, |state: &mut HostState<A>| {
-    // El traductor táctil no debe arrastrar un gesto a través
-    // de la suspensión: el runtime ya canceló su pulsación.
+    // The touch translator must not drag a gesture across
+    // suspension: the runtime already cancelled its press.
     state.touch.reset();
     if let Err(error) = state.runtime.pause() {
-        log_info(&format!("pause falló: {error}"));
+        log_info(&format!("pause failed: {error}"));
     }
 });
 
 lifecycle_callback!(cb_on_low_memory, |state: &mut HostState<A>| {
     state.runtime.clear_glyph_cache();
-    log_info("memoria baja: caché tipográfica liberada");
+    log_info("low memory: typography cache cleared");
 });
 
 unsafe extern "C" fn cb_on_window_focus_changed<A: Application>(
     activity: *mut ANativeActivity,
     has_focus: c_int,
 ) {
-    // El foco de ventana es una señal del host para el Runtime
-    // (diagnóstico y futuras entradas de teclado); el foco
-    // lógico del componente se conserva.
+    // Window focus is a host signal for the Runtime
+    // (diagnostics and future keyboard input); the logical
+    // component focus is preserved.
     with_state::<A>(activity, |state| {
         state.runtime.set_window_focused(has_focus != 0);
         if has_focus == 0 {
-            // Perder el foco cancela la pulsación; no suspende
-            // la aplicación ni libera el foco lógico.
+            // Losing focus cancels the press; it neither
+            // suspends the app nor releases logical focus.
             state.touch.reset();
             if let Ok(outcome) = state.runtime.dispatch(Event::PointerCancel) {
                 state.after_outcome(outcome);
@@ -463,23 +555,30 @@ unsafe extern "C" fn cb_window_created<A: Application>(
     window: *mut c_void,
 ) {
     with_state::<A>(activity, |state| {
+        log_info("cb_window_created");
         state.window = NativeWindow::acquire(window);
         state.update_density(activity);
+        state.try_attach_gpu();
         state.resize_to_window();
     });
 }
 
 window_callback!(cb_window_resized, |state: &mut HostState<A>| {
+    log_info("cb_window_resized");
     state.resize_to_window();
 });
 
 window_callback!(cb_window_redraw_needed, |state: &mut HostState<A>| {
-    state.present_current();
+    state.render_for_present();
 });
 
 window_callback!(cb_window_destroyed, |state: &mut HostState<A>| {
-    // Soltar la guarda libera nuestra referencia; tras este
-    // callback el puntero no debe tocarse nunca más.
+    // GPU first (05E.3): idle + destroy the Vulkan surface
+    // before the window reference is released, so no
+    // submission can touch a dead ANativeWindow. Then the
+    // guard drops our reference; afterwards the pointer
+    // must never be touched again.
+    state.runtime.frame_mut().clear_native_surface();
     state.touch.reset();
     state.window = None;
 });
@@ -492,19 +591,19 @@ unsafe extern "C" fn cb_on_destroy<A: Application>(activity: *mut ANativeActivit
     if raw.is_null() {
         return;
     }
-    // Primero anula la asociación: ningún callback posterior
-    // puede recuperar el estado.
+    // First null the association: no later callback can
+    // recover the state.
     super::jni_bridge::clear_host_state();
     unsafe { (*activity).instance = std::ptr::null_mut() };
     let mut state = unsafe { Box::from_raw(raw as *mut HostState<A>) };
     if let Err(error) = state.runtime.terminate() {
-        log_info(&format!("terminate falló: {error}"));
+        log_info(&format!("terminate failed: {error}"));
     }
     if state.perf_enabled {
         log_info(&state.perf.summary());
     }
-    log_info("actividad destruida: runtime liberado");
-    // state se libera aquí, una sola vez.
+    log_info("activity destroyed: runtime freed");
+    // state is freed here, exactly once.
 }
 
 unsafe extern "C" fn cb_input_queue_created<A: Application>(
@@ -535,7 +634,7 @@ unsafe extern "C" fn cb_on_content_rect_changed<A: Application>(
         if rect.is_null() {
             return;
         }
-        // SAFETY: el framework presta el ARect durante el callback.
+        // SAFETY: the framework lends the ARect during the callback.
         let rect = unsafe { &*rect };
         state.content_rect = Some((rect.left, rect.top, rect.right, rect.bottom));
         log_info(&format!(
@@ -546,31 +645,29 @@ unsafe extern "C" fn cb_on_content_rect_changed<A: Application>(
     });
 }
 
-unsafe extern "C" fn cb_on_configuration_changed<A: Application>(
-    activity: *mut ANativeActivity,
-) {
+unsafe extern "C" fn cb_on_configuration_changed<A: Application>(activity: *mut ANativeActivity) {
     with_state::<A>(activity, |state| {
         state.update_density(activity);
         state.resize_to_window();
     });
 }
 
-/// Instala el estado del host para `app` en la actividad.
+/// Installs the host state for `app` in the activity.
 ///
-/// Crea el `Runtime` (configuración de la aplicación, primer
-/// render en memoria) y registra los callbacks con consumidor
-/// real. Si la creación falla, se registra y no se instala
-/// estado alguno (la actividad terminará sin contenido, sin
-/// memoria filtrada ni callbacks colgantes).
+/// Creates the `Runtime` (app config, first in-memory
+/// render) and registers callbacks with a real consumer.
+/// If creation fails, it is logged and no state is
+/// installed (the activity ends without content, leaked
+/// memory or dangling callbacks).
 pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
     if activity.is_null() {
-        log_info("install sin actividad");
+        log_info("install without activity");
         return;
     }
     #[cfg(all(target_os = "android", debug_assertions))]
     let (app, reload_state) = {
         let mut app = app;
-        // SAFETY: NativeActivity mantiene viva la ruta hasta onDestroy.
+        // SAFETY: NativeActivity keeps the path alive until onDestroy.
         let data_path = unsafe { (*activity).internal_data_path };
         let state = if data_path.is_null() || app.save_reload_state().is_none() {
             None
@@ -584,7 +681,7 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => {
-                    log_info(&format!("no se pudo leer el estado de recarga: {error}"));
+                    log_info(&format!("could not read reload state: {error}"));
                     None
                 }
             };
@@ -592,10 +689,48 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
         };
         (app, state)
     };
-    let runtime = match Runtime::from_application(app) {
+    // Backend override (05E.2): debug.kairux.backend /
+    // KAIRUX_BACKEND select the experimental GPU backend
+    // explicitly; Auto (default) keeps CPU.
+    let config_result = app.config();
+    let runtime = match config_result.and_then(|config| {
+        let config = match super::ffi::backend_override() {
+            Some(preference) => {
+                log_info(&format!("backend override: {preference:?}"));
+                // Startup-only availability probe (05E
+                // section 19): strict GPU fails here when
+                // Vulkan is missing/incompatible; fall back
+                // to CPU once, loudly — never per frame.
+                let probe: Result<(), std::io::Error> =
+                    if preference == kairux::BackendPreference::Gpu {
+                        let (w, h) = config.dimensions();
+                        kairux::Frame::with_backend_preference(
+                            w.max(1),
+                            h.max(1),
+                            config.theme().colors.surface,
+                            preference,
+                        )
+                        .map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                match probe {
+                    Ok(()) => config.with_backend_preference(preference),
+                    Err(error) => {
+                        log_info(&format!(
+                            "gpu backend unavailable ({error}); falling back to CPU (Auto)"
+                        ));
+                        config.with_backend_preference(kairux::BackendPreference::Auto)
+                    }
+                }
+            }
+            None => config,
+        };
+        Runtime::new(config, app)
+    }) {
         Ok(runtime) => runtime,
         Err(error) => {
-            log_info(&format!("no se pudo crear el runtime: {error}"));
+            log_info(&format!("could not create runtime: {error}"));
             return;
         }
     };
@@ -614,14 +749,14 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
     state.vm = unsafe { (*activity).vm };
     let raw = Box::into_raw(Box::new(state)) as *mut c_void;
     super::jni_bridge::register_host_state_raw(raw);
-    // SAFETY: activity/callbacks los posee el framework y viven
-    // hasta onDestroy; instance queda instalado antes de poder
-    // recibir ningún callback posterior.
+    // SAFETY: the framework owns activity/callbacks and they
+    // live until onDestroy; instance is installed before any
+    // later callback can arrive.
     unsafe {
         (*activity).instance = raw;
         let callbacks = (*activity).callbacks;
         if callbacks.is_null() {
-            log_info("la actividad no tiene tabla de callbacks");
+            log_info("activity has no callback table");
             drop(Box::from_raw(raw as *mut HostState<A>));
             (*activity).instance = std::ptr::null_mut();
             return;
@@ -640,7 +775,5 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
         (*callbacks).on_configuration_changed = Some(cb_on_configuration_changed::<A>);
         (*callbacks).on_low_memory = Some(cb_on_low_memory::<A>);
     }
-    log_info("host instalado");
+    log_info("host installed");
 }
-
-

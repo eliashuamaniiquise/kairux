@@ -31,10 +31,11 @@ pub(crate) struct GpuTexture {
     pub(crate) last_used: u64,
 }
 
-#[derive(Default)]
 pub(crate) struct TextureCache {
     entries: HashMap<TextureKey, GpuTexture>,
     bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
     retired: Vec<(u64, GpuTexture)>,
     hits: u64,
     misses: u64,
@@ -42,7 +43,20 @@ pub(crate) struct TextureCache {
 
 impl TextureCache {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self::with_limits(MAX_TEXTURES, MAX_CACHE_BYTES)
+    }
+
+    /// Cache with explicit caps (Phase 05E.0 budget).
+    pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            max_entries,
+            max_bytes,
+            retired: Vec::new(),
+            hits: 0,
+            misses: 0,
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -135,8 +149,8 @@ impl TextureCache {
     /// have been fence-waited at slots' next starts.
     pub(crate) fn retire_to_fit(&mut self, incoming_bytes: usize, keep: &TextureKey, frame: u64) {
         loop {
-            let over_count = self.entries.len() >= MAX_TEXTURES;
-            let over_bytes = self.bytes + incoming_bytes > MAX_CACHE_BYTES;
+            let over_count = self.entries.len() >= self.max_entries;
+            let over_bytes = self.bytes + incoming_bytes > self.max_bytes;
             if !over_count && !over_bytes {
                 break;
             }

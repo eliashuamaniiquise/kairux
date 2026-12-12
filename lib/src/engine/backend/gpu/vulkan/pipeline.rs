@@ -158,7 +158,7 @@ impl GpuRenderPasses {
                 };
                 let depth_desc = VkAttachmentDescription {
                     flags: 0,
-                    format: VK_FORMAT_D24_UNORM_S8_UINT,
+                    format: ctx.info.depth_stencil_format,
                     samples: VK_SAMPLE_COUNT_1_BIT,
                     load_op: if clear_first {
                         VK_ATTACHMENT_LOAD_OP_CLEAR
@@ -234,8 +234,14 @@ impl GpuRenderPasses {
                 let ext_dep = |src: u32, dst: u32| VkSubpassDependency {
                     src_subpass: src,
                     dst_subpass: dst,
-                    src_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    dst_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    src_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                        | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                    // Depth/stencil writes happen in the
+                    // early-fragment-tests stage; the color
+                    // stage alone does not support the depth
+                    // access mask (VUID validation).
+                    dst_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                        | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
                     src_access_mask: 0,
                     dst_access_mask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                         | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
@@ -244,7 +250,8 @@ impl GpuRenderPasses {
                 let final_dep = |src: u32| VkSubpassDependency {
                     src_subpass: src,
                     dst_subpass: VK_SUBPASS_EXTERNAL,
-                    src_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    src_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                        | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
                     dst_stage_mask: if final_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL {
                         VK_PIPELINE_STAGE_TRANSFER_BIT
                     } else {
