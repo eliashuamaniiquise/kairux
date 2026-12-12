@@ -1,226 +1,230 @@
 # K A I R U X
 
-Framework de interfaces en Rust, con motor gráfico y tipográfico
-propios. Sin dependencias de crates externos: la librería y el CLI
-usan solo la biblioteca estándar de Rust y FFI manual contra las
-API del sistema operativo (X11, AppKit, Win32, Android NDK/JNI).
-No hay WebView ni motores de renderizado externos; todo se dibuja
-con un rasterizador por CPU sobre un búfer RGB propio.
+An interface framework in Rust, with its own graphics and
+typography engines. No external crates: the library and the CLI
+use only the Rust standard library plus hand-written FFI against
+the OS APIs (X11, AppKit, Win32, Android NDK/JNI). There is no
+WebView and no external rendering engine; everything is drawn by
+a CPU rasterizer onto its own RGB buffer.
 
-El árbol de vistas (`View`) y el búfer son independientes de la
-salida: el mismo `Application` corre en ventana de escritorio, en
-una imagen PPM (`--ppm`) y en el host Android. Kairux es un
-prototipo activo: tiene CLI de proyectos, catálogo de widgets con
-estado, foco y edición de texto con IME, y una batería de pruebas
-automatizadas (`cargo test`). Sigue sin host iOS y con hosts de
-escritorio de alcance desigual (ver [Plataformas](#plataformas)).
+The view tree (`View`) and buffer are output-independent: the
+same `Application` runs in a desktop window, in a PPM image
+(`--ppm`) and in the Android host. Kairux is an active prototype:
+it has a project CLI, a widget catalog with state, focus and
+text editing with IME, and an automated test suite (`cargo test`).
+It still has no iOS host and uneven desktop hosts (see
+[Platforms](#platforms)).
 
-## Inicio rápido
+## Quick start
 
-Requisitos: un toolchain de Rust capaz del target usado (la
-librería declara `edition = "2024"`). En Linux hace falta el
-paquete de desarrollo de X11 y una sesión con `DISPLAY` (X11 o
-XWayland); en macOS, las herramientas de línea de comandos de
-Xcode; en Windows, un toolchain de Rust para Windows con su
-enlazador. Para Android, consulta la
-[guía de Android](platforms/android/README.md) (SDK, NDK y JDK).
+Requirements: a Rust toolchain able to build the target in use
+(the library declares `edition = "2024"`). On Linux you need the
+X11 development package and a session with `DISPLAY` (X11 or
+XWayland); on macOS, the Xcode command-line tools; on Windows, a
+Rust toolchain for Windows with its linker. For Android, see the
+[Android guide](platforms/android/README.md) (SDK, NDK and JDK).
 
-Kairux se reparte en tres repositorios hermanos (ver
-[Arquitectura del repositorio](#arquitectura-del-repositorio)): este
-repo es la librería; el CLI vive en `../kairux-cli`, los ejemplos en
-`../kairux-ejemplos` y la página oficial (Vue, [kairux.dev](https://kairux.dev))
-en `../kairux-web`.
+Kairux is split into sibling repositories (see
+[Repository architecture](#repository-architecture)): this repo
+is the library; the CLI lives in `../kairux-cli`, the examples in
+`../kairux-ejemplos` and the official website (Vue,
+[kairux.dev](https://kairux.dev)) in `../kairux-web`.
 
-Para usar Kairux no hace falta clonar ningún repo: se instala el CLI
-y él se encarga de la librería (la descarga la primera vez). La
-secuencia completa, en orden:
+To use Kairux you don't need to clone any repo: install the CLI
+and it takes care of the library (downloading it the first time).
+The full sequence, in order:
 
 ```bash
-# 1. Instala el CLI — el mismo comando en Linux, macOS y Windows
-#    (terminal en Linux/macOS, PowerShell en Windows)
+# 1. Install the CLI — the same command on Linux, macOS and Windows
+#    (terminal on Linux/macOS, PowerShell on Windows)
 cargo install --git https://github.com/kairuxdev/kairux-cli.git
 
-# 2. Crea tu primera app (la primera vez, el CLI descarga la librería solo)
+# 2. Create your first app (the first time, the CLI downloads the library on its own)
 kairux new mi-app --id com.ejemplo.mi_app --platforms android,linux
 cd mi-app
 
-# 3. Ejecuta
-kairux run linux       # escritorio (hot reload al guardar)
-kairux run android     # teléfono físico (hot reload en vivo)
-kairux build android   # APK release firmado, sin tocar el teléfono
+# 3. Run it
+kairux run linux       # desktop (hot reload on save)
+kairux run android     # physical phone (live hot reload)
+kairux build android   # signed release APK, phone untouched
 ```
 
-El detalle por plataforma y comando está en el README del CLI
-(`../kairux-cli/README.md`) y en [Crear una app con el CLI](#crear-una-app-con-el-cli)
-más abajo. Los repos hermanos de esta carpeta son el layout de
-**desarrollo** de Kairux, no un requisito para usarlo.
+The per-platform and per-command detail lives in the CLI README
+(`../kairux-cli/README.md`) and in
+[Creating an app with the CLI](#creating-an-app-with-the-cli)
+below. The sibling repos in this folder are Kairux's
+**development** layout, not a requirement for using it.
 
-Todas las aplicaciones de escritorio comparten `kairux::run_app`
-(alias de `app::launch`): sin argumentos abren su ventana; con
-`--ppm archivo.ppm` renderizan la primera vista y la exportan
-(binario PPM), lo que sirve para pruebas visuales sin sesión
-gráfica.
+Every desktop application shares `kairux::run_app` (alias of
+`app::launch`): with no arguments it opens its window; with
+`--ppm file.ppm` it renders the first frame and exports it
+(binary PPM), which serves for visual tests without a graphics
+session.
 
-## Ejemplos
+## Examples
 
-Los ejemplos viven en el repo hermano `../kairux-ejemplos` (cada uno
-es un crate que depende de esta librería por path, `../../kairux`).
-En la [página oficial](https://kairux.dev) se ven renderizados tal
-cual, sin descargarlos —el contador además funciona ahí mismo como
-demo interactiva—; el código está en ese repo para quien quiera
-modificarlos:
+The examples live in the sibling `../kairux-ejemplos` repo (each
+one is a crate depending on this library by path,
+`../../kairux`). On the [official website](https://kairux.dev)
+they are shown rendered exactly as they are — no downloads to
+look at them, and the counter also works there as an interactive
+demo; the code lives in that repo for anyone who wants to hack
+on it:
 
-| Ejemplo | Qué muestra |
+| Example | What it shows |
 |---|---|
-| `../kairux-ejemplos/proyecto-ejemplo/` | Contador mínimo: `MaterialApp`, `Scaffold`, `AppBar`, `Center`, tarjeta con estado `State<u32>`, botones sumar/restar/reiniciar. Es el proyecto histórico (sin `kairux.toml`), así que el CLI no lo restringe por plataformas. |
-| `../kairux-ejemplos/widget-gallery/` → `kairux::gallery::GalleryApp` | La **Widget Gallery**, laboratorio oficial: 63 demostraciones registradas en 11 categorías navegables (más la portada). La app vive en esta librería (`lib/src/gallery/`); ese crate es solo el lanzador de escritorio. Es también la app que empaqueta el host Android por defecto, así que una sola implementación se prueba en escritorio y en el teléfono. |
-| `../kairux-ejemplos/brasa-cine/` | Catálogo ficticio de cine: lista con scroll, `AppBar`, imágenes RGB propias (`RgbImage`/`Image` en cubrimiento), navegación lista↔ficha y animaciones por ticks. Proyecto generado con `kairux new` (`android` + `linux` en su `kairux.toml`). |
-| `../kairux-ejemplos/panel-escolar/` | Panel de asistencia: tarjetas expandibles con `Transition`+`reveal` por fila. También generado con `kairux new` (`android` + `linux`). |
+| `../kairux-ejemplos/proyecto-ejemplo/` | Minimal counter: `MaterialApp`, `Scaffold`, `AppBar`, `Center`, card with `State<u32>` state, add/subtract/reset buttons. The historical project (no `kairux.toml`), so the CLI does not restrict it by platforms. |
+| `../kairux-ejemplos/widget-gallery/` → `kairux::gallery::GalleryApp` | The **Widget Gallery**, official lab: 63 registered demos in 11 navigable categories (plus the cover). The app lives in this library (`lib/src/gallery/`); that crate is only the desktop launcher. It is also the app the Android host packages by default, so one implementation is tested on desktop and on the phone. |
+| `../kairux-ejemplos/brasa-cine/` | Fictional movie catalog: scrolling list, `AppBar`, its own RGB images (`RgbImage`/`Image` cover), list↔detail navigation and tick animations. A project generated with `kairux new` (`android` + `linux` in its `kairux.toml`). |
+| `../kairux-ejemplos/panel-escolar/` | Attendance panel: expandable cards with `Transition`+`reveal` per row. Also generated with `kairux new` (`android` + `linux`). |
 
-En ese mismo repo convive además `pruebas/`, un proyecto generado
-con `kairux new` (contador mínimo) usado como banco de pruebas local
-del CLI; no forma parte de los ejemplos mantenidos.
+In that same repo also lives `pruebas/`, a project generated
+with `kairux new` (minimal counter) used as the CLI's local test
+bench; it is not part of the maintained examples.
 
-Con los repos clonados en layout de desarrollo, los ejemplos se abren
-así (desde la raíz de este repo):
+With the repos cloned in development layout, the examples open
+like this (from this repo's root):
 
 ```bash
-# Contador de ejemplo (ventana nativa en Linux, macOS o Windows)
+# Example counter (native window on Linux, macOS or Windows)
 cargo run --manifest-path ../kairux-ejemplos/proyecto-ejemplo/Cargo.toml
 
-# El mismo ejemplo, exportado a imagen PPM sin ventana
+# The same example, exported to a PPM image with no window
 cargo run --manifest-path ../kairux-ejemplos/proyecto-ejemplo/Cargo.toml -- --ppm ejemplo.ppm
 
-# Widget Gallery: laboratorio interactivo de todos los widgets
+# Widget Gallery: interactive lab of every widget
 cargo run --release --manifest-path ../kairux-ejemplos/widget-gallery/Cargo.toml
 cargo run --release --manifest-path ../kairux-ejemplos/widget-gallery/Cargo.toml -- --ppm target/gallery-overview.ppm
 ```
 
 ```text
 ../kairux-ejemplos/proyecto-ejemplo/
-├── Cargo.toml            # kairux = { path = "../../kairux" } (relativo)
+├── Cargo.toml            # kairux = { path = "../../kairux" } (relative)
 ├── lib/
 │   ├── main.rs           # #[path = "src/app.rs"]; run_app(App::new())
-│   └── src/app.rs        # la aplicación (estado, árbol, config)
+│   └── src/app.rs        # the application (state, tree, config)
 ├── android/
 │   ├── AndroidManifest.xml
 │   └── res/drawable/ic_launcher.xml
 └── desktop/
-    └── window.rc         # width/height/scale iniciales de la ventana
+    └── window.rc         # initial window width/height/scale
 ```
 
-`lib/main.rs` solo declara el módulo `app` y llama a
-`kairux::run_app(App::new())`. En `app.rs`, la app define su
-estado, su árbol y su configuración con `Application::config()`
-(que en la plantilla concatena su título con `desktop/window.rc`
-cuando hay plataforma de escritorio). Kairux prepara el host,
-crea el `Runtime` y compone la primera vista.
+`lib/main.rs` only declares the `app` module and calls
+`kairux::run_app(App::new())`. In `app.rs`, the app defines its
+state, its tree and its configuration with
+`Application::config()` (which in the template concatenates its
+title with `desktop/window.rc` when a desktop platform is
+enabled). Kairux prepares the host, creates the `Runtime` and
+composes the first frame.
 
-## Crear una app con el CLI
+## Creating an app with the CLI
 
-El CLI es un repositorio propio (`../kairux-cli`, paquete
-`kairux-cli`; este repo `kairux` es solo la librería) y su binario
-`kairux` crea y construye proyectos:
+The CLI is its own repository (`../kairux-cli`, package
+`kairux-cli`; this `kairux` repo is only the library) and its
+`kairux` binary creates and builds projects:
 
 ```bash
-# Instala el CLI (Linux/macOS/Windows, una sola vez)
+# Install the CLI (Linux/macOS/Windows, once)
 cargo install --git https://github.com/kairuxdev/kairux-cli.git
-# En desarrollo (repos hermanos), en su lugar:
+# In development (sibling repos), instead:
 # cargo run --manifest-path ../kairux-cli/Cargo.toml -- --help
 kairux new mi-app --id com.ejemplo.mi_app --platforms android,linux
 cd mi-app
-kairux run android        # desarrollo sobre teléfono físico (ver abajo)
-kairux build android      # APK release firmado, sin tocar el teléfono
-kairux run linux          # desarrollo en el host actual
+kairux run android        # development on a physical phone (see below)
+kairux build android      # signed release APK, phone untouched
+kairux run linux          # development on this host
 ```
 
-El CLI localiza la librería en este orden: `$KAIRUX_ROOT` si está
-definido; el checkout horneado al compilar (layout de desarrollo con
-repos hermanos); y su caché de datos. Si no hay ninguno a la vista,
-la descarga solo la primera vez (`git clone` superficial del repo
-`kairux`), así que instalar el binario es todo lo que hace falta.
-Define `KAIRUX_ROOT` solo para usar tu propio checkout en vez del
-descargado — y actualiza entonces también la ruta de la dependencia
-`kairux` en los proyectos ya generados (guardan esa ruta absoluta en
-`[packages]` de `kairux.toml`). El detalle completo está en el
-README del CLI (`../kairux-cli/README.md`, sección «`KAIRUX_ROOT`»).
+The CLI locates the library in this order: `$KAIRUX_ROOT` if
+set; the checkout baked in at compile time (development layout
+with sibling repos); and its data cache. If none is in sight,
+it downloads it on first use (a shallow `git clone` of the
+`kairux` repo), so installing the binary is all it takes. Set
+`KAIRUX_ROOT` only to use your own checkout instead of the
+downloaded one — and then also update the `kairux` dependency
+path in already-generated projects (they store that absolute
+path in `[packages]` of `kairux.toml`). The full detail is in
+the CLI README (`../kairux-cli/README.md`, "`KAIRUX_ROOT`"
+section).
 
-### Qué genera `kairux new`
+### What `kairux new` generates
 
-- **Opciones:** `--id` (identificador, por defecto
-  `org.kairux.<nombre>`), `--platforms` (defecto: Android + la
-  plataforma de escritorio de este host), `--description` y
-  `--app-version` (formato `X.Y.Z`, empieza en `0.0.0`).
-  Sin argumentos, `kairux new` en una terminal abre un asistente
-  que pide nombre, identificador, descripción, versión y
-  plataformas (lista numerada; Enter acepta los predeterminados).
-- **`kairux.toml`** (schema 2): la ficha editable del proyecto.
-  `[app]` (nombre, título, paquete, versión, descripción),
+- **Options:** `--id` (identifier, default
+  `org.kairux.<name>`), `--platforms` (default: Android + this
+  host's desktop platform), `--description` and `--app-version`
+  (`X.Y.Z` format, starting at `0.0.0`). With no arguments,
+  `kairux new` in a terminal opens a wizard asking for name,
+  identifier, description, version and platforms (numbered list;
+  Enter accepts the defaults).
+- **`kairux.toml`** (schema 2): the project's editable card.
+  `[app]` (name, title, package, version, description),
   `platforms = [...]`, `[android] version_code`, `[packages]`
-  (la dependencia de Kairux usada) y `[assets]` (`assets/fonts`,
-  `assets/images`, `assets/icons` y logo, con los directorios ya
-  creados). En cada `build`/`run`, el CLI deriva desde ahí el
-  `Cargo.toml` (nombre, versión, binario y ruta de `kairux`) y el
-  empaquetado Android (paquete, `versionName`, etiqueta,
-  `version_code`): el usuario solo edita `kairux.toml` y no toca
-  esos ficheros derivados. Valores inválidos bloquean la
-  compilación con un mensaje claro.
-- **Solo los recursos de las plataformas pedidas.** Android:
-  `android/AndroidManifest.xml` (actividad
-  `org.kairux.host.ImeActivity`, biblioteca `kairux_android_host`)
-  + `android/res/drawable/ic_launcher.xml`. Escritorio:
-  `desktop/window.rc` (solo si hay plataforma de escritorio).
-  El dibujo, la lógica y el título inicial viven en el código de
-  la app (`lib/src/app.rs`).
-- **Restricción por plataformas:** `build`/`run` solo aceptan las
-  plataformas listadas en `kairux.toml`; en una no habilitada
-  fallan explicando cómo editar el fichero. Los proyectos
-  antiguos sin `kairux.toml` (p. ej. `proyecto-ejemplo`) no se
-  restringen.
+  (the Kairux dependency in use) and `[assets]` (`assets/fonts`,
+  `assets/images`, `assets/icons` and logo, with directories
+  already created). On every `build`/`run`, the CLI derives
+  `Cargo.toml` (name, version, binary and `kairux` path) and the
+  Android packaging (package, `versionName`, label,
+  `version_code`) from it: the user edits only `kairux.toml` and
+  never touches those derived files. Invalid values block the
+  build with a clear message.
+- **Only the requested platforms' resources.** Android:
+  `android/AndroidManifest.xml` (activity
+  `org.kairux.host.ImeActivity`, library `kairux_android_host`)
+  + `android/res/drawable/ic_launcher.xml`. Desktop:
+  `desktop/window.rc` (only if a desktop platform is enabled).
+  Drawing, logic and the initial title live in the app's code
+  (`lib/src/app.rs`).
+- **Platform restriction:** `build`/`run` only accept the
+  platforms listed in `kairux.toml`; on a non-enabled one they
+  fail explaining how to edit the file. Legacy projects without
+  `kairux.toml` (e.g. `proyecto-ejemplo`) are not restricted.
 
-### Comandos `build`/`run` por plataforma
+### `build`/`run` commands per platform
 
-Plataformas: `android`, `linux`, `ios`, `windows`, `macos`
+Platforms: `android`, `linux`, `ios`, `windows`, `macos`
 (alias `mac`).
 
-- **`kairux run android` (desarrollo).** Con un único teléfono
-  físico autorizado, compila en perfil **debug** (incremental,
-  APK *debuggable*), firma con la clave de desarrollo local,
-  instala y abre la app. Después vigila las fuentes y actualiza
-  en el **proceso activo** los cambios recargables guardados en
-  `app.rs` (ver [Hot reload en Android](#hot-reload-en-android)).
-  `--once` termina tras la instalación inicial; con varios
-  teléfonos, `--serial SERIAL` o `ANDROID_SERIAL`.
-- **`kairux build android` (release).** Deja el APK firmado en
-  `target/android/app.apk` sin tocar el teléfono.
-- **`kairux run/build linux|windows|macos`.** `build` deja el
-  binario release en `target/release/<app>`; `run` compila en
-  debug y ejecuta la ventana. Solo en un host de esa misma
-  plataforma (aún sin compilación cruzada); en otro host el
-  error lo explica.
-- **`ios`.** Reconocido como plataforma, pero pendiente: aún no
-  existe host iOS y el comando falla explicándolo.
+- **`kairux run android` (development).** With a single
+  authorized physical phone, it builds in **debug** profile
+  (incremental, debuggable APK), signs with the local
+  development key, installs and opens the app. It then watches
+  the sources and updates reloadable changes saved in `app.rs`
+  in the **running process** (see
+  [Hot reload on Android](#hot-reload-on-android)). `--once`
+  ends after the initial install; with several phones,
+  `--serial SERIAL` or `ANDROID_SERIAL`.
+- **`kairux build android` (release).** Leaves the signed APK
+  at `target/android/app.apk` without touching the phone.
+- **`kairux run/build linux|windows|macos`.** `build` leaves
+  the release binary at `target/release/<app>`; `run` builds in
+  debug and opens the window. Only on a host of that same
+  platform (no cross-compilation yet); on another host the
+  error explains so.
+- **`ios`.** Recognized as a platform, but pending: there is
+  no iOS host yet and the command fails explaining so.
 
-La firma de desarrollo Android se gestiona sola: clave y
-contraseña viven fuera del repo en `~/.config/kairux/`
-(`android-dev.keystore` / `android-dev.password`, esta con
-permisos 600) y se crean automáticamente en el primer uso. No
-hace falta definir `KAIRUX_ANDROID_KEYSTORE_PASSWORD`; si lo
-defines, tiene prioridad. Nunca instales el `app-aligned.apk`
-sin firmar. Los requisitos de SDK/NDK/JDK y las variables de
-firma están en la [guía de Android](platforms/android/README.md).
+The Android development signature manages itself: key and
+password live outside the repo in `~/.config/kairux/`
+(`android-dev.keystore` / `android-dev.password`, the latter
+with 0600 permissions) and are created automatically on first
+use. You don't need to define
+`KAIRUX_ANDROID_KEYSTORE_PASSWORD`; if you do, it takes
+priority. Never install the unsigned `app-aligned.apk`. SDK/NDK/JDK
+requirements and signing variables are in the
+[Android guide](platforms/android/README.md).
 
-## Hot reload en Android
+## Hot reload on Android
 
-Con `kairux run android` en marcha, al guardar cambios en el
-cuerpo declarado de `Scaffold::new(...)` en `app.rs`, el CLI
-actualiza esa zona en el proceso activo, **sin recompilar**:
-también admite un literal visible y único de `theme.text("…")`,
-las regiones `live_region(...)`, la macro `live_view!(...)` y
-ficheros `.kui` junto a `app.rs`. Los `ButtonId` se conservan y
-`Application::live_value` entrega los valores actuales; guarda
-con Ctrl+S para aplicar. Cambios de lógica Rust o de
-configuración exigen reiniciar el comando.
+With `kairux run android` running, saving changes in the
+declared body of `Scaffold::new(...)` in `app.rs` makes the CLI
+update that area in the running process, **without
+recompiling**: it also admits a single visible
+`theme.text("…")` literal, `live_region(...)` regions, the
+`live_view!(...)` macro and `.kui` files next to `app.rs`.
+`ButtonId`s are preserved and `Application::live_value` hands
+out current values; save with Ctrl+S to apply. Rust logic or
+configuration changes require restarting the command.
 
 ```rust,ignore
 let content = Center::new(
@@ -230,447 +234,455 @@ let content = Center::new(
         .rounded(20)
         .child(Row::new().spacing(12)
             .child(theme.text(self.live_value("count").unwrap_or_default()))
-            .child(theme.filled_tonal_button(ButtonId(1), "Sumar"))
+            .child(theme.filled_tonal_button(ButtonId(1), "Add"))
             .build())
         .build(),
 ).build();
 Scaffold::new(content)
 ```
 
-La recarga admite `Center`, `Column`, `Row`, `Container`, `Text`,
-`theme.text` y `theme.filled_tonal_button` con sus parámetros
-compatibles. Durante la actualización el estado de la app sigue
-en memoria. Al reiniciar manualmente el comando, la plantilla
-conserva su contador con `Application::save_reload_state` y
-`Application::restore_reload_state`: el host Android de
-desarrollo guarda lo que la app elige tras una interacción que
-reconstruye la vista, lo restaura antes de componer de nuevo y
-lo conserva en el almacenamiento privado de la app entre
-instalaciones de desarrollo. Las compilaciones release omiten
-esta función.
+Live reload admits `Center`, `Column`, `Row`, `Container`,
+`Text`, `theme.text` and `theme.filled_tonal_button` with their
+compatible parameters. During the update the app state stays in
+memory. On manual restart of the command, the template keeps
+its counter with `Application::save_reload_state` and
+`Application::restore_reload_state`: the development Android
+host stores what the app chooses after an interaction that
+rebuilds the view, restores it before composing again, and
+keeps it in the app's private storage between development
+installs. Release builds skip this.
 
-En **escritorio**, en cambio, `kairux run <plataforma>` no
-parchea la vista en vivo: al guardar un cambio **recompila en
-debug y reabre** la ventana (el estado en memoria se pierde).
-`--once` ejecuta una sola pasada sin vigilar.
+On **desktop**, instead, `kairux run <platform>` does not patch
+the view live: on save it **rebuilds in debug and reopens** the
+window (in-memory state is lost). `--once` runs a single pass
+with no watching.
 
-## Plataformas
+## Platforms
 
-Todos los hosts comparten el `Runtime`: traducen los eventos del
-sistema operativo al contrato `runtime::Event` y presentan el
-búfer RGB del `Frame`. El alcance actual de cada uno difiere:
+Every host shares the `Runtime`: they translate OS events to
+the `runtime::Event` contract and present the `Frame`'s RGB
+buffer. Current scope differs per host:
 
-| Plataforma | Host | Estado |
+| Platform | Host | Status |
 |---|---|---|
-| **Linux** | X11 (`platforms/linux/`) | Ventana con **redimensionado real** (el layout y las áreas de clic se recalculan), ratón primario + rueda, y **teclado físico completo**: texto, comandos de edición y foco (siguiente/anterior/limpiar). Sin `DISPLAY`, no abre ventana (sí sirve `--ppm`). |
-| **macOS** | AppKit (`platforms/macos/`) | Ventana de **tamaño fijo** (su configuración × escala), puntero primario. El host actual aún no traduce rueda, teclado ni redimensionado. |
-| **Windows** | Win32/GDI (`platforms/windows/`) | Igual que macOS: tamaño fijo y puntero primario; sin rueda, teclado ni redimensionado en el host actual. |
-| **Android** | `NativeActivity` + glue Java de IME (`platforms/android/host/`) | APK ARM64 firmado; presentación RGBA respetando stride y rectángulo seguro; táctil primario con scroll vertical por arrastre y captura de `Slider`; IME completo (commit, composición, selección, borrado circundante) sobre `TextField`; ciclo de vida, suspensión y cuadros por `Choreographer`. Validación solo sobre **dispositivo físico** (ver la política en `AGENTS.md`). |
-| **iOS** | — | **Pendiente.** No existe host ni empaquetado; el CLI lo reconoce y falla explicándolo. |
+| **Linux** | X11 (`platforms/linux/`) | Window with **real resizing** (layout and click areas recompute), primary mouse + wheel, and **full physical keyboard**: text, editing commands and focus (next/previous/clear). Without `DISPLAY` it opens no window (but `--ppm` works). |
+| **macOS** | AppKit (`platforms/macos/`) | **Fixed-size** window (its configuration × scale), primary pointer. The current host does not yet translate wheel, keyboard or resizing. |
+| **Windows** | Win32/GDI (`platforms/windows/`) | Same as macOS: fixed size and primary pointer; no wheel, keyboard or resizing in the current host. |
+| **Android** | `NativeActivity` + Java IME glue (`platforms/android/host/`) | Signed ARM64 APK; RGBA presentation honoring stride and safe rect; primary touch with drag vertical scroll and `Slider` capture; full IME (commit, composition, selection, surrounding deletion) over `TextField`; lifecycle, suspend and `Choreographer` frames. Validation on a **physical device only** (see the policy in `AGENTS.md`). |
+| **iOS** | — | **Pending.** No host or packaging exists; the CLI recognizes it and fails explaining so. |
 
-## Componer vistas
+## Composing views
 
-Hay dos niveles compatibles sobre el mismo árbol `View`:
+Two compatible levels over the same `View` tree:
 
-1. **API funcional** (`kairux::column`, `row`, `button`,
-   `text`, …): funciones que devuelven un `View` construido por
-   el llamador.
-2. **Builders declarativos** (`widgets::Column`, `Row`,
-   `Container`, …): structs por valor conformes al trait
-   `Widget`; `child(...)` consume al hijo y `.build()` produce
-   el `View` final. Un `View` ya construido también es un
-   `Widget`, y la composición condicional es Rust ordinario
-   (`if`, iteradores, `Option`): no hay segundo árbol retenido,
-   ni reconciliación, ni `Box<dyn Widget>`.
+1. **Functional API** (`kairux::column`, `row`, `button`,
+   `text`, …): functions returning a `View` built by the
+   caller.
+2. **Declarative builders** (`widgets::Column`, `Row`,
+   `Container`, …): by-value structs conforming to the `Widget`
+   trait; `child(...)` consumes the child and `.build()`
+   produces the final `View`. An already-built `View` is also
+   a `Widget`, and conditional composition is plain Rust
+   (`if`, iterators, `Option`): no second retained tree, no
+   reconciliation, no `Box<dyn Widget>`.
 
 ```rust
 use kairux::{Color, View, column, row, text};
 
 const INK: Color = Color(240, 245, 250);
 
-fn tarjeta(titulo: &str, contenido: View) -> View {
-    column([text(titulo, INK), contenido])
+fn card(title: &str, content: View) -> View {
+    column([text(title, INK), content])
         .gap(3)
         .padding(4)
         .background(Color(31, 44, 65))
 }
 
-let interfaz = row([
-    tarjeta("PERFIL", column([text("ANA", INK), text("ACTIVA", INK)])),
-    tarjeta("TOTAL", text("42", INK)),
+let ui = row([
+    card("PROFILE", column([text("ANA", INK), text("ACTIVE", INK)])),
+    card("TOTAL", text("42", INK)),
 ]).gap(3);
 ```
 
-El layout mide los hijos por su contenido y aplica padding y
-separación en píxeles; la superficie recorta el dibujo (píxeles y
-clics) a sus bordes. `flex(peso)` reserva primero el tamaño
-intrínseco de cada hijo y reparte los píxeles restantes según el
-peso (en `row`, el ancho; en `column`, la altura); `stretch()`
-estira los hijos en el eje transversal; si la fila o columna es
-la raíz, puede tomar el espacio disponible del búfer.
-`row_or_column` coloca los hijos lado a lado si caben y los
-apila en orden si se reduce el ancho.
+Layout measures children by their content and applies padding
+and spacing in pixels; the surface clips drawing (pixels and
+clicks) to its edges. `flex(weight)` first reserves each
+child's intrinsic size and distributes the remaining pixels by
+weight (in `row`, width; in `column`, height); `stretch()`
+stretches children on the cross axis; if the row or column is
+the root, it may take the buffer's available space.
+`row_or_column` places children side by side when they fit and
+stacks them in order when width shrinks.
 
-Los modificadores de `View` (y de los builders) son `background`,
-`gradient`, `outline`, `elevation`, `pressed_overlay`, `rounded`,
-`content_max_width`, `padding`, `flex`, `stretch` y, en
-fila/columna, `gap`/`spacing`, `main_alignment` y
-`cross_alignment`. Las sombras quedan recortadas por el área de
-scroll y el relieve no forma parte del área de clic.
+`View` modifiers (and builders') are `background`, `gradient`,
+`outline`, `elevation`, `pressed_overlay`, `rounded`,
+`content_max_width`, `padding`, `flex`, `stretch` and, in
+row/column, `gap`/`spacing`, `main_alignment` and
+`cross_alignment`. Shadows are clipped by the scroll area and
+relief is not part of the click area.
 
-## Catálogo de widgets
+## Widget catalog
 
-La referencia viva es la **Widget Gallery**
-(`lib/src/gallery/`): 63 demostraciones inventariadas en
-`lib/src/gallery/registry.rs` (`GALLERY_REGISTRY`), agrupadas
-así:
+The living reference is the **Widget Gallery**
+(`lib/src/gallery/`): 63 demos inventoried in
+`lib/src/gallery/registry.rs` (`GALLERY_REGISTRY`), grouped as:
 
 - **Typography:** `Text`, `widgets::text`, `typography`,
   `FontFamily`.
 - **Layout:** `Column`, `Row`, `Container`, `Center`, `Align`,
   `Padding`, `SizedBox`, `ConstrainedBox`, `Spacer`, `Expanded`,
-  `BoxConstraints`, `MainAxisAlignment`, `CrossAxisAlignment` y
-  las funciones `column`/`row`, `sized_box`/`container`/
-  `expanded`, `center`.
-- **Basic Components:** `Image` (sobre `RgbImage`), `Card`,
+  `BoxConstraints`, `MainAxisAlignment`, `CrossAxisAlignment`
+  and the `column`/`row`, `sized_box`/`container`/`expanded`,
+  `center` functions.
+- **Basic Components:** `Image` (over `RgbImage`), `Card`,
   `AppBar`, `ListTile`, `Divider`, `Chip`, `Badge`, `Avatar`,
   `LinearProgressIndicator`.
-- **Interactive Widgets:** `Button` (+ función `button`), `State`
-  (de app), `Checkbox`, `Switch`, `RadioGroup`, `SelectableChip`,
-  `ExpandableTile`, `Slider`.
-- **Scrolling:** `VerticalScroll` (+ función `vertical_scroll`).
+- **Interactive Widgets:** `Button` (+ `button` function),
+  `State` (app), `Checkbox`, `Switch`, `RadioGroup`,
+  `SelectableChip`, `ExpandableTile`, `Slider`.
+- **Scrolling:** `VerticalScroll` (+ `vertical_scroll`
+  function).
 - **Lists & Virtualization:** `VirtualList`.
 - **Focus & Input:** `Focusable`, `TextEditingController`,
-  `TextSelection`, `TextField`, el FocusManager del `Runtime` y
-  el `InputConnection` (IME) de Android.
+  `TextSelection`, `TextField`, the `Runtime` FocusManager and
+  Android's IME `InputConnection`.
 - **State & Identity:** `CounterWidget`, `StatefulWidget`,
   `WidgetKey`, `BuildContext`.
-- **Animation:** `Transition`, `Reveal` (+ función `reveal`).
+- **Animation:** `Transition`, `Reveal` (+ `reveal` function).
 - **Material:** `MaterialApp`, `Scaffold`,
   `MaterialTheme.typography`, `MaterialTheme::card`, `::badge`,
-  `::primary_progress`, `::filled_tonal_button` y `surface`.
+  `::primary_progress`, `::filled_tonal_button` and `surface`.
 
-Los widgets **sin estado** se construyen con `.build()`; los
-**con estado local** (`Checkbox`, `Switch`, `RadioGroup`,
-`SelectableChip`, `Slider`, `ExpandableTile`, `Focusable`,
-`TextField`, `VirtualList`, `CounterWidget`) se construyen con
-`.build(ctx)` dentro de `Application::build_with_context` y
-necesitan una `WidgetKey` estable y un `ButtonId` propio. Se
-conserva además la demo temprana `component_gallery(theme, ctx)`.
+Stateless widgets build with `.build()`; local-state ones
+(`Checkbox`, `Switch`, `RadioGroup`, `SelectableChip`,
+`Slider`, `ExpandableTile`, `Focusable`, `TextField`,
+`VirtualList`, `CounterWidget`) build with `.build(ctx)`inside
+`Application::build_with_context` and need a stable `WidgetKey`
+and their own `ButtonId`. The early `component_gallery(theme,
+ctx)` demo is also kept.
 
-> Regla permanente (`AGENTS.md`): todo widget o capacidad visual
-> nuevo debe incluir su demostración en la Widget Gallery, su
-> entrada en `GALLERY_REGISTRY` y pruebas automatizadas. La
-> galería es el laboratorio oficial: si una capacidad no está
-> demostrada allí, no se considera terminada.
+> Permanent rule (`AGENTS.md`): every new widget or visual
+> capability must include its demo in the Widget Gallery, its
+> `GALLERY_REGISTRY` entry and automated tests. The gallery is
+> the official lab: if a capability is not demonstrated there,
+> it is not considered finished.
 
-### Botones
+### Buttons
 
-`button(ButtonId(1), text("Sumar", INK))` (o el builder
-`Button::new("Sumar").id(ButtonId(1))`) crea un botón con un hijo
-reutilizable. Cada botón debe tener un identificador único en el
-árbol. El motor activa el control al presionar y soltar el
-botón primario sobre él; en el caso simple,
-`Application::on_click` actualiza el estado y el `Runtime`
-reconstruye la vista. Los controles con estado local reciben
-sus gestos a través de bindings registrados en el `BuildContext`
-(por ejemplo, el arrastre de un `Slider` usa captura de puntero).
+`button(ButtonId(1), text("Add", INK))` (or the builder
+`Button::new("Add").id(ButtonId(1))`) creates a button with a
+reusable child. Each button must have a unique identifier in
+the tree. The engine activates the control on press-and-release
+of the primary button over it; in the simple case,
+`Application::on_click` updates state and the `Runtime`
+rebuilds the view. Local-state controls receive their gestures
+through bindings registered in the `BuildContext` (for
+example, a `Slider` drag uses pointer capture).
 
-### Listas virtuales
+### Virtual lists
 
-`VirtualList` construye solo la ventana visible (más
-*overscan*) de una lista potencialmente enorme, con retención
-de estado por fila configurable (`StateRetention`: solo visible,
-visitadas o acotada). El desplazamiento dentro de la ventana ya
-construida no reconstruye la vista; al cambiar de ventana, sí.
+`VirtualList` builds only the visible window (plus *overscan*)
+of a potentially huge list, with configurable per-row state
+retention (`StateRetention`: visible-only, visited, or
+bounded). Scrolling inside the already-built window does not
+rebuild the view; changing window does.
 
-## Estado
+## State
 
-Hay dos niveles, y conviene no confundirlos:
+There are two levels, and they should not be confused:
 
-- **Estado de la aplicación.** Vive en la struct que implementa
-  `Application` (p. ej. `count: State<u32>`). `State<T>` guarda
-  un valor y devuelve si cambió al actualizarlo;
-  `Runtime::update` convierte ese cambio en una invalidación
-  agrupada (varias peticiones se resuelven con una sola
-  reconstrucción en el siguiente `flush`).
-- **Estado local de componentes.** Vive en el `StateStore` del
-  `Runtime`, identificado por `WidgetKey`, y solo se accede a él
-  durante la construcción, a través de `BuildContext` (ver
-  `StatefulWidget`). Sobrevive a reconstrucciones y a la
-  suspensión; se libera por GC cuando una construcción aplicada
-  deja de reclamar la clave, y con el `Drop` del runtime. Una
-  construcción con error conserva la raíz anterior y no retiene
-  ni libera claves.
+- **Application state.** Lives in the struct implementing
+  `Application` (e.g. `count: State<u32>`). `State<T>` stores a
+  value and reports whether it changed on update;
+  `Runtime::update` turns that change into batched
+  invalidation (several requests resolve into a single rebuild
+  on the next `flush`).
+- **Local component state.** Lives in the `Runtime`'s
+  `StateStore`, identified by `WidgetKey`, and is only accessed
+  during construction through `BuildContext` (see
+  `StatefulWidget`). It survives rebuilds and suspension; it is
+  freed by GC when an applied construction stops claiming the
+  key, and on `Runtime` drop. A construction with error keeps
+  the previous root and neither retains nor frees keys.
 
-El contrato `Application` (`lib/src/runtime/mod.rs`) es:
+The `Application` contract (`lib/src/runtime/mod.rs`) is:
 
-- `config()` — `AppConfig` inicial (por defecto, título
-  «K A I R U X», 640×420, escala 1, tema claro). El formato de
-  texto admite `title`, `width`, `height`, `scale`,
-  `theme = light|dark` y `font = roboto` (única familia que el
-  arranque acepta; ver [Tipografía](#tipografía)).
-- `build(theme)` / `build_with_context(theme, ctx)` — el árbol.
-  El segundo delega en el primero por defecto; sobrescribelo
-  solo si usas componentes con estado local.
-- `on_click(id)` — reacción a un clic sin binding local.
-- `tick(elapsed)` — trabajo temporal (animaciones); devuelve
-  `TickOutcome` (si cambió la vista y si necesita más ticks).
-- `take_focus_command()` — comando de foco pendiente tras un
-  clic (`FocusCommand::Next`, `::Previous`, `::Clear`,
+- `config()` — initial `AppConfig` (by default, title
+  "K A I R U X", 640×420, scale 1, light theme). The text format
+  admits `title`, `width`, `height`, `scale`, `theme =
+  light|dark` and `font = roboto` (the only family startup
+  accepts; see [Typography](#typography)).
+- `build(theme)` / `build_with_context(theme, ctx)` — the tree.
+  The second delegates to the first by default; override it
+  only if you use local-state components.
+- `on_click(id)` — reaction to a click with no local binding.
+- `tick(elapsed)` — timed work (animations); returns
+  `TickOutcome` (whether the view changed and whether it needs
+  more ticks).
+- `take_focus_command()` — pending focus command after a click
+  (`FocusCommand::Next`, `::Previous`, `::Clear`,
   `::Request(key)`).
-- `save_reload_state()` / `restore_reload_state(bytes)` — estado
-  que el host Android de desarrollo conserva entre reinstalaciones.
-- `live_value(name)` — valor actual de un enlace declarado para
-  el hot reload.
-- `on_pause()` / `on_resume()` / `on_terminate()` — ciclo de vida
-  del `Runtime`.
+- `save_reload_state()` / `restore_reload_state(bytes)` — state
+  the development Android host keeps between reinstalls.
+- `live_value(name)` — current value of a link declared for
+  hot reload.
+- `on_pause()` / `on_resume()` / `on_terminate()` — `Runtime`
+  lifecycle.
 
-El `Runtime` (ver `lib/src/runtime/mod.rs`) posee la aplicación,
-el `Frame` persistente (y con él la caché tipográfica) y la raíz
-vigente. Los hosts solo traducen eventos y presentan
-`runtime.frame()`. Su API pública incluye `render`, `rebuild`,
-`flush`, `invalidate`, `dispatch(Event)`, el ciclo de vida
-(`pause`/`resume`/`terminate`, `lifecycle_state`), el scheduler
-(`tick`, `frame_wait`, `set_target_frame_rate`), el foco
-(`request_focus`, `focus_next`, `focus_previous`, `clear_focus`,
-`focused_widget`) y consultas de estado local (`widget_state`,
+The `Runtime` (see `lib/src/runtime/mod.rs`) owns the
+application, the persistent `Frame` (and with it the typography
+cache) and the current root. Hosts only translate events and
+present `runtime.frame()`. Its public API includes `render`,
+`rebuild`, `flush`, `invalidate`, `dispatch(Event)`, the
+lifecycle (`pause`/`resume`/`terminate`, `lifecycle_state`),
+the scheduler (`tick`, `frame_wait`,
+`set_target_frame_rate`), focus (`request_focus`,
+`focus_next`, `focus_previous`, `clear_focus`,
+`focused_widget`) and local-state queries (`widget_state`,
 `local_state_len`, `take_build_error`).
 
-## Tema Material
+## Material theme
 
-`MaterialTheme` reúne roles de color y familias de estilos
-tipográficos en paletas clara y oscura inspiradas en Material 3
-(`MaterialTheme::light()` / `::dark()`). `MaterialApp::new(theme)
-.build(...)` entrega el tema a la vista raíz, que devuelve un
-`Scaffold`: pinta el fondo, reserva la barra superior si se
-proporciona y recorta el cuerpo a su área (un scroll dentro del
-cuerpo deja la barra fija).
+`MaterialTheme` gathers color roles and typography style
+families in light and dark palettes inspired by Material 3
+(`MaterialTheme::light()` / `::dark()`).
+`MaterialApp::new(theme).build(...)` hands the theme to the
+root view, which returns a `Scaffold`: it paints the
+background, reserves the top bar if provided and clips the
+body to its area (a scroll inside the body leaves the bar
+fixed).
 
 ```rust
 use kairux::{material::{MaterialApp, MaterialTheme, Scaffold}, widgets::center};
 
 let theme = MaterialTheme::light();
-let vista = MaterialApp::new(&theme).build(|theme| {
-    Scaffold::new(center(theme.text("Bienvenido")))
-        .app_bar(theme.text("Mi aplicación"))
+let view = MaterialApp::new(&theme).build(|theme| {
+    Scaffold::new(center(theme.text("Welcome")))
+        .app_bar(theme.text("My application"))
 });
 ```
 
-Helpers del tema: `text` (estilo body), `styled_text`, `surface`
-(fondo elevado para tarjetas), `card`, `badge`, `primary_progress`,
-`filled_tonal_button` y `tonal_button`. Los roles tipográficos
-del tema (`display`, `headline`, `title`, `body`, `label`,
-`supporting`) son `TextStyle` con tamaño, peso y altura de línea
-propios. Ejemplo completo: `proyecto-ejemplo` del repo hermano
-`kairux-ejemplos` (`../kairux-ejemplos/proyecto-ejemplo/lib/src/app.rs`).
+Theme helpers: `text` (body style), `styled_text`, `surface`
+(elevated background for cards), `card`, `badge`,
+`primary_progress`, `filled_tonal_button` and `tonal_button`.
+The theme's typographic roles (`display`, `headline`, `title`,
+`body`, `label`, `supporting`) are `TextStyle`s with their own
+size, weight and line height. Full example: `proyecto-ejemplo`
+in the sibling `kairux-ejemplos` repo
+(`../kairux-ejemplos/proyecto-ejemplo/lib/src/app.rs`), also
+shown on the [official website](https://kairux.dev).
 
-## Foco, edición e IME
+## Focus, editing and IME
 
-- **Foco lógico.** El `Runtime` mantiene un FocusManager sobre
-  los destinos registrados en la última construcción aplicada
-  (`Focusable`, `TextField` y los controles que exponen un
-  botón asociado). Pedir foco para un destino inexistente o
-  deshabilitado es un error tipado; pulsar un control enfocado
-  potencial lo enfoca sin consumir su clic.
-- **Edición.** `TextEditingController` (en `lib/src/editing/`)
-  es el modelo independiente de plataforma: el búfer es un
-  `String` UTF-8 y cursor/selección son offsets en **bytes**,
-  siempre en fronteras de carácter; el movimiento opera por
-  **valores escalares Unicode**, no por grafemas (una secuencia
-  con combinantes o un emoji ZWJ se recorre por escalares, sin
-  segmentación UAX #29). Incluye rango de composición IME.
-  `TextField` lo expone como estado local y acepta foco,
-  cursor visible, selección, composición, solo lectura y
-  deshabilitado; el desplazamiento del campo sigue al cursor.
-- **Puente IME.** En Android, el glue Java
+- **Logical focus.** The `Runtime` keeps a FocusManager over
+  the destinations registered in the last applied construction
+  (`Focusable`, `TextField` and controls exposing an associated
+  button). Requesting focus for a nonexistent or disabled
+  destination is a typed error; pressing a potentially
+  focusable control focuses it without consuming its click.
+- **Editing.** `TextEditingController` (in `lib/src/editing/`)
+  is the platform-independent model: the buffer is a UTF-8
+  `String` and cursor/selection are **byte** offsets, always
+  on char boundaries; movement operates over **Unicode scalar
+  values**, not graphemes (a combining sequence or ZWJ emoji
+  is walked scalar by scalar, with no UAX #29 segmentation).
+  It includes the IME composition range. `TextField` exposes
+  it as local state and accepts focus, visible cursor,
+  selection, composition, read-only and disabled; the field's
+  scroll follows the cursor.
+- **IME bridge.** On Android, the Java glue
   (`ImeActivity`/`ImeConnection`/`ImeBridge`/`ImeEditorView`)
-  alimenta los eventos `Ime*` del `Runtime`, protegidos por
-  sesión y generación del editor enfocado para descartar
-  eventos obsoletos. En Linux, el host X11 traduce el teclado
-  físico a texto, comandos de edición y foco. Al abrirse el
-  teclado con un editor enfocado, el motor revela el campo en
-  los scroll que lo envuelven y recupera los offsets previos
-  al cerrarlo.
+  feeds `Ime*` events to the `Runtime`, guarded by session and
+  focused-editor generation to discard stale events. On Linux,
+  the X11 host translates the physical keyboard to text,
+  editing commands and focus. When the keyboard opens with a
+  focused editor, the engine reveals the field in its
+  enclosing scrolls and restores previous offsets when it
+  closes.
 
-Limitaciones honestas: sin roles ni nombres expuestos a
-accesibilidad (TalkBack y otros lectores aún no pueden recorrer
-el árbol), sin validación de formularios integrada (la app
-coordina valores y mensajes) y sin corrector ortográfico. El
-historial de navegación y la persistencia de datos entre
-cierres también son responsabilidad de la app: `Scaffold`
-delimita una pantalla, pero no hay pila de navegación incluida.
+Honest limitations: no roles or names exposed to accessibility
+(TalkBack and other readers cannot walk the tree yet), no
+built-in form validation (the app coordinates values and
+messages) and no spell checker. Navigation history and data
+persistence across closes are also the app's responsibility:
+`Scaffold` delimits one screen, but there is no built-in
+navigation stack.
 
-## Tipografía
+## Typography
 
-El motor tipográfico es propio (`lib/src/typography/`):
-parsea TrueType/OpenType (incluidos glifos compuestos),
-aplica kerning por la característica `kern` de GPOS (con
-respaldo en la tabla `kern`), compone líneas (saltos, wrap por
-palabra o carácter, alineación, avances fraccionarios) y
-rasteriza con fases subpíxel, modos de hinting y mezcla de
-cobertura con corrección gamma. La caché de glifos persiste en
-el `Frame` entre renders, y el layout mide con las mismas
-métricas que el pintado.
+The typography engine is its own (`lib/src/typography/`): it
+parses TrueType/OpenType (including composite glyphs), applies
+GPOS `kern` kerning (with fallback to the `kern` table),
+composes lines (breaks, word-or-character wrap, alignment,
+fractional advances) and rasterizes with subpixel phases,
+hinting modes and gamma-corrected coverage blending. The glyph
+cache persists in the `Frame` between renders, and layout
+measures with the same metrics as painting.
 
-- **Familia integrada:** Roboto, con **5 variantes estáticas
-  embebidas** — Regular, Medium, Bold, Italic y Bold Italic
-  (`lib/assets/fonts/Roboto/static/`, licencia
-  [OFL](lib/assets/fonts/Roboto/OFL.txt)). El repositorio
-  también distribuye el conjunto Roboto completo (pesos
-  Thin…Black, Condensed y SemiCondensed, y fuentes variables),
-  pero esos ficheros **no** se embeben automáticamente: pedir
-  otro peso (`FontWeight::Thin`…`::Black`) o ancho
-  (`FontWidth::Condensed`/`SemiCondensed`) resuelve a la
-  variante embebida más cercana.
-- **Fuentes propias:** el módulo expone `FontManager` y `Font`;
-  `register` valida el formato al registrar. A través de un
-  `Frame`/`Runtime` puedes registrar una familia personalizada
-  (`FontFamily::custom(nombre)`) y usarla en `Text`. El
-  arranque declarativo, en cambio, solo admite `font = roboto`
-  en `AppConfig` (el tema sí acepta cualquier `FontFamily` con
+- **Built-in family:** Roboto, with **5 embedded static
+  variants** — Regular, Medium, Bold, Italic and Bold Italic
+  (`lib/assets/fonts/Roboto/static/`, [OFL](lib/assets/fonts/Roboto/OFL.txt)
+  license). The repository also ships the full Roboto set
+  (Thin…Black weights, Condensed and SemiCondensed, and
+  variable fonts), but those files are **not** embedded
+  automatically: requesting another weight
+  (`FontWeight::Thin`…`::Black`) or width
+  (`FontWidth::Condensed`/`SemiCondensed`) resolves to the
+  nearest embedded variant.
+- **Custom fonts:** the module exposes `FontManager` and
+  `Font`; `register` validates the format on registration.
+  Through a `Frame`/`Runtime` you can register a custom family
+  (`FontFamily::custom(name)`) and use it in `Text`. The
+  declarative startup, instead, only admits `font = roboto`
+  in `AppConfig` (the theme does accept any `FontFamily` with
   `with_font_family`).
 
-Para texto rápido: `text(valor, color)` usa el estilo por
-defecto (14 px lógicos, Roboto regular); `typography(valor,
-estilo, color)` o `text_scaled(valor, color, escala)`
-(14 × escala px) eligen tamaño y estilo. El tamaño físico se
-aplica una sola vez en el layout, según la densidad del frame.
-En Linux, redimensionar la ventana recalcula layout y áreas de
-clic conservando estado y tamaño de glifo; el gestor de
-ventanas recibe el tamaño mínimo del contenido inicial, y una
-superficie menor que el contenido recorta en sus bordes.
+For quick text: `text(value, color)` uses the default style
+(14 logical px, regular Roboto); `typography(value, style,
+color)` or `text_scaled(value, color, scale)` (14 × scale px)
+choose size and style. Physical size is applied once in layout,
+according to frame density. On Linux, resizing the window
+recomputes layout and click areas keeping state and glyph
+size; the window manager receives the initial content's
+minimum size, and a surface smaller than the content clips at
+its edges.
 
-## Animación y densidad
+## Animation and density
 
-`Transition` interpola un valor normalizado que puede cambiar
-de dirección desde el punto que ya se está mostrando.
-`widgets::reveal` usa ese valor para recortar verticalmente un
-registro y recolocar las tarjetas que le siguen. El trabajo
-temporal avanza solo cuando hay algo pendiente: la app lo
-declara desde `Application::tick` y el host consulta
-`Runtime::frame_wait` para saber cuánto puede bloquearse (en
-Linux, con timeout sobre el descriptor X11; en Android, con
-callbacks de `Choreographer`); no hay animaciones automáticas
-sin trabajo.
+`Transition` interpolates a normalized value that can change
+direction from the point already displayed. `widgets::reveal`
+uses that value to vertically clip a record and reposition the
+cards following it. Timed work advances only when there is
+something pending: the app declares it from
+`Application::tick` and the host polls `Runtime::frame_wait` to
+know how long it may block (on Linux, with a timeout on the X11
+descriptor; on Android, with `Choreographer` callbacks); there
+are no automatic animations without work.
 
-`Frame::resize_with_density` (1× o 2×, contrato heredado) y
-`resize_with_density_f32` conservan el layout lógico a
-cualquier densidad fraccionaria (0 < densidad ≤ 8);
-`resize_physical_with_density` acepta dimensiones físicas
-exactas de ventana y `Frame::pixel_dimensions` describe el
-búfer físico exacto. Los glifos se rasterizan al tamaño físico
-(lógico × densidad) con fase subpíxel.
+`Frame::resize_with_density` (1× or 2×, legacy contract) and
+`resize_with_density_f32` keep the logical layout at any
+fractional density (0 < density ≤ 8);
+`resize_physical_with_density` accepts exact physical window
+dimensions and `Frame::pixel_dimensions` describes the exact
+physical buffer. Glyphs rasterize at physical size (logical ×
+density) with subpixel phase.
 
-## Arquitectura del repositorio
+## Repository architecture
 
 ```text
 lib/src/
-├── lib.rs            # fachada pública (widgets, tema, texto, …)
-├── app.rs            # launch/run_app (--ppm + host de escritorio)
-├── core/             # Color, View/Content, geometría, IDs
-├── engine/           # Frame: Layout → DisplayList/DrawCommand → RenderBackend CPU (painter/surface)
-├── runtime/          # Application, AppConfig, Runtime, foco, scheduler
-├── typography/       # parser, rasterizer, caché, FontManager
-├── widgets/          # builders declarativos + estado local
-├── material.rs       # MaterialTheme; scaffold en material/
-├── editing/          # TextEditingController (independiente de plataforma)
-├── gallery/          # Widget Gallery (GalleryApp + registro)
-├── live_layout.rs    # layouts declarativos recargables en vivo (+ inline/)
+├── lib.rs            # public facade (widgets, theme, text, …)
+├── app.rs            # launch/run_app (--ppm + desktop host)
+├── core/             # Color, View/Content, geometry, IDs
+├── engine/           # Frame: Layout → DisplayList → CPU backend (painter/surface)
+├── runtime/          # Application, AppConfig, Runtime, focus, scheduler
+├── typography/       # parser, rasterizer, cache, FontManager
+├── widgets/          # declarative builders + local state
+├── material.rs       # MaterialTheme; scaffold in material/
+├── editing/          # TextEditingController (platform-independent)
+├── gallery/          # Widget Gallery (GalleryApp + registry)
+├── live_layout.rs    # live-reloadable declarative layouts (+ inline/)
 ├── motion.rs, state.rs
-└── assets/fonts/Roboto/   # fuentes distribuidas (5 embebidas)
+└── assets/fonts/Roboto/   # shipped fonts (5 embedded)
 
 platforms/
-├── linux/            # host X11 (mod.rs, x11.rs, keyboard.rs)
-├── macos/            # host AppKit (mod.rs, objc.rs)
-├── windows/          # host Win32 (mod.rs, win32.rs)
-└── android/          # pipeline APK + host IME (probe/ diagnóstico, host/)
+├── linux/            # X11 host (mod.rs, x11.rs, keyboard.rs)
+├── macos/            # AppKit host (mod.rs, objc.rs)
+├── windows/          # Win32 host (mod.rs, win32.rs)
+└── android/          # APK pipeline + IME host (probe/ diagnostics, host/)
 
-tests/                # integración de la librería: components, editing, focus, gallery, …
+tests/                # library integration: components, editing, focus, gallery, …
 ```
 
-Fuera de este repo, como repositorios hermanos:
+Outside this repo, as sibling repositories:
 
 ```text
-../kairux-cli/        # CLI (binario kairux: new/build/run), templates/ y tests/
+../kairux-cli/        # CLI (kairux binary: new/build/run), templates/ and tests/
 ../kairux-ejemplos/   # proyecto-ejemplo, brasa-cine, panel-escolar, widget-gallery, pruebas/
-../kairux-web/        # página oficial (Vue 3 + Vite): documentación y generador de proyectos
+../kairux-web/        # official website (Vue 3 + Vite): documentation and project generator
 ```
 
-Dirección de dependencias (declarada en los módulos): `core`
-depende solo de `typography` para los tipos de estilo;
-`engine` consume `core` y `typography`; `runtime` consume
-`engine`, `core`, `material` y `widgets`; los hosts de
-plataforma entran por `#[path]` desde `lib.rs` según el `target_os`
-y solo traducen eventos y presentan el `Frame`. El pipeline de
-pintado es `Layout → Compositor → DisplayList → RenderBackend`:
-el compositor emite `DrawCommand` agnósticos (rellenos, sombra,
-imagen, texto, clips) sin escribir píxeles —el hit-testing se
-registra aparte en `Frame`— y el backend CPU los ejecuta con los
-algoritmos de siempre; `Frame::frame_stats()` mide las tres fases.
-El CLI es un repo
-aparte (`../kairux-cli`, paquete `kairux-cli`) que depende de
-`kairux` por git —así `cargo install --git` funciona sin clones; en
-desarrollo local se sobrescribe con `paths` en
-`~/.cargo/config.toml`— solo por `live_layout` (el parcheo en vivo de
-`run android`); la librería no depende del CLI. Los
-ejemplos (`../kairux-ejemplos`) y el host/probe de Android
-(`platforms/android/host|probe`) son crates sueltos con su propio
-`Cargo.lock`, compilados con `--manifest-path`. El host Android
-es un crate aparte (`platforms/android/host`, cdylib
-`kairux_android_host`) cuyo `build.rs` selecciona la aplicación:
-por defecto la Widget Gallery, o el `app.rs` del proyecto cuando
-el pipeline define `KAIRUX_ANDROID_APP_RS`. La página oficial
-(`../kairux-web`, Vue 3 + Vite, en inglés por defecto con español
-latinoamericano secundario) es un repo hermano más: refleja esta
-documentación y su generador interactivo espeja las reglas de
-`kairux new` (validaciones y plantillas de `kairux-cli/templates/`);
-no participa en la compilación de ninguno de los otros repos.
+Dependency direction (declared in the modules): `core`
+depends only on `typography` for style types; `engine`
+consumes `core` and `typography`; `runtime` consumes
+`engine`, `core`, `material` and `widgets`; platform hosts
+enter via `#[path]` from `lib.rs` per `target_os` and only
+translate events and present the `Frame`. The paint pipeline
+is `Layout → Compositor → DisplayList → RenderBackend`: the
+compositor emits backend-agnostic `DrawCommand`s (fills,
+shadow, image, text, clips) without touching pixels —
+hit-testing is registered separately in `Frame` — and the CPU
+backend executes them with the existing algorithms;
+`Frame::frame_stats()` measures the three phases. The CLI is
+a separate repo (`../kairux-cli`, package `kairux-cli`) that
+depends on `kairux` by git — so `cargo install --git` works
+with no clones; in local development it is overridden with
+`paths` in `~/.cargo/config.toml` — only for `live_layout`
+(live patching in `run android`); the library does not depend
+on the CLI. The examples (`../kairux-ejemplos`) and the
+Android host/probe (`platforms/android/host|probe`) are loose
+crates with their own `Cargo.lock`, built with
+`--manifest-path`. The Android host is a separate crate
+(`platforms/android/host`, cdylib `kairux_android_host`) whose
+`build.rs` selects the application: the Widget Gallery by
+default, or the project's `app.rs` when the pipeline defines
+`KAIRUX_ANDROID_APP_RS`. The official website
+(`../kairux-web`, Vue 3 + Vite, English by default with Latin
+American Spanish secondary) is one more sibling repo: it
+mirrors this documentation and its interactive generator
+mirrors the `kairux new` rules (validations and
+`kairux-cli/templates/` templates); it does not take part in
+any other repo's build.
 
-## Pruebas
+## Tests
 
 ```bash
-cargo test            # este repo: unitarias de la librería + integración (tests/)
-cargo bench --bench pipeline_bench   # tiempos del pipeline por resolución (mediana/p95)
-cargo test --manifest-path ../kairux-cli/Cargo.toml   # el CLI, en su repo
-# Los ejemplos (repo hermano) no tienen tests propios: deben compilar
+cargo test            # this repo: library unit tests + integration (tests/)
+cargo bench --bench pipeline_bench   # pipeline timings per resolution (median/p95)
+cargo test --manifest-path ../kairux-cli/Cargo.toml   # the CLI, in its repo
+# Examples (sibling repo) have no tests of their own: they must build
 for app in proyecto-ejemplo brasa-cine panel-escolar pruebas widget-gallery; do
   cargo check --manifest-path "../kairux-ejemplos/$app/Cargo.toml" || exit 1
 done
 ```
 
-- `tests/gallery.rs` compara el inventario esperado con
-  `GALLERY_REGISTRY` y navega/renderiza cada categoría: es la
-  red que impide que un widget nuevo quede sin demo.
-- `tests/typography/` ejercita el motor tipográfico (incluida
-  una prueba visual) y puede ejecutarse también sobre el
-  teléfono físico siguiendo
-  [la guía de Android](platforms/android/README.md#pruebas-en-el-teléfono-físico).
-- Por política (`AGENTS.md`), las pruebas móviles se ejecutan
-  **solo en dispositivos físicos** (nunca emuladores): `adb
-  devices -l`, serial explícito, APK instalado por ADB y
-  capturas/logcat reales. Si no hay dispositivo conectado o
-  autorizado, se documenta el bloqueo; el emulador no es
-  alternativa.
+- `tests/gallery.rs` compares the expected inventory with
+  `GALLERY_REGISTRY` and navigates/renders every category: it
+  is the net that stops a new widget shipping without a demo.
+- `tests/typography/` exercises the typography engine
+  (including a visual test) and can also run on the physical
+  phone following
+  [the Android guide](platforms/android/README.md#testing-on-the-physical-phone).
+- By policy (`AGENTS.md`), mobile tests run **only on physical
+  devices** (never emulators): `adb devices -l`, explicit
+  serial, APK installed via ADB and real captures/logcat. With
+  no connected or authorized device, the blockage is documented;
+  an emulator is never an alternative.
 
-## Limitaciones actuales
+## Current limitations
 
-- **iOS:** sin host; solo el nombre de plataforma en el CLI.
-- **Escritorio:** solo el host de la plataforma actual (sin
-  compilación cruzada desde el CLI), y macOS/Windows aún no
-  traducen resize, rueda ni teclado (tamaño fijo).
-- **Android:** un único puntero seguido (sin multitouch),
-  desplazamiento vertical sin inercia/fling ni háptica; insets
-  parciales (solo el rectángulo de contenido de
-  `NativeActivity`, sin API de barras/gestos por separado); la
-  rotación tiene los caminos implementados, pero su validación
-  física (girar el teléfono) sigue pendiente de hacerse a mano.
-  El pipeline es directo a propósito (cargo + aapt2 + zipalign
-  + d8 para el glue IME + apksigner), sin Gradle.
-- **Accesibilidad y edición:** sin exposición de roles/nombres
-  a lectores de pantalla; edición por escalares Unicode (no
-  grafemas UAX #29); validación de formularios a cargo de la app.
-- **Fuentes:** solo Roboto con 5 variantes embebidas por
-  defecto; el resto de `.ttf` del repo no se embebe solo.
-- **Navegación y persistencia:** sin pila de navegación ni
-  almacenamiento incluidos; son responsabilidad de la app.
+- **iOS:** no host; only the platform name in the CLI.
+- **Desktop:** only the current platform's host (no
+  cross-compilation from the CLI), and macOS/Windows do not yet
+  translate resize, wheel or keyboard (fixed size).
+- **Android:** a single tracked pointer (no multitouch),
+  vertical scroll with no inertia/fling or haptics; partial
+  insets (only `NativeActivity`'s content rect, no separate
+  bar/gesture API); rotation paths are implemented but their
+  physical validation (rotating the phone) is still pending
+  manual work. The pipeline is direct on purpose (cargo +
+  aapt2 + zipalign + d8 for the IME glue + apksigner), no Gradle.
+- **Accessibility and editing:** no roles/names exposed to
+  screen readers; editing by Unicode scalars (not UAX #29
+  graphemes); form validation is the app's job.
+- **Fonts:** only Roboto with 5 embedded variants by default;
+  the repo's other `.ttf` files are not auto-embedded.
+- **Navigation and persistence:** no navigation stack or
+  storage included; both are the app's responsibility.
+
+## License
+
+Kairux is dual-licensed under the **MIT License** or the
+**Apache License 2.0**, at your option (`MIT OR Apache-2.0` in
+`Cargo.toml`): see [`LICENSE-MIT`](LICENSE-MIT) and
+[`LICENSE-APACHE`](LICENSE-APACHE) at the repo root.

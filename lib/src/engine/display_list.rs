@@ -1,18 +1,17 @@
-//! Lista de comandos de un frame: el orden de pintado, retenido
-//! solo durante la composición (no es un scene graph: se genera,
-//! se ejecuta y se descarta en cada render).
+//! One frame's command list: the paint order, retained only
+//! while composing (it is not a scene graph: it is generated,
+//! executed and discarded on every render).
 //!
-//! La reutilización de buffers se evalúa sin unsafe: los
-//! comandos piden prestados textos del árbol `View`
-//! (`DrawCommand<'a>`), así que la lista no puede sobrevivir al
-//! frame que la generó; crearla por frame cuesta una asignación
-//! de su Vec (medida en el benchmark de la fase) frente a ahorrar
-//! la mutación de lifetimes. `clear()` conserva la capacidad
-//! para quien la reutilice dentro del mismo préstamo.
+//! Buffer reuse is evaluated without unsafe: commands borrow
+//! texts from the `View` tree (`DrawCommand<'a>`), so the list
+//! cannot outlive the frame that generated it; creating it per
+//! frame costs one Vec allocation (measured in the phase
+//! benchmark) versus lifetime contortions to keep it. `clear()`
+//! retains capacity for whoever reuses it within one borrow.
 
 use super::commands::DrawCommand;
 
-/// Secuencia ordenada de comandos de un frame.
+/// Ordered command sequence for one frame.
 pub(super) struct DisplayList<'a> {
     commands: Vec<DrawCommand<'a>>,
 }
@@ -24,7 +23,7 @@ impl<'a> DisplayList<'a> {
         }
     }
 
-    /// Añade un comando al final (orden de composición).
+    /// Appends a command at the end (composition order).
     pub(super) fn push(&mut self, command: DrawCommand<'a>) {
         self.commands.push(command);
     }
@@ -37,22 +36,22 @@ impl<'a> DisplayList<'a> {
         self.commands.len()
     }
 
-    // Usado por los tests del módulo; la lista por frame no se reutiliza
-    // entre renders por el préstamo de textos (ver doc del módulo).
+    // Used by the module tests; cross-frame reuse does not apply
+    // because of the borrowed texts (see the module doc above).
     #[allow(dead_code)]
     pub(super) fn is_empty(&self) -> bool {
         self.commands.is_empty()
     }
 
-    /// Vacía la lista conservando la capacidad reservada.
+    /// Empties the list while retaining its reserved capacity.
     #[allow(dead_code)]
     pub(super) fn clear(&mut self) {
         self.commands.clear();
     }
 
-    /// Bytes retenidos por el Vec (capacidad × tamaño de comando):
-    /// la huella de memoria de la lista, sin contar los recursos
-    /// prestados (textos de la vista e imágenes `'static`).
+    /// Bytes retained by the Vec (capacity × command size):
+    /// the list's memory footprint, not counting borrowed
+    /// resources (view texts and `'static` images).
     pub(super) fn estimated_bytes(&self) -> usize {
         self.commands.capacity() * std::mem::size_of::<DrawCommand<'a>>()
     }
@@ -67,9 +66,9 @@ impl<'a> Default for DisplayList<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Color;
     use crate::engine::commands::DrawCommand;
     use crate::engine::surface::Clip;
+    use crate::Color;
 
     #[test]
     fn empty_list_has_no_commands() {
@@ -85,16 +84,13 @@ mod tests {
         list.push(DrawCommand::Clear(Color(1, 2, 3)));
         list.push(DrawCommand::PopClip);
         assert_eq!(list.len(), 2);
-        assert!(matches!(
-            list.commands()[0],
-            DrawCommand::Clear(Color(1, 2, 3))
-        ));
+        assert!(matches!(list.commands()[0], DrawCommand::Clear(Color(1, 2, 3))));
         assert!(matches!(list.commands()[1], DrawCommand::PopClip));
         let used = list.estimated_bytes();
         assert!(used > 0);
         list.clear();
         assert!(list.is_empty());
-        // La capacidad se conserva tras clear (misma reserva).
+        // Capacity is retained after clear (same reservation).
         assert!(list.estimated_bytes() >= used);
     }
 

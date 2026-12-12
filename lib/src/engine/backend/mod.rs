@@ -1,20 +1,20 @@
-//! Contrato de backend de renderizado.
+//! Render backend contract.
 //!
-//! El compositor emite una `DisplayList` agnóstica; un backend
-//! la ejecuta. El contrato no asume framebuffer RGB compartido:
-//! la preparación/finalización del frame, el redimensionado y la
-//! ejecución son del backend; la lectura de píxeles es una
-//! capacidad opcional (`pixels()` devuelve `None` en un backend
-//! sin framebuffer CPU accesible, caso futuro de GPU) y la
-//! tipografía sigue siendo responsabilidad del `FontManager`
-//! persistente que `Frame` presta a cada ejecución. Es interno
-//! (`pub(super)`): la API pública del motor no cambia.
+//! The compositor emits an agnostic `DisplayList`; a backend
+//! executes it. The contract does not assume a shared RGB
+//! framebuffer: frame preparation/finalization, resizing and
+//! execution belong to the backend; pixel readback is an
+//! optional capability (`pixels()` returns `None` on a backend
+//! without a CPU-accessible framebuffer, the future-GPU case)
+//! and typography stays with the persistent `FontManager` that
+//! `Frame` lends to each execution. Internal (`pub(super)`):
+//! the engine's public API does not change.
 
 use std::io::{self, Write};
 use std::time::Duration;
 
-use crate::Color;
 use crate::typography::{FontManager, FontManagerError};
+use crate::Color;
 
 use super::commands::DrawCommand;
 
@@ -22,34 +22,39 @@ pub(super) mod cpu;
 
 pub(super) use cpu::CpuBackend;
 
-/// Ejecutor de DisplayLists contra un objetivo concreto.
+/// Executor of DisplayLists against a concrete target.
 pub(super) trait RenderBackend {
-    /// Nombre estable del backend (diagnósticos y tests).
+    /// Stable backend name (diagnostics and tests).
     fn name(&self) -> &'static str;
 
-    /// Prepara el frame (resetea estado transitorio, p. ej. la
-    /// pila de clips). No toca píxeles: el borrado es un comando.
+    /// Prepares the frame (resets transient state, e.g. the
+    /// clip stack). Does not touch pixels: clearing is a command.
     fn begin_frame(&mut self);
 
-    /// Ejecuta los comandos en orden, prestando el `FontManager`
-    /// persistente solo para componer/rasterizar texto.
+    /// Executes the commands in order, lending the persistent
+    /// `FontManager` only to shape/rasterize text.
     fn execute(
         &mut self,
         commands: &[DrawCommand<'_>],
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError>;
 
-    /// Cierra el frame (en CPU no hay presentación diferida:
-    /// el framebuffer queda listo al terminar `execute`).
+    /// Closes the frame (on CPU there is no deferred
+    /// presentation: the framebuffer is ready when `execute` ends).
     fn finish_frame(&mut self);
 
-    /// Duración de rasterización del último `execute`.
+    /// Rasterization duration of the last `execute`.
     fn last_raster_duration(&self) -> Duration;
 
-    /// Redimensiona como `Surface` (validación incluida).
-    fn resize_with_density(&mut self, width: usize, height: usize, density: f32) -> io::Result<()>;
+    /// Resizes like `Surface` (validation included).
+    fn resize_with_density(
+        &mut self,
+        width: usize,
+        height: usize,
+        density: f32,
+    ) -> io::Result<()>;
 
-    /// Redimensiona por tamaño físico exacto (ver `Surface`).
+    /// Resizes by exact physical size (see `Surface`).
     fn resize_physical_with_density(
         &mut self,
         physical_width: usize,
@@ -57,24 +62,24 @@ pub(super) trait RenderBackend {
         density: f32,
     ) -> io::Result<()>;
 
-    /// Dimensiones lógicas vigentes.
+    /// Current logical dimensions.
     fn dimensions(&self) -> (usize, usize);
 
-    /// Dimensiones físicas del objetivo.
+    /// Physical dimensions of the target.
     fn pixel_dimensions(&self) -> (usize, usize);
 
-    /// Densidad física vigente.
+    /// Current physical density.
     fn density(&self) -> f32;
 
-    /// Color de fondo del objetivo (para el comando Clear inicial).
+    /// Target background color (for the initial Clear command).
     fn background_color(&self) -> Color;
 
-    /// Píxeles accesibles desde CPU, si el backend los expone.
+    /// CPU-accessible pixels, if the backend exposes them.
     fn pixels(&self) -> Option<&[Color]>;
 
-    /// Exporta el objetivo como PPM (solo backends con píxeles).
+    /// Exports the target as PPM (pixel-exposing backends only).
     fn write_ppm(&self, output: &mut dyn Write) -> io::Result<()>;
 
-    /// Presenta el objetivo en terminal ANSI (idem).
+    /// Presents the target on an ANSI terminal (idem).
     fn write_terminal(&self, output: &mut dyn Write) -> io::Result<()>;
 }

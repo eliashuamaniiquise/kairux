@@ -261,8 +261,8 @@ impl Surface {
         self.background
     }
 
-    /// Rellena la superficie con un color dado (comando Clear
-    /// del backend CPU).
+    /// Fills the surface with a given color (the CPU backend's
+    /// Clear command).
     pub(super) fn fill_all(&mut self, color: Color) {
         self.pixels.fill(color);
     }

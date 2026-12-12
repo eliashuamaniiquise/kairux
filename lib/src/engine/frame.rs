@@ -30,18 +30,18 @@ pub(super) struct ScrollArea {
     pub(super) max_offset: usize,
 }
 
-/// Medidas del último render (diagnósticos; ver Gallery).
+/// Measurements of the last render (diagnostics; see Gallery).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
-    /// Tiempo de medición y disposición (`Layout`).
+    /// Measure-and-arrange time (`Layout`).
     pub layout_duration: Duration,
-    /// Tiempo de emisión de la `DisplayList` (compositor).
+    /// DisplayList emission time (compositor).
     pub composition_duration: Duration,
-    /// Tiempo de ejecución en el backend (raster CPU).
+    /// Execution time in the backend (CPU raster).
     pub raster_duration: Duration,
-    /// Comandos emitidos en el último frame.
+    /// Commands emitted in the last frame.
     pub draw_commands: usize,
-    /// Bytes retenidos por el Vec de comandos (capacidad × tamaño).
+    /// Bytes retained by the command Vec (capacity × size).
     pub display_list_bytes: usize,
 }
 
@@ -187,18 +187,18 @@ impl Frame {
         self.backend.pixel_dimensions()
     }
 
-    /// Píxeles del frame si el backend los expone (el CPU sí;
-    /// un futuro backend GPU no tendría por qué). Vacío en ese caso.
+    /// Frame pixels if the backend exposes them (the CPU does;
+    /// a future GPU backend need not). Empty in that case.
     pub fn pixels(&self) -> &[Color] {
         self.backend.pixels().unwrap_or(&[])
     }
 
-    /// Nombre del backend activo (diagnósticos).
+    /// Active backend name (diagnostics).
     pub(crate) fn backend_name(&self) -> &'static str {
         self.backend.name()
     }
 
-    /// Medidas del último render (cero antes del primero).
+    /// Measurements of the last render (zero before the first).
     pub fn frame_stats(&self) -> FrameStats {
         self.last_stats
     }
@@ -253,8 +253,8 @@ impl Frame {
         let composition_duration = composition_started.elapsed();
         self.backend.begin_frame();
         let result = self.backend.execute(list.commands(), &mut self.typography);
-        // La duración de rasterización la mide el propio backend
-        // (dentro de `execute`), no este orquestador.
+        // Rasterization duration is measured by the backend
+        // itself (inside `execute`), not by this orchestrator.
         let raster_duration = self.backend.last_raster_duration();
         self.backend.finish_frame();
         self.last_stats = FrameStats {
@@ -387,7 +387,7 @@ impl Frame {
     }
 
     pub fn write_ppm(&self, output: impl Write) -> io::Result<()> {
-        // El backend CPU sí expone píxeles; sin ellos no hay PPM.
+        // The CPU backend does expose pixels; without them there is no PPM.
         if self.backend.pixels().is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,

@@ -1,283 +1,290 @@
-# Android — compilación, empaquetado y host gráfico
+# Android — building, packaging and the graphics host
 
-Esta carpeta contiene dos piezas:
+This folder contains two pieces:
 
-- **`host/`**: el host gráfico Android de Kairux (cdylib
-  `kairux_android_host`), ya funcional: `NativeActivity`
-  (vía la actividad Java `org.kairux.host.ImeActivity`, que añade
-  el puente IME) con callbacks reales, ventana `ANativeWindow`,
-  entrada táctil primaria, ciclo de vida y cuadros por
-  `Choreographer`. Por defecto empaqueta la Widget Gallery; el
-  modo `project` empaqueta el `app.rs` de un proyecto (ver
-  «Compilación y empaquetado» y «Host gráfico» más abajo).
-- **`probe/`**: biblioteca de diagnóstico histórica
-  (`kairux_android_probe`) que no crea ventana ni presenta
-  píxeles; solo ejercita la compilación cruzada y el contrato
-  `NativeActivity` mínimo. Se conserva como referencia del
-  pipeline de empaquetado.
+- **`host/`**: Kairux's Android graphics host (cdylib
+  `kairux_android_host`), already functional: `NativeActivity`
+  (via the Java activity `org.kairux.host.ImeActivity`, which adds
+  the IME bridge) with real callbacks, an `ANativeWindow`, primary
+  touch input, lifecycle and frames via `Choreographer`. By
+  default it packages the Widget Gallery; `project` mode packages a
+  project's `app.rs` (see "Building and packaging" and "The
+  graphics host" below).
+- **`probe/`**: the historical diagnostic library
+  (`kairux_android_probe`), which creates no window and presents no
+  pixels; it only exercises cross-compilation and the minimal
+  `NativeActivity` contract. Kept as a reference for the packaging
+  pipeline.
 
-La validación es siempre sobre el **teléfono físico** (nunca
-emuladores; ver la política en `AGENTS.md`): compilar y firmar
-el APK no afirma soporte hasta renderizar e interactuar en el
-dispositivo real.
+Validation is always on the **physical phone** (never emulators;
+see the policy in `AGENTS.md`): compiling and signing the APK does
+not claim support until it renders and interacts on the real
+device.
 
-## Requisitos (verificados en el equipo de desarrollo)
+## Requirements (verified on the development machine)
 
-| Herramienta | Estado verificado |
+| Tool | Verified state |
 |---|---|
-| Rust (`aarch64-linux-android` instalado) | ✅ `rustup target list --installed` |
-| Android SDK | ✅ `~/Android/Sdk` (build-tools 36.0.0, plataformas 35/36) |
+| Rust (`aarch64-linux-android` installed) | ✅ `rustup target list --installed` |
+| Android SDK | ✅ `~/Android/Sdk` (build-tools 36.0.0, platforms 35/36) |
 | Android NDK | ✅ `28.2.13676358` (clang API 33, llvm-readelf/nm/strip) |
-| `adb` | ✅ 1.0.41 del sistema |
-| `zip` | ✅ en PATH |
-| JDK (`java`/`javac`/`keytool`) | ✅ JBR 25.0.4 de Android Studio (Toolbox), detectado por `build.sh` sin instalar nada |
+| `adb` | ✅ 1.0.41 (system) |
+| `zip` | ✅ on PATH |
+| JDK (`java`/`javac`/`keytool`) | ✅ Android Studio JBR 25.0.4 (Toolbox), detected by `build.sh` with nothing to install |
 
-El JBR se resuelve por proceso (`JAVA_HOME`/PATH solo en el
+The JBR is resolved per process (`JAVA_HOME`/PATH only inside the
 script): `~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr`.
 
-Device de pruebas: **2201116PG** (Android 13, API 33, ARM64-v8a,
-1080×2400, 440 dpi = 2.75×), serial `e552b01b422a`, autorizado por USB.
+Test device: **2201116PG** (Android 13, API 33, ARM64-v8a,
+1080×2400, 440 dpi = 2.75×), serial `e552b01b422a`, authorized over USB.
 
-## Resolución de rutas (sin depender de una máquina concreta)
+## Path resolution (not tied to one machine)
 
-Orden aplicado por `build.sh`/`install.sh`:
+Order applied by `build.sh`/`install.sh`:
 
-1. Variables: `ANDROID_HOME`, después `ANDROID_SDK_ROOT`; NDK:
-   `ANDROID_NDK_HOME`, después el último `ndk/*` del SDK.
-2. Defaults del equipo documentados arriba (detectar ≠ asumir:
-   se valida que cada ruta/herramienta existe y se falla con un
-   mensaje claro si no).
-3. Versiones por variable: `KAIRUX_ANDROID_BUILD_TOOLS`,
-   `KAIRUX_ANDROID_API` (linker, def. 33), `KAIRUX_ANDROID_MIN_SDK`
-   / `KAIRUX_ANDROID_TARGET_SDK` (def. 33), `KAIRUX_ANDROID_COMPILE_SDK`
-   (`android.jar`, def. 35).
+1. Variables: `ANDROID_HOME`, then `ANDROID_SDK_ROOT`; NDK:
+   `ANDROID_NDK_HOME`, then the latest `ndk/*` in the SDK.
+2. The development machine defaults documented above (detecting is
+   not assuming: every path/tool is checked to exist and failures
+   come with a clear message).
+3. Versions by variable: `KAIRUX_ANDROID_BUILD_TOOLS`,
+   `KAIRUX_ANDROID_API` (linker, default 33),
+   `KAIRUX_ANDROID_MIN_SDK` / `KAIRUX_ANDROID_TARGET_SDK`
+   (default 33), `KAIRUX_ANDROID_COMPILE_SDK` (`android.jar`,
+   default 35).
 
-Niveles distintos a propósito: API del linker (clang por nivel),
-`minSdk/targetSdk` del manifiesto (33 = API del dispositivo) y
-plataforma de recursos (35, la instalada para compilar recursos).
-Si el dispositivo destino cambia, se ajustan por entorno sin
-tocar los scripts.
+Deliberately distinct levels: linker API (clang per level),
+manifest `minSdk/targetSdk` (33 = the device's API) and resource
+platform (35, the installed one used to compile resources). If the
+target device changes, adjust them via environment without
+touching the scripts.
 
-## Compilación y empaquetado
+## Building and packaging
 
 ```bash
-rustup target add aarch64-linux-android   # solo si falta; no se auto-instala
+rustup target add aarch64-linux-android   # only if missing; never auto-installed
 platforms/android/build.sh
 ```
 
-El script (sin tocar configuración global de Cargo):
+The script (without touching global Cargo configuration):
 
-1. Exporta **solo en su proceso**
+1. Exports **only in its own process**
    `CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=<NDK>/…/aarch64-linux-android33-clang`.
-2. Compila el diagnóstico (`probe/`, cdylib Rust que depende del
-   crate `kairux` por ruta) con `cargo build --release --target aarch64-linux-android`.
-3. Valida el ELF: `Machine: AArch64`, símbolo definido
-   `ANativeActivity_onCreate`, y lista `NEEDED` (solo
-   `libdl/libm/libc`), vía `llvm-readelf`/`llvm-nm` del NDK.
-4. `aapt2 link` con `AndroidManifest.xml` + `android.jar` de la
-   plataforma de compilación, añade `lib/arm64-v8a/*.so` sin
-   comprimir (`zip -0`) y aplica `zipalign -P 16 -f -v 4` verificándolo con `-P 16 -c -v 4` (alineación de página de 16 KiB para la `.so`; distinta de la alineación de segmentos `LOAD` del ELF, que ya sale a `0x4000`).
-5. Firma **solo si** hay JDK, `apksigner` y clave (abajo). Artefactos en
-   `target/android/`: `kairux-android-probe-unsigned.apk`,
-   `kairux-android-probe-aligned.apk` y, si firma,
+2. Builds the diagnostic (`probe/`, Rust cdylib depending on the
+   `kairux` crate by path) with `cargo build --release --target aarch64-linux-android`.
+3. Validates the ELF: `Machine: AArch64`, defined symbol
+   `ANativeActivity_onCreate`, and the `NEEDED` list (only
+   `libdl/libm/libc`), via the NDK's `llvm-readelf`/`llvm-nm`.
+4. `aapt2 link` with `AndroidManifest.xml` + the compile platform's
+   `android.jar`, adds `lib/arm64-v8a/*.so` uncompressed
+   (`zip -0`) and applies `zipalign -P 16 -f -v 4`, verifying with
+   `-P 16 -c -v 4` (16 KiB page alignment for the `.so`; distinct
+   from the ELF `LOAD` segment alignment, which already comes out
+   at `0x4000`).
+5. Signs **only if** there is a JDK, `apksigner` and a key (below).
+   Artifacts in `target/android/`: `kairux-android-probe-unsigned.apk`,
+   `kairux-android-probe-aligned.apk` and, if signing,
    `kairux-android-probe.apk`.
 
-Códigos de salida: `0` firmado y verificado; `3` APK alineado listo
-pero firma imposible (sin JDK, o sin contraseña utilizable para una
-clave ya existente); `1` error de compilación/empaquetado. En el equipo
-actual firma con el JBR de Android Studio y la clave de desarrollo local.
+Exit codes: `0` signed and verified; `3` aligned APK ready but
+signing impossible (no JDK, or no usable password for an existing
+key); `1` build/packaging error. On the current machine it signs
+with Android Studio's JBR and the local development key.
 
-Modos del CLI:
+CLI modes:
 
-- `kairux run android` (**desarrollo / hot reload**): `build.sh run`
-  compila en perfil **debug** (incremental, `cargo build` sin
-  `--release`, en `target/android/cargo-project-debug`), enlaza con
-  `aapt2 --debug-mode` (APK *debuggable*, `app-debug.apk`), firma,
-  instala con `adb install -r` y abre la app; después el CLI vigila
-  las fuentes y, al guardar un cambio recargable en `app.rs`, lo
-  parchea en el proceso activo sin recompilar ni reinstalar
-  (Ctrl+C para salir; `--once` = una sola pasada sin vigilar).
-- `kairux build android` (**release**): `build.sh project` compila con
-  `cargo build --release`, enlaza sin `--debug-mode` y deja el empaquetado
-  firmado en `target/android/app.apk` sin instalarlo.
+- `kairux run android` (**development / hot reload**): `build.sh run`
+  builds in **debug** profile (incremental, `cargo build` without
+  `--release`, into `target/android/cargo-project-debug`), links
+  with `aapt2 --debug-mode` (a *debuggable* APK, `app-debug.apk`),
+  signs, installs with `adb install -r` and opens the app; the CLI
+  then watches the sources and, when a reloadable change is saved
+  in `app.rs`, patches it in the running process without
+  recompiling or reinstalling (Ctrl+C to exit; `--once` = a single
+  pass with no watching).
+- `kairux build android` (**release**): `build.sh project` builds
+  with `cargo build --release`, links without `--debug-mode` and
+  leaves the signed package at `target/android/app.apk` without
+  installing it.
 
-### Firma de desarrollo
+### Development signing
 
-- Clave **fuera del repo** por defecto:
+- Key **outside the repo** by default:
   `~/.config/kairux/android-dev.keystore` (alias `kairux-dev`),
-  sobreescribible con `KAIRUX_ANDROID_KEYSTORE` /
+  overridable with `KAIRUX_ANDROID_KEYSTORE` /
   `KAIRUX_ANDROID_KEY_ALIAS`.
-- La contraseña se resuelve sin fricción, en este orden:
-  1. `KAIRUX_ANDROID_KEYSTORE_PASSWORD` en el entorno, si está definida.
-  2. El fichero de desarrollo
-     `~/.config/kairux/android-dev.password` (sobreescribible con
-     `KAIRUX_ANDROID_KEYSTORE_PASSWORD_FILE`), cargado al entorno **solo
-     dentro del proceso** de `build.sh`.
-  3. Si no hay clave ni contraseña, `build.sh` **genera ambas
-     automáticamente**: contraseña aleatoria guardada solo en ese
-     fichero (permisos 600) y clave RSA 2048/10000 días
-     (`CN=Kairux Dev`) vía `keytool`. La contraseña nunca se imprime
-     ni se escribe en el repositorio (`*.keystore`/`*.jks` están en
-     `.gitignore` por si alguien la genera dentro).
-- Si la clave existe pero no hay contraseña utilizable (ni entorno ni
-  fichero), la firma sí se bloquea con `exit 3` y un mensaje accionable
-  (definir la variable, restaurar el fichero o borrar la clave para que
-  se genere una nueva). Sin JDK no se puede ni generar ni firmar:
-  `apksigner` existe en build-tools pero es un lanzador Java
-  (`java: not found`).
-- Verificación: `apksigner verify --verbose --print-certs` +
-  `zipalign -P 16 -c -v 4` (ambos en el pipeline cuando firma).
+- The password resolves frictionlessly, in this order:
+  1. `KAIRUX_ANDROID_KEYSTORE_PASSWORD` in the environment, if set.
+  2. The development file
+     `~/.config/kairux/android-dev.password` (overridable with
+     `KAIRUX_ANDROID_KEYSTORE_PASSWORD_FILE`), loaded into the
+     environment **only inside** `build.sh`'s process.
+  3. If there is no key and no password, `build.sh` **generates
+     both automatically**: a random password stored only in that
+     file (0600 permissions) and an RSA 2048/10000-day key
+     (`CN=Kairux Dev`) via `keytool`. The password is never printed
+     or written to the repository (`*.keystore`/`*.jks` are in
+     `.gitignore` in case someone generates one inside).
+- If the key exists but there is no usable password (neither
+  environment nor file), signing blocks with `exit 3` and an
+  actionable message (set the variable, restore the file, or
+  delete the key so a new one is generated). Without a JDK nothing
+  can be generated or signed: `apksigner` exists in build-tools
+  but is a Java launcher (`java: not found`).
+- Verification: `apksigner verify --verbose --print-certs` +
+  `zipalign -P 16 -c -v 4` (both in the pipeline when signing).
 
-Esto es una clave de desarrollo para pruebas físicas, **no** una
-clave de publicación.
+This is a development key for physical testing, **not** a
+publishing key.
 
-### Página de 16 KiB (dos alineaciones distintas)
+### 16 KiB pages (two distinct alignments)
 
-- **ZIP**: `zipalign -p` pagina las entradas `.so` del APK
-  (con `extractNativeLibs=false` el sistema mapea la biblioteca
-  desde el APK; la alineación la verifica `zipalign -c -p 4`).
-- **ELF**: los segmentos `LOAD` de la biblioteca generada ya
-  salen con `p_align 0x4000` (16 KiB) con el NDK 28/rustc actuales
-  (comprobado con `llvm-readelf -lW`), lo que la hace compatible
-  con dispositivos de páginas de 16 KiB. Si un cambio de toolchain
-  bajara esa alineación, habría que fijar
-  `-C link-arg=-Wl,-z,max-page-size=16384` para el target.
+- **ZIP**: `zipalign -p` page-aligns the APK's `.so` entries
+  (with `extractNativeLibs=false` the system maps the library
+  from the APK; alignment is verified with `zipalign -c -p 4`).
+- **ELF**: the generated library's `LOAD` segments already come
+  out with `p_align 0x4000` (16 KiB) with the current NDK
+  28/rustc (verified with `llvm-readelf -lW`), making it
+  compatible with 16 KiB page devices. If a toolchain change
+  lowered that alignment, `-C link-arg=-Wl,-z,max-page-size=16384`
+  would have to be pinned for the target.
 
-## Host gráfico (Fase 7.6.3)
+## The graphics host (Phase 7.6.3)
 
-`host/` es una segunda `cdylib` reutilizable (`install` genérica
-sobre `Application`) con la demo gráfica: callbacks de
-NativeActivity (resume/pause/destroy/foco/ventana/entrada/
-configuración/low-memory), `ANativeWindow` con presentación
-RGBA8888 (conversión RGB24→RGBA respetando stride), entrada
-táctil primaria vía `AInputQueue`+`ALooper` y cuadros vía
-`Choreographer` en el hilo principal de la actividad. La
-actividad que declara el manifiesto no es `NativeActivity` a
-secas, sino `org.kairux.host.ImeActivity` (Java, en
-`host/java/org/kairux/host/`): extiende `NativeActivity` y
-añade la `View`/`InputConnection` del IME, cuyo `classes.dex`
-genera el propio `build.sh` con `javac`+`d8` en los modos que
-no son `probe`. Por defecto, el host instancia la Widget
-Gallery (`kairux::gallery::GalleryApp`, la misma que corre en
-escritorio); el `build.rs` del host selecciona la aplicación y,
-para un proyecto, el pipeline apunta `KAIRUX_ANDROID_APP_RS`
-al `app.rs` de la app. Se empaqueta con el mismo pipeline en
-modo host:
+`host/` is a second reusable cdylib (a generic `install` over an
+`Application`) with the graphics demo: NativeActivity callbacks
+(resume/pause/destroy/focus/window/input/configuration/low-memory),
+`ANativeWindow` with RGBA8888 presentation (RGB24→RGBA conversion
+respecting stride), primary touch input via
+`AInputQueue`+`ALooper`, and frames via `Choreographer` on the
+activity's main thread. The activity the manifest declares is not
+plain `NativeActivity` but `org.kairux.host.ImeActivity` (Java, in
+`host/java/org/kairux/host/`): it extends `NativeActivity` and adds
+the IME `View`/`InputConnection`, whose `classes.dex` is generated
+by `build.sh` itself with `javac`+`d8` in every mode except
+`probe`. By default the host instantiates the Widget Gallery
+(`kairux::gallery::GalleryApp`, the same one running on desktop);
+the host's `build.rs` selects the application and, for a project,
+the pipeline points `KAIRUX_ANDROID_APP_RS` at the app's `app.rs`.
+It is packaged with the same pipeline in host mode:
 
 ```bash
-platforms/android/build.sh host   # target/android/kairux-android-host.apk (firmado, si hay JDK)
+platforms/android/build.sh host   # target/android/kairux-android-host.apk (signed, if there's a JDK)
 platforms/android/install.sh target/android/kairux-android-host.apk e552b01b422a
 ```
 
-`platforms/android/build.sh counter` reutiliza el host y empaqueta
-el `app.rs` del contador del repo hermano `kairux-ejemplos`
-(`../kairux-ejemplos/proyecto-ejemplo/lib/src/app.rs`) como
-`org.kairux.counter` en `target/android/kairux-android-counter.apk`.
+`platforms/android/build.sh counter` reuses the host and packages
+the counter's `app.rs` from the sibling `kairux-ejemplos` repo
+(`../kairux-ejemplos/proyecto-ejemplo/lib/src/app.rs`) as
+`org.kairux.counter` into `target/android/kairux-android-counter.apk`.
 
-Desde la raíz de una app nueva, usa `build.sh project`. El modo
-`project` también acepta una ruta explícita. Toma `lib/src/app.rs`,
-enlaza el manifiesto de `android/AndroidManifest.xml` con los recursos
-de `android/res` y escribe `target/android/app.apk` en esa raíz.
-El punto de entrada Android se construye con el crate del host y
-la dependencia interna de Kairux. El `Cargo.toml` de la app puede
-seguir apuntando al ejecutable de escritorio.
+From a new app's root, use `build.sh project`. `project` mode also
+accepts an explicit path. It takes `lib/src/app.rs`, links the
+`android/AndroidManifest.xml` manifest with the `android/res`
+resources and writes `target/android/app.apk` at that root. The
+Android entry point is built with the host crate and Kairux's
+internal dependency. The app's `Cargo.toml` may keep pointing at
+the desktop executable.
 
-Desde esa raíz, `kairux run android` selecciona un teléfono físico
-autorizado, compila en debug, instala y abre el paquete del APK, y
-vigila las fuentes sin reinstalar (hot reload en el proceso activo:
-al guardar un cambio recargable en `app.rs` —cuerpo del `Scaffold`,
-regiones `live_region`/`live_view!`, ficheros `.kui` o un literal
-`theme.text("…")`— lo parchea en vivo conservando el estado de la
-app; otros cambios exigen reiniciar el comando). Si hay varios teléfonos, pasa
-`--serial SERIAL` o define `ANDROID_SERIAL`; `--once` ejecuta una sola
-pasada sin vigilar. `kairux build android` deja el release firmado en
-`target/android/app.apk` sin tocar el teléfono. El SDK de Android
-puede pedir confirmación en el teléfono al instalar un paquete nuevo.
+From that root, `kairux run android` selects an authorized
+physical phone, builds in debug, installs and opens the APK
+package, and watches the sources without reinstalling (hot reload
+in the running process: saving a reloadable change in `app.rs` —
+the `Scaffold` body, `live_region`/`live_view!` regions, `.kui`
+files or a `theme.text("…")` literal— patches it live while
+keeping app state; other changes require restarting the command).
+With several phones, pass `--serial SERIAL` or define
+`ANDROID_SERIAL`; `--once` runs a single pass with no watching.
+`kairux build android` leaves the signed release at
+`target/android/app.apk` without touching the phone. The Android
+SDK may ask for confirmation on the phone when installing a new
+package.
 
-El CLI distingue plataforma en `build`/`run <plataforma>`
-(`android`, `linux`, `ios`, `windows`, `macos`/`mac`): las de
-escritorio compilan y ejecutan el binario nativo del host actual (sin
-compilación cruzada todavía; en otro host el error es explícito), y
-`ios` se reconoce pero su host está pendiente.
+The CLI distinguishes platforms in `build`/`run <platform>`
+(`android`, `linux`, `ios`, `windows`, `macos`/`mac`): desktop
+platforms build and run the native binary of the current host (no
+cross-compilation yet; on another host the error is explicit), and
+`ios` is recognized but its host is pending.
 
-Estado verificado en el equipo: compila para ARM64, APK firmado
-(esquema v3) e instalado en el teléfono físico, con render,
-interacción, animación y suspensión/reanudación comprobados.
+Verified state on this machine: builds for ARM64, signed APK
+(v3 scheme) installed on the physical phone, with rendering,
+interaction, animation and suspend/resume checked.
 
-Estabilización (Fase 7.7):
+Stabilization (Phase 7.7):
 
-- **Áreas seguras**: `onContentRectChanged` (`ARect`) recortado a
-  la ventana; el `Frame` se dimensiona al rectángulo de contenido
-  y se presenta desplazado a su origen físico (resto rellenado
-  con el fondo). Sin rectángulo notificado se usa la ventana
-  completa. Los toques fuera del contenido no producen eventos.
-- **Scroll táctil vertical**: máquina `Idle/PRESSED/Dragging`
-  con umbral de 14 px lógicos; al cruzarlo se cancela la
-  pulsación (nunca hay click) y se emiten `Scroll` anclados al
-  punto de inicio del gesto, con residuo subpíxel conservado.
-- **Cuadros**: el host solicita un callback de `Choreographer`
-  mientras `Runtime::frame_wait` indica trabajo pendiente. El motor
-  mantiene los offsets, la interpolación y el render. Cuando el teclado
-  reduce el área de un editor enfocado, el motor anima su scroll y
-  recupera el offset anterior cuando vuelve el área completa.
-- **Rendimiento (opt-in)**: `adb shell setprop debug.kairux.perf 1`
-  antes de lanzar activa contadores de presentación/render/ticks
-  (medias y percentiles, resumen por log cada 60 presentaciones).
-  Restaurar con `setprop debug.kairux.perf 0`. Desactivado por
-  defecto y sin coste por frame.
-- **Rotación**: el manifiesto declara
+- **Safe areas**: `onContentRectChanged` (`ARect`) clipped to the
+  window; the `Frame` is sized to the content rect and presented
+  offset to its physical origin (the rest filled with the
+  background). With no notified rect the whole window is used.
+  Touches outside the content produce no events.
+- **Vertical touch scroll**: `Idle/PRESSED/Dragging` state machine
+  with a 14 logical-pixel threshold; crossing it cancels the
+  press (never a click) and emits `Scroll` events anchored to the
+  gesture origin, keeping the subpixel remainder.
+- **Frames**: the host requests a `Choreographer` callback while
+  `Runtime::frame_wait` reports pending work. The engine keeps
+  offsets, interpolation and rendering. When the keyboard shrinks
+  a focused editor's area, the engine animates its scroll and
+  restores the previous offsets when the full area returns.
+- **Performance (opt-in)**: `adb shell setprop debug.kairux.perf 1`
+  before launch enables presentation/render/tick counters (means
+  and percentiles, log summary every 60 presentations). Restore
+  with `setprop debug.kairux.perf 0`. Off by default and cost-free
+  per frame.
+- **Rotation**: the manifest declares
   `configChanges="orientation|screenSize|density|keyboardHidden"`
-  para absorber cambios sin recrear la actividad; su validación
-  física requiere girar el teléfono (pendiente, ver abajo).
+  to absorb changes without recreating the activity; its physical
+  validation requires rotating the phone (pending, see below).
 
-## Instalación física
+## Physical installation
 
 ```bash
-platforms/android/install.sh                # detecta el único físico autorizado
-platforms/android/install.sh <apk> <serial> # explícito
+platforms/android/install.sh                # detects the only authorized physical device
+platforms/android/install.sh <apk> <serial> # explicit
 ```
 
-Rechaza emuladores (serial `emulator-*` o `ro.kernel.qemu=1`),
-exige exactamente un dispositivo físico si no se pasa serial, y
-solo hace `adb install -r` (conserva datos; si la firma difiere de
-una versión previa, ADB falla y la decisión de desinstalar es del
-desarrollador — el script nunca desinstala). Sin APK firmado el
-script se niega antes de tocar el dispositivo; con el APK
-alineado sin firmar, ADB lo rechaza con
-`INSTALL_PARSE_FAILED_NO_CERTIFICATES` (esto último verificado).
+It rejects emulators (`emulator-*` serial or `ro.kernel.qemu=1`),
+requires exactly one physical device when no serial is passed,
+and only ever runs `adb install -r` (preserves data; if the
+signature differs from a previous version, ADB fails and the
+uninstall decision belongs to the developer — the script never
+uninstalls). Without a signed APK the script refuses before
+touching the device; with the unsigned aligned APK, ADB rejects
+it with `INSTALL_PARSE_FAILED_NO_CERTIFICATES` (the latter
+verified).
 
-Lanzamiento manual del probe (si su APK está firmado):
+Manual probe launch (if its APK is signed):
 `adb -s <serial> shell am start -n org.kairux.probe/android.app.NativeActivity`.
-El host de una app se lanza con su propio paquete:
-`adb -s <serial> shell am start -W -n <paquete>/org.kairux.host.ImeActivity`
-(o, en desarrollo, directamente con `kairux run android`).
+An app's host launches with its own package:
+`adb -s <serial> shell am start -W -n <package>/org.kairux.host.ImeActivity`
+(or, in development, directly with `kairux run android`).
 
-## Contrato NativeActivity (contrastado con los headers del NDK 28)
+## NativeActivity contract (checked against NDK 28 headers)
 
-Fuente: `…/ndk/28.2.13676358/…/sysroot/usr/include/android/native_activity.h`.
+Source: `…/ndk/28.2.13676358/…/sysroot/usr/include/android/native_activity.h`.
 
-- Entrada: `void ANativeActivity_onCreate(ANativeActivity*, void* savedState, size_t)`,
-  localizada por el sistema como símbolo exportado de la
-  biblioteca `android.app.lib_name`. Los `savedState` deben
-  copiarse antes de retornar si se quieren conservar.
-- `ANativeActivity.callbacks` lo asigna el framework: **no** se
-  sustituye el puntero; el host futuro escribirá los campos de
-  su tabla (onStart/onResume/onPause/onStop/onDestroy,
+- Entry: `void ANativeActivity_onCreate(ANativeActivity*, void* savedState, size_t)`,
+  located by the system as an exported symbol of the
+  `android.app.lib_name` library. `savedState` must be copied
+  before returning if it is to be kept.
+- `ANativeActivity.callbacks` is assigned by the framework: the
+  pointer is **not** replaced; the future host will write the
+  fields of its table (onStart/onResume/onPause/onStop/onDestroy,
   onNativeWindowCreated/Destroyed, onInputQueueCreated/Destroyed,
   onConfigurationChanged, onLowMemory, onContentRectChanged…).
-- Hilos: los callbacks llegan en el hilo principal de la
-  actividad; el bucle de entrada futuro atenderá `AInputQueue`
-  desde ese hilo (patrón `ALooper` de `android/looper.h`).
-- El diagnóstico (`probe/`) no instala callbacks, no retiene
-  estado global y crea/destruye su `Frame` dentro de cada
-  `onCreate` envuelto en `catch_unwind` (sin unwinding de Rust a
-  través de la frontera FFI). Los parámetros se declaran opacos
-  (`*mut c_void`) sin copiar definiciones de estructuras. El
-  host real (`host/`) sí instala los callbacks de su tabla y
-  retiene su `HostState` durante la vida de la actividad, con la
-  misma protección `catch_unwind` en la frontera FFI.
+- Threads: callbacks arrive on the activity's main thread; the
+  future input loop will serve `AInputQueue` from that thread
+  (`ALooper` pattern from `android/looper.h`).
+- The diagnostic (`probe/`) installs no callbacks, holds no
+  global state and creates/destroys its `Frame` inside each
+  `onCreate` wrapped in `catch_unwind` (no Rust unwinding across
+  the FFI boundary). Parameters are declared opaque
+  (`*mut c_void`) without copying struct definitions. The real
+  host (`host/`) does install its table callbacks and retains its
+  `HostState` for the activity's lifetime, with the same
+  `catch_unwind` protection at the FFI boundary.
 
-## Pruebas en el teléfono físico
+## Testing on the physical phone
 
 ```bash
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$HOME/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang"
@@ -288,54 +295,54 @@ rustc --edition=2024 --target aarch64-linux-android \
 
 SERIAL=e552b01b422a
 adb -s "$SERIAL" shell mkdir -p /data/local/tmp/kairux-tests
-# push de cada ejecutable generado y ejecución directa, p. ej.:
-adb -s "$SERIAL" push <ejecutable> /data/local/tmp/kairux-tests/<nombre>
-adb -s "$SERIAL" shell /data/local/tmp/kairux-tests/<nombre>
-adb -s "$SERIAL" shell rm -rf /data/local/tmp/kairux-tests   # solo lo creado aquí
+# push each generated executable and run it directly, e.g.:
+adb -s "$SERIAL" push <executable> /data/local/tmp/kairux-tests/<name>
+adb -s "$SERIAL" shell /data/local/tmp/kairux-tests/<name>
+adb -s "$SERIAL" shell rm -rf /data/local/tmp/kairux-tests   # only what was created here
 ```
 
-Son pruebas autónomas en memoria (mismo motor, sin ventana): su
-éxito no afirma soporte gráfico Android.
+These are self-contained in-memory tests (same engine, no window):
+their success does not claim Android graphics support.
 
-## Solución de problemas
+## Troubleshooting
 
-- **«sin JDK» / firma bloqueada (exit 3)**: instala un JDK 17+
-  manualmente y verifica `java -version`/`keytool`. La contraseña de
-  desarrollo ya no hay que exportarla a mano en el uso normal:
-  `build.sh` la carga de `~/.config/kairux/android-dev.password` y, si
-  no hay clave, genera clave+contraseña automáticamente. Solo necesitas
-  `KAIRUX_ANDROID_KEYSTORE_PASSWORD` si quieres usar otra clave (o para
-  recuperar una clave existente cuyo fichero de contraseña se perdió).
-- **`INSTALL_PARSE_FAILED_NO_CERTIFICATES`**: el APK no está
-  firmado (no instales el `*-aligned.apk`).
-- **Firma incompatible al reinstalar**: ADB la rechaza; desinstalar
-  la versión previa es decisión manual del desarrollador (el
-  script nunca lo hace).
-- **Falta el target Rust**: `rustup target add aarch64-linux-android`.
-- **Falta el linker del nivel de API**: usa un `KAIRUX_ANDROID_API`
-  con clang presente en el NDK (p. ej. 33) y comprueba la ruta
-  antes de culpar a la configuración de Cargo.
-- **Variables `ANDROID_*` vacías**: `build.sh` detecta
-  `~/Android/Sdk` por defecto; expórtalas si tu SDK vive en otro sitio.
+- **`no JDK` / blocked signing (exit 3)**: install a JDK 17+
+  manually and verify `java -version`/`keytool`. The development
+  password no longer needs exporting by hand in normal use:
+  `build.sh` loads it from `~/.config/kairux/android-dev.password`
+  and, with no key, generates key+password automatically. You
+  only need `KAIRUX_ANDROID_KEYSTORE_PASSWORD` to use another key
+  (or to recover an existing key whose password file was lost).
+- **`INSTALL_PARSE_FAILED_NO_CERTIFICATES`**: the APK is not
+  signed (do not install the `*-aligned.apk`).
+- **Incompatible signature on reinstall**: ADB rejects it;
+  uninstalling the previous version is the developer's manual
+  decision (the script never does it).
+- **Missing Rust target**: `rustup target add aarch64-linux-android`.
+- **Missing linker for the API level**: use a
+  `KAIRUX_ANDROID_API` with a clang present in the NDK (e.g. 33)
+  and check the path before blaming the Cargo configuration.
+- **Empty `ANDROID_*` variables**: `build.sh` detects
+  `~/Android/Sdk` by default; export them if your SDK lives
+  elsewhere.
 
-## Limitaciones actuales y pasos pendientes (Native Host)
+## Current limitations and pending steps (Native Host)
 
-1. **Rotación física sin validar**: los caminos de
-   resize/rectángulo/densidad existen y están ejercitados al
-   arrancar, pero girar el teléfono (vertical↔horizontal) exige
-   acción física del desarrollador; no se cambian ajustes
-   globales del dispositivo para simularla.
-2. **Insets parciales**: `NativeActivity` solo expone el
-   rectángulo de contenido (`onContentRectChanged`); no hay API
-   oficial aquí para insets por separado (barras/recortes/gestos):
-   no se simulan valores fijos.
-3. **Entrada**: se sigue un único puntero primario (sin
-   multitouch) con scroll vertical por arrastre y captura para
-   controles como `Slider`; sin fling/inercia ni háptica. El
-   teclado/IME **sí** está implementado: el glue Java
-   (`ImeConnection`/`ImeBridge`) alimenta commit, composición,
-   selección y borrado circundante del `TextField` enfocado.
-4. Sin Gradle a propósito: el pipeline directo (cargo + aapt2 +
-   zipalign + apksigner, más `javac`+`d8` para el glue Java del
-   IME del host) basta por ahora; si el host crece (recursos,
-   permisos, más JNI/Kotlin), se reevalúa.
+1. **Unvalidated physical rotation**: the resize/rect/density
+   paths exist and are exercised at startup, but rotating the
+   phone (portrait↔landscape) requires physical developer
+   action; device settings are not changed to simulate it.
+2. **Partial insets**: `NativeActivity` only exposes the content
+   rect (`onContentRectChanged`); there is no separate API here
+   for per-side insets (bars/cutouts/gestures): no fixed values
+   are simulated.
+3. **Input**: a single primary pointer is followed (no
+   multitouch) with drag vertical scroll and capture for
+   controls like `Slider`; no fling/inertia or haptics. Keyboard/
+   IME **is** implemented: the Java glue
+   (`ImeConnection`/`ImeBridge`) feeds commit, composition,
+   selection and surrounding deletion to the focused `TextField`.
+4. No Gradle on purpose: the direct pipeline (cargo + aapt2 +
+   zipalign + apksigner, plus `javac`+`d8` for the host's Java IME
+   glue) suffices for now; if the host grows (resources,
+   permissions, more JNI/Kotlin), it will be re-evaluated.

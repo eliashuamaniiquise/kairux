@@ -1,23 +1,54 @@
-## Política de validación móvil
+# Agent rules for Kairux
 
-- Todas las pruebas móviles deben ejecutarse exclusivamente en dispositivos físicos.
-- Está prohibido utilizar emuladores Android, AVD, Genymotion o dispositivos virtuales.
-- Detectar el dispositivo conectado mediante `adb devices -l`.
-- Seleccionar explícitamente el dispositivo físico mediante su serial ADB.
-- No ejecutar pruebas sobre dispositivos identificados como emuladores.
-- Compilar para la arquitectura real del dispositivo.
-- Instalar los APK de desarrollo directamente mediante ADB.
-- Ejecutar las pruebas gráficas y funcionales sobre el dispositivo físico.
-- Obtener capturas reales mediante `adb exec-out screencap`.
-- Analizar errores mediante `adb logcat`.
-- Medir rendimiento, memoria, estabilidad y consumo de recursos sobre hardware real.
-- No modificar la configuración del teléfono, borrar datos ni desinstalar aplicaciones sin autorización.
-- Si el dispositivo no está conectado o autorizado, documentar el bloqueo. No utilizar un emulador como alternativa.
-- Diferenciar claramente compilación cruzada, enlace, instalación y ejecución real.
-- No afirmar que Android está soportado hasta validar el host gráfico y la aplicación sobre el dispositivo físico.
-- Mantener el motor gráfico propio de Kairux, sin WebView ni motores de renderizado externos.
+## Language rule (permanent)
 
-## Galería de widgets (regla permanente)
+- Every comment, commit message and piece of project documentation
+  must be written in **English**. This includes README files, module
+  docs and code comments.
+- Legacy Spanish prose is debt: translate it when you touch it, and
+  never add new Spanish text to comments, commits or docs.
+- The official website (`kairux-web`) defaults to English, with Latin
+  American Spanish as a secondary translation.
+- In-app UI strings follow each application's existing language; do
+  not mix languages inside one screen. (The Widget Gallery UI remains
+  Spanish for now — documented exception, not a precedent for docs.)
 
-- Todo widget nuevo o capacidad visual nueva incorporada a Kairux debe incluir una demostración funcional en Kairux Widget Gallery (`lib/src/gallery/`), pruebas automatizadas y validación física Android cuando el dispositivo esté disponible.
-- La galería es el laboratorio oficial de pruebas: si una capacidad no está demostrada allí, no se considera terminada.
+## License
+
+Dual-licensed under `MIT OR Apache-2.0` (see `LICENSE-MIT` and
+`LICENSE-APACHE` at the repo root, declared in `Cargo.toml`).
+
+## Mobile validation policy
+
+- All mobile tests must run exclusively on physical devices.
+- Android emulators, AVDs, Genymotion and any virtual device are
+  forbidden.
+- Detect the connected device with `adb devices -l`.
+- Select the physical device explicitly by its ADB serial.
+- Never run tests on devices identified as emulators.
+- Build for the device's real architecture.
+- Install development APKs directly via ADB.
+- Run graphical and functional tests on the physical device.
+- Capture real screenshots with `adb exec-out screencap`.
+- Analyze errors via `adb logcat`.
+- Measure performance, memory, stability and consumption on real
+  hardware.
+- Do not change the phone's configuration, wipe data or uninstall
+  apps without authorization.
+- If the device is not connected or authorized, document the
+  blockage. Never fall back to an emulator.
+- Clearly distinguish cross-compilation, linking, installation and
+  real on-device execution.
+- Do not claim Android is supported until the graphics host and the
+  application have been validated on the physical device.
+- Keep Kairux's own graphics engine — no WebView, no external
+  rendering engines.
+
+## Widget Gallery (permanent rule)
+
+- Every new widget or visual capability added to Kairux must include
+  a working demonstration in the Kairux Widget Gallery
+  (`lib/src/gallery/`), automated tests, and physical Android
+  validation whenever the device is available.
+- The gallery is the official test lab: if a capability is not
+  demonstrated there, it is not considered finished.
