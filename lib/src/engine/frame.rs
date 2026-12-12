@@ -61,6 +61,46 @@ pub struct FrameStats {
     pub filter_duration: Duration,
     /// Pixels touched by layer compositing/filtering.
     pub pixels_processed: u64,
+    /// GPU draw calls submitted in the last frame (0 on CPU).
+    pub gpu_draw_calls: usize,
+    /// GPU memory held by the backend (0 on CPU).
+    pub gpu_memory_bytes: usize,
+    /// Unsupported operations skipped in the last frame.
+    pub gpu_unsupported_count: u64,
+    /// Time spent inside `vkQueueSubmit` (submission only,
+    /// not GPU execution time).
+    pub gpu_submit_duration: Duration,
+}
+
+/// Real GPU facts of the active backend (diagnostics).
+/// Empty/default on CPU. Draw calls and memory report what
+/// the last frame actually submitted/allocated; submission
+/// time is CPU time inside `vkQueueSubmit`, not GPU time.
+#[derive(Clone, Debug, Default)]
+pub struct GpuInfo {
+    /// True when the active backend is the Vulkan backend.
+    pub available: bool,
+    /// `VkPhysicalDevice` name (e.g. "AMD Radeon 610M ...").
+    pub device_name: String,
+    /// "Discrete GPU" / "Integrated GPU" / "Virtual GPU" /
+    /// "Software (CPU)" / "Other".
+    pub device_type: String,
+    /// Vulkan API version of the device, decoded "1.x.y".
+    pub api_version: String,
+    /// Draw calls submitted in the last frame.
+    pub draw_calls: usize,
+    /// Bytes of GPU resources currently held.
+    pub memory_bytes: usize,
+    /// Summary of skipped operations ("DrawPath×3, ...").
+    pub unsupported_ops: String,
+    /// Total skipped operations in the last frame.
+    pub unsupported_count: u64,
+    /// CPU time inside `vkQueueSubmit` at the last submit.
+    pub submit_duration: Duration,
+    /// GPU errors observed (backend lifetime).
+    pub errors: u64,
+    /// Most recent GPU error message, when any.
+    pub last_error: String,
 }
 
 /// Contexto gráfico y orquestador del motor.
@@ -85,9 +125,48 @@ pub struct Frame {
 impl Frame {
     pub fn new(width: usize, height: usize, background: Color) -> io::Result<Self> {
         let surface = Surface::new(width, height, background)?;
+        Self::from_backend(Box::new(CpuBackend::new(surface)))
+    }
+
+    /// Creates a frame with an explicit backend preference.
+    /// `Gpu` fails with `Unsupported` when Vulkan is disabled
+    /// at build time or no compatible device/context can be
+    /// created (no silent fallback: the caller decides).
+    /// `Auto` currently selects CPU (the 05A GPU backend's
+    /// operation subset is not yet sufficient for Auto).
+    pub fn with_backend_preference(
+        width: usize,
+        height: usize,
+        background: Color,
+        preference: crate::BackendPreference,
+    ) -> io::Result<Self> {
+        match preference {
+            crate::BackendPreference::Auto | crate::BackendPreference::Cpu => {
+                Self::new(width, height, background)
+            }
+            crate::BackendPreference::Gpu => {
+                #[cfg(feature = "vulkan")]
+                {
+                    let backend = super::backend::GpuBackend::new(width, height, background, 1.0)
+                        .map_err(io::Error::from)?;
+                    Self::from_backend(Box::new(backend))
+                }
+                #[cfg(not(feature = "vulkan"))]
+                {
+                    let _ = (width, height, background);
+                    Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "GPU backend requires the `vulkan` Cargo feature",
+                    ))
+                }
+            }
+        }
+    }
+
+    fn from_backend(backend: Box<dyn super::backend::RenderBackend>) -> io::Result<Self> {
         let typography = FontManager::with_builtin_fonts().map_err(io::Error::other)?;
         Ok(Self {
-            backend: Box::new(CpuBackend::new(surface)),
+            backend,
             hit_areas: Vec::new(),
             scroll_areas: Vec::new(),
             scroll_offsets: HashMap::new(),
@@ -216,6 +295,11 @@ impl Frame {
         self.backend.name()
     }
 
+    /// GPU facts of the active backend (empty on CPU).
+    pub fn gpu_info(&self) -> GpuInfo {
+        self.backend.gpu_info()
+    }
+
     /// Measurements of the last render (zero before the first).
     pub fn frame_stats(&self) -> FrameStats {
         self.last_stats
@@ -276,6 +360,7 @@ impl Frame {
         let raster_duration = self.backend.last_raster_duration();
         self.backend.finish_frame();
         let layers = self.backend.layer_stats();
+        let gpu = self.backend.gpu_info();
         self.last_stats = FrameStats {
             layout_duration,
             composition_duration,
@@ -291,6 +376,10 @@ impl Frame {
             layer_composite_duration: layers.composite_duration,
             filter_duration: layers.filter_duration,
             pixels_processed: layers.pixels_processed,
+            gpu_draw_calls: gpu.draw_calls,
+            gpu_memory_bytes: gpu.memory_bytes,
+            gpu_unsupported_count: gpu.unsupported_count,
+            gpu_submit_duration: gpu.submit_duration,
         };
         result
     }

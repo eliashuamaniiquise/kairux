@@ -39,7 +39,7 @@ pub use core::{
 };
 pub(crate) use core::{Axis, Content, Flow};
 pub use editing::{EditError, TextEditingController, TextSelection};
-pub use engine::Frame;
+pub use engine::{BackendPreference, Frame, GpuInfo};
 pub use runtime::Runtime;
 pub use widgets::{
     Align, AppBar, Avatar, Badge, BuildContext, Button, Card, Checkbox, Chip, Column,

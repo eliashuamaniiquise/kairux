@@ -623,7 +623,18 @@ compositor emits backend-agnostic `DrawCommand`s (fills,
 shadow, image, text, clips) without touching pixels —
 hit-testing is registered separately in `Frame` — and the CPU
 backend executes them with the existing algorithms;
-`Frame::frame_stats()` measures the three phases. The CLI is
+`Frame::frame_stats()` measures the three phases. An
+experimental Vulkan GPU backend (Cargo feature `vulkan`,
+off by default, zero external crates — hand-written FFI
+loaded at runtime) renders a subset offscreen on real
+hardware: clears and solid/gradient/rounded rects with
+hardware blending and analytic (SDF) antialiasing, with
+explicit readback for `pixels()`/PPM.
+`Frame::with_backend_preference(..., BackendPreference::Gpu)`
+selects it explicitly (failing loudly without Vulkan);
+`Auto` stays on CPU until GPU parity is sufficient, and
+unsupported operations are counted in the diagnostics
+instead of being silently approximated. The CLI is
 a separate repo (`../kairux-cli`, package `kairux-cli`) that
 depends on `kairux` by git — so `cargo install --git` works
 with no clones; in local development it is overridden with

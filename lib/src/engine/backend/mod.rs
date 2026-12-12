@@ -17,10 +17,28 @@ use crate::Color;
 use crate::typography::{FontManager, FontManagerError};
 
 use super::commands::DrawCommand;
+use super::frame::GpuInfo;
 
 pub(super) mod cpu;
 
+#[cfg(feature = "vulkan")]
+pub(super) mod gpu;
+
 pub(super) use cpu::CpuBackend;
+#[cfg(feature = "vulkan")]
+pub(super) use gpu::GpuBackend;
+
+/// Which backend a frame should use. `Auto` currently means
+/// CPU: the Phase-05A GPU backend only supports a subset of
+/// operations, and Auto must never silently degrade a frame,
+/// so it selects GPU only once parity is sufficient.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackendPreference {
+    #[default]
+    Auto,
+    Cpu,
+    Gpu,
+}
 
 /// Executor of DisplayLists against a concrete target.
 pub(super) trait RenderBackend {
@@ -45,6 +63,11 @@ pub(super) trait RenderBackend {
 
     /// Rasterization duration of the last `execute`.
     fn last_raster_duration(&self) -> Duration;
+
+    /// GPU facts for diagnostics (all-default on CPU).
+    fn gpu_info(&self) -> GpuInfo {
+        GpuInfo::default()
+    }
 
     /// Layer/compositing counters of the last frame
     /// (diagnostics). Default: all zero (backend without

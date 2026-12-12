@@ -320,6 +320,22 @@ pub struct DiagnosticsInfo {
     pub filter_ms: f64,
     /// Pixels touched by layer compositing/filtering.
     pub pixels_processed: u64,
+    /// Vulkan backend active? (false on CPU).
+    pub gpu_available: bool,
+    /// GPU device name from Vulkan properties (empty on CPU).
+    pub gpu_device_name: String,
+    /// GPU device class ("Integrated GPU", "Software (CPU)"…).
+    pub gpu_device_type: String,
+    /// Device Vulkan API version, decoded ("1.4.363").
+    pub gpu_api_version: String,
+    /// GPU draw calls submitted in the last frame.
+    pub gpu_draw_calls: usize,
+    /// GPU resource bytes held by the backend.
+    pub gpu_memory_bytes: usize,
+    /// Summary of operations skipped as unsupported.
+    pub gpu_unsupported_ops: String,
+    /// CPU milliseconds inside vkQueueSubmit (last submit).
+    pub gpu_submit_ms: f64,
     /// Active backend name (e.g. `"cpu"`).
     pub backend: String,
     /// Estados locales retenidos *antes* de esta construcción

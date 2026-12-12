@@ -60,6 +60,24 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
         ))
         .child(section(
             theme,
+            "GPU (Vulkan, experimental)",
+            if d.gpu_available {
+                "Backend Vulkan activo: renderizado offscreen en GPU con readback explícito (presentación nativa pendiente). Tiempo de envío = CPU en vkQueueSubmit, no tiempo de ejecución GPU."
+            } else {
+                "El backend activo es CPU. El backend Vulkan (feature `vulkan`) renderiza offscreen con readback; Auto selecciona CPU hasta alcanzar paridad."
+            },
+            Column::new()
+                .spacing(4)
+                .child(row("Dispositivo GPU", if d.gpu_available { d.gpu_device_name.clone() } else { "—".to_string() }))
+                .child(row("Tipo de GPU", if d.gpu_available { d.gpu_device_type.clone() } else { "—".to_string() }))
+                .child(row("API Vulkan", if d.gpu_available { d.gpu_api_version.clone() } else { "—".to_string() }))
+                .child(row("Draw calls GPU", d.gpu_draw_calls.to_string()))
+                .child(row("Memoria GPU", format!("{} B", d.gpu_memory_bytes)))
+                .child(row("Envío GPU (submit)", format!("{:.3} ms", d.gpu_submit_ms)))
+                .child(row("Ops. no soportadas (GPU)", if d.gpu_unsupported_ops.is_empty() { "—".to_string() } else { d.gpu_unsupported_ops.clone() })),
+        ))
+        .child(section(
+            theme,
             "Caché tipográfica",
             "Entradas retenidas e hits/misses acumulados del FontManager.",
             Column::new()

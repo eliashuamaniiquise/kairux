@@ -501,6 +501,70 @@ fn median_p95(mut samples: Vec<Duration>) -> (Duration, Duration) {
     (median, p95)
 }
 
+/// Phase-05A GPU offscreen scenarios: the same deterministic
+/// rect scene rendered through the Vulkan backend at three
+/// resolutions (supported subset only: clears + rounded /
+/// gradient rects). Printed separately from CPU numbers;
+/// submit time is CPU time in vkQueueSubmit, raster time is
+/// wall time of execute+readback in this offscreen mode.
+#[cfg(feature = "vulkan")]
+fn bench_gpu_rects() {
+    use kairux::widgets::Custom;
+    struct RectScene {
+        count: usize,
+    }
+    impl kairux::CustomPaint for RectScene {
+        fn measure(&self) -> (usize, usize) {
+            (1280, 720)
+        }
+        fn paint(&self, canvas: &mut dyn kairux::PaintSink) {
+            for i in 0..self.count {
+                let x = 20.0 + ((i * 73) % 1180) as f32;
+                let y = 20.0 + ((i * 151) % 640) as f32;
+                canvas.draw_rounded_rect(
+                    Rect::new(x, y, 36.0, 24.0),
+                    6.0,
+                    &Paint::solid(prim_color(i)),
+                );
+            }
+        }
+    }
+    for count in [100usize, 1000, 10000] {
+        let view = Custom::from_paint(RectScene { count }).build();
+        let mut frame = match Frame::with_backend_preference(
+            1280,
+            720,
+            Color(10, 16, 24),
+            kairux::BackendPreference::Gpu,
+        ) {
+            Ok(frame) => frame,
+            Err(error) => {
+                println!("gpu rects-{count}: unavailable ({error})");
+                continue;
+            }
+        };
+        for _ in 0..3 {
+            frame.render(&view).expect("warmup");
+        }
+        let mut samples = Vec::new();
+        for _ in 0..15 {
+            let start = Instant::now();
+            frame.render(&view).expect("render");
+            samples.push(start.elapsed());
+        }
+        let (median, p95) = median_p95(samples);
+        let stats = frame.frame_stats();
+        println!(
+            "gpu rects-{count}: mediana={:.3} ms p95={:.3} ms draw_calls={} submit={:.3} ms checksum={}",
+            median.as_secs_f64() * 1e3,
+            p95.as_secs_f64() * 1e3,
+            stats.gpu_draw_calls,
+            stats.gpu_submit_duration.as_secs_f64() * 1e3,
+            checksum(&frame),
+        );
+    }
+}
+
 fn main() {
     let view = scene();
     for (width, height) in [(640, 420), (1280, 720), (1920, 1080), (2560, 1440)] {
@@ -673,6 +737,8 @@ fn main() {
             kind: PrimKind::BackdropRegions,
         },
     );
+    #[cfg(feature = "vulkan")]
+    bench_gpu_rects();
     bench_vector(
         "combined-layers-100",
         PrimScene {

@@ -30,4 +30,5 @@ mod painter;
 mod raster;
 mod surface;
 
-pub use frame::{Frame, FrameStats};
+pub use backend::BackendPreference;
+pub use frame::{Frame, FrameStats, GpuInfo};

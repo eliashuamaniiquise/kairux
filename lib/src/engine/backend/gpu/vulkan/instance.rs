@@ -1,0 +1,448 @@
+//! Vulkan instance/device creation and physical-device
+//! selection for the offscreen 05A pipeline.
+//!
+//! Selection policy: candidates must expose a graphics queue
+//! family and `R8G8B8A8_UNORM` color-attachment support.
+//! Among those, dedicated GPUs score above integrated, which
+//! score above virtual/software (Lavapipe and friends are
+//! usable but never reported as hardware acceleration).
+//! The chosen device's properties feed the diagnostics.
+
+// The unsafe fns in this module uphold the invariants
+// documented on create()/choose_and_create; call sites
+// are confined to create()'s single unsafe block.
+#![allow(unsafe_op_in_unsafe_fn)]
+
+use std::ffi::CString;
+use std::os::raw::c_void;
+use std::ptr;
+
+use super::ffi::*;
+use super::loader::{
+    GpuError, GpuResult, PFN_vkEnumerateInstanceLayerProperties, PFN_vkGetPhysicalDeviceProperties,
+    VulkanLib, check,
+};
+
+/// Human-readable facts about the selected device.
+#[derive(Clone, Debug)]
+pub(crate) struct DeviceInfo {
+    pub(crate) name: String,
+    pub(crate) device_type: i32,
+    pub(crate) api_version: u32,
+    pub(crate) vendor_id: u32,
+    pub(crate) queue_family: u32,
+    pub(crate) max_image_dimension_2d: u32,
+    pub(crate) max_push_constants_size: u32,
+}
+
+impl DeviceInfo {
+    pub(crate) fn type_name(&self) -> &'static str {
+        match self.device_type {
+            VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU => "Discrete GPU",
+            VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU => "Integrated GPU",
+            VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU => "Virtual GPU",
+            VK_PHYSICAL_DEVICE_TYPE_CPU => "Software (CPU)",
+            _ => "Other",
+        }
+    }
+
+    pub(crate) fn is_software(&self) -> bool {
+        self.device_type == VK_PHYSICAL_DEVICE_TYPE_CPU
+    }
+
+    pub(crate) fn api_version_string(&self) -> String {
+        format!(
+            "{}.{}.{}",
+            (self.api_version >> 22) & 0x7f,
+            (self.api_version >> 12) & 0x3ff,
+            self.api_version & 0xfff
+        )
+    }
+}
+
+/// Score for device selection (higher wins). Pure so the
+/// policy is unit-testable without hardware.
+pub(crate) fn device_score(device_type: i32) -> i32 {
+    match device_type {
+        VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU => 300,
+        VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU => 200,
+        VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU => 50,
+        VK_PHYSICAL_DEVICE_TYPE_CPU => 10,
+        _ => 100,
+    }
+}
+
+/// Owns the loader, instance, logical device and queue.
+/// Destroyed explicitly (idle -> device -> instance) from
+/// `Drop`, so partially-built contexts still clean up.
+pub(crate) struct VulkanContext {
+    pub(crate) lib: VulkanLib,
+    pub(crate) instance: VkInstance,
+    pub(crate) physical: VkPhysicalDevice,
+    pub(crate) device: VkDevice,
+    pub(crate) queue: VkQueue,
+    pub(crate) info: DeviceInfo,
+    pub(crate) memory_props: VkPhysicalDeviceMemoryProperties,
+    pub(crate) validation_enabled: bool,
+}
+
+/// Reads physical-device properties through a generously
+/// sized opaque buffer (the spec-fixed struct is < 512 bytes;
+/// 1024 leaves margin without modeling the full limits
+/// struct). Field offsets follow `vulkan_core.h`.
+fn read_properties(
+    get_props: PFN_vkGetPhysicalDeviceProperties,
+    physical: VkPhysicalDevice,
+) -> (u32, u32, i32, String, u32, u32) {
+    let mut buffer = vec![0u8; 1024];
+    // SAFETY: buffer is sized well above the spec-fixed
+    // VkPhysicalDeviceProperties; only offsets < 512 read.
+    unsafe {
+        get_props(physical, buffer.as_mut_ptr().cast::<c_void>());
+    }
+    let read_u32 = |offset: usize| -> u32 {
+        u32::from_ne_bytes(buffer[offset..offset + 4].try_into().unwrap())
+    };
+    let api_version = read_u32(0);
+    let vendor_id = read_u32(8);
+    let device_type = read_u32(16) as i32;
+    let name_bytes = &buffer[20..276];
+    let name_end = name_bytes
+        .iter()
+        .position(|b| *b == 0)
+        .unwrap_or(name_bytes.len());
+    let name = String::from_utf8_lossy(&name_bytes[..name_end]).into_owned();
+    // limits starts at 296: name(256)+uuid(16) end at 292,
+    // padded to the struct's 8-byte alignment.
+    let max_image_dimension_2d = read_u32(296 + 4);
+    let max_push_constants_size = read_u32(296 + 32);
+    (
+        api_version,
+        vendor_id,
+        device_type,
+        name,
+        max_image_dimension_2d,
+        max_push_constants_size,
+    )
+}
+
+impl VulkanContext {
+    pub(crate) fn create() -> GpuResult<Self> {
+        // SAFETY: every call below passes loader-valid handles
+        // and spec-sized buffers; VkResults are checked before
+        // any handle is used. Partial failures destroy what
+        // was already created (see the `instance` guard).
+        unsafe {
+            let mut lib = VulkanLib::load()?;
+
+            let mut loader_version = 0u32;
+            if let Some(enumerate_version) = lib.enumerate_instance_version {
+                let _ = enumerate_version(&mut loader_version);
+            }
+
+            // Validation layer only when explicitly requested
+            // (KAIRUX_VULKAN_VALIDATE=1) and present.
+            let want_validation = std::env::var_os("KAIRUX_VULKAN_VALIDATE")
+                .map(|v| v == "1")
+                .unwrap_or(false);
+            let mut layer_names: Vec<CString> = Vec::new();
+            let mut validation_enabled = false;
+            if want_validation {
+                // Pre-instance enumeration is commonly (not
+                // spec-guaranteed) resolvable via a null
+                // instance; if not, validation stays off.
+                let enumerate_layers: Option<PFN_vkEnumerateInstanceLayerProperties> = {
+                    let c_name = CString::new("vkEnumerateInstanceLayerProperties").unwrap();
+                    let pointer = (lib.get_instance_proc_addr)(VK_NULL_HANDLE, c_name.as_ptr());
+                    if pointer.is_null() {
+                        None
+                    } else {
+                        Some(std::mem::transmute_copy(&pointer))
+                    }
+                };
+                let mut count = 0u32;
+                let layers_result = match enumerate_layers {
+                    Some(enumerate) => enumerate(&mut count, ptr::null_mut()),
+                    None => -1,
+                };
+                if layers_result == VK_SUCCESS && count > 0 {
+                    let mut layers = vec![VkLayerProperties::default(); count as usize];
+                    let listed =
+                        enumerate_layers.expect("resolved above")(&mut count, layers.as_mut_ptr());
+                    if listed == VK_SUCCESS {
+                        let target = b"VK_LAYER_KHRONOS_validation\0";
+                        let present = layers.iter().any(|layer| {
+                            layer.layer_name[..target.len()]
+                                .iter()
+                                .zip(target.iter())
+                                .all(|(a, b)| *a as u8 == *b)
+                        });
+                        if present {
+                            layer_names.push(CString::new("VK_LAYER_KHRONOS_validation").unwrap());
+                            validation_enabled = true;
+                        }
+                    }
+                }
+            }
+            let layer_ptrs: Vec<*const std::os::raw::c_char> =
+                layer_names.iter().map(|n| n.as_ptr()).collect();
+
+            let app_name = CString::new("Kairux").unwrap();
+            let engine_name = CString::new("Kairux").unwrap();
+            let app_info = VkApplicationInfo {
+                s_type: VK_STRUCTURE_TYPE_APPLICATION_INFO,
+                p_next: ptr::null(),
+                p_application_name: app_name.as_ptr(),
+                application_version: 0,
+                p_engine_name: engine_name.as_ptr(),
+                engine_version: 0,
+                api_version: 1 << 22, // Vulkan 1.0
+            };
+            let create_info = VkInstanceCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                p_application_info: &app_info,
+                enabled_layer_count: layer_ptrs.len() as u32,
+                pp_enabled_layer_names: layer_ptrs.as_ptr(),
+                enabled_extension_count: 0,
+                pp_enabled_extension_names: ptr::null(),
+            };
+            let mut instance: VkInstance = VK_NULL_HANDLE;
+            check(
+                (lib.create_instance)(&create_info, ptr::null(), &mut instance),
+                "vkCreateInstance",
+            )?;
+            // From here on, failures must destroy the instance.
+            if let Err(error) = lib.load_instance_fns(instance) {
+                if let Some(destroy) = lib.destroy_instance {
+                    destroy(instance, ptr::null());
+                }
+                return Err(error);
+            }
+            let destroy_instance = lib.destroy_instance;
+            let chosen = Self::choose_and_create(lib, instance, validation_enabled);
+            match chosen {
+                Ok(context) => Ok(context),
+                Err(error) => {
+                    if let Some(destroy) = destroy_instance {
+                        destroy(instance, ptr::null());
+                    }
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    // SAFETY: called only from create()'s unsafe block with
+    // a live instance; handles/buffers validated there and
+    // every Vulkan call's result checked before use.
+    unsafe fn choose_and_create(
+        mut lib: VulkanLib,
+        instance: VkInstance,
+        validation_enabled: bool,
+    ) -> GpuResult<VulkanContext> {
+        let enumerate_devices = lib.dev(
+            &lib.enumerate_physical_devices,
+            "vkEnumeratePhysicalDevices",
+        )?;
+        let get_props = lib.dev(
+            &lib.get_physical_device_properties,
+            "vkGetPhysicalDeviceProperties",
+        )?;
+        let get_queue_families = lib.dev(
+            &lib.get_physical_device_queue_family_properties,
+            "vkGetPhysicalDeviceQueueFamilyProperties",
+        )?;
+        let get_format_props = lib.dev(
+            &lib.get_physical_device_format_properties,
+            "vkGetPhysicalDeviceFormatProperties",
+        )?;
+        let get_memory_props = lib.dev(
+            &lib.get_physical_device_memory_properties,
+            "vkGetPhysicalDeviceMemoryProperties",
+        )?;
+        let create_device_fn = lib.dev(&lib.create_device, "vkCreateDevice")?;
+        let mut count = 0u32;
+        check(
+            enumerate_devices(instance, &mut count, ptr::null_mut()),
+            "vkEnumeratePhysicalDevices(count)",
+        )?;
+        if count == 0 {
+            return Err(GpuError::NoSuitableDevice);
+        }
+        let mut devices = vec![VK_NULL_HANDLE; count as usize];
+        check(
+            enumerate_devices(instance, &mut count, devices.as_mut_ptr()),
+            "vkEnumeratePhysicalDevices(list)",
+        )?;
+
+        let mut best: Option<(i32, VkPhysicalDevice, DeviceInfo)> = None;
+        for &physical in &devices {
+            if physical.is_null() {
+                continue;
+            }
+            let (api_version, vendor_id, device_type, name, max_dim_2d, max_push) =
+                read_properties(get_props, physical);
+            if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
+                eprintln!(
+                    "[vulkan] candidate {name:?} type={device_type} api={api_version:#x} vendor={vendor_id:#x} maxdim2d={max_dim_2d} push={max_push}"
+                );
+            }
+
+            // Graphics queue family?
+            let mut queue_count = 0u32;
+            get_queue_families(physical, &mut queue_count, ptr::null_mut());
+            if queue_count == 0 {
+                continue;
+            }
+            let mut families = vec![VkQueueFamilyProperties::default(); queue_count as usize];
+            get_queue_families(physical, &mut queue_count, families.as_mut_ptr());
+            let Some(queue_family) = families.iter().position(|family| {
+                family.queue_count > 0 && family.queue_flags & VK_QUEUE_GRAPHICS_BIT != 0
+            }) else {
+                if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
+                    eprintln!("[vulkan] {name:?}: no graphics queue (families={queue_count})");
+                }
+                continue;
+            };
+            // Color attachment format support?
+            let mut format_props = VkFormatProperties::default();
+            get_format_props(physical, VK_FORMAT_R8G8B8A8_UNORM, &mut format_props);
+            if format_props.optimal_tiling_features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT == 0 {
+                if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
+                    eprintln!(
+                        "[vulkan] {name:?}: no color attachment buffer={:#x} linear={:#x} optimal={:#x}",
+                        format_props.buffer_features,
+                        format_props.linear_tiling_features,
+                        format_props.optimal_tiling_features
+                    );
+                }
+                continue;
+            }
+            let score = device_score(device_type);
+            let info = DeviceInfo {
+                name,
+                device_type,
+                api_version,
+                vendor_id,
+                queue_family: queue_family as u32,
+                max_image_dimension_2d: max_dim_2d,
+                max_push_constants_size: max_push,
+            };
+            if best
+                .as_ref()
+                .is_none_or(|(best_score, _, _)| score > *best_score)
+            {
+                best = Some((score, physical, info));
+            }
+        }
+        let (_, physical, info) = best.ok_or(GpuError::NoSuitableDevice)?;
+
+        let priority = 1.0f32;
+        let queue_info = VkDeviceQueueCreateInfo {
+            s_type: VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+            p_next: ptr::null(),
+            flags: 0,
+            queue_family_index: info.queue_family,
+            queue_count: 1,
+            p_queue_priorities: &priority,
+        };
+        let device_info = VkDeviceCreateInfo {
+            s_type: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+            p_next: ptr::null(),
+            flags: 0,
+            queue_create_info_count: 1,
+            p_queue_create_infos: &queue_info,
+            enabled_layer_count: 0,
+            pp_enabled_layer_names: ptr::null(),
+            enabled_extension_count: 0,
+            pp_enabled_extension_names: ptr::null(),
+            p_enabled_features: ptr::null(),
+        };
+        let mut device: VkDevice = VK_NULL_HANDLE;
+        check(
+            create_device_fn(physical, &device_info, ptr::null(), &mut device),
+            "vkCreateDevice",
+        )?;
+        let loaded = lib.load_device(device);
+        if let Err(error) = loaded {
+            if let Some(destroy) = lib.destroy_device {
+                destroy(device, ptr::null());
+            }
+            // Restore not needed: creation fails wholesale.
+            return Err(error);
+        }
+        let mut queue: VkQueue = VK_NULL_HANDLE;
+        let Some(get_queue) = lib.get_device_queue else {
+            if let Some(destroy) = lib.destroy_device {
+                destroy(device, ptr::null());
+            }
+            return Err(GpuError::SymbolMissing("vkGetDeviceQueue"));
+        };
+        get_queue(device, info.queue_family, 0, &mut queue);
+        let mut memory_props = VkPhysicalDeviceMemoryProperties::default();
+        get_memory_props(physical, &mut memory_props);
+        Ok(VulkanContext {
+            lib,
+            instance,
+            physical,
+            device,
+            queue,
+            info,
+            memory_props,
+            validation_enabled,
+        })
+    }
+
+    /// Idle + destroy device + instance. Called from Drop;
+    /// safe to call exactly once (handles are nulled after).
+    pub(crate) fn destroy(&mut self) {
+        // SAFETY: handles are the ones this context created
+        // and are nulled after first destroy.
+        unsafe {
+            if !self.device.is_null() {
+                if let Some(wait_idle) = self.lib.device_wait_idle {
+                    let _ = wait_idle(self.device);
+                }
+                if let Some(destroy) = self.lib.destroy_device {
+                    destroy(self.device, ptr::null());
+                }
+                self.device = VK_NULL_HANDLE;
+            }
+            if !self.instance.is_null() {
+                if let Some(destroy) = self.lib.destroy_instance {
+                    destroy(self.instance, ptr::null());
+                }
+                self.instance = VK_NULL_HANDLE;
+            }
+        }
+    }
+}
+
+impl Drop for VulkanContext {
+    fn drop(&mut self) {
+        self.destroy();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_scoring_prefers_hardware_over_software() {
+        assert!(
+            device_score(VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+                > device_score(VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+        );
+        assert!(
+            device_score(VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+                > device_score(VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU)
+        );
+        assert!(
+            device_score(VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU)
+                > device_score(VK_PHYSICAL_DEVICE_TYPE_CPU)
+        );
+    }
+}

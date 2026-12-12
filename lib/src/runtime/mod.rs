@@ -320,6 +320,7 @@ impl<A: Application> Runtime<A> {
             let (physical_width, physical_height) = frame.pixel_dimensions();
             let stats = frame.typography().cache_stats();
             let frame_stats = frame.frame_stats();
+            let gpu = frame.gpu_info();
             DiagnosticsInfo {
                 logical_width,
                 logical_height,
@@ -354,6 +355,14 @@ impl<A: Application> Runtime<A> {
                 layer_composite_ms: frame_stats.layer_composite_duration.as_secs_f64() * 1e3,
                 filter_ms: frame_stats.filter_duration.as_secs_f64() * 1e3,
                 pixels_processed: frame_stats.pixels_processed,
+                gpu_available: gpu.available,
+                gpu_device_name: gpu.device_name.clone(),
+                gpu_device_type: gpu.device_type.clone(),
+                gpu_api_version: gpu.api_version.clone(),
+                gpu_draw_calls: gpu.draw_calls,
+                gpu_memory_bytes: gpu.memory_bytes,
+                gpu_unsupported_ops: gpu.unsupported_ops.clone(),
+                gpu_submit_ms: gpu.submit_duration.as_secs_f64() * 1e3,
                 backend: frame.backend_name().to_string(),
             }
         };
@@ -822,6 +831,7 @@ impl<A: Application> Runtime<A> {
         let (physical_width, physical_height) = self.frame.pixel_dimensions();
         let stats = self.frame.typography().cache_stats();
         let frame_stats = self.frame.frame_stats();
+        let gpu = self.frame.gpu_info();
         DiagnosticsInfo {
             logical_width,
             logical_height,
@@ -866,6 +876,14 @@ impl<A: Application> Runtime<A> {
             layer_composite_ms: frame_stats.layer_composite_duration.as_secs_f64() * 1e3,
             filter_ms: frame_stats.filter_duration.as_secs_f64() * 1e3,
             pixels_processed: frame_stats.pixels_processed,
+                gpu_available: gpu.available,
+                gpu_device_name: gpu.device_name.clone(),
+                gpu_device_type: gpu.device_type.clone(),
+                gpu_api_version: gpu.api_version.clone(),
+                gpu_draw_calls: gpu.draw_calls,
+                gpu_memory_bytes: gpu.memory_bytes,
+                gpu_unsupported_ops: gpu.unsupported_ops.clone(),
+                gpu_submit_ms: gpu.submit_duration.as_secs_f64() * 1e3,
             backend: self.frame.backend_name().to_string(),
         }
     }
