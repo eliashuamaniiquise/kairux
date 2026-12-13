@@ -1,6 +1,7 @@
 # Phase 06 technical designs (06B–06F)
 
-Status: designs only — no empty modules were created. Each
+Status: 06B, 06C and 06D implemented (see the "Implemented"
+notes in their sections); 06E and 06F remain designs. Each
 design is grounded in 06A measurements (bench `pipeline_bench`
 at commit `8f70c0e`/06E baseline and 06A re-runs, plus
 on-device Diagnostics on a physical Adreno 619).
@@ -45,7 +46,7 @@ on-device Diagnostics on a physical Adreno 619).
 
 ## 06B — Incremental Layout & Rendering
 
-**Implemented in 06B (commit `0.0.0-1k`+):** content-addressed
+**Implemented in 06B (`0.0.0-1l`):** content-addressed
 layout skeleton cache (subtree hash over layout-relevant
 fields only; paint-only changes hit; Custom subtrees never
 cached), parsed-font + shaped-layout caches in the
