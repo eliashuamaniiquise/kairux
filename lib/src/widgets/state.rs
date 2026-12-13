@@ -1509,9 +1509,12 @@ impl<'store> BuildContext<'store> {
         // hosts coalesce redundant wakes.
         let hub = self.task_hub.clone();
         Some(Arc::new(move || {
-            if let Ok(mut slot) = pending.lock() {
-                slot.merge(Invalidation::Rebuild);
-            }
+            // RT-19: a poisoned pending mutex must not silently
+            // drop the invalidation — recover uniformly.
+            pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .merge(Invalidation::Rebuild);
             hub.wake();
         }))
     }
@@ -1561,7 +1564,7 @@ impl<'store> BuildContext<'store> {
         let notifier = self
             .invalidation_notifier()
             .unwrap_or_else(|| Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>);
-        let identity = std::ptr::addr_of!(*computed) as usize;
+        let identity = computed.identity();
         self.observe_source(identity, || computed.subscribe_erased(notifier));
         computed.get()
     }

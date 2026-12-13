@@ -18,8 +18,9 @@
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use crate::widgets::Signal;
 
@@ -105,6 +106,50 @@ struct Control {
     cancelled: Arc<AtomicBool>,
 }
 
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// Bounded worker pool state (RT-07), shared separately from
+/// `HubInner` so idle workers never keep the hub alive: they
+/// hold only this state (plus `Weak` refs inside jobs) and exit
+/// when it is shut down (by `TaskHub::shutdown` or hub drop).
+struct PoolState {
+    jobs: Mutex<VecDeque<Job>>,
+    available: Condvar,
+    shutdown: AtomicBool,
+    started: Mutex<usize>,
+}
+
+/// Maximum concurrent worker threads (RT-07): spawns beyond
+/// this queue instead of creating a thread per task.
+const MAX_WORKERS: usize = 4;
+/// Maximum queued (not yet running) jobs; beyond it new spawns
+/// fail immediately with an Error completion (RT-07).
+const MAX_QUEUED_TASKS: usize = 1024;
+
+fn pool_worker(pool: Arc<PoolState>) {
+    loop {
+        let job = {
+            let mut queue = pool
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            loop {
+                if pool.shutdown.load(Ordering::SeqCst) && queue.is_empty() {
+                    return;
+                }
+                if let Some(job) = queue.pop_front() {
+                    break job;
+                }
+                queue = pool
+                    .available
+                    .wait(queue)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        };
+        job();
+    }
+}
+
 struct HubInner {
     queue: Mutex<VecDeque<Completion>>,
     sinks: Mutex<HashMap<u64, Sink>>,
@@ -112,6 +157,24 @@ struct HubInner {
     generations: Mutex<HashMap<usize, u64>>,
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     next_id: AtomicU64,
+    pool: Arc<PoolState>,
+    /// Set by `shutdown`/drop: new spawns fail immediately.
+    accepting: AtomicBool,
+}
+
+impl Drop for HubInner {
+    fn drop(&mut self) {
+        // Wake idle workers so they can exit (RT-07): last
+        // strong hub ref is going away (runtime + handles).
+        self.accepting.store(false, Ordering::SeqCst);
+        if let Ok(controls) = self.controls.lock() {
+            for control in controls.values() {
+                control.cancelled.store(true, Ordering::SeqCst);
+            }
+        }
+        self.pool.shutdown.store(true, Ordering::SeqCst);
+        self.pool.available.notify_all();
+    }
 }
 
 /// Shared task hub. Cloneable (Arc inside); one per Runtime.
@@ -126,6 +189,56 @@ impl Default for TaskHub {
     }
 }
 
+impl HubInner {
+    fn next_generation(&self, key: usize) -> u64 {
+        let mut generations = self
+            .generations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let next = generations.get(&key).copied().unwrap_or(0) + 1;
+        generations.insert(key, next);
+        next
+    }
+
+    fn current_generation(&self, key: usize) -> u64 {
+        self.generations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn enqueue(&self, completion: Completion) {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push_back(completion);
+        let callback = self
+            .wake
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+
+    /// Evicts the generation entry for `key` when it still
+    /// holds `generation` (RT-05): called after a sink applied
+    /// its completion, so the map stays bounded by live
+    /// signals instead of every signal ever used.
+    fn evict_generation(&self, key: usize, generation: u64) {
+        let mut generations = self
+            .generations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if generations.get(&key).copied() == Some(generation) {
+            generations.remove(&key);
+        }
+    }
+}
+
 impl TaskHub {
     pub fn new() -> Self {
         Self {
@@ -136,6 +249,13 @@ impl TaskHub {
                 generations: Mutex::new(HashMap::new()),
                 wake: Mutex::new(None),
                 next_id: AtomicU64::new(1),
+                pool: Arc::new(PoolState {
+                    jobs: Mutex::new(VecDeque::new()),
+                    available: Condvar::new(),
+                    shutdown: AtomicBool::new(false),
+                    started: Mutex::new(0),
+                }),
+                accepting: AtomicBool::new(true),
             }),
         }
     }
@@ -180,33 +300,47 @@ impl TaskHub {
     }
 
     fn enqueue(&self, completion: Completion) {
-        self.inner
-            .queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(completion);
-        self.wake();
+        self.inner.enqueue(completion);
     }
 
-    fn next_generation(&self, key: usize) -> u64 {
-        let mut generations = self
+    /// Shuts the hub down (RT-07, called from
+    /// `Runtime::terminate`): stops accepting spawns, cancels
+    /// every live token and wakes the pool. Queued and running
+    /// jobs observe their token and finish as Cancelled;
+    /// handles already delivered keep their results.
+    pub(crate) fn shutdown(&self) {
+        self.inner.accepting.store(false, Ordering::SeqCst);
+        {
+            let controls = self
+                .inner
+                .controls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for control in controls.values() {
+                control.cancelled.store(true, Ordering::SeqCst);
+            }
+        }
+        self.inner.pool.shutdown.store(true, Ordering::SeqCst);
+        self.inner.pool.available.notify_all();
+    }
+
+    fn ensure_workers(&self) {
+        let mut started = self
             .inner
-            .generations
+            .pool
+            .started
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let next = generations.get(&key).copied().unwrap_or(0) + 1;
-        generations.insert(key, next);
-        next
-    }
-
-    fn current_generation(&self, key: usize) -> u64 {
-        self.inner
-            .generations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&key)
-            .copied()
-            .unwrap_or(0)
+        while *started < MAX_WORKERS {
+            *started += 1;
+            let pool = self.inner.pool.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("kairux-task-pool-{started}"))
+                .spawn(move || pool_worker(pool));
+            if spawned.is_err() {
+                break;
+            }
+        }
     }
 
     /// Drains the completion queue, invoking each live sink
@@ -224,14 +358,39 @@ impl TaskHub {
         };
         let mut delivered = 0;
         for completion in completions {
+            let task_id = completion.task_id;
             let sink = self
                 .inner
                 .sinks
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&completion.task_id);
+                .remove(&task_id);
+            // RT-04: the control entry lives only until its
+            // first completion is processed. RT-08: a cancel
+            // that landed before this drain coerces the
+            // outcome to Cancelled regardless of queue order
+            // (a Value enqueued before the cancel must not win).
+            let cancelled = self
+                .inner
+                .controls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&task_id)
+                .is_some_and(|control| control.cancelled.load(Ordering::SeqCst));
+            let completion = if cancelled && completion.kind != PayloadKind::Cancelled {
+                Completion {
+                    task_id,
+                    kind: PayloadKind::Cancelled,
+                    value: None,
+                    error: None,
+                }
+            } else {
+                completion
+            };
             if let Some(sink) = sink {
-                sink(completion);
+                // RT-06: a panicking sink must not lose the
+                // completions queued behind it.
+                let _ = catch_unwind(AssertUnwindSafe(|| sink(completion)));
                 delivered += 1;
             }
             // No sink: cancelled or superseded before the
@@ -259,48 +418,102 @@ impl TaskHub {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(id, control.clone());
-        let hub = self.clone();
-        let token = CancellationToken {
-            flag: control.cancelled.clone(),
+        // RT-07 bounds: a shut-down hub and an over-full queue
+        // fail the spawn immediately instead of growing threads
+        // or memory without limit.
+        let overflow = if !self.inner.accepting.load(Ordering::SeqCst) {
+            Some("task hub shut down".to_string())
+        } else {
+            let queued = self
+                .inner
+                .pool
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len();
+            (queued >= MAX_QUEUED_TASKS).then(|| "too many pending tasks".to_string())
         };
-        let worker_control = control.clone();
-        let spawned = std::thread::Builder::new()
-            .name(format!("kairux-task-{id}"))
-            .spawn(move || {
-                let outcome = work(token);
-                let completion = if worker_control.cancelled.load(Ordering::SeqCst) {
-                    Completion {
-                        task_id: id,
-                        kind: PayloadKind::Cancelled,
-                        value: None,
-                        error: None,
-                    }
-                } else {
-                    match outcome {
-                        Ok(value) => Completion {
-                            task_id: id,
-                            kind: PayloadKind::Value,
-                            value: Some(Box::new(value) as Box<dyn Any + Send>),
-                            error: None,
-                        },
-                        Err(message) => Completion {
-                            task_id: id,
-                            kind: PayloadKind::Error,
-                            value: None,
-                            error: Some(message),
-                        },
-                    }
-                };
-                hub.enqueue(completion);
-            });
-        if let Err(error) = spawned {
+        if let Some(message) = overflow {
             self.enqueue(Completion {
                 task_id: id,
                 kind: PayloadKind::Error,
                 value: None,
-                error: Some(format!("could not spawn task thread: {error}")),
+                error: Some(message),
             });
+            return (id, control);
         }
+        let token = CancellationToken {
+            flag: control.cancelled.clone(),
+        };
+        let worker_control = control.clone();
+        // SEC-12: jobs capture only a Weak hub — an unfinished
+        // task must not keep the whole hub (and its wake pipe)
+        // alive through a strong cycle.
+        let weak: Weak<HubInner> = Arc::downgrade(&self.inner);
+        let job: Job = Box::new(move || {
+            // Cancelled while queued: never run the work.
+            if worker_control.cancelled.load(Ordering::SeqCst) {
+                if let Some(hub) = weak.upgrade() {
+                    hub.enqueue(Completion {
+                        task_id: id,
+                        kind: PayloadKind::Cancelled,
+                        value: None,
+                        error: None,
+                    });
+                }
+                return;
+            }
+            // RT-06: a panicking worker delivers an Error
+            // completion instead of losing the task forever.
+            let outcome = catch_unwind(AssertUnwindSafe(|| work(token)));
+            let completion = if worker_control.cancelled.load(Ordering::SeqCst) {
+                Completion {
+                    task_id: id,
+                    kind: PayloadKind::Cancelled,
+                    value: None,
+                    error: None,
+                }
+            } else {
+                match outcome {
+                    Ok(Ok(value)) => Completion {
+                        task_id: id,
+                        kind: PayloadKind::Value,
+                        value: Some(Box::new(value) as Box<dyn Any + Send>),
+                        error: None,
+                    },
+                    Ok(Err(message)) => Completion {
+                        task_id: id,
+                        kind: PayloadKind::Error,
+                        value: None,
+                        error: Some(message),
+                    },
+                    // Current Rust panic payloads are opaque to
+                    // downcast; the completion carries the fact,
+                    // the panic itself is still logged by the
+                    // default hook with its message.
+                    Err(_payload) => Completion {
+                        task_id: id,
+                        kind: PayloadKind::Error,
+                        value: None,
+                        error: Some("task panicked".to_string()),
+                    },
+                }
+            };
+            if let Some(hub) = weak.upgrade() {
+                hub.enqueue(completion);
+            }
+        });
+        {
+            let mut jobs = self
+                .inner
+                .pool
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            jobs.push_back(job);
+        }
+        self.inner.pool.available.notify_one();
+        self.ensure_workers();
         (id, control)
     }
 
@@ -351,14 +564,21 @@ impl TaskHub {
         F: FnOnce(CancellationToken) -> Result<T, String> + Send + 'static,
     {
         let key = signal.identity();
-        let generation = self.next_generation(key);
+        let generation = self.inner.next_generation(key);
         signal.set(AsyncValue::Loading);
-        let hub = self.clone();
+        // SEC-12: the sink lives inside the hub's sinks map, so
+        // it must capture only a Weak hub — a strong clone here
+        // is an Arc cycle that leaks the hub until delivery.
+        let weak: Weak<HubInner> = Arc::downgrade(&self.inner);
         let signal = signal.clone();
         let sink: Sink = Box::new(move |completion: Completion| {
+            let Some(hub) = weak.upgrade() else {
+                return; // hub already gone; nowhere to apply
+            };
             if hub.current_generation(key) != generation {
                 return; // superseded by a newer operation
             }
+            hub.evict_generation(key, generation);
             match completion.kind {
                 PayloadKind::Value => {
                     match completion
@@ -467,5 +687,180 @@ impl<T> TaskHandle<T> {
         self.slot
             .as_ref()
             .and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    fn wait_pending(hub: &TaskHub, expected: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while hub.pending_count() < expected {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {expected} completions (have {})",
+                hub.pending_count()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[test]
+    fn controls_and_sinks_are_cleaned_after_delivery() {
+        let hub = TaskHub::new();
+        let handles: Vec<_> = (0..8)
+            .map(|value| hub.spawn(move |_token| Ok::<_, String>(value)))
+            .collect();
+        wait_pending(&hub, 8);
+        assert_eq!(hub.deliver_all(), 8);
+        assert!(lock(&hub.inner.controls).is_empty(), "RT-04: controls leak");
+        assert!(lock(&hub.inner.sinks).is_empty(), "sinks leak");
+        for (index, handle) in handles.iter().enumerate() {
+            assert_eq!(handle.state(), AsyncValue::Success(index));
+        }
+    }
+
+    #[test]
+    fn panicking_worker_delivers_error_and_next_task_still_delivers() {
+        let hub = TaskHub::new();
+        let bad = hub.spawn(|_token| -> Result<u32, String> { panic!("boom") });
+        let good = hub.spawn(|_token| Ok::<_, String>(7));
+        wait_pending(&hub, 2);
+        assert_eq!(hub.deliver_all(), 2);
+        match bad.state() {
+            AsyncValue::Error(message) => {
+                assert!(message.contains("panicked"), "panic reported: {message}");
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+        assert_eq!(good.state(), AsyncValue::Success(7));
+    }
+
+    #[test]
+    fn panicking_sink_does_not_lose_following_completions() {
+        let hub = TaskHub::new();
+        let sink: Sink = Box::new(|_completion| panic!("sink boom"));
+        hub.spawn_inner(|_token| Ok::<_, String>(1u32), sink);
+        let good = hub.spawn(|_token| Ok::<_, String>(9));
+        wait_pending(&hub, 2);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(hub.deliver_all(), 2);
+        assert_eq!(good.state(), AsyncValue::Success(9));
+    }
+
+    #[test]
+    fn cancel_before_drain_coerces_value_to_cancelled() {
+        let hub = TaskHub::new();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let handle = hub.spawn(move |_token| {
+            let _ = release_rx.recv();
+            Ok::<_, String>(42u32)
+        });
+        let _ = release_tx.send(());
+        wait_pending(&hub, 1);
+        handle.cancel();
+        hub.deliver_all();
+        assert_eq!(handle.state(), AsyncValue::Cancelled);
+        assert_eq!(
+            handle.take_result(),
+            Some(Err("cancelled".to_string())),
+            "RT-08: cancel before drain always ends Cancelled"
+        );
+    }
+
+    #[test]
+    fn generations_are_evicted_after_delivery() {
+        let hub = TaskHub::new();
+        let signal = Signal::new(AsyncValue::<u32>::Idle);
+        hub.spawn_into(&signal, |_token| Ok::<_, String>(7));
+        wait_pending(&hub, 1);
+        hub.deliver_all();
+        assert_eq!(signal.get(), AsyncValue::Success(7));
+        assert!(
+            lock(&hub.inner.generations).is_empty(),
+            "RT-05: generation entry must be evicted"
+        );
+        // A fresh operation on the same signal still works.
+        hub.spawn_into(&signal, |_token| Ok::<_, String>(8));
+        wait_pending(&hub, 1);
+        hub.deliver_all();
+        assert_eq!(signal.get(), AsyncValue::Success(8));
+    }
+
+    #[test]
+    fn pool_bounds_concurrency_and_still_completes_all() {
+        let hub = TaskHub::new();
+        let current = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..32 {
+            let current = current.clone();
+            let peak = peak.clone();
+            handles.push(hub.spawn(move |_token| {
+                let now = current.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                peak.fetch_max(now, AtomicOrdering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+                current.fetch_sub(1, AtomicOrdering::SeqCst);
+                Ok::<_, String>(())
+            }));
+        }
+        wait_pending(&hub, 32);
+        assert_eq!(hub.deliver_all(), 32);
+        assert!(
+            peak.load(AtomicOrdering::SeqCst) <= MAX_WORKERS,
+            "RT-07: concurrency {} exceeded pool bound {MAX_WORKERS}",
+            peak.load(AtomicOrdering::SeqCst)
+        );
+        assert!(handles.iter().all(|h| h.state().is_success()));
+    }
+
+    #[test]
+    fn hub_is_freed_with_task_in_flight() {
+        let hub = TaskHub::new();
+        let weak = Arc::downgrade(&hub.inner);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let handle = hub.spawn(move |_token| {
+            let _ = release_rx.recv();
+            Ok::<_, String>(1u32)
+        });
+        drop(handle);
+        drop(hub);
+        assert!(
+            weak.upgrade().is_none(),
+            "SEC-12: in-flight task must not keep the hub alive"
+        );
+        let _ = release_tx.send(());
+    }
+
+    #[test]
+    fn shutdown_cancels_running_and_rejects_new_spawns() {
+        let hub = TaskHub::new();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let running = hub.spawn(move |_token| {
+            let _ = release_rx.recv();
+            Ok::<_, String>(3u32)
+        });
+        hub.shutdown();
+        let _ = release_tx.send(());
+        wait_pending(&hub, 1);
+        hub.deliver_all();
+        assert_eq!(running.state(), AsyncValue::Cancelled);
+        let late = hub.spawn(|_token| Ok::<_, String>(4u32));
+        wait_pending(&hub, 1);
+        hub.deliver_all();
+        match late.state() {
+            AsyncValue::Error(message) => {
+                assert!(message.contains("shut down"), "{message}");
+            }
+            other => panic!("expected shutdown Error, got {other:?}"),
+        }
     }
 }

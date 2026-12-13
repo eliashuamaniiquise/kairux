@@ -29,8 +29,62 @@
 //! are built bottom-up (deps are fixed at construction),
 //! so cycles cannot be constructed.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Monotonic cell ids (RT-15/RT-05): identities must never be
+/// raw addresses — a dropped cell's address can be reused by a
+/// new allocation, silently colliding in dedup/generation maps.
+static NEXT_CELL_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_cell_id() -> u64 {
+    NEXT_CELL_ID.fetch_add(1, Ordering::SeqCst)
+}
+
+thread_local! {
+    /// Cell ids whose user closure is currently running on this
+    /// thread (RT-21 reentrancy detection, debug builds).
+    static CLOSURE_ACCESS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Marks `id` as being accessed through a user closure on this
+/// thread; entering the same cell again while marked is a
+/// reentrant access that would deadlock on its non-reentrant
+/// mutex (asserted in debug builds).
+#[allow(dead_code)] // read only by the debug-assertions tracking below
+struct AccessGuard {
+    id: u64,
+}
+
+impl AccessGuard {
+    fn enter(id: u64) -> Self {
+        #[cfg(debug_assertions)]
+        CLOSURE_ACCESS.with(|access| {
+            let mut access = access.borrow_mut();
+            debug_assert!(
+                !access.contains(&id),
+                "reentrant access to the same Signal/Computed from inside its own \
+                 with/update closure would deadlock; read via get() outside the \
+                 closure or from another thread"
+            );
+            access.push(id);
+        });
+        Self { id }
+    }
+}
+
+impl Drop for AccessGuard {
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        CLOSURE_ACCESS.with(|access| {
+            let mut access = access.borrow_mut();
+            if let Some(position) = access.iter().rposition(|active| *active == self.id) {
+                access.remove(position);
+            }
+        });
+    }
+}
 
 /// Erased version source for [`Computed`] dependencies.
 pub trait SignalSource: Send + Sync {
@@ -48,6 +102,8 @@ pub trait SignalSource: Send + Sync {
 type Listener = Arc<dyn Fn() + Send + Sync>;
 
 struct Inner<T> {
+    /// Monotonic cell id (RT-05/RT-15), never an address.
+    id: u64,
     state: Mutex<(T, u64)>,
     // Listeners are value-less pings (called after the
     // value lock is released, so they may re-read the
@@ -75,6 +131,7 @@ impl<T> Signal<T> {
     pub fn new(value: T) -> Self {
         Self {
             inner: Arc::new(Inner {
+                id: next_cell_id(),
                 state: Mutex::new((value, 0)),
                 listeners: Mutex::new(Vec::new()),
                 next_listener: AtomicU64::new(1),
@@ -84,9 +141,11 @@ impl<T> Signal<T> {
     }
 
     /// Stable identity of the underlying cell (for erased
-    /// dependency bookkeeping; not the version).
+    /// dependency bookkeeping; not the version). Monotonic per
+    /// allocation (RT-15): never an address, so a dropped
+    /// signal's identity cannot collide with a later cell.
     pub(crate) fn identity(&self) -> usize {
-        Arc::as_ptr(&self.inner) as usize
+        self.inner.id as usize
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, (T, u64)> {
@@ -104,8 +163,13 @@ impl<T> Signal<T> {
         self.lock_state().0.clone()
     }
 
-    /// Reads the current value without cloning it.
+    /// Reads the current value without cloning it. The
+    /// closure runs while the cell lock is held (RT-21): it
+    /// must not access this same signal — that would deadlock
+    /// (asserted in debug builds). Use `get` first (clone-out)
+    /// when the closure needs to touch this signal.
     pub fn with<R>(&self, read: impl FnOnce(&T) -> R) -> R {
+        let _guard = AccessGuard::enter(self.inner.id);
         read(&self.lock_state().0)
     }
 
@@ -199,9 +263,12 @@ impl<T> Signal<T> {
 
     /// Mutates the value in place and always notifies
     /// (the closure may leave the value unchanged; prefer
-    /// `set` when equality is known).
+    /// `set` when equality is known). The closure runs while
+    /// the cell lock is held (RT-21): it must not access this
+    /// same signal (deadlock; asserted in debug builds).
     pub fn update(&self, mutate: impl FnOnce(&mut T)) {
         {
+            let _guard = AccessGuard::enter(self.inner.id);
             let mut state = self.lock_state();
             mutate(&mut state.0);
             state.1 = state.1.wrapping_add(1);
@@ -246,6 +313,8 @@ pub struct Computed<T> {
 }
 
 struct ComputedInner<T> {
+    /// Monotonic cell id (RT-15), never a handle address.
+    id: u64,
     deps: Vec<Arc<dyn SignalSource>>,
     compute: Arc<dyn Fn() -> T + Send + Sync>,
     cache: Mutex<Option<(u64, T)>>,
@@ -266,6 +335,7 @@ impl<T> Computed<T> {
     ) -> Self {
         Self {
             inner: Arc::new(ComputedInner {
+                id: next_cell_id(),
                 deps,
                 compute: Arc::new(compute),
                 cache: Mutex::new(None),
@@ -284,6 +354,14 @@ impl<T> Computed<T> {
         let source: Arc<dyn SignalSource> = Arc::new(signal.clone());
         let signal = signal.clone();
         Self::new(vec![source], move || compute(&signal.get()))
+    }
+
+    /// Stable identity of the underlying cell (RT-15):
+    /// monotonic per allocation, never the handle's address —
+    /// temporary computeds at a reused stack slot must not
+    /// collide in `observe_computed` dedup bookkeeping.
+    pub(crate) fn identity(&self) -> usize {
+        self.inner.id as usize
     }
 
     fn combined_version(&self) -> u64 {
@@ -306,6 +384,10 @@ impl<T> Computed<T> {
     }
 
     pub fn with<R>(&self, read: impl FnOnce(&T) -> R) -> R {
+        // The read closure runs under the cache lock on both
+        // paths below (RT-21): reentering this computed from
+        // inside it would deadlock (asserted in debug builds).
+        let _guard = AccessGuard::enter(self.inner.id);
         let stamp = self.combined_version();
         {
             let cache = self

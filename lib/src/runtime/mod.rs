@@ -1112,6 +1112,9 @@ impl<A: Application> Runtime<A> {
         match self.lifecycle {
             LifecycleState::Active | LifecycleState::Suspended => {
                 self.lifecycle = LifecycleState::Terminated;
+                // RT-07: termination cancels every live task
+                // token and stops the hub accepting new work.
+                self.hub.shutdown();
                 self.frame.pointer_cancel();
                 self.capture_session = None;
                 self.focus.clear_focus();
