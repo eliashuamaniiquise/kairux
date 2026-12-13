@@ -1,0 +1,328 @@
+//! Runtime construction (ARQ-02 extraction): `Runtime::new`
+//! builds the initial root, renders once and captures the
+//! first diagnostics snapshot.
+
+use super::*;
+
+impl<A: Application> Runtime<A> {
+    /// Crea el runtime con la configuración dada: construye la
+    /// raíz con el tema configurado y la renderiza una vez.
+    pub fn new(config: AppConfig, application: A) -> io::Result<Self> {
+        let (width, height) = config.dimensions();
+        let mut frame = Frame::with_backend_preference(
+            width,
+            height,
+            config.theme().colors.surface,
+            config.backend_preference(),
+        )?;
+        let mut store = StateStore::default();
+        let diagnostics = {
+            let (logical_width, logical_height) = frame.dimensions();
+            let (physical_width, physical_height) = frame.pixel_dimensions();
+            let stats = frame.typography().cache_stats();
+            let frame_stats = frame.frame_stats();
+            let gpu = frame.gpu_info();
+            DiagnosticsInfo {
+                logical_width,
+                logical_height,
+                physical_width,
+                physical_height,
+                density: frame.density(),
+                inset_top: 0.0,
+                inset_left: 0.0,
+                inset_bottom: 0.0,
+                inset_right: 0.0,
+                keyboard_visible: false,
+                keyboard_height: 0.0,
+                framebuffer_bytes: physical_width
+                    .saturating_mul(physical_height)
+                    .saturating_mul(3),
+                glyph_entries: stats.entries,
+                glyph_used_bytes: stats.used_bytes,
+                glyph_hits: stats.hits,
+                glyph_misses: stats.misses,
+                pending_invalidation: "None".to_string(),
+                lifecycle: "Active".to_string(),
+                focused_widget: None,
+                last_focus_from: None,
+                last_focus_to: None,
+                window_focused: true,
+                reduced_motion: config.theme().tokens.motion.reduced_motion,
+                layout_debug: crate::LayoutDebugConfig::default(),
+                overflow_reports: 0,
+                retained_states: 0,
+                draw_commands: frame_stats.draw_commands,
+                display_list_bytes: frame_stats.display_list_bytes,
+                layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,
+                composition_ms: frame_stats.composition_duration.as_secs_f64() * 1e3,
+                raster_ms: frame_stats.raster_duration.as_secs_f64() * 1e3,
+                layers_active_max: frame_stats.layers_active_max,
+                layers_completed: frame_stats.layers_completed,
+                surfaces_allocated: frame_stats.surfaces_allocated,
+                surfaces_reused: frame_stats.surfaces_reused,
+                intermediate_bytes: frame_stats.intermediate_bytes,
+                peak_intermediate_bytes: frame_stats.peak_intermediate_bytes,
+                layer_composite_ms: frame_stats.layer_composite_duration.as_secs_f64() * 1e3,
+                filter_ms: frame_stats.filter_duration.as_secs_f64() * 1e3,
+                pixels_processed: frame_stats.pixels_processed,
+                gpu_available: gpu.available,
+                gpu_device_name: gpu.device_name.clone(),
+                gpu_device_type: gpu.device_type.clone(),
+                gpu_api_version: gpu.api_version.clone(),
+                gpu_draw_calls: gpu.draw_calls,
+                gpu_memory_bytes: gpu.memory_bytes,
+                gpu_unsupported_ops: gpu.unsupported_ops.clone(),
+                gpu_submit_ms: gpu.submit_duration.as_secs_f64() * 1e3,
+                gpu_time_ms: gpu.gpu_time_ns as f64 / 1e6,
+                gpu_readbacks: gpu.readbacks,
+                gpu_present_mode: gpu.present_mode.clone(),
+                gpu_swapchain_images: gpu.swapchain_images,
+                gpu_frames_in_flight: gpu.frames_in_flight,
+                gpu_batches: gpu.batches,
+                gpu_textures: gpu.textures,
+                gpu_texture_hits: gpu.texture_hits,
+                gpu_texture_misses: gpu.texture_misses,
+                gpu_atlas_pages: gpu.atlas_pages,
+                gpu_atlas_glyphs: gpu.atlas_glyphs,
+                gpu_atlas_hits: gpu.atlas_hits,
+                gpu_atlas_misses: gpu.atlas_misses,
+                gpu_atlas_uploads: gpu.atlas_uploads,
+                gpu_atlas_upload_bytes: gpu.atlas_upload_bytes,
+                gpu_atlas_evictions: gpu.atlas_evictions,
+                gpu_text_draw_calls: gpu.text_draw_calls,
+                gpu_path_masks: gpu.path_masks,
+                gpu_mask_hits: gpu.mask_hits,
+                gpu_mask_misses: gpu.mask_misses,
+                gpu_vector_triangles: gpu.vector_triangles,
+                gpu_tessellation_duration: gpu.tessellation_duration,
+                gpu_text_segment_copies: gpu.text_segment_copies,
+                gpu_text_segment_copies_frame: gpu.text_segment_copies_frame,
+                gpu_text_segment_bytes: gpu.text_segment_bytes,
+                gpu_layers_completed: gpu.layers_completed,
+                gpu_layer_depth_max: gpu.layer_depth_max,
+                gpu_effect_passes: gpu.effect_passes,
+                gpu_blur_duration: gpu.blur_duration,
+                gpu_shadow_duration: gpu.shadow_duration,
+                gpu_mask_duration: gpu.mask_duration,
+                gpu_backdrop_duration: gpu.backdrop_duration,
+                gpu_composite_duration: gpu.composite_duration,
+                gpu_pixels_processed: gpu.pixels_processed,
+                gpu_targets_active: gpu.targets_active,
+                gpu_targets_allocated: gpu.targets_allocated,
+                gpu_targets_reused: gpu.targets_reused,
+                gpu_target_bytes_in_use: gpu.target_bytes_in_use,
+                gpu_target_bytes_retained: gpu.target_bytes_retained,
+                gpu_target_bytes_pending: gpu.target_bytes_pending,
+                gpu_target_bytes_peak: gpu.target_bytes_peak,
+                gpu_descriptor_sets_live: gpu.descriptor_sets_live,
+                backend_requested: backend_requested_name(config.backend_preference()),
+                gpu_swapchain_recreations: gpu.swapchain_recreations,
+                gpu_surface_format: gpu.surface_format.clone(),
+                gpu_surface_transform: gpu.surface_transform.clone(),
+                frame_id: frame_stats.frame_id,
+                frame_total_ms: frame_stats.total_duration.as_secs_f64() * 1e3,
+                build_ms: 0.0,
+                event_ms: 0.0,
+                gpu_execution_ms: frame_stats
+                    .gpu_execution_duration
+                    .map(|d| d.as_secs_f64() * 1e3),
+                gpu_acquire_ms: frame_stats
+                    .gpu_acquire_duration
+                    .map(|d| d.as_secs_f64() * 1e3),
+                gpu_present_ms: frame_stats.gpu_present_duration.as_secs_f64() * 1e3,
+                gpu_frames_skipped: frame_stats.gpu_frames_skipped,
+                history_count: 0,
+                history_median_ms: 0.0,
+                history_p95_ms: 0.0,
+                history_p99_ms: 0.0,
+                history_min_ms: 0.0,
+                history_max_ms: 0.0,
+                history_jitter_ms: 0.0,
+                history_slow_frames: 0,
+                history_totals_ms: Vec::new(),
+                frames_requested: 0,
+                frames_executed: 0,
+                frames_presented: 0,
+                gpu_mem_framebuffer_bytes: gpu.memory_framebuffer_bytes,
+                gpu_mem_vertex_bytes: gpu.memory_vertex_bytes,
+                gpu_mem_atlas_bytes: gpu.memory_atlas_bytes,
+                gpu_mem_texture_bytes: gpu.memory_texture_bytes,
+                gpu_mem_mask_bytes: gpu.memory_mask_bytes,
+                gpu_mem_pool_bytes: gpu.memory_pool_bytes,
+                gpu_memory_peak_bytes: gpu.memory_peak_bytes,
+                gpu_targets_destroyed: gpu.targets_destroyed,
+                gpu_pool_reuse_misses: gpu.pool_reuse_misses,
+                gpu_budget_aggregate_bytes: gpu.budget_aggregate_bytes,
+                gpu_budget_exceeded: gpu.budget_exceeded,
+                recon_visited: 0,
+                recon_unchanged: 0,
+                recon_updated: 0,
+                recon_inserted: 0,
+                recon_removed: 0,
+                recon_replaced: 0,
+                recon_reordered: 0,
+                recon_duplicates: 0,
+                layout_cache_hits: frame_stats.layout_cache_hits,
+                layout_cache_misses: frame_stats.layout_cache_misses,
+                damage_regions: frame_stats.damage_regions,
+                damage_area_percent: frame_stats.damage_area_percent,
+                damage_full: frame_stats.damage_full,
+                partial_raster: frame_stats.partial_raster,
+                reused_frame: frame_stats.reused_frame,
+                commands_reused: frame_stats.commands_reused,
+                commands_executed: frame_stats.commands_executed,
+                retained_commands: frame_stats.retained_commands,
+                retained_bytes: frame_stats.retained_bytes,
+                layer_cache_hits: frame_stats.layer_cache_hits,
+                layer_cache_misses: frame_stats.layer_cache_misses,
+                retained_layers: gpu.retained_layers,
+                backend_reason: frame_stats.backend_reason.to_string(),
+                vector_mode: gpu.vector_mode.to_string(),
+                vector_compute_supported: gpu.compute_supported,
+                vector_jobs_gpu: gpu.vector_jobs_gpu,
+                vector_jobs_hybrid: gpu.vector_jobs_hybrid,
+                vector_fallbacks: gpu.vector_fallbacks,
+                vector_dispatches: gpu.vector_dispatches,
+                vector_edges: gpu.vector_edges,
+                vector_geometry_bytes: gpu.vector_geometry_bytes,
+                vector_geometry_duration: gpu.vector_geometry_duration,
+                vector_coverage_duration: gpu.vector_coverage_duration,
+                backend: frame.backend_name().to_string(),
+            }
+        };
+        let scroll_offsets = frame.scroll_offsets_snapshot();
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(PendingSlot::default()));
+        let hub = std::sync::Arc::new(TaskHub::new());
+        let mut services = ServiceRegistry::new();
+        services.provide(hub.clone());
+        application.services(&mut services);
+        // LayoutBuilder two-pass (Phase 07H.2): if the
+        // first build claimed builders, measure the tree
+        // and rebuild once with their local constraints
+        // before the first render.
+        let mut builder_constraints: std::sync::Arc<
+            std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
+        > = std::sync::Arc::new(std::collections::HashMap::new());
+        let shared = |builder_constraints: &std::sync::Arc<
+            std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
+        >| BuildShared {
+            pending: pending.clone(),
+            hub: hub.clone(),
+            services: services.clone(),
+            hovered: None,
+            pressed: None,
+            focused_button: None,
+            hover_age: Duration::ZERO,
+            builder_constraints: builder_constraints.clone(),
+        };
+        let mut built = build_with_store(
+            &application,
+            config.theme(),
+            &mut store,
+            diagnostics.clone(),
+            scroll_offsets.clone(),
+            None,
+            &shared(&builder_constraints),
+        )
+        .map_err(state_io)?;
+        // Convergence loop (RT-12, Phase M03): rebuild with
+        // fresh allotments while they keep changing, at most
+        // 2 corrections; measure errors keep the previous
+        // constraints instead of silently storing empty.
+        let mut builder_corrections = 0u8;
+        while !built.1.layout_builders.is_empty() && builder_corrections < 2 {
+            match frame.measure_layout_builders(&built.0) {
+                Ok(measured) if measured != *builder_constraints => {
+                    builder_constraints = std::sync::Arc::new(measured);
+                    builder_corrections += 1;
+                    built = build_with_store(
+                        &application,
+                        config.theme(),
+                        &mut store,
+                        diagnostics.clone(),
+                        scroll_offsets.clone(),
+                        None,
+                        &shared(&builder_constraints),
+                    )
+                    .map_err(state_io)?;
+                }
+                Ok(_) => break,
+                Err(error) => {
+                    eprintln!(
+                        "[kairux layout] LayoutBuilder measure failed ({error}); keeping previous constraints"
+                    );
+                    break;
+                }
+            }
+        }
+        let (root, outcome) = built;
+        let layout_debug_config = outcome.layout_debug.unwrap_or_default();
+        if outcome.layout_debug.is_some() {
+            frame.set_layout_debug(layout_debug_config);
+        }
+        frame.render(&root).map_err(io::Error::other)?;
+        let mut focus = focus::FocusManager::new();
+        focus.apply_registry(outcome.destinations);
+        let mut scheduler = FrameScheduler::default();
+        scheduler.note_frame(Instant::now());
+        Ok(Self {
+            config,
+            application,
+            frame,
+            root,
+            pending,
+            hub,
+            services,
+            signal_subscriptions: outcome.signal_subscriptions,
+            animation_registry: outcome.animation_handles.into_iter().collect(),
+            key_bindings: outcome.key_bindings,
+            cursors: outcome.cursors,
+            value_bindings: outcome.value_bindings,
+            tooltip_anchors: outcome.tooltip_anchors,
+            hovered_button: None,
+            hover_pos: (0, 0),
+            hover_since: None,
+            hover_tooltip_announced: None,
+            now_hint: Instant::now(),
+            reduced_motion_override: None,
+            lifecycle: LifecycleState::Active,
+            scheduler,
+            frame_history: history::FrameHistory::default(),
+            last_build_duration: std::time::Duration::ZERO,
+            last_event_duration: std::time::Duration::ZERO,
+            frames_requested: 0,
+            frames_executed: 0,
+            frames_presented: 0,
+            recon_last: history::ReconStats::default(),
+            live_text: Vec::new(),
+            live_layouts: Default::default(),
+            keyboard_scroll: keyboard_scroll::KeyboardScroll::default(),
+            window_insets: crate::widgets::WindowInsets::ZERO,
+            consumed_insets: None,
+            layout_debug_config,
+            builder_constraints,
+            builder_unconverged_warned: false,
+            keyboard_visible: false,
+            keyboard_height: 0.0,
+            store,
+            bindings: outcome.bindings,
+            pointer_bindings: outcome.pointer_bindings,
+            back_bindings: outcome.back_bindings,
+            text_bindings: outcome.text_bindings,
+            virtual_windows: outcome.windows,
+            capture_session: None,
+            focus,
+            last_focus_error: None,
+            last_build_error: None,
+            ime_session: 1,
+            ime_target_generation: 0,
+            ime_last_editor: None,
+        })
+    }
+
+    /// Crea el runtime usando `Application::config`.
+    pub fn from_application(application: A) -> io::Result<Self> {
+        let config = application.config()?;
+        Self::new(config, application)
+    }
+}

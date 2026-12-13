@@ -12,6 +12,8 @@
 
 use std::time::{Duration, Instant};
 
+use super::*;
+
 /// Resultado de `Application::tick`: separa «la interfaz cambió»
 /// de «la animación sigue activa», porque no son lo mismo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -183,6 +185,245 @@ impl FrameScheduler {
             None => Duration::ZERO,
             Some(due) => due.saturating_duration_since(now),
         }
+    }
+}
+
+/// Runtime scheduling entry points (ARQ-02 extraction):
+/// flush, frame pacing, tick and app update.
+impl<A: Application> Runtime<A> {
+    /// Aplica la invalidación pendiente, como mucho una vez:
+    /// `None` no hace nada, `Paint` renderiza, `Rebuild`
+    /// reconstruye y renderiza. Si el render falla, la
+    /// invalidación se conserva para un `flush` posterior
+    /// (en el caso `Rebuild` la raíz ya reconstruida se
+    /// reconstruirá de nuevo al reintentar).
+    pub fn flush(&mut self) -> io::Result<()> {
+        if self.lifecycle == LifecycleState::Suspended {
+            // Suspendido: nunca renderiza ni pierde lo pendiente.
+            return Ok(());
+        }
+        self.ensure_active("aplicar invalidaciones")?;
+        let _ = self.flush_inner(None)?;
+        Ok(())
+    }
+
+    /// Como `flush`, registrando el frame en `at` si renderiza.
+    /// Returns `(rendered, rebuilt)` sampled inside the flush
+    /// after the async drain (RT-18): a completion drained here
+    /// that merges `Rebuild` counts as rebuilt even when the
+    /// pending rank was only `Paint` before the drain.
+    fn flush_inner(&mut self, at: Option<Instant>) -> io::Result<(bool, bool)> {
+        self.drain_async();
+        // Snapshot after draining: merges from completions
+        // are part of this flush's work; merges during the
+        // rebuild/render below bump the epoch and survive
+        // (RT-01) instead of being erased by the clear.
+        let epoch = self.pending_epoch();
+        match self.pending_now() {
+            Invalidation::None => Ok((false, false)),
+            Invalidation::Paint => {
+                self.render_at(at)?;
+                self.clear_pending(epoch);
+                Ok((true, false))
+            }
+            Invalidation::Rebuild => {
+                self.rebuild_root().map_err(state_io)?;
+                self.render_at(at)?;
+                self.clear_pending(epoch);
+                Ok((true, true))
+            }
+        }
+    }
+
+    /// Scheduler temporal vigente.
+    pub fn scheduler(&self) -> &FrameScheduler {
+        &self.scheduler
+    }
+
+    /// Ritmo objetivo de frames (p. ej. 30, 60, 90, 120 Hz;
+    /// cualquier valor en 1..=1000). No afirma sincronización
+    /// con el refresco físico: es un intervalo de temporizador.
+    pub fn set_target_frame_rate(&mut self, hz: u32) -> io::Result<()> {
+        self.ensure_not_terminated("configurar el ritmo de frames")?;
+        if hz == 0 || hz > 1000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("frecuencia de frame inválida: {hz} Hz"),
+            ));
+        }
+        self.scheduler.set_interval(Duration::from_secs(1) / hz);
+        Ok(())
+    }
+
+    /// Sets the target frame interval (06F pacing): hosts
+    /// that can query the display refresh rate (e.g. 90/120
+    /// Hz panels) should call this once at startup. The
+    /// scheduler grid advances by this interval; it does
+    /// not replace the host's own vsync/choreographer path.
+    pub fn set_frame_interval(&mut self, interval: Duration) {
+        self.scheduler.set_interval(interval);
+    }
+
+    /// Current target frame interval.
+    pub fn frame_interval(&self) -> Duration {
+        self.scheduler.interval()
+    }
+
+    /// Tiempo que el host puede esperar antes del próximo
+    /// frame temporal, o `None` para bloquear indefinidamente
+    /// (sin animación ni trabajo pendiente, en suspensión o
+    /// tras terminar). Determinista respecto a `now`.
+    pub fn frame_wait(&self, now: Instant) -> Option<Duration> {
+        if !self.is_active() {
+            return None;
+        }
+        // Async completions wake the host immediately
+        // (Phase 07E): the next tick drains them.
+        if self.hub.has_pending() {
+            return Some(Duration::ZERO);
+        }
+        let tooltip_wait = self.tooltip_wait(now);
+        if !self.scheduler.animation_active()
+            && !self.keyboard_scroll.is_active()
+            && self.pending_now() == Invalidation::None
+            && !self.application.wants_periodic_ticks()
+            && !self.animation_registry.values().any(|c| c.is_active())
+            && tooltip_wait.is_none()
+        {
+            return None;
+        }
+        let mut wait = self.scheduler.time_until_due(now);
+        if let Some(remaining) = tooltip_wait {
+            wait = wait.min(remaining);
+        }
+        Some(wait)
+    }
+
+    /// Avanza el trabajo temporal en `now` (reloj monotónico
+    /// del host): deja avanzar a la aplicación, invalida si
+    /// cambió, y ejecuta como máximo un `flush` si el
+    /// intervalo objetivo ya venció. Nunca renderiza en
+    /// suspensión (resetea la referencia temporal para no
+    /// acumular deuda) y devuelve error si terminó.
+    pub fn tick(&mut self, now: Instant) -> io::Result<FrameOutcome> {
+        self.ensure_not_terminated("ejecutar un tick")?;
+        if now > self.now_hint {
+            self.now_hint = now;
+        }
+        if self.lifecycle == LifecycleState::Suspended {
+            self.scheduler.reset_reference(now);
+            return Ok(FrameOutcome::new(
+                false,
+                false,
+                self.scheduler.animation_active(),
+            ));
+        }
+
+        // Async completions land before the app tick so
+        // results are visible to it in the same frame.
+        let delivered = self.drain_async();
+        let elapsed = self.scheduler.begin_tick(now);
+        let step = self.application.tick(elapsed);
+        if step.changed {
+            self.invalidate();
+        }
+        // Claimed animation controllers advance by real
+        // elapsed time (Phase 07F); suspended ticks never
+        // reach here, and the scheduler reference resets
+        // while suspended, so resume does not jump.
+        let mut animations_changed = false;
+        let mut animations_active = false;
+        if self.reduced_motion() {
+            // Phase 07G: decorative animations land on
+            // their final state immediately (no cycling).
+            for controller in self.animation_registry.values() {
+                if controller.is_active() {
+                    controller.finish();
+                    animations_changed = true;
+                }
+            }
+        } else {
+            for controller in self.animation_registry.values() {
+                animations_changed |= controller.advance(elapsed);
+                animations_active |= controller.is_active();
+            }
+        }
+        if animations_changed {
+            self.merge_pending(Invalidation::Rebuild);
+        }
+        self.scheduler
+            .set_animation_active(step.needs_next_frame || animations_active);
+
+        // Tooltip reveal (Phase 07G): announce exactly once
+        // when continuous hover crosses the delay.
+        let mut tooltip_announced_now = false;
+        if let Some(id) = self.hovered_button
+            && self.tooltip_anchors.contains(&id)
+            && self.hover_tooltip_announced != Some(id)
+            && let Some(since) = self.hover_since
+            && now.saturating_duration_since(since) >= crate::widgets::TOOLTIP_DELAY
+        {
+            self.hover_tooltip_announced = Some(id);
+            self.merge_pending(Invalidation::Rebuild);
+            tooltip_announced_now = true;
+        }
+
+        if !self.scheduler.is_due(now)
+            && delivered == 0
+            && !animations_changed
+            && !tooltip_announced_now
+        {
+            return Ok(FrameOutcome::new(
+                false,
+                false,
+                step.needs_next_frame
+                    || animations_active
+                    || self.keyboard_scroll.is_active()
+                    || self.pending_now() != Invalidation::None,
+            ));
+        }
+
+        let mut scroll_invalidation = Invalidation::None;
+        self.keyboard_scroll.advance(now, |id, offset| {
+            if self.frame.scroll_offset(id) != offset {
+                self.frame.set_scroll_offset(id, offset);
+                let invalidation = if self.root.contains_virtual_scroll(id) {
+                    Invalidation::Rebuild
+                } else {
+                    Invalidation::Paint
+                };
+                scroll_invalidation = scroll_invalidation.merge(invalidation);
+            }
+        });
+        self.merge_pending(scroll_invalidation);
+        // RT-18: rebuilt is sampled inside the flush (after
+        // its async drain), not before it.
+        let (rendered, rebuilt) = self.flush_inner(Some(now))?;
+        Ok(FrameOutcome::new(
+            rendered,
+            rebuilt,
+            step.needs_next_frame
+                || animations_active
+                || self.keyboard_scroll.is_active()
+                || self.pending_now() != Invalidation::None,
+        ))
+    }
+
+    /// Ejecuta `update` sobre la aplicación y, solo si devuelve
+    /// `true` (hubo cambio, p. ej. `State::set`), solicita una
+    /// reconstrucción agrupada. Es la vía para integrar
+    /// `State` sin suscripciones: quien muta decide si hubo
+    /// cambio. Mutar vía `application_mut()` no invalida por
+    /// sí solo; hace falta `invalidate()` o esta vía. En
+    /// suspensión sí ejecuta y conserva la invalidación; tras
+    /// terminar devuelve error sin ejecutar el closure.
+    pub fn update(&mut self, update: impl FnOnce(&mut A) -> bool) -> io::Result<bool> {
+        self.ensure_not_terminated("actualizar la aplicación")?;
+        let changed = update(&mut self.application);
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
     }
 }
 

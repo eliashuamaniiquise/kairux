@@ -19,6 +19,7 @@
 //!   despachan entrada estando suspendidos); la terminación lo
 //!   libera y rechaza nuevas solicitudes.
 
+use super::{Application, LifecycleState, Runtime};
 use crate::ButtonId;
 use crate::widgets::WidgetKey;
 
@@ -376,5 +377,106 @@ mod tests {
             .destination_for_button(button)
             .expect("destination for button");
         assert_eq!(found.key, WidgetKey::new("focus-test", "first"));
+    }
+}
+
+/// Runtime focus facade (ARQ-02 extraction): logical
+/// focus requests delegating to the `FocusManager`.
+impl<A: Application> Runtime<A> {
+    // --- Focus Manager (ver runtime::focus) ---
+
+    /// Destino enfocado actualmente, si lo hay.
+    pub fn focused_widget(&self) -> Option<&WidgetKey> {
+        self.focus.focused()
+    }
+
+    pub fn is_focused(&self, key: &WidgetKey) -> bool {
+        self.focus.is_focused(key)
+    }
+
+    /// Destinos registrados en la última construcción aplicada.
+    pub fn focus_destination_count(&self) -> usize {
+        self.focus.destination_count()
+    }
+
+    pub fn last_focus_transition(&self) -> Option<&FocusTransition> {
+        self.focus.last_transition()
+    }
+
+    /// Foco de ventana informado por el host (no altera el lógico).
+    pub fn window_focused(&self) -> bool {
+        self.focus.window_focused()
+    }
+
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.focus.set_window_focused(focused);
+    }
+
+    /// Recupera (y limpia) el error del último comando de foco
+    /// ejecutado tras un click vía `pointer_up`.
+    pub fn take_focus_error(&mut self) -> Option<FocusError> {
+        self.last_focus_error.take()
+    }
+
+    /// Solicita el foco para un destino registrado. Suspendido:
+    /// no-op que devuelve `false` (la identidad se conserva y
+    /// podrá solicitarse al reanudar). Sin cambio efectivo no
+    /// invalida.
+    pub fn request_focus(&mut self, key: &WidgetKey) -> Result<bool, FocusError> {
+        if self.lifecycle == LifecycleState::Terminated {
+            return Err(FocusError::Terminated);
+        }
+        if self.lifecycle == LifecycleState::Suspended {
+            return Ok(false);
+        }
+        let changed = self.focus.request(key)?;
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
+    }
+
+    pub fn clear_focus(&mut self) -> Result<bool, FocusError> {
+        if self.lifecycle == LifecycleState::Terminated {
+            return Err(FocusError::Terminated);
+        }
+        if self.lifecycle == LifecycleState::Suspended {
+            return Ok(false);
+        }
+        let changed = self.focus.clear();
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
+    }
+
+    /// Siguiente destino habilitado (sin circular).
+    pub fn focus_next(&mut self) -> Result<bool, FocusError> {
+        if self.lifecycle == LifecycleState::Terminated {
+            return Err(FocusError::Terminated);
+        }
+        if self.lifecycle == LifecycleState::Suspended {
+            return Ok(false);
+        }
+        let changed = self.focus.focus_next();
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
+    }
+
+    /// Anterior destino habilitado (sin circular).
+    pub fn focus_previous(&mut self) -> Result<bool, FocusError> {
+        if self.lifecycle == LifecycleState::Terminated {
+            return Err(FocusError::Terminated);
+        }
+        if self.lifecycle == LifecycleState::Suspended {
+            return Ok(false);
+        }
+        let changed = self.focus.focus_previous();
+        if changed {
+            self.invalidate();
+        }
+        Ok(changed)
     }
 }
