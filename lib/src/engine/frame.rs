@@ -1324,22 +1324,41 @@ impl Frame {
         y: usize,
         delta: isize,
     ) -> Option<ScrollId> {
+        // Innermost-first consumption with remainder
+        // chaining (GST-04, Phase M00.1): each area
+        // absorbs what it can (clamped to its range) and
+        // the unconsumed remainder flows to the next
+        // outer area. Previously the first area that
+        // moved swallowed the full delta and discarded
+        // the remainder. Returns the innermost moved id
+        // (the Runtime's virtual-window check key).
+        let mut remaining = delta as i128;
+        let mut first_moved = None;
         for area in self
             .scroll_areas
             .iter()
             .rev()
             .filter(|area| area.clip.contains(x, y))
         {
-            let offset = self.scroll_offsets.get(&area.id).copied().unwrap_or(0);
-            let next = offset.saturating_add_signed(delta).min(area.max_offset);
+            if remaining == 0 {
+                break;
+            }
+            let (id, max_offset) = (area.id, area.max_offset);
+            let offset = self.scroll_offsets.get(&id).copied().unwrap_or(0) as i128;
+            let next = (offset + remaining).clamp(0, max_offset as i128);
             if next != offset {
-                self.scroll_offsets.insert(area.id, next);
-                self.hit_areas.clear();
-                self.pressed = None;
-                return Some(area.id);
+                remaining -= next - offset;
+                self.scroll_offsets.insert(id, next as usize);
+                if first_moved.is_none() {
+                    first_moved = Some(id);
+                }
             }
         }
-        None
+        if first_moved.is_some() {
+            self.hit_areas.clear();
+            self.pressed = None;
+        }
+        first_moved
     }
 
     pub fn write_ppm(&self, output: impl Write) -> io::Result<()> {

@@ -560,6 +560,33 @@ fn safe_area_inset_change_preserves_state() {
 }
 
 #[test]
+fn nested_scroll_chains_the_unconsumed_remainder() {
+    // GST-04 (M00.1): the inner region absorbs 70px of a
+    // 100px delta (its max), the remaining 30px must move
+    // the outer region instead of being discarded.
+    let root = Column::new()
+        .child(
+            VerticalScroll::new(ScrollId(61)).flex(1).child(
+                Column::new()
+                    .child(
+                        SizedBox::new().size(40, 30).child(
+                            VerticalScroll::new(ScrollId(62)).child(
+                                Column::new()
+                                    .children((0..5).map(|_| bx(RED, 40, 20)).collect::<Vec<_>>()),
+                            ),
+                        ),
+                    )
+                    .child(bx(BLUE, 40, 170)),
+            ),
+        )
+        .build();
+    let mut frame = render(&root, 100, 60);
+    assert!(frame.scroll_vertical(20, 15, 100));
+    assert_eq!(frame.scroll_offset(ScrollId(62)), 70);
+    assert_eq!(frame.scroll_offset(ScrollId(61)), 30);
+}
+
+#[test]
 fn gallery_layout_screen_fits_viewport_widths() {
     // §8 matrix: the Layout screen (with its intentional
     // overflow demo at the left edge) never reports
