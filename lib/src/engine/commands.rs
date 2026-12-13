@@ -45,13 +45,18 @@ pub(super) enum DrawCommand {
     /// Soft shadow under a rounded rect.
     DrawShadow { rect: RoundedRect, depth: u8 },
     /// RGB image scaled (cover) into the rect, with opacity.
+    /// `transform` maps the rect's layout-space geometry into
+    /// device space (identity for untransformed subtrees).
     DrawImage {
         image: RgbImage,
         rect: RoundedRect,
         opacity: u8,
+        transform: Transform2D,
     },
     /// Whole text run at a logical position; the backend
     /// shapes it with `FontManager` (shared metrics and cache).
+    /// `transform` maps layout-space glyph geometry into
+    /// device space (identity for untransformed subtrees).
     DrawText {
         x: i128,
         y: i128,
@@ -62,6 +67,7 @@ pub(super) enum DrawCommand {
         wrap: TextWrap,
         align: TextAlign,
         max_width: Option<f32>,
+        transform: Transform2D,
     },
     /// Vector path fill/stroke in its local logical space;
     /// `transform` maps it into device logical space at
@@ -131,6 +137,7 @@ impl core::fmt::Debug for DrawCommand {
                 image,
                 rect,
                 opacity,
+                ..
             } => write!(
                 f,
                 "DrawImage({}x{} @ {},{}, {}x{}, opacity={opacity})",
@@ -202,6 +209,7 @@ pub(super) enum OwnedDrawCommand {
         image: RgbImage,
         rect: RoundedRect,
         opacity: u8,
+        transform: Transform2D,
     },
     DrawText {
         x: i128,
@@ -213,6 +221,7 @@ pub(super) enum OwnedDrawCommand {
         wrap: TextWrap,
         align: TextAlign,
         max_width: Option<f32>,
+        transform: Transform2D,
     },
     DrawPath {
         path: Path,
@@ -257,10 +266,12 @@ impl OwnedDrawCommand {
                 image,
                 rect,
                 opacity,
+                transform,
             } => Self::DrawImage {
                 image: *image,
                 rect: *rect,
                 opacity: *opacity,
+                transform: *transform,
             },
             DrawCommand::DrawText {
                 x,
@@ -272,6 +283,7 @@ impl OwnedDrawCommand {
                 wrap,
                 align,
                 max_width,
+                transform,
             } => Self::DrawText {
                 x: *x,
                 y: *y,
@@ -282,6 +294,7 @@ impl OwnedDrawCommand {
                 wrap: *wrap,
                 align: *align,
                 max_width: *max_width,
+                transform: *transform,
             },
             DrawCommand::DrawPath {
                 path,
@@ -334,10 +347,12 @@ impl OwnedDrawCommand {
                 image,
                 rect,
                 opacity,
+                transform,
             } => DrawCommand::DrawImage {
                 image: *image,
                 rect: *rect,
                 opacity: *opacity,
+                transform: *transform,
             },
             Self::DrawText {
                 x,
@@ -349,6 +364,7 @@ impl OwnedDrawCommand {
                 wrap,
                 align,
                 max_width,
+                transform,
             } => DrawCommand::DrawText {
                 x: *x,
                 y: *y,
@@ -359,6 +375,7 @@ impl OwnedDrawCommand {
                 wrap: *wrap,
                 align: *align,
                 max_width: *max_width,
+                transform: *transform,
             },
             Self::DrawPath {
                 path,
@@ -605,6 +622,7 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
                 image,
                 rect,
                 opacity,
+                transform,
             } => {
                 mix(&mut hasher, 3u8);
                 mix(&mut hasher, image.pixels.as_ptr() as usize);
@@ -612,6 +630,12 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
                 mix(&mut hasher, (image.width, image.height));
                 rect_mix(&mut hasher, rect);
                 mix(&mut hasher, *opacity);
+                mix(&mut hasher, transform.a.to_bits());
+                mix(&mut hasher, transform.b.to_bits());
+                mix(&mut hasher, transform.c.to_bits());
+                mix(&mut hasher, transform.d.to_bits());
+                mix(&mut hasher, transform.e.to_bits());
+                mix(&mut hasher, transform.f.to_bits());
             }
             DrawCommand::DrawText {
                 x,
@@ -623,6 +647,7 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
                 wrap,
                 align,
                 max_width,
+                transform,
             } => {
                 mix(&mut hasher, 4u8);
                 mix(&mut hasher, *x);
@@ -645,6 +670,12 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
                 mix(&mut hasher, std::mem::discriminant(wrap));
                 mix(&mut hasher, std::mem::discriminant(align));
                 mix(&mut hasher, max_width.map(|v| v.to_bits()));
+                mix(&mut hasher, transform.a.to_bits());
+                mix(&mut hasher, transform.b.to_bits());
+                mix(&mut hasher, transform.c.to_bits());
+                mix(&mut hasher, transform.d.to_bits());
+                mix(&mut hasher, transform.e.to_bits());
+                mix(&mut hasher, transform.f.to_bits());
             }
             DrawCommand::DrawPath {
                 path: p,

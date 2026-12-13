@@ -421,6 +421,17 @@ impl Paint {
 /// pixels, transforms are the sink's current state, and
 /// `save`/`restore` snapshot transform + clip depth.
 pub trait PaintSink {
+    /// Authoritative resolved local bounds of the custom-paint
+    /// content area in logical pixels, origin at the content
+    /// top-left (M06.2, LAY-15): the arranged size the
+    /// compositor resolved for this node, minus its padding.
+    /// Painters must consume this instead of re-deriving size
+    /// from viewport information. Default: empty rect for
+    /// sinks without a resolved area (headless recording).
+    fn local_bounds(&self) -> Rect {
+        Rect::new(0.0, 0.0, 0.0, 0.0)
+    }
+
     fn draw_rect(&mut self, rect: Rect, paint: &Paint);
 
     /// Draws a text run with its top-left at `at` (logical

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use crate::Color;
 use crate::core::{
     BlendMode, Brush, ColorA, ImageFilter, LayerOptions, OpacityMask, Paint, Path, Point,
-    Premultiplied, Rect,
+    Premultiplied, Rect, Transform2D,
 };
 use crate::typography::{FontManager, FontManagerError, LayoutConfig};
 
@@ -28,7 +28,7 @@ use super::super::commands::DrawCommand;
 use super::super::composition::layer::LayerState;
 use super::super::composition::{LayerStats, SurfacePool};
 use super::super::effects::{blur, mask::MaskEntry, shadow};
-use super::super::painter::{Painter, TypographyPaint};
+use super::super::painter::{Painter, TypographyPaint, physical_transform};
 use super::super::raster;
 use super::super::surface::{Clip, ClipRegion, EffectiveClip, Surface, scaled_coord};
 use super::RenderBackend;
@@ -523,7 +523,18 @@ fn draw_text_rgba(
     align: crate::typography::TextAlign,
     max_width: Option<f32>,
     device_clip: Clip,
+    transform: Transform2D,
 ) -> Result<(), FontManagerError> {
+    // Transformed sampling (M06.2) shared with the main path:
+    // singular transforms paint nothing.
+    let phys = if transform.is_identity() {
+        None
+    } else {
+        match (physical_transform(transform, density),) {
+            (Some(fwd),) => fwd.inverse().map(|inv| (fwd, inv)),
+            _ => return Ok(()),
+        }
+    };
     let mut config = LayoutConfig::new().density(density).wrap(wrap).align(align);
     if wrap != crate::typography::TextWrap::None
         && let Some(width) = max_width
@@ -547,6 +558,66 @@ fn draw_text_rgba(
                 + i128::from(glyph.metrics().bearing_x);
             let top = origin_px_y + i128::from(positioned.position.y)
                 - i128::from(glyph.metrics().bearing_y);
+            if let Some((fwd_pt, inv_pt)) = phys {
+                let (gw, gh) = (glyph.width(), glyph.height());
+                let corners = [
+                    fwd_pt.map_point(Point::new(left as f32, top as f32)),
+                    fwd_pt.map_point(Point::new((left + gw as i128) as f32, top as f32)),
+                    fwd_pt.map_point(Point::new(
+                        (left + gw as i128) as f32,
+                        (top + gh as i128) as f32,
+                    )),
+                    fwd_pt.map_point(Point::new(left as f32, (top + gh as i128) as f32)),
+                ];
+                let min_x = corners.iter().map(|pt| pt.x).fold(f32::INFINITY, f32::min);
+                let max_x = corners.iter().map(|pt| pt.x).fold(f32::NEG_INFINITY, f32::max);
+                let min_y = corners.iter().map(|pt| pt.y).fold(f32::INFINITY, f32::min);
+                let max_y = corners.iter().map(|pt| pt.y).fold(f32::NEG_INFINITY, f32::max);
+                if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite()
+                {
+                    if let Some(area) = device_clip.intersect(
+                        min_x.floor() as i128,
+                        min_y.floor() as i128,
+                        (max_x.ceil() - min_x.floor()).max(0.0) as usize,
+                        (max_y.ceil() - min_y.floor()).max(0.0) as usize,
+                    ) {
+                        for row in area.top..area.bottom {
+                            let local_y = row as i64 - origin_y;
+                            if local_y < 0 {
+                                continue;
+                            }
+                            for column in area.left..area.right {
+                                let local_x = column as i64 - origin_x;
+                                if local_x < 0 {
+                                    continue;
+                                }
+                                let layout_pt = inv_pt.map_point(Point::new(
+                                    column as f32 + 0.5,
+                                    row as f32 + 0.5,
+                                ));
+                                let gx = layout_pt.x - left as f32;
+                                let gy = layout_pt.y - top as f32;
+                                if gx < 0.0 || gy < 0.0 || gx >= gw as f32 || gy >= gh as f32 {
+                                    continue;
+                                }
+                                let coverage = glyph.coverage()[gy as usize * gw + gx as usize];
+                                if coverage > 0 {
+                                    let source = Premultiplied::from_color_a(ColorA::new(
+                                        color.0, color.1, color.2, coverage,
+                                    ));
+                                    surface.blend_pixel(
+                                        local_x as usize,
+                                        local_y as usize,
+                                        source,
+                                        BlendMode::SourceOver,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if let Some(area) = device_clip.intersect(left, top, glyph.width(), glyph.height()) {
                 for row in area.top..area.bottom {
                     let local_y = row as i128 - origin_y as i128;
@@ -777,10 +848,11 @@ impl RenderBackend for CpuBackend {
                     image,
                     rect,
                     opacity,
+                    transform,
                 } => {
                     if self.layers.is_empty() {
                         let clip = self.effective_clip().axis;
-                        Painter::draw_image(&mut self.surface, *image, clip, *rect, *opacity);
+                        Painter::draw_image(&mut self.surface, *image, clip, *rect, *opacity, *transform);
                     } else {
                         let clip = self.effective_clip().axis;
                         let density = self.surface.density();
@@ -789,6 +861,88 @@ impl RenderBackend for CpuBackend {
                             self.surface.pixel_dimensions().1,
                         );
                         if let Some(layer) = self.layers.last_mut()
+                            && let Some(surface) = layer.surface.as_mut()
+                            && !transform.is_identity()
+                        {
+                            // Transformed sampling into the layer
+                            // (M06.2): device pixels inverse-map
+                            // into layout space; cover fit and
+                            // bilinear sampling match the axis path.
+                            if let Some(fwd) = physical_transform(*transform, density)
+                                && let Some(inv) = fwd.inverse()
+                            {
+                                let left = scaled_coord(rect.x, density) as f32;
+                                let top = scaled_coord(rect.y, density) as f32;
+                                let width = (rect.width as f64 * f64::from(density)).round() as f32;
+                                let height =
+                                    (rect.height as f64 * f64::from(density)).round() as f32;
+                                let corners = [
+                                    fwd.map_point(Point::new(left, top)),
+                                    fwd.map_point(Point::new(left + width, top)),
+                                    fwd.map_point(Point::new(left + width, top + height)),
+                                    fwd.map_point(Point::new(left, top + height)),
+                                ];
+                                let min_x =
+                                    corners.iter().map(|pt| pt.x).fold(f32::INFINITY, f32::min);
+                                let max_x =
+                                    corners.iter().map(|pt| pt.x).fold(f32::NEG_INFINITY, f32::max);
+                                let min_y =
+                                    corners.iter().map(|pt| pt.y).fold(f32::INFINITY, f32::min);
+                                let max_y =
+                                    corners.iter().map(|pt| pt.y).fold(f32::NEG_INFINITY, f32::max);
+                                if min_x.is_finite()
+                                    && max_x.is_finite()
+                                    && min_y.is_finite()
+                                    && max_y.is_finite()
+                                {
+                                    let x0 = (min_x.floor() as i64)
+                                        .max(device_clip.left as i64);
+                                    let y0 = (min_y.floor() as i64)
+                                        .max(device_clip.top as i64);
+                                    let x1 = (max_x.ceil() as i64)
+                                        .min(device_clip.right as i64);
+                                    let y1 = (max_y.ceil() as i64)
+                                        .min(device_clip.bottom as i64);
+                                    for device_y in y0..y1 {
+                                        let local_y = device_y - layer.origin_y;
+                                        if local_y < 0 {
+                                            continue;
+                                        }
+                                        for device_x in x0..x1 {
+                                            let local_x = device_x - layer.origin_x;
+                                            if local_x < 0 {
+                                                continue;
+                                            }
+                                            let layout_pt = inv.map_point(Point::new(
+                                                device_x as f32 + 0.5,
+                                                device_y as f32 + 0.5,
+                                            ));
+                                            let lx = layout_pt.x - left;
+                                            let ly = layout_pt.y - top;
+                                            if lx < 0.0
+                                                || ly < 0.0
+                                                || lx >= width
+                                                || ly >= height
+                                            {
+                                                continue;
+                                            }
+                                            let u = lx / width.max(1.0) * image.width as f32 - 0.5;
+                                            let v = ly / height.max(1.0) * image.height as f32 - 0.5;
+                                            let (r, g, b) = sample_bilinear(image, u, v);
+                                            let source = Premultiplied::from_color_a(
+                                                ColorA::new(r, g, b, *opacity),
+                                            );
+                                            surface.blend_pixel(
+                                                local_x as usize,
+                                                local_y as usize,
+                                                source,
+                                                BlendMode::SourceOver,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        } else if let Some(layer) = self.layers.last_mut()
                             && let Some(surface) = layer.surface.as_mut()
                         {
                             // Device-physical destination rect.
@@ -842,6 +996,7 @@ impl RenderBackend for CpuBackend {
                     wrap,
                     align,
                     max_width,
+                    transform,
                 } => {
                     if self.layers.is_empty() {
                         let clip = self.effective_clip().axis;
@@ -859,6 +1014,7 @@ impl RenderBackend for CpuBackend {
                                 wrap: *wrap,
                                 align: *align,
                                 max_width: *max_width,
+                                transform: *transform,
                             },
                         )?;
                     } else {
@@ -888,6 +1044,7 @@ impl RenderBackend for CpuBackend {
                                 *align,
                                 *max_width,
                                 device_clip,
+                                *transform,
                             )?;
                         }
                     }
@@ -1201,6 +1358,7 @@ mod tests {
             wrap: crate::typography::TextWrap::None,
             align: crate::typography::TextAlign::Start,
             max_width: None,
+            transform: Transform2D::IDENTITY,
         });
         backend.execute(list.commands(), &mut fonts).unwrap();
         assert!(

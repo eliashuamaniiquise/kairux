@@ -11,6 +11,27 @@ use crate::typography::{FontManager, FontManagerError, Gamma, LayoutConfig, Text
 use crate::{Color, FontFamily, TextStyle};
 
 use super::surface::{Clip, Surface, scaled_coord, scaled_size};
+use crate::core::Transform2D;
+
+/// Physical-space form of a logical render transform:
+/// `S(density) ∘ t ∘ S(1/density)`, mapping layout-physical
+/// pixels to device-physical pixels. Returns `None` when the
+/// transform is singular or non-finite (callers paint nothing).
+pub(super) fn physical_transform(t: Transform2D, density: f32) -> Option<Transform2D> {
+    if !t.is_finite() || t.determinant() == 0.0 {
+        return None;
+    }
+    let d = if density > 0.0 && density.is_finite() {
+        density
+    } else {
+        1.0
+    };
+    Some(
+        Transform2D::from_scale(d, d)
+            .concat(t)
+            .concat(Transform2D::from_scale(1.0 / d, 1.0 / d)),
+    )
+}
 
 /// Primitivas de pintado sin estado propio.
 pub(super) struct Painter;
@@ -30,6 +51,9 @@ pub(super) struct TypographyPaint<'a> {
     /// Ancho lógico interior asignado (para wrapping coherente
     /// con la medición).
     pub(super) max_width: Option<f32>,
+    /// Layout→device render transform (identity = axis-aligned
+    /// fast path, unchanged).
+    pub(super) transform: Transform2D,
 }
 
 #[derive(Clone, Copy)]
@@ -60,8 +84,13 @@ impl Painter {
         clip: Clip,
         rect: RoundedRect,
         opacity: u8,
+        transform: Transform2D,
     ) {
         if opacity == 0 {
+            return;
+        }
+        if !transform.is_identity() {
+            Self::draw_image_transformed(surface, image, clip, rect, opacity, transform);
             return;
         }
         let density = surface.density();
@@ -90,6 +119,101 @@ impl Painter {
                 }
                 let source_x = ((dx as f64 + 0.5) / scale + offset_x) as usize;
                 let start = (source_y.min(image.height - 1) * image.width + source_x.min(image.width - 1)) * 3;
+                let rgb = &image.pixels[start..start + 3];
+                let color = Color(rgb[0], rgb[1], rgb[2]);
+                if opacity == 255 {
+                    *surface.pixel_mut(column, row) = color;
+                } else {
+                    surface.blend(column, row, color, opacity);
+                }
+            }
+        }
+    }
+
+    /// Transformed image sampling (M06.2): coverage is evaluated
+    /// by inverse-mapping each device pixel into layout space,
+    /// where the cover fit and corner radius apply exactly as
+    /// in the axis-aligned path. Singular/non-finite transforms
+    /// paint nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_image_transformed(
+        surface: &mut Surface,
+        image: crate::widgets::RgbImage,
+        clip: Clip,
+        rect: RoundedRect,
+        opacity: u8,
+        transform: Transform2D,
+    ) {
+        let density = surface.density();
+        let Some(fwd) = physical_transform(transform, density) else {
+            return;
+        };
+        let Some(inv) = fwd.inverse() else {
+            return;
+        };
+        let x = scaled_coord(rect.x, density) as f32;
+        let y = scaled_coord(rect.y, density) as f32;
+        let width = scaled_size(rect.width, density);
+        let height = scaled_size(rect.height, density);
+        if width == 0 || height == 0 {
+            return;
+        }
+        let (surface_width, surface_height) = surface.pixel_dimensions();
+        let dev_clip = clip
+            .scaled_f32(density)
+            .clamped(surface_width, surface_height);
+        let corners = [
+            fwd.map_point(crate::core::Point::new(x, y)),
+            fwd.map_point(crate::core::Point::new(x + width as f32, y)),
+            fwd.map_point(crate::core::Point::new(x + width as f32, y + height as f32)),
+            fwd.map_point(crate::core::Point::new(x, y + height as f32)),
+        ];
+        let min_x = corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let max_x = corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let max_y = corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        if !min_x.is_finite() || !max_x.is_finite() || !min_y.is_finite() || !max_y.is_finite() {
+            return;
+        }
+        let Some(area) = dev_clip.intersect(
+            min_x.floor() as i128,
+            min_y.floor() as i128,
+            (max_x.ceil() - min_x.floor()).max(0.0) as usize,
+            (max_y.ceil() - min_y.floor()).max(0.0) as usize,
+        ) else {
+            return;
+        };
+        let radius = scaled_size(rect.radius, density).min(width / 2).min(height / 2) as f64;
+        let scale = (width as f64 / image.width as f64).max(height as f64 / image.height as f64);
+        let offset_x = (image.width as f64 - width as f64 / scale) / 2.0;
+        let offset_y = (image.height as f64 - height as f64 / scale) / 2.0;
+        for row in area.top..area.bottom {
+            for column in area.left..area.right {
+                let layout = inv.map_point(crate::core::Point::new(
+                    column as f32 + 0.5,
+                    row as f32 + 0.5,
+                ));
+                let local_x = layout.x - x;
+                let local_y = layout.y - y;
+                if local_x < 0.0
+                    || local_y < 0.0
+                    || local_x >= width as f32
+                    || local_y >= height as f32
+                {
+                    continue;
+                }
+                let edge_x = (local_x.min(width as f32 - 1.0 - local_x) + 0.5).max(0.0) as f64;
+                let edge_y = (local_y.min(height as f32 - 1.0 - local_y) + 0.5).max(0.0) as f64;
+                let corner_x = (radius - edge_x).max(0.0);
+                let corner_y = (radius - edge_y).max(0.0);
+                if corner_x * corner_x + corner_y * corner_y > radius * radius {
+                    continue;
+                }
+                let source_x = (((local_x as f64) + 0.5) / scale + offset_x) as usize;
+                let source_y = (((local_y as f64) + 0.5) / scale + offset_y) as usize;
+                let start = (source_y.min(image.height - 1) * image.width
+                    + source_x.min(image.width - 1))
+                    * 3;
                 let rgb = &image.pixels[start..start + 3];
                 let color = Color(rgb[0], rgb[1], rgb[2]);
                 if opacity == 255 {
@@ -246,6 +370,7 @@ impl Painter {
             wrap,
             align,
             max_width,
+            transform,
         } = paint;
         // El clip lógico pasa una sola vez a píxeles físicos y el
         // layout recibe la densidad una sola vez: el tamaño del
@@ -288,14 +413,80 @@ impl Painter {
                     + i128::from(glyph.metrics().bearing_x);
                 let top = origin_y + i128::from(positioned.position.y)
                     - i128::from(glyph.metrics().bearing_y);
-                if let Some(area) = clip.intersect(left, top, glyph.width(), glyph.height()) {
-                    for row in area.top..area.bottom {
-                        let offset = (row as i128 - top) as usize * glyph.width();
-                        for column in area.left..area.right {
-                            let coverage =
-                                glyph.coverage()[offset + (column as i128 - left) as usize];
-                            if coverage > 0 {
-                                {
+                if transform.is_identity() {
+                    if let Some(area) = clip.intersect(left, top, glyph.width(), glyph.height()) {
+                        for row in area.top..area.bottom {
+                            let offset = (row as i128 - top) as usize * glyph.width();
+                            for column in area.left..area.right {
+                                let coverage =
+                                    glyph.coverage()[offset + (column as i128 - left) as usize];
+                                if coverage > 0 {
+                                    {
+                                        let target = surface.pixel_mut(column, row);
+                                        let [r, g, b] = Gamma::blend_rgb(
+                                            [target.0, target.1, target.2],
+                                            [color.0, color.1, color.2],
+                                            coverage,
+                                            gamma,
+                                        );
+                                        *target = Color(r, g, b);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let (Some(fwd), Some(inv)) = (
+                    physical_transform(transform, density),
+                    physical_transform(transform, density).and_then(|t| t.inverse()),
+                ) {
+                    // Transformed sampling (M06.2): device pixels
+                    // in the glyph quad's transformed bounds are
+                    // inverse-mapped into glyph space; coverage is
+                    // nearest-sampled from the rasterized mask.
+                    let (gw, gh) = (glyph.width(), glyph.height());
+                    let corners = [
+                        fwd.map_point(crate::core::Point::new(left as f32, top as f32)),
+                        fwd.map_point(crate::core::Point::new(
+                            (left + gw as i128) as f32,
+                            top as f32,
+                        )),
+                        fwd.map_point(crate::core::Point::new(
+                            (left + gw as i128) as f32,
+                            (top + gh as i128) as f32,
+                        )),
+                        fwd.map_point(crate::core::Point::new(
+                            left as f32,
+                            (top + gh as i128) as f32,
+                        )),
+                    ];
+                    let min_x = corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+                    let max_x = corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+                    let min_y = corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+                    let max_y = corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+                    if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite()
+                    {
+                        let Some(area) = clip.intersect(
+                            min_x.floor() as i128,
+                            min_y.floor() as i128,
+                            (max_x.ceil() - min_x.floor()).max(0.0) as usize,
+                            (max_y.ceil() - min_y.floor()).max(0.0) as usize,
+                        ) else {
+                            continue;
+                        };
+                        for row in area.top..area.bottom {
+                            for column in area.left..area.right {
+                                let layout = inv.map_point(crate::core::Point::new(
+                                    column as f32 + 0.5,
+                                    row as f32 + 0.5,
+                                ));
+                                let gx = layout.x - left as f32;
+                                let gy = layout.y - top as f32;
+                                if gx < 0.0 || gy < 0.0 || gx >= gw as f32 || gy >= gh as f32 {
+                                    continue;
+                                }
+                                let coverage =
+                                    glyph.coverage()[gy as usize * gw + gx as usize];
+                                if coverage > 0 {
                                     let target = surface.pixel_mut(column, row);
                                     let [r, g, b] = Gamma::blend_rgb(
                                         [target.0, target.1, target.2],

@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use crate::core::Rect;
+use crate::core::{Paint, Path, Point, Rect, Transform2D};
 use crate::{Color, Content, ScrollId};
 
 use super::canvas::Canvas;
@@ -53,42 +53,181 @@ pub(super) struct Compositor<'list> {
 }
 
 impl<'list> Compositor<'list> {
+    /// Pushes a layout-space clip rect: axis clip when the
+    /// accumulated transform is identity (exact legacy
+    /// behavior), exact transformed clip otherwise.
+    fn push_clip(&mut self, clip: Clip, rect: Rect, to_device: Transform2D) {
+        if to_device.is_identity() {
+            self.list.push(DrawCommand::PushClip(clip));
+        } else {
+            self.list.push(DrawCommand::PushTransformedClip {
+                rect,
+                transform: to_device,
+            });
+        }
+    }
+
+    /// Fills a rounded rect (layout space): optimized fill when
+    /// untransformed, transformed path otherwise (gradient
+    /// endpoints mapped into device space, as Canvas does).
+    fn push_fill(
+        &mut self,
+        rect: RoundedRect,
+        top: Color,
+        bottom: Color,
+        to_device: Transform2D,
+    ) {
+        if to_device.is_identity() {
+            self.list.push(DrawCommand::FillRoundedRect { rect, top, bottom });
+            return;
+        }
+        let mut path = Path::new();
+        path.add_rounded_rect(
+            Rect::new(
+                rect.x as f32,
+                rect.y as f32,
+                rect.width as f32,
+                rect.height as f32,
+            ),
+            rect.radius as f32,
+        );
+        let paint = if top == bottom {
+            Paint::solid(top)
+        } else {
+            Paint {
+                brush: crate::core::Brush::LinearGradient {
+                    from: to_device.map_point(Point::new(rect.x as f32, rect.y as f32)),
+                    to: to_device.map_point(Point::new(
+                        rect.x as f32,
+                        (rect.y + rect.height as i128) as f32,
+                    )),
+                    top,
+                    bottom,
+                },
+                ..Paint::default()
+            }
+        };
+        self.list.push(DrawCommand::DrawPath {
+            path,
+            transform: to_device,
+            paint,
+        });
+    }
+
+    /// Elevation shadow: native command when untransformed;
+    /// under a transform, an expanded rounded-rect path with
+    /// the shadow peak alpha (blur is dropped — documented
+    /// approximation, geometry stays exact).
+    fn push_shadow(&mut self, rect: RoundedRect, depth: u8, to_device: Transform2D) {
+        if to_device.is_identity() {
+            self.list.push(DrawCommand::DrawShadow { rect, depth });
+            return;
+        }
+        let expand = f32::from(depth);
+        let logical = Rect::new(
+            rect.x as f32 - expand,
+            rect.y as f32 - expand * 0.5,
+            rect.width as f32 + 2.0 * expand,
+            rect.height as f32 + 2.0 * expand,
+        );
+        let mut path = Path::new();
+        path.add_rounded_rect(logical, rect.radius as f32 + expand);
+        let peak = (24.0 + f64::from(depth.min(16)) * 3.0).round().clamp(0.0, 255.0) as u8;
+        self.list.push(DrawCommand::DrawPath {
+            path,
+            transform: to_device,
+            paint: Paint {
+                brush: crate::core::Brush::Solid(Color(0, 0, 0)),
+                opacity: peak,
+                ..Paint::default()
+            },
+        });
+    }
+
     pub(super) fn paint(
         &mut self,
         layout: &Layout<'_>,
         x: i128,
         y: i128,
         clip: Clip,
+        to_device: Transform2D,
         suppress_overflow: bool,
         path: &mut Vec<usize>,
     ) {
-        let Some(bounds) = clip.intersect(x, y, layout.width, layout.height) else {
-            // LAY-07 (Phase M03): zero-size nodes intersect
-            // nothing and would otherwise escape the
-            // inspector entirely (a zero-height Scroll with
-            // content renders nothing, silently). In debug
-            // builds, still visit degenerate subtrees so
-            // the overlay can report them.
-            #[cfg(debug_assertions)]
-            {
-                if matches!(layout.view.content, Content::Scroll { .. }) && layout.height == 0 {
-                    self.debug_overlay(layout, x, y, suppress_overflow, path);
-                } else if layout.width == 0 || layout.height == 0 {
-                    let content_x = x + layout.view.padding as i128;
-                    let content_y = y + layout.view.padding as i128;
-                    for (dx, dy, child) in &layout.children {
-                        self.paint(
-                            child,
-                            content_x + *dx as i128,
-                            content_y + *dy as i128,
-                            clip,
-                            suppress_overflow,
-                            path,
-                        );
+        // Render transformation accumulated for this subtree
+        // (M06.2): `to_device` maps layout space to device
+        // space. A Transform node composes its local matrix
+        // around its resolved origin; a singular or non-finite
+        // accumulation paints nothing and registers nothing.
+        let to_device = match &layout.view.content {
+            Content::Transform {
+                transform,
+                origin,
+                ..
+            } => {
+                let local = if transform.is_finite() {
+                    *transform
+                } else {
+                    Transform2D::IDENTITY
+                };
+                let (ox, oy) = origin.resolve(layout.width as f32, layout.height as f32);
+                let wrap = Transform2D::from_translation(ox, oy)
+                    .concat(local)
+                    .concat(Transform2D::from_translation(-ox, -oy));
+                let composed = to_device
+                    .concat(Transform2D::from_translation(x as f32, y as f32))
+                    .concat(wrap)
+                    .concat(Transform2D::from_translation(-(x as f32), -(y as f32)));
+                if composed.inverse().is_none() {
+                    return;
+                }
+                composed
+            }
+            _ => to_device,
+        };
+        let intersected = clip.intersect(x, y, layout.width, layout.height);
+        // Under a non-identity transform the layout-space rect
+        // may be disjoint from the layout clip while its device
+        // image still intersects the device clip: paint proceeds
+        // (device clips decide visibility) with empty hit bounds.
+        let transformed_disjoint = intersected.is_none() && !to_device.is_identity();
+        let bounds = match intersected {
+            Some(bounds) => bounds,
+            None if transformed_disjoint => Clip {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            None => {
+                // LAY-07 (Phase M03): zero-size nodes intersect
+                // nothing and would otherwise escape the
+                // inspector entirely (a zero-height Scroll with
+                // content renders nothing, silently). In debug
+                // builds, still visit degenerate subtrees so
+                // the overlay can report them.
+                #[cfg(debug_assertions)]
+                {
+                    if matches!(layout.view.content, Content::Scroll { .. }) && layout.height == 0 {
+                        self.debug_overlay(layout, x, y, suppress_overflow, path);
+                    } else if layout.width == 0 || layout.height == 0 {
+                        let content_x = x + layout.view.padding as i128;
+                        let content_y = y + layout.view.padding as i128;
+                        for (dx, dy, child) in &layout.children {
+                            self.paint(
+                                child,
+                                content_x + *dx as i128,
+                                content_y + *dy as i128,
+                                clip,
+                                to_device,
+                                suppress_overflow,
+                                path,
+                            );
+                        }
                     }
                 }
+                return;
             }
-            return;
         };
         // Visual effects wrap the whole subtree (background,
         // content and children) in an offscreen layer. Layout
@@ -105,6 +244,31 @@ impl<'list> Compositor<'list> {
             layout.width as f32,
             layout.height as f32,
         );
+        // Layout-space rect backing device clip pushes: the
+        // ancestor-intersected bounds, or the full node rect
+        // when layout-disjoint but device-intersecting.
+        let clip_rect = if transformed_disjoint {
+            node_rect
+        } else {
+            Rect::new(
+                bounds.left as f32,
+                bounds.top as f32,
+                (bounds.right - bounds.left) as f32,
+                (bounds.bottom - bounds.top) as f32,
+            )
+        };
+        let device_inverse = if to_device.is_identity() {
+            None
+        } else {
+            to_device.inverse()
+        };
+        let device_bounds = |rect: Rect| -> Rect {
+            if to_device.is_identity() {
+                rect
+            } else {
+                to_device.map_rect(rect)
+            }
+        };
         // Semantics collection (Phase 07G): nodes are
         // recorded in paint order with logical bounds;
         // keyless ids derive from role+label+ordinal so
@@ -127,7 +291,10 @@ impl<'list> Compositor<'list> {
                 label: desc.label.clone(),
                 description: desc.description.clone(),
                 value: desc.value.clone(),
-                bounds: (node_rect.x, node_rect.y, node_rect.width, node_rect.height),
+                bounds: {
+                    let b = device_bounds(node_rect);
+                    (b.x, b.y, b.width, b.height)
+                },
                 button_id: layout.view.button,
                 widget_key: desc.widget_key.clone(),
                 enabled: desc.enabled,
@@ -143,7 +310,7 @@ impl<'list> Compositor<'list> {
             .filter(|s| *s > 0.0 && s.is_finite())
         {
             self.list.push(DrawCommand::DrawBackdropBlur {
-                rect: node_rect,
+                rect: device_bounds(node_rect),
                 sigma,
                 opacity: 255,
             });
@@ -151,7 +318,7 @@ impl<'list> Compositor<'list> {
         if let Some(options) = layer_options {
             self.list.push(DrawCommand::BeginLayer {
                 options,
-                bounds: Some(node_rect),
+                bounds: Some(device_bounds(node_rect)),
             });
         }
         if let Some(top) = layout.view.background {
@@ -178,7 +345,7 @@ impl<'list> Compositor<'list> {
                 radius,
             };
             if depth > 0 {
-                self.list.push(DrawCommand::DrawShadow { rect, depth });
+                self.push_shadow(rect, depth, to_device);
             }
             let bottom = tint(layout.view.gradient_end.unwrap_or(top));
             let top = tint(top);
@@ -187,35 +354,31 @@ impl<'list> Compositor<'list> {
             // clip is what guarantees shared edges with no gaps.
             // The shadow, instead, used the inherited clip
             // (emitted above, outside this Push/Pop).
-            self.list.push(DrawCommand::PushClip(bounds));
+            self.push_clip(bounds, clip_rect, to_device);
             if let Some(outline) = layout.view.outline {
                 // Border = full fill + inset interior, as the
                 // former two-step paint_surface did.
-                self.list.push(DrawCommand::FillRoundedRect {
-                    rect,
-                    top: outline,
-                    bottom: outline,
-                });
+                self.push_fill(rect, outline, outline, to_device);
                 if layout.width > 2 && layout.height > 2 {
-                    self.list.push(DrawCommand::FillRoundedRect {
-                        rect: rect.inset(),
-                        top,
-                        bottom,
-                    });
+                    self.push_fill(rect.inset(), top, bottom, to_device);
                 }
             } else {
-                self.list
-                    .push(DrawCommand::FillRoundedRect { rect, top, bottom });
+                self.push_fill(rect, top, bottom, to_device);
             }
             self.list.push(DrawCommand::PopClip);
         }
         if let Some(id) = layout.view.button {
-            self.hit_areas.push(HitArea { id, clip: bounds });
+            self.hit_areas.push(HitArea {
+                id,
+                clip: bounds,
+                inverse: device_inverse,
+            });
         }
         for key in &layout.view.gesture_detectors {
             self.detector_areas.push(DetectorArea {
                 key: key.clone(),
                 clip: bounds,
+                inverse: device_inverse,
             });
         }
         // OverflowPolicy::Clip (Phase 07H.2): clip the
@@ -234,9 +397,10 @@ impl<'list> Compositor<'list> {
                     | Content::TextField { .. }
                     | Content::Image(..)
                     | Content::Scroll { .. }
+                    | Content::Transform { .. }
             );
         if clip_for_content {
-            self.list.push(DrawCommand::PushClip(bounds));
+            self.push_clip(bounds, clip_rect, to_device);
         }
         let content_x = x + layout.view.padding as i128;
         let content_y = y + layout.view.padding as i128;
@@ -244,7 +408,7 @@ impl<'list> Compositor<'list> {
             Content::Image(image, _, _, opacity) => {
                 let inset = layout.view.padding.saturating_mul(2);
                 // The image also painted with clip = bounds.
-                self.list.push(DrawCommand::PushClip(bounds));
+                self.push_clip(bounds, clip_rect, to_device);
                 self.list.push(DrawCommand::DrawImage {
                     image: *image,
                     rect: RoundedRect {
@@ -255,6 +419,7 @@ impl<'list> Compositor<'list> {
                         radius: layout.view.radius,
                     },
                     opacity: *opacity,
+                    transform: to_device,
                 });
                 self.list.push(DrawCommand::PopClip);
             }
@@ -286,6 +451,7 @@ impl<'list> Compositor<'list> {
                     wrap: *wrap,
                     align: *align,
                     max_width: Some(inner_width as f32),
+                    transform: to_device,
                 });
             }
             Content::Scroll {
@@ -324,6 +490,17 @@ impl<'list> Compositor<'list> {
                     self.scroll_areas.push(ScrollArea {
                         id: *id,
                         clip: viewport,
+                        inverse: device_inverse,
+                        device_aabb: if to_device.is_identity() {
+                            None
+                        } else {
+                            Some(to_device.map_rect(Rect::new(
+                                viewport.left as f32,
+                                viewport.top as f32,
+                                (viewport.right - viewport.left) as f32,
+                                (viewport.bottom - viewport.top) as f32,
+                            )))
+                        },
                         direction: *direction,
                         physics: *physics,
                         max_offset,
@@ -341,7 +518,13 @@ impl<'list> Compositor<'list> {
                     if let Some(content_clip) =
                         viewport.intersect(child_x, child_y, child.width, child.height)
                     {
-                        self.list.push(DrawCommand::PushClip(content_clip));
+                        let viewport_rect = Rect::new(
+                            viewport.left as f32,
+                            viewport.top as f32,
+                            (viewport.right - viewport.left) as f32,
+                            (viewport.bottom - viewport.top) as f32,
+                        );
+                        self.push_clip(content_clip, viewport_rect, to_device);
                         self.push_debug_path(path, 0);
                         // The Scroll node itself is exempt
                         // (its content extent is the scrollable
@@ -357,6 +540,7 @@ impl<'list> Compositor<'list> {
                             child_x,
                             child_y,
                             content_clip,
+                            to_device,
                             suppress_overflow,
                             path,
                         );
@@ -415,23 +599,24 @@ impl<'list> Compositor<'list> {
                 // All field content goes under its bounds: the
                 // clip the former walk passed to selection,
                 // typography and cursor alike.
-                self.list.push(DrawCommand::PushClip(bounds));
+                self.push_clip(bounds, clip_rect, to_device);
                 // Fondo de selección (antes del texto).
                 if selection.1 > selection.0 {
                     let x0 = content_x + pos_of(selection.0) as i128 - eff_i;
                     let x1 = content_x + pos_of(selection.1) as i128 - eff_i;
                     if x1 > x0 {
-                        self.list.push(DrawCommand::FillRoundedRect {
-                            rect: RoundedRect {
+                        self.push_fill(
+                            RoundedRect {
                                 x: x0,
                                 y: content_y,
                                 width: (x1 - x0) as usize,
                                 height: inner_h,
                                 radius: 0,
                             },
-                            top: *selection_color,
-                            bottom: *selection_color,
-                        });
+                            *selection_color,
+                            *selection_color,
+                            to_device,
+                        );
                     }
                 }
                 // Hit-testing tipográfico (posiciones absolutas).
@@ -441,11 +626,12 @@ impl<'list> Compositor<'list> {
                         .iter()
                         .map(|&(byte, x)| (byte, content_x + x as i128 - eff_i))
                         .collect();
-                    self.text_areas.push(TextHitArea { id, positions });
+                    self.text_areas.push(TextHitArea { id, positions, inverse: device_inverse });
                 }
                 self.list.push(DrawCommand::DrawText {
                     x: content_x - eff_i,
                     y: content_y,
+                    transform: to_device,
                     value: shown.to_string(),
                     color: if text.is_empty() {
                         *placeholder_color
@@ -461,34 +647,64 @@ impl<'list> Compositor<'list> {
                 // Cursor (sobre texto y selección).
                 if let Some(cursor_offset) = cursor {
                     let cx = content_x + pos_of(*cursor_offset) as i128 - eff_i;
-                    self.list.push(DrawCommand::FillRoundedRect {
-                        rect: RoundedRect {
+                    self.push_fill(
+                        RoundedRect {
                             x: cx,
                             y: content_y,
                             width: 1,
                             height: inner_h,
                             radius: 0,
                         },
-                        top: *cursor_color,
-                        bottom: *cursor_color,
-                    });
+                        *cursor_color,
+                        *cursor_color,
+                        to_device,
+                    );
                 }
                 self.list.push(DrawCommand::PopClip);
             }
             Content::Custom(paint) => {
                 // Custom vector content paints under its bounds,
                 // in local coordinates from the content origin.
-                self.list.push(DrawCommand::PushClip(bounds));
+                self.push_clip(bounds, clip_rect, to_device);
                 {
                     let mut canvas =
                         Canvas::with_origin(self.list, content_x as f32, content_y as f32);
+                    canvas.premultiply_global(to_device);
+                    canvas.set_local_bounds(Rect::new(
+                        0.0,
+                        0.0,
+                        layout.width.saturating_sub(layout.view.padding.saturating_mul(2)) as f32,
+                        layout.height.saturating_sub(layout.view.padding.saturating_mul(2)) as f32,
+                    ));
                     paint.paint(&mut canvas);
                 }
                 self.list.push(DrawCommand::PopClip);
             }
+            Content::Transform { .. } => {
+                // Passthrough with the composed transform already
+                // folded into `to_device` at entry. No clip is
+                // pushed here: a render transform is layout-
+                // transparent, so visual overflow beyond the
+                // layout rect must not be clipped by this node
+                // (ancestor clips still apply on the stack).
+                let (dx, dy, child) = &layout.children[0];
+                self.push_debug_path(path, 0);
+                let child_suppress = suppress_overflow
+                    || layout.view.overflow_policy == crate::OverflowPolicy::Allow;
+                self.paint(
+                    child,
+                    content_x + *dx as i128,
+                    content_y + *dy as i128,
+                    bounds,
+                    to_device,
+                    child_suppress,
+                    path,
+                );
+                self.pop_debug_path(path);
+            }
             Content::Box { .. } | Content::Reveal(..) | Content::SafeArea { .. } => {
                 let (dx, dy, child) = &layout.children[0];
-                self.list.push(DrawCommand::PushClip(bounds));
+                self.push_clip(bounds, clip_rect, to_device);
                 self.push_debug_path(path, 0);
                 // OverflowPolicy::Allow is inherited: an
                 // allowing container opts its whole subtree
@@ -500,6 +716,7 @@ impl<'list> Compositor<'list> {
                     content_x + *dx as i128,
                     content_y + *dy as i128,
                     bounds,
+                    to_device,
                     child_suppress,
                     path,
                 );
@@ -525,6 +742,7 @@ impl<'list> Compositor<'list> {
                         content_x + *dx as i128,
                         content_y + *dy as i128,
                         clip,
+                        to_device,
                         suppress,
                         path,
                     );
@@ -882,5 +1100,6 @@ fn overflow_kind_name(layout: &Layout<'_>) -> &'static str {
         Content::Reveal(..) => "Reveal",
         Content::Custom(_) => "Custom",
         Content::SafeArea { .. } => "SafeArea",
+        Content::Transform { .. } => "Transform",
     }
 }

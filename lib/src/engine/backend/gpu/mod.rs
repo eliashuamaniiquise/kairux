@@ -30,7 +30,7 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use crate::Color;
-use crate::core::{ColorA, Paint, Point, Premultiplied, Rect};
+use crate::core::{ColorA, Paint, Point, Premultiplied, Rect, Transform2D};
 use crate::typography::{FontManager, FontManagerError, GammaMode, Glyph, LayoutConfig, TextWrap};
 
 use self::path_mask_cache::{MaskKey, PathMaskCache};
@@ -2490,6 +2490,7 @@ impl GpuBackend {
         image: crate::widgets::RgbImage,
         rect: RoundedRect,
         opacity: u8,
+        transform: Transform2D,
         set: VkDescriptorSet,
         layout: VkPipelineLayout,
     ) -> GpuResult<()> {
@@ -2526,9 +2527,13 @@ impl GpuBackend {
                 (x, y1, 0.0, 1.0),
             ];
             for (px, py, cu, cv) in corners {
+                // NDC follows the transformed corners; the
+                // shader's rounded-corner test keeps the local
+                // (pre-transform) coordinates in the attributes.
+                let device = transform.map_point(crate::core::Point::new(px, py));
                 self.image_vertices.extend_from_slice(&[
-                    self.rec_ndc_x(px * density),
-                    self.rec_ndc_y(py * density),
+                    self.rec_ndc_x(device.x * density),
+                    self.rec_ndc_y(device.y * density),
                     px,
                     py,
                     logical.x,
@@ -2620,7 +2625,7 @@ impl GpuBackend {
             w: u32,
             h: u32,
         }
-        let mut builders: Vec<Option<(Vec<Tentative>, Color)>> =
+        let mut builders: Vec<Option<(Vec<Tentative>, Color, Transform2D)>> =
             (0..commands.len()).map(|_| None).collect();
         let mut pending: Vec<(self::glyph_atlas::GlyphKey, Glyph)> = Vec::new();
         let mut pending_keys: std::collections::HashSet<self::glyph_atlas::GlyphKey> =
@@ -2637,6 +2642,7 @@ impl GpuBackend {
                 wrap,
                 align,
                 max_width,
+                transform,
             } = command
             else {
                 continue;
@@ -2701,7 +2707,7 @@ impl GpuBackend {
                     });
                 }
             }
-            builders[idx] = Some((quads, *color));
+            builders[idx] = Some((quads, *color, *transform));
         }
         if !pending.is_empty() {
             self.upload_glyphs_batch(&pending)?;
@@ -2714,7 +2720,7 @@ impl GpuBackend {
         let gamma_linear = fonts.gamma_mode() == GammaMode::Linear;
         let mut total_quads = 0usize;
         for (idx, builder) in builders.into_iter().enumerate() {
-            if let Some((tentative, color)) = builder {
+            if let Some((tentative, color, transform)) = builder {
                 let mut quads = Vec::new();
                 for t in tentative {
                     if let Some(rect) = self.atlas.peek(&t.key) {
@@ -2738,6 +2744,7 @@ impl GpuBackend {
                     quads,
                     color,
                     gamma_linear,
+                    transform,
                 });
             }
         }
@@ -3104,6 +3111,19 @@ impl GpuBackend {
             } else {
                 0.0
             };
+            // Physical-space form of the run transform:
+            // S(density) ∘ T ∘ S(1/density) over quad coords,
+            // which are already physical pixels.
+            let phys_transform = {
+                let d = if self.density > 0.0 && self.density.is_finite() {
+                    self.density
+                } else {
+                    1.0
+                };
+                Transform2D::from_scale(d, d)
+                    .concat(run.transform)
+                    .concat(Transform2D::from_scale(1.0 / d, 1.0 / d))
+            };
             let mut cur_page: Option<usize> = None;
             let mut first_index = 0u32;
             let mut count = 0u32;
@@ -3151,9 +3171,10 @@ impl GpuBackend {
                     (x, y1, quad.uv[0], quad.uv[3]),
                 ];
                 for (px, py, u, v) in corners {
+                    let device = phys_transform.map_point(crate::core::Point::new(px, py));
                     self.text_vertices.extend_from_slice(&[
-                        self.rec_ndc_x(px),
-                        self.rec_ndc_y(py),
+                        self.rec_ndc_x(device.x),
+                        self.rec_ndc_y(device.y),
                         u,
                         v,
                         color[0],
@@ -5851,6 +5872,7 @@ impl GpuBackend {
                         image,
                         rect,
                         opacity,
+                        transform,
                     } => {
                         flush_batch!();
                         begin_a!();
@@ -5906,6 +5928,7 @@ impl GpuBackend {
                                             *image,
                                             *rect,
                                             *opacity,
+                                            *transform,
                                             set,
                                             image_layout,
                                         )?;
@@ -8128,6 +8151,9 @@ struct PreparedRun {
     quads: Vec<PreparedGlyphQuad>,
     color: Color,
     gamma_linear: bool,
+    /// Layout→device render transform of the source command
+    /// (identity for untransformed runs).
+    transform: Transform2D,
 }
 
 /// One prepared vector path: coverage-mask descriptor set

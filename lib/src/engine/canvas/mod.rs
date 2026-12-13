@@ -41,6 +41,7 @@ enum CanvasClip {
 pub(super) struct Canvas<'list> {
     list: &'list mut DisplayList,
     transform: Transform2D,
+    local_bounds: Rect,
     clips: Vec<CanvasClip>,
     /// Clip depth recorded at each open layer (restore_layer
     /// truncates silently: the backend truncates too).
@@ -54,6 +55,7 @@ impl<'list> Canvas<'list> {
         Self {
             list,
             transform: Transform2D::IDENTITY,
+            local_bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
             clips: Vec::new(),
             layers: Vec::new(),
             masks: 0,
@@ -68,6 +70,19 @@ impl<'list> Canvas<'list> {
             transform: Transform2D::from_translation(dx, dy),
             ..Self::new(list)
         }
+    }
+
+    /// Pre-multiplies an outer (ancestor) transform: device =
+    /// `outer ∘ canvas ∘ local` from here on (M06.2 subtree
+    /// transforms applied around custom paint).
+    pub(super) fn premultiply_global(&mut self, outer: Transform2D) {
+        self.transform = outer.concat(self.transform);
+    }
+
+    /// Sets the authoritative resolved local bounds handed to
+    /// the painter via `PaintSink::local_bounds` (LAY-15).
+    pub(super) fn set_local_bounds(&mut self, bounds: Rect) {
+        self.local_bounds = bounds;
     }
 
     fn emit_path(&mut self, path: Path, paint: &Paint) {
@@ -200,6 +215,10 @@ impl<'list> Canvas<'list> {
 }
 
 impl PaintSink for Canvas<'_> {
+    fn local_bounds(&self) -> Rect {
+        self.local_bounds
+    }
+
     fn draw_rect(&mut self, rect: Rect, paint: &Paint) {
         if self.fill_fast_path(rect, 0.0, paint) {
             return;
@@ -248,29 +267,22 @@ impl PaintSink for Canvas<'_> {
         if text.is_empty() {
             return;
         }
-        // Position through the canvas transform; font size
-        // scales by the transform's average linear scale
-        // (same policy as stroke width scaling).
-        let det = self.transform.determinant().abs();
-        let scale = det.sqrt();
-        let scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
-        let mut scaled = *style;
-        scaled.size *= scale;
-        let p = self.transform.map_point(at);
+        // Exact transformed text (M06.2): the run is emitted in
+        // canvas-local coordinates with the full canvas
+        // transform; executors map glyph geometry by it
+        // (rotation included), replacing the former
+        // position-map + font-scale approximation.
         self.list.push(DrawCommand::DrawText {
-            x: p.x as i128,
-            y: p.y as i128,
+            x: at.x.round() as i128,
+            y: at.y.round() as i128,
             value: text.to_string(),
             color,
             family: family.clone(),
-            style: scaled,
+            style: *style,
             wrap: crate::typography::TextWrap::None,
             align: crate::typography::TextAlign::Start,
             max_width: None,
+            transform: self.transform,
         });
     }
 

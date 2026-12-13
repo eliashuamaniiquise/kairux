@@ -21,9 +21,36 @@ type NodeBoundsEntry = (DamageRect, u64, bool);
 /// Previous-frame node bounds by structural identity.
 type NodeBoundsMap = HashMap<u64, NodeBoundsEntry>;
 
+/// Exact point-in-clip test in layout space: with an inverse
+/// transform the device point is mapped back first (M06.2);
+/// singular inverses never reach here (registration skips
+/// singular accumulations), but a missing inverse on a
+/// transformed area also reads as no-hit rather than guessing.
+pub(super) fn area_contains(
+    clip: &Clip,
+    inverse: Option<crate::core::Transform2D>,
+    x: usize,
+    y: usize,
+) -> bool {
+    match inverse {
+        None => clip.contains(x, y),
+        Some(inverse) => {
+            // Stored inverse already maps device → layout.
+            let layout = inverse.map_point(crate::core::Point::new(x as f32, y as f32));
+            layout.x >= clip.left as f32
+                && layout.y >= clip.top as f32
+                && layout.x < clip.right as f32
+                && layout.y < clip.bottom as f32
+        }
+    }
+}
+
 pub(super) struct HitArea {
     pub(super) id: ButtonId,
     pub(super) clip: Clip,
+    /// Device→layout inverse when registered under a render
+    /// transform (M06.2); `None` = axis-aligned identity.
+    pub(super) inverse: Option<crate::core::Transform2D>,
 }
 
 /// Typographic hit areas recorded when painting a text
@@ -31,17 +58,26 @@ pub(super) struct HitArea {
 pub(super) struct TextHitArea {
     pub(super) id: ButtonId,
     pub(super) positions: Vec<(usize, i128)>,
+    /// Device→layout inverse under a render transform.
+    pub(super) inverse: Option<crate::core::Transform2D>,
 }
 
 pub(super) struct DetectorArea {
     pub(super) key: crate::widgets::WidgetKey,
     pub(super) clip: Clip,
+    /// Device→layout inverse under a render transform.
+    pub(super) inverse: Option<crate::core::Transform2D>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct ScrollArea {
     pub(crate) id: ScrollId,
     pub(crate) clip: Clip,
+    /// Device→layout inverse under a render transform.
+    pub(crate) inverse: Option<crate::core::Transform2D>,
+    /// Device-space AABB of the transformed viewport
+    /// (broad phase for inverse hit tests).
+    pub(crate) device_aabb: Option<crate::core::Rect>,
     pub(crate) direction: crate::core::ScrollDirection,
     pub(crate) physics: crate::core::ScrollPhysics,
     pub(crate) max_offset: (f32, f32),
@@ -451,6 +487,11 @@ pub struct Frame {
     /// Previous frame's absolute node bounds by identity
     /// path (damage tracking baseline).
     prev_bounds: NodeBoundsMap,
+    /// Whether the previous computed frame contained a render
+    /// transform (M06.2): forces full damage while either side
+    /// is transformed, since layout-space damage rects cannot
+    /// bound transformed pixels safely.
+    prev_had_transform: bool,
     /// Retained owned DisplayList + its plan key (06C):
     /// (layout hash, paint hash, font generation,
     /// pressed hash, scroll hash) of the last executed frame.
@@ -622,6 +663,7 @@ impl Frame {
             layout_cache: super::layout_cache::LayoutCache::default(),
             layout_cache_enabled: true,
             prev_bounds: std::collections::HashMap::new(),
+            prev_had_transform: false,
             prev_owned: Vec::new(),
             prev_paint_key: None,
             prev_scroll_offsets: HashMap::new(),
@@ -989,7 +1031,7 @@ impl Frame {
                 damage: &damage_rects,
             };
             let mut debug_path: Vec<usize> = Vec::new();
-            compositor.paint(&layout, 0, 0, clip, false, &mut debug_path);
+            compositor.paint(&layout, 0, 0, clip, crate::core::Transform2D::IDENTITY, false, &mut debug_path);
             #[cfg(debug_assertions)]
             compositor.debug_root_overlays();
         }
@@ -1258,7 +1300,7 @@ impl Frame {
         self.detector_areas
             .iter()
             .rev()
-            .filter(|area| area.clip.contains(x, y))
+            .filter(|area| area_contains(&area.clip, area.inverse, x, y))
             .map(|area| area.key.clone())
             .collect()
     }
@@ -1271,7 +1313,7 @@ impl Frame {
         self.hit_areas
             .iter()
             .rev()
-            .find(|area| area.clip.contains(x, y))
+            .find(|area| area_contains(&area.clip, area.inverse, x, y))
             .map(|area| area.id)
     }
 
@@ -1343,9 +1385,16 @@ impl Frame {
     /// Offset UTF-8 más cercano a `(x, y)` en el área tipográfica
     /// del botón indicado (desempate: menor offset). `None` si el
     /// botón no es un campo de texto registrado en el último render.
-    pub fn text_hit_offset(&self, id: ButtonId, x: usize, _y: usize) -> Option<usize> {
+    pub fn text_hit_offset(&self, id: ButtonId, x: usize, y: usize) -> Option<usize> {
         let area = self.text_areas.iter().rev().find(|area| area.id == id)?;
-        let target = x as i128;
+        // Under a render transform the query point is mapped
+        // back into layout space before nearest-boundary lookup.
+        let target = match area.inverse {
+            Some(inverse) => inverse
+                .map_point(crate::core::Point::new(x as f32, y as f32))
+                .x as i128,
+            None => x as i128,
+        };
         let mut best: Option<(usize, i128)> = None;
         for &(offset, pos_x) in &area.positions {
             let distance = (pos_x - target).abs();
@@ -1420,7 +1469,17 @@ impl Frame {
         self.scroll_areas
             .iter()
             .rev()
-            .filter(|area| area.clip.contains(x, y))
+            .filter(|area| {
+                // Broad phase on the device AABB, exact test in
+                // layout space via the inverse transform.
+                if let Some(aabb) = area.device_aabb {
+                    let (px, py) = (x as f32, y as f32);
+                    if px < aabb.x || py < aabb.y || px >= aabb.x + aabb.width || py >= aabb.y + aabb.height {
+                        return false;
+                    }
+                }
+                area_contains(&area.clip, area.inverse, x, y)
+            })
             .copied()
             .collect()
     }
@@ -1771,6 +1830,13 @@ fn paints_self(view: &View) -> bool {
     )
 }
 
+/// Whether the layout tree contains any render-transform node
+/// with a non-identity, finite matrix (M06.2 damage fallback).
+fn layout_has_transform(layout: &Layout<'_>) -> bool {
+    let own = matches!(&layout.view.content, crate::Content::Transform { transform, .. } if transform.is_finite() && !transform.is_identity());
+    own || layout.children.iter().any(|(_, _, child)| layout_has_transform(child))
+}
+
 fn collect_bounds(
     layout: &Layout<'_>,
     abs_x: i32,
@@ -1828,6 +1894,22 @@ impl Frame {
         width: usize,
         height: usize,
     ) -> (usize, f64, bool, Vec<DamageRect>) {
+        // Transformed subtrees (M06.2 §17): layout-space damage
+        // rects cannot bound device pixels, so any frame whose
+        // current or previous tree contains a Transform node
+        // takes the full-damage fallback until transforms leave
+        // the tree again. Correctness over partial savings.
+        let had_transform = layout_has_transform(layout);
+        if had_transform || self.prev_had_transform {
+            let mut new_bounds: NodeBoundsMap = HashMap::new();
+            let mut path = Vec::new();
+            collect_bounds(layout, 0, 0, &mut path, &mut new_bounds);
+            self.prev_bounds = new_bounds;
+            self.prev_scroll_offsets = self.scroll_states.clone();
+            self.prev_had_transform = had_transform;
+            return (1, 100.0, true, Vec::new());
+        }
+        self.prev_had_transform = false;
         // Scroll changes move content we do not track per
         // node: conservative full damage (06C.2).
         if self.prev_scroll_offsets != self.scroll_states {
