@@ -3,14 +3,21 @@ use super::{responsive_row, section, wrapped_text};
 use crate::material::MaterialTheme;
 use crate::ui;
 use crate::widgets::{
-    Align, BuildContext, Button, Center, Container, LayoutBuilder, Padding, Positioned, SafeArea,
-    Stack, Text, WidgetKey,
+    Align, BuildContext, Button, Center, Container, GestureDetector, LayoutBuilder, Padding,
+    Positioned, SafeArea, Signal, Stack, Text, Transform, WidgetKey,
 };
 use crate::{
     BoxConstraints, ButtonId, Color, Column, ConstrainedBox, CrossAxisAlignment, EdgePadding,
     Expanded, HorizontalAlignment, LayoutDebugConfig, MainAxisAlignment, OverflowPolicy,
     Row, ScrollId, SizedBox, Spacer, VerticalAlignment, View,
 };
+
+/// Render-transform demo state (M06.2).
+#[derive(Clone)]
+struct TransformDemoState {
+    taps: Signal<u32>,
+    scale: Signal<f32>,
+}
 
 /// Phase 07H.2 diagnostics demo state (buttons 1700..).
 struct LayoutDiagState {
@@ -565,6 +572,88 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "ui! declarativo (M02)",
             "Length, SafeArea, if/for, Scroll, eventos por id y un Slider con estado escritos con la macro ui!.",
             ui_demo,
+        ))
+        .child(section(
+            theme,
+            "Render transforms (M06.2)",
+            "Layout is untouched: rotation, scale and translation paint around the transform origin, hit testing follows the inverse transform, and drag changes the gesture-driven scale.",
+            {
+                let demo = ctx
+                    .state::<TransformDemoState>(
+                        &WidgetKey::new("gallery-layout", "transform"),
+                        || TransformDemoState {
+                            taps: Signal::new(0),
+                            scale: Signal::new(1.0),
+                        },
+                    )
+                    .clone();
+                let taps = demo.taps.clone();
+                let gesture_scale = demo.scale.clone();
+                Column::new()
+                    .spacing(10)
+                    .child(
+                        Row::new()
+                            .spacing(16)
+                            .child(
+                                Transform::new()
+                                    .rotation(0.6)
+                                    .child(bx(RED, 56, 28)),
+                            )
+                            .child(
+                                Transform::new()
+                                    .scale(1.6)
+                                    .child(bx(GREEN, 40, 24)),
+                            )
+                            .child(
+                                Transform::new()
+                                    .translation(0.0, 10.0)
+                                    .child(bx(BLUE, 48, 24)),
+                            ),
+                    )
+                    .child(
+                        Row::new()
+                            .spacing(12)
+                            .child(
+                                Transform::new()
+                                    .rotation(-0.25)
+                                    .child_ctx(
+                                        ctx,
+                                        Button::new(format!(
+                                            "rotated taps: {}",
+                                            ctx.observe(&demo.taps)
+                                        ))
+                                        .callback(ctx, "transform-tap", move || {
+                                            taps.set(taps.get() + 1);
+                                        }),
+                                    ),
+                            )
+                            .child(Text::new("button rotated -0.25 rad").color(ink)),
+                    )
+                    .child(
+                        GestureDetector::new()
+                            .key(WidgetKey::new("gallery-layout", "transform-gesture"))
+                            .on_pan_update(move |event| {
+                                let next = (gesture_scale.get()
+                                    + event.delta.1 * 0.005)
+                                    .clamp(0.4, 2.5);
+                                gesture_scale.set(next);
+                            })
+                            .child_ctx(
+                                ctx,
+                                Transform::new()
+                                    .scale(ctx.observe(&demo.scale))
+                                    .child(bx(RED, 48, 32)),
+                            ),
+                    )
+                    .child(
+                        Text::new(format!(
+                            "drag the red box vertically: scale {:.2} (pinch needs two fingers)",
+                            ctx.observe(&demo.scale)
+                        ))
+                        .color(ink),
+                    )
+                    .build()
+            },
         ))
         .build()
 }
