@@ -103,6 +103,66 @@ fn demo_key() -> WidgetKey {
     WidgetKey::new("gallery-reactive", "demo")
 }
 
+struct Counter {
+    name: &'static str,
+    step: u32,
+    total: Signal<u32>,
+}
+
+impl Counter {
+    fn new(name: &'static str, step: u32, total: Signal<u32>) -> Self {
+        Self { name, step, total }
+    }
+}
+
+impl crate::CtxWidget for Counter {
+    fn build_with_context(self, ctx: &mut BuildContext) -> View {
+        ctx.with_component(self.name, |ctx| {
+            let value = ctx.signal(&ctx.local_key("count"), || 0u32);
+            let count = ctx.observe(&value);
+            let label = format!("{}: {count} (+{})", self.name, self.step);
+            crate::ui!(ctx; Button(label) {
+                on_click: move || {
+                    value.update(|n| *n += self.step);
+                    self.total.update(|n| *n += self.step);
+                }
+            })
+        })
+    }
+}
+
+fn keyed_counters(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+    ctx.with_component("gallery-counters", |ctx| {
+        let total = ctx.signal(&ctx.local_key("total"), || 0u32);
+        let reverse = ctx.signal(&ctx.local_key("reverse"), || false);
+        let visible = ctx.signal(&ctx.local_key("visible"), || true);
+        let show = ctx.observe(&visible);
+        let mut items = [("Amber", 1), ("Blue", 2)];
+        if ctx.observe(&reverse) {
+            items.reverse();
+        }
+        let sum = ctx.observe(&total);
+        let toggle = if show { "Remove Blue" } else { "Restore Blue" };
+        let content = crate::ui!(ctx; Column {
+            spacing: 6,
+            Text(format!("Shared total: {sum}"))
+            for (name, step) in items {
+                if show || name != "Blue" {
+                    Counter(name, step, total.clone())
+                }
+            }
+            Button("Reverse order") {
+                on_click: move || reverse.update(|v| *v = !*v)
+            }
+            Button(toggle) {
+                on_click: move || visible.update(|v| *v = !*v)
+            }
+        });
+        section(theme, "Keyed counters",
+            "Reverse to keep each count. Restoring Blue resets only its local count.", content)
+    })
+}
+
 pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let _ = app;
     ctx.set_theme(theme.clone());
@@ -208,6 +268,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     Column::new()
         .spacing(16)
         .stretch()
+        .child(keyed_counters(theme, ctx))
         .child(section(
             theme,
             "Contador reactivo y derivado",
