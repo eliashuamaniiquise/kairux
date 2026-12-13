@@ -123,7 +123,7 @@ pub(super) trait RenderBackend {
     /// `FontManager` only to shape/rasterize text.
     fn execute(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError>;
 
@@ -200,7 +200,7 @@ pub(super) trait RenderBackend {
     /// fallback — callers check `supports_partial` first).
     fn execute_partial(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         _damage: &[crate::core::Rect],
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError> {
@@ -218,13 +218,13 @@ pub(super) trait RenderBackend {
 
     /// Whether this backend can execute every command in
     /// the scene (strict GPU preference rejects otherwise).
-    fn supports_scene(&self, commands: &[DrawCommand<'_>]) -> bool {
+    fn supports_scene(&self, commands: &[DrawCommand]) -> bool {
         self.unsupported_op(commands).is_none()
     }
 
     /// First unsupported operation in the scene, if any
     /// (diagnostics + strict-mode error messages).
-    fn unsupported_op(&self, _commands: &[DrawCommand<'_>]) -> Option<&'static str> {
+    fn unsupported_op(&self, _commands: &[DrawCommand]) -> Option<&'static str> {
         None
     }
 

@@ -3,7 +3,7 @@
 //! executed and discarded on every render).
 //!
 //! Buffer reuse is evaluated without unsafe: commands borrow
-//! texts from the `View` tree (`DrawCommand<'a>`), so the list
+//! texts from the `View` tree (`DrawCommand`), so the list
 //! cannot outlive the frame that generated it; creating it per
 //! frame costs one Vec allocation (measured in the phase
 //! benchmark) versus lifetime contortions to keep it. `clear()`
@@ -12,11 +12,11 @@
 use super::commands::DrawCommand;
 
 /// Ordered command sequence for one frame.
-pub(super) struct DisplayList<'a> {
-    commands: Vec<DrawCommand<'a>>,
+pub(super) struct DisplayList {
+    commands: Vec<DrawCommand>,
 }
 
-impl<'a> DisplayList<'a> {
+impl DisplayList {
     pub(super) fn new() -> Self {
         Self {
             commands: Vec::new(),
@@ -24,11 +24,11 @@ impl<'a> DisplayList<'a> {
     }
 
     /// Appends a command at the end (composition order).
-    pub(super) fn push(&mut self, command: DrawCommand<'a>) {
+    pub(super) fn push(&mut self, command: DrawCommand) {
         self.commands.push(command);
     }
 
-    pub(super) fn commands(&self) -> &[DrawCommand<'a>] {
+    pub(super) fn commands(&self) -> &[DrawCommand] {
         &self.commands
     }
 
@@ -53,11 +53,11 @@ impl<'a> DisplayList<'a> {
     /// the list's memory footprint, not counting borrowed
     /// resources (view texts and `'static` images).
     pub(super) fn estimated_bytes(&self) -> usize {
-        self.commands.capacity() * std::mem::size_of::<DrawCommand<'a>>()
+        self.commands.capacity() * std::mem::size_of::<DrawCommand>()
     }
 }
 
-impl<'a> Default for DisplayList<'a> {
+impl Default for DisplayList {
     fn default() -> Self {
         Self::new()
     }
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn empty_list_has_no_commands() {
-        let list: DisplayList<'_> = DisplayList::new();
+        let list: DisplayList = DisplayList::new();
         assert!(list.is_empty());
         assert_eq!(list.len(), 0);
         assert_eq!(list.estimated_bytes(), 0);
@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn push_preserves_order_and_clear_reuses_capacity() {
-        let mut list: DisplayList<'_> = DisplayList::new();
+        let mut list: DisplayList = DisplayList::new();
         list.push(DrawCommand::Clear(Color(1, 2, 3)));
         list.push(DrawCommand::PopClip);
         assert_eq!(list.len(), 2);
@@ -102,7 +102,7 @@ mod tests {
             right: 10,
             bottom: 10,
         };
-        let mut list: DisplayList<'_> = DisplayList::new();
+        let mut list: DisplayList = DisplayList::new();
         list.push(DrawCommand::PushClip(clip));
         list.push(DrawCommand::PushClip(clip));
         list.push(DrawCommand::PopClip);

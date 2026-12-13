@@ -131,3 +131,157 @@ pub fn geometry_from_layout(layout: &crate::typography::LayoutResult) -> TextGeo
         height: line.height,
     }
 }
+
+/// Geometría de texto multilínea: líneas ya compuestas
+/// (una `TextGeometry` por línea lógica, sin wrapping) con
+/// sus offsets iniciales en bytes dentro del buffer
+/// completo. Permite cursor por offset, hit-testing por
+/// punto y rectángulos de selección por línea (06E).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultilineTextGeometry {
+    lines: Vec<TextGeometry>,
+    line_starts: Vec<usize>,
+    line_height: f32,
+    width: f32,
+}
+
+impl MultilineTextGeometry {
+    /// Construye desde geometrías por línea y sus offsets
+    /// iniciales. `line_starts.len()` debe igualar el número
+    /// de líneas; una lista vacía equivale a una línea vacía.
+    pub fn new(
+        lines: Vec<TextGeometry>,
+        line_starts: Vec<usize>,
+        line_height: f32,
+        width: f32,
+    ) -> Self {
+        debug_assert_eq!(lines.len(), line_starts.len());
+        let (lines, line_starts) = if lines.is_empty() {
+            (vec![TextGeometry::empty()], vec![0])
+        } else {
+            (lines, line_starts)
+        };
+        Self {
+            lines,
+            line_starts,
+            line_height: line_height.max(1.0),
+            width,
+        }
+    }
+
+    /// Geometría desde un `LayoutResult` multilínea de un
+    /// único bloque de texto (los offsets por línea se
+    /// derivan de los glifos: inicio = byte del primer glifo
+    /// de la línea, o el fin de la anterior si está vacía).
+    pub fn from_layout_result(
+        layout: &crate::typography::LayoutResult,
+        text: &str,
+    ) -> Self {
+        if layout.lines.is_empty() {
+            return Self::new(vec![TextGeometry::empty()], vec![0], 1.0, 0.0);
+        }
+        let mut lines = Vec::with_capacity(layout.lines.len());
+        let mut starts = Vec::with_capacity(layout.lines.len());
+        let mut cursor = 0usize;
+        for line in &layout.lines {
+            let start = line
+                .glyphs
+                .first()
+                .map(|g| g.byte_index)
+                .unwrap_or(cursor);
+            starts.push(start);
+            lines.push(geometry_from_layout(&crate::typography::LayoutResult {
+                lines: vec![line.clone()],
+                ..layout.clone()
+            }));
+            cursor = line
+                .glyphs
+                .last()
+                .map(|g| g.byte_index + g.character.len_utf8())
+                .unwrap_or(start);
+            // Saltar el salto de línea entre líneas lógicas.
+            if text[cursor..].starts_with("\r\n") {
+                cursor += 2;
+            } else if text[cursor..].starts_with('\n') {
+                cursor += 1;
+            }
+        }
+        Self::new(lines, starts, layout.line_height, layout.width)
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn line_height(&self) -> f32 {
+        self.line_height
+    }
+
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    pub fn height(&self) -> f32 {
+        self.line_height * self.lines.len() as f32
+    }
+
+    pub fn line_start(&self, line: usize) -> usize {
+        self.line_starts.get(line).copied().unwrap_or(0)
+    }
+
+    pub fn line_geometry(&self, line: usize) -> Option<&TextGeometry> {
+        self.lines.get(line)
+    }
+
+    /// Línea que contiene `byte_offset` (la última si el
+    /// offset está en el salto final o más allá).
+    pub fn line_of(&self, byte_offset: usize) -> usize {
+        let mut line = 0;
+        for (index, &start) in self.line_starts.iter().enumerate() {
+            if start <= byte_offset {
+                line = index;
+            } else {
+                break;
+            }
+        }
+        line
+    }
+
+    /// Posición lógica `(x, y)` del cursor para un offset:
+    /// `y` es el borde superior de su línea.
+    pub fn cursor_position(&self, byte_offset: usize) -> (f32, f32) {
+        let line = self.line_of(byte_offset);
+        let local = byte_offset.saturating_sub(self.line_starts[line]);
+        let x = self.lines[line].cursor_x(local);
+        (x, line as f32 * self.line_height)
+    }
+
+    /// Offset de inserción más cercano al punto `(x, y)`
+    /// lógicos (misma regla de desempate que `hit_test`).
+    pub fn offset_at(&self, x: f32, y: f32) -> usize {
+        let line = ((y / self.line_height).floor() as i64)
+            .clamp(0, self.lines.len() as i64 - 1) as usize;
+        self.line_starts[line] + self.lines[line].hit_test(x)
+    }
+
+    /// Rectángulos `(x, y, ancho, alto)` de la selección
+    /// `[start, end)` por línea, sin segmentos de ancho cero
+    /// salvo el cursor colapsado (un rect de ancho 0).
+    pub fn selection_rects(&self, start: usize, end: usize) -> Vec<(f32, f32, f32, f32)> {
+        let (lo, hi) = (start.min(end), start.max(end));
+        let first = self.line_of(lo);
+        let last = self.line_of(hi);
+        let mut rects = Vec::new();
+        for line in first..=last {
+            let line_start = self.line_starts[line];
+            let geo = &self.lines[line];
+            let seg_lo = lo.saturating_sub(line_start);
+            let seg_hi = hi.saturating_sub(line_start);
+            let x0 = geo.cursor_x(seg_lo);
+            let x1 = geo.cursor_x(seg_hi);
+            let y = line as f32 * self.line_height;
+            rects.push((x0, y, (x1 - x0).max(0.0), self.line_height));
+        }
+        rects
+    }
+}

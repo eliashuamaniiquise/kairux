@@ -605,7 +605,7 @@ impl RenderBackend for CpuBackend {
 
     fn execute_partial(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         damage: &[crate::core::Rect],
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError> {
@@ -640,7 +640,7 @@ impl RenderBackend for CpuBackend {
 
     fn execute(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError> {
         let started = Instant::now();
@@ -1139,9 +1139,9 @@ mod tests {
         list.push(DrawCommand::DrawText {
             x: 2,
             y: 2,
-            value: "Hola",
+            value: "Hola".to_string(),
             color: Color(255, 255, 255),
-            family: &family,
+            family: family.clone(),
             style: TextStyle::default(),
             wrap: crate::typography::TextWrap::None,
             align: crate::typography::TextAlign::Start,

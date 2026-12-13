@@ -275,7 +275,7 @@ struct OpenLayer {
 /// unsupported operation name, mirroring the planner's
 /// limits so strict mode rejects before any recording.
 pub(crate) fn layer_compat_error(
-    commands: &[DrawCommand<'_>],
+    commands: &[DrawCommand],
     density: f32,
     logical: (usize, usize),
     physical: (usize, usize),
@@ -364,7 +364,7 @@ pub(crate) fn plan_layers(
     pool: &mut TargetPool,
     retained: &mut RetainedLayers,
     params: &TargetCreateParams<'_>,
-    commands: &[DrawCommand<'_>],
+    commands: &[DrawCommand],
     density: f32,
     logical: (usize, usize),
     physical: (usize, usize),
@@ -736,7 +736,7 @@ mod tests {
             layer_compat_error(&big, 1.0, (6000, 6000), (6000, 6000), MAX_POOL_BYTES),
             Some("BeginLayer")
         );
-        let deep: Vec<DrawCommand<'_>> = (0..(MAX_LAYER_DEPTH + 1))
+        let deep: Vec<DrawCommand> = (0..(MAX_LAYER_DEPTH + 1))
             .map(|_| DrawCommand::BeginLayer {
                 options: LayerOptions::default(),
                 bounds: None,

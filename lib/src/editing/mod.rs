@@ -24,7 +24,9 @@ mod selection;
 mod unicode;
 
 pub use controller::{EditCommand, EditError, EditEvent, TextEditingController};
-pub use geometry::{TextGeometry, geometry_from_layout, layout_geometry};
+pub use geometry::{
+    MultilineTextGeometry, TextGeometry, geometry_from_layout, layout_geometry,
+};
 pub use selection::TextSelection;
 pub use unicode::{
     clamp_to_boundary, is_valid_offset, scalar_count, utf16_len, utf16_offset_to_utf8,

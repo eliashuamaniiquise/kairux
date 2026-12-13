@@ -27,8 +27,8 @@ use super::surface::Clip;
 
 /// Composition context for a single walk: emits commands into
 /// the list and registers interactive areas.
-pub(super) struct Compositor<'list, 'view> {
-    pub(super) list: &'list mut DisplayList<'view>,
+pub(super) struct Compositor<'list> {
+    pub(super) list: &'list mut DisplayList,
     pub(super) hit_areas: &'list mut Vec<HitArea>,
     pub(super) scroll_areas: &'list mut Vec<ScrollArea>,
     pub(super) scroll_offsets: &'list mut HashMap<ScrollId, usize>,
@@ -36,8 +36,8 @@ pub(super) struct Compositor<'list, 'view> {
     pub(super) pressed: Option<crate::ButtonId>,
 }
 
-impl<'list, 'view> Compositor<'list, 'view> {
-    pub(super) fn paint(&mut self, layout: &Layout<'view>, x: i128, y: i128, clip: Clip) {
+impl<'list> Compositor<'list> {
+    pub(super) fn paint(&mut self, layout: &Layout<'_>, x: i128, y: i128, clip: Clip) {
         let Some(bounds) = clip.intersect(x, y, layout.width, layout.height) else {
             return;
         };
@@ -165,9 +165,9 @@ impl<'list, 'view> Compositor<'list, 'view> {
                 self.list.push(DrawCommand::DrawText {
                     x: content_x,
                     y: content_y,
-                    value,
+                    value: value.clone(),
                     color: *color,
-                    family,
+                    family: family.clone(),
                     style: *style,
                     wrap: *wrap,
                     align: *align,
@@ -289,13 +289,13 @@ impl<'list, 'view> Compositor<'list, 'view> {
                 self.list.push(DrawCommand::DrawText {
                     x: content_x - eff_i,
                     y: content_y,
-                    value: shown,
+                    value: shown.to_string(),
                     color: if text.is_empty() {
                         *placeholder_color
                     } else {
                         *color
                     },
-                    family,
+                    family: family.clone(),
                     style: *style,
                     wrap: crate::typography::TextWrap::None,
                     align: crate::typography::TextAlign::Start,

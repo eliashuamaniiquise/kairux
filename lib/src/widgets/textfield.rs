@@ -344,6 +344,7 @@ fn apply_edit_event(
                 !readonly && state.controller.delete_backward(),
                 "borrar atrás",
             ),
+            EditCommand::InsertNewline => (false, "salto de línea"),
             EditCommand::Delete => (
                 !readonly && state.controller.delete_forward(),
                 "borrar adelante",
@@ -352,6 +353,8 @@ fn apply_edit_event(
             EditCommand::MoveRight => (state.controller.move_right(), "derecha"),
             EditCommand::MoveStart => (state.controller.move_start(), "inicio"),
             EditCommand::MoveEnd => (state.controller.move_end(), "fin"),
+            EditCommand::MoveUp => (state.controller.move_up(), "arriba"),
+            EditCommand::MoveDown => (state.controller.move_down(), "abajo"),
             EditCommand::SelectAll => (state.controller.select_all(), "seleccionar todo"),
             EditCommand::ExtendSelectionLeft => {
                 (state.controller.extend_selection_left(), "extender selección ←")
@@ -361,6 +364,12 @@ fn apply_edit_event(
             }
             EditCommand::ExtendSelectionStart => {
                 (state.controller.extend_selection_start(), "extender al inicio")
+            }
+            EditCommand::ExtendSelectionUp => {
+                (state.controller.extend_selection_up(), "extender selección ↑")
+            }
+            EditCommand::ExtendSelectionDown => {
+                (state.controller.extend_selection_down(), "extender selección ↓")
             }
             EditCommand::ExtendSelectionEnd => {
                 (state.controller.extend_selection_end(), "extender al final")

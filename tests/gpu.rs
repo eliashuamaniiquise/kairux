@@ -559,6 +559,8 @@ fn cpu_backend_rejects_native_surface_attach() {
     let mut frame = Frame::new(16, 16, Color(0, 0, 0)).unwrap();
     let surface = kairux::NativeSurface::Android {
         window: std::ptr::null_mut(),
+        offset_x: 0,
+        offset_y: 0,
     };
     assert!(!frame.set_native_surface(&surface));
     assert!(!frame.presents_natively());

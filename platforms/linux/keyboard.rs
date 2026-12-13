@@ -39,6 +39,8 @@ const XK_DELETE: KeySym = 0xffff;
 const XK_LEFT: KeySym = 0xff51;
 const XK_RIGHT: KeySym = 0xff53;
 const XK_HOME: KeySym = 0xff50;
+const XK_UP: KeySym = 0xff52;
+const XK_DOWN: KeySym = 0xff54;
 const XK_END: KeySym = 0xff57;
 /// `a`/`A` en minúscula/mayúscula (con Ctrl+state, libX11 devuelve
 /// el KeySym base: 0x61 para Ctrl+A, verificado por sonda).
@@ -106,9 +108,10 @@ pub(super) fn classify(keysym: KeySym, modifiers: Modifiers, text: Option<String
         }
         XK_ISO_LEFT_TAB => KeyAction::FocusPrevious,
         XK_ESCAPE => KeyAction::ClearFocus,
-        // Política explícita de campos de una línea: Enter no
-        // confirma nada (sin consumidor) ni inserta texto.
-        XK_RETURN | XK_KP_ENTER => KeyAction::None,
+        // Enter: line break command. Single-line fields
+        // ignore it (their policy); multiline consumers
+        // (code editor) insert the newline.
+        XK_RETURN | XK_KP_ENTER => KeyAction::Command(EditCommand::InsertNewline),
         XK_BACKSPACE => KeyAction::Command(EditCommand::Backspace),
         XK_DELETE => KeyAction::Command(EditCommand::Delete),
         XK_LEFT => KeyAction::Command(if modifiers.shift {
@@ -130,6 +133,16 @@ pub(super) fn classify(keysym: KeySym, modifiers: Modifiers, text: Option<String
             EditCommand::ExtendSelectionEnd
         } else {
             EditCommand::MoveEnd
+        }),
+        XK_UP => KeyAction::Command(if modifiers.shift {
+            EditCommand::ExtendSelectionUp
+        } else {
+            EditCommand::MoveUp
+        }),
+        XK_DOWN => KeyAction::Command(if modifiers.shift {
+            EditCommand::ExtendSelectionDown
+        } else {
+            EditCommand::MoveDown
         }),
         _ if DEAD_RANGE.contains(&keysym) => KeyAction::None,
         _ => {

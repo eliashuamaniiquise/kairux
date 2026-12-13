@@ -38,8 +38,8 @@ enum CanvasClip {
     Transformed,
 }
 
-pub(super) struct Canvas<'list, 'cmd> {
-    list: &'list mut DisplayList<'cmd>,
+pub(super) struct Canvas<'list> {
+    list: &'list mut DisplayList,
     transform: Transform2D,
     clips: Vec<CanvasClip>,
     /// Clip depth recorded at each open layer (restore_layer
@@ -49,8 +49,8 @@ pub(super) struct Canvas<'list, 'cmd> {
     saved: Vec<(Transform2D, usize, usize, usize)>,
 }
 
-impl<'list, 'cmd> Canvas<'list, 'cmd> {
-    pub(super) fn new(list: &'list mut DisplayList<'cmd>) -> Self {
+impl<'list> Canvas<'list> {
+    pub(super) fn new(list: &'list mut DisplayList) -> Self {
         Self {
             list,
             transform: Transform2D::IDENTITY,
@@ -63,7 +63,7 @@ impl<'list, 'cmd> Canvas<'list, 'cmd> {
 
     /// Canvas whose local origin sits at `(dx, dy)` logical
     /// pixels (used for custom content inside a padded view).
-    pub(super) fn with_origin(list: &'list mut DisplayList<'cmd>, dx: f32, dy: f32) -> Self {
+    pub(super) fn with_origin(list: &'list mut DisplayList, dx: f32, dy: f32) -> Self {
         Self {
             transform: Transform2D::from_translation(dx, dy),
             ..Self::new(list)
@@ -199,7 +199,7 @@ impl<'list, 'cmd> Canvas<'list, 'cmd> {
     }
 }
 
-impl PaintSink for Canvas<'_, '_> {
+impl PaintSink for Canvas<'_> {
     fn draw_rect(&mut self, rect: Rect, paint: &Paint) {
         if self.fill_fast_path(rect, 0.0, paint) {
             return;
@@ -235,6 +235,43 @@ impl PaintSink for Canvas<'_, '_> {
         path.move_to(from);
         path.line_to(to);
         self.emit_path(path, paint);
+    }
+
+    fn draw_text(
+        &mut self,
+        text: &str,
+        at: Point,
+        style: &crate::typography::TextStyle,
+        family: &crate::typography::FontFamily,
+        color: Color,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        // Position through the canvas transform; font size
+        // scales by the transform's average linear scale
+        // (same policy as stroke width scaling).
+        let det = self.transform.determinant().abs();
+        let scale = det.sqrt();
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let mut scaled = *style;
+        scaled.size *= scale;
+        let p = self.transform.map_point(at);
+        self.list.push(DrawCommand::DrawText {
+            x: p.x as i128,
+            y: p.y as i128,
+            value: text.to_string(),
+            color,
+            family: family.clone(),
+            style: scaled,
+            wrap: crate::typography::TextWrap::None,
+            align: crate::typography::TextAlign::Start,
+            max_width: None,
+        });
     }
 
     fn draw_path(&mut self, path: &Path, paint: &Paint) {
@@ -381,7 +418,7 @@ mod tests {
     use super::*;
     use crate::engine::commands::DrawCommand;
 
-    fn canvas_with<'l, 'c>(list: &'l mut DisplayList<'c>) -> Canvas<'l, 'c> {
+    fn canvas_with<'l>(list: &'l mut DisplayList) -> Canvas<'l> {
         Canvas::new(list)
     }
 

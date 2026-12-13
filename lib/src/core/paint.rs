@@ -422,6 +422,20 @@ impl Paint {
 /// `save`/`restore` snapshot transform + clip depth.
 pub trait PaintSink {
     fn draw_rect(&mut self, rect: Rect, paint: &Paint);
+
+    /// Draws a text run with its top-left at `at` (logical
+    /// coordinates in the current transform space). The
+    /// backend shapes it with the shared typography engine.
+    /// Default: no-op for sinks without text support.
+    fn draw_text(
+        &mut self,
+        _text: &str,
+        _at: Point,
+        _style: &crate::typography::TextStyle,
+        _family: &crate::typography::FontFamily,
+        _color: Color,
+    ) {
+    }
     fn draw_rounded_rect(&mut self, rect: Rect, radius: f32, paint: &Paint);
     fn draw_circle(&mut self, center: Point, radius: f32, paint: &Paint);
     fn draw_ellipse(&mut self, center: Point, rx: f32, ry: f32, paint: &Paint);

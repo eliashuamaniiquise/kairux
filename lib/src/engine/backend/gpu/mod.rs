@@ -895,7 +895,7 @@ impl RenderBackend for GpuBackend {
 
     fn execute(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError> {
         let started = Instant::now();
@@ -1094,7 +1094,7 @@ impl RenderBackend for GpuBackend {
 
     fn execute_partial(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         damage: &[crate::core::Rect],
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError> {
@@ -1184,11 +1184,11 @@ impl RenderBackend for GpuBackend {
         self.readback_enabled = enabled;
     }
 
-    fn supports_scene(&self, commands: &[DrawCommand<'_>]) -> bool {
+    fn supports_scene(&self, commands: &[DrawCommand]) -> bool {
         self.unsupported_op(commands).is_none()
     }
 
-    fn unsupported_op(&self, commands: &[DrawCommand<'_>]) -> Option<&'static str> {
+    fn unsupported_op(&self, commands: &[DrawCommand]) -> Option<&'static str> {
         if !self.atlas_available
             && commands
                 .iter()
@@ -2121,7 +2121,7 @@ impl GpuBackend {
         // Textures drop here (images/views destroyed).
     }
 
-    fn prepare_textures(&mut self, commands: &[DrawCommand<'_>]) -> GpuResult<()> {
+    fn prepare_textures(&mut self, commands: &[DrawCommand]) -> GpuResult<()> {
         for command in commands {
             if let DrawCommand::DrawImage { image, .. } = command {
                 let key = texture_key(image);
@@ -2475,7 +2475,7 @@ impl GpuBackend {
     /// aligned with `commands` (None = no text there).
     fn prepare_glyphs(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         fonts: &mut FontManager,
     ) -> GpuResult<Vec<Option<PreparedRun>>> {
         let mut runs: Vec<Option<PreparedRun>> = (0..commands.len()).map(|_| None).collect();
@@ -3483,7 +3483,7 @@ impl GpuBackend {
 
     fn execute_inner(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         fonts: &mut FontManager,
     ) -> GpuResult<()> {
         if self.swapchain.is_some() {
@@ -3578,7 +3578,7 @@ impl GpuBackend {
     /// the CPU with the shared rasterizer and upload in one
     /// staging batch. Rect paths keep the fast rect path at
     /// record time and are skipped here.
-    fn prepare_masks(&mut self, commands: &[DrawCommand<'_>]) -> GpuResult<MaskOutputs> {
+    fn prepare_masks(&mut self, commands: &[DrawCommand]) -> GpuResult<MaskOutputs> {
         let mut out_paths: Vec<Option<PreparedPath>> = (0..commands.len()).map(|_| None).collect();
         let mut out_shadows: Vec<Option<PreparedPath>> =
             (0..commands.len()).map(|_| None).collect();
@@ -4555,7 +4555,7 @@ impl GpuBackend {
     #[allow(clippy::field_reassign_with_default)]
     fn prepare_effect_sets(
         &mut self,
-        _commands: &[DrawCommand<'_>],
+        _commands: &[DrawCommand],
         plan: &self::composition::PlanOutput,
         opacity_masks: &[Option<PreparedMask>],
     ) -> GpuResult<EffectSets> {
@@ -4713,7 +4713,7 @@ impl GpuBackend {
 
     fn prepare_vertices(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         fonts: &mut FontManager,
     ) -> GpuResult<PreparedScene> {
         self.stats.batches = 0;
@@ -4881,7 +4881,7 @@ impl GpuBackend {
     #[allow(clippy::too_many_arguments, unused_assignments)]
     fn record_scene(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         cmd: VkCommandBuffer,
         present_image: Option<usize>,
         query_pool: VkQueryPool,
@@ -5048,7 +5048,7 @@ impl GpuBackend {
         &mut self,
         cmd: VkCommandBuffer,
         target: &self::composition::RecordTarget,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         base: usize,
         prepared: Option<&PreparedScene>,
         query_pool: VkQueryPool,
@@ -6639,7 +6639,7 @@ impl GpuBackend {
     /// finish_frame). Two frames in flight via slot rotation.
     fn execute_present(
         &mut self,
-        commands: &[DrawCommand<'_>],
+        commands: &[DrawCommand],
         fonts: &mut FontManager,
     ) -> GpuResult<()> {
         // SAFETY: same invariants as execute_inner, plus the
@@ -6766,18 +6766,16 @@ impl GpuBackend {
                     };
                     // SAFETY: cmd recording; swap image is
                     // in TRANSFER_DST layout from barrier.
-                    unsafe {
-                        self.ctx
-                            .lib
-                            .dev(&self.ctx.lib.cmd_clear_color_image, "vkCmdClearColorImage")?(
-                            cmd,
-                            swap_image,
-                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                            &clear,
-                            1,
-                            &range,
-                        );
-                    }
+                    self.ctx
+                        .lib
+                        .dev(&self.ctx.lib.cmd_clear_color_image, "vkCmdClearColorImage")?(
+                        cmd,
+                        swap_image,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        &clear,
+                        1,
+                        &range,
+                    );
                 }
                 self.copy_image_region(
                     cmd,
@@ -7802,7 +7800,7 @@ fn make_frame_slot(ctx: &VulkanContext) -> GpuResult<FrameSlot> {
 /// (`density` is kept for signature stability with older
 /// callers; support no longer depends on it.)
 pub(crate) fn scene_unsupported_op(
-    commands: &[DrawCommand<'_>],
+    commands: &[DrawCommand],
     density: f32,
     logical: (usize, usize),
     physical: (usize, usize),
@@ -7818,7 +7816,7 @@ pub(crate) fn scene_unsupported_op(
 }
 
 pub(crate) fn scene_unsupported_op_budget(
-    commands: &[DrawCommand<'_>],
+    commands: &[DrawCommand],
     density: f32,
     logical: (usize, usize),
     physical: (usize, usize),

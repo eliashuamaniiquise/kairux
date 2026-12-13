@@ -60,15 +60,20 @@ impl std::error::Error for EditError {}
 pub enum EditCommand {
     Backspace,
     Delete,
+    InsertNewline,
     MoveLeft,
     MoveRight,
     MoveStart,
     MoveEnd,
+    MoveUp,
+    MoveDown,
     SelectAll,
     ExtendSelectionLeft,
     ExtendSelectionRight,
     ExtendSelectionStart,
     ExtendSelectionEnd,
+    ExtendSelectionUp,
+    ExtendSelectionDown,
 }
 
 /// Evento de edición dirigido a un editor enfocado: texto
@@ -232,6 +237,12 @@ impl TextEditingController {
     }
 
     /// Borra la selección si existe; si no, el escalar anterior al cursor.
+    /// Inserts a line break at the selection (multiline
+    /// consumers; single-line fields ignore the command).
+    pub fn insert_newline(&mut self) -> bool {
+        self.replace_selection("\n")
+    }
+
     pub fn delete_backward(&mut self) -> bool {
         if !self.selection.is_collapsed() {
             return self.replace_selection("");
@@ -290,6 +301,66 @@ impl TextEditingController {
         }
         self.selection = TextSelection::collapsed(next_boundary(&self.text, cursor));
         true
+    }
+
+    /// Byte offset of the start of the line containing
+    /// `offset` (clamped to a char boundary first).
+    pub fn line_start_of(&self, offset: usize) -> usize {
+        let offset = clamp_to_boundary(&self.text, offset);
+        line_start(&self.text, offset)
+    }
+
+    /// Byte offset of the end of the line containing
+    /// `offset`, excluding the newline (and a CR before it).
+    pub fn line_end_of(&self, offset: usize) -> usize {
+        let offset = clamp_to_boundary(&self.text, offset);
+        line_end(&self.text, offset)
+    }
+
+    /// Moves the cursor to the same scalar column on the
+    /// previous line. On the first line, moves to its start.
+    pub fn move_up(&mut self) -> bool {
+        let focus = self.selection.focus();
+        let target = target_line_offset(&self.text, focus, LineDirection::Up);
+        let next = TextSelection::collapsed(target);
+        let changed = self.selection != next;
+        self.selection = next;
+        changed
+    }
+
+    /// Moves the cursor to the same scalar column on the
+    /// next line. On the last line, moves to its end.
+    pub fn move_down(&mut self) -> bool {
+        let focus = self.selection.focus();
+        let target = target_line_offset(&self.text, focus, LineDirection::Down);
+        let next = TextSelection::collapsed(target);
+        let changed = self.selection != next;
+        self.selection = next;
+        changed
+    }
+
+    /// Extends the selection focus to the same scalar
+    /// column on the previous line (anchor preserved).
+    pub fn extend_selection_up(&mut self) -> bool {
+        let focus = self.selection.focus();
+        let target = target_line_offset(&self.text, focus, LineDirection::Up);
+        let anchor = self.selection.anchor();
+        if target == focus {
+            return false;
+        }
+        self.set_selection(anchor, target).unwrap_or(false)
+    }
+
+    /// Extends the selection focus to the same scalar
+    /// column on the next line (anchor preserved).
+    pub fn extend_selection_down(&mut self) -> bool {
+        let focus = self.selection.focus();
+        let target = target_line_offset(&self.text, focus, LineDirection::Down);
+        let anchor = self.selection.anchor();
+        if target == focus {
+            return false;
+        }
+        self.set_selection(anchor, target).unwrap_or(false)
     }
 
     pub fn move_start(&mut self) -> bool {
@@ -580,6 +651,83 @@ fn forward_utf16_units(text: &str, from: usize, units: usize) -> usize {
         pos = next;
     }
     pos
+}
+
+#[derive(Clone, Copy)]
+enum LineDirection {
+    Up,
+    Down,
+}
+
+/// Start byte of the line containing `offset`.
+fn line_start(text: &str, offset: usize) -> usize {
+    match text[..offset].rfind('\n') {
+        Some(index) => index + 1,
+        None => 0,
+    }
+}
+
+/// End byte of the line containing `offset`, excluding the
+/// newline and a CR immediately before it (`\r\n`).
+fn line_end(text: &str, offset: usize) -> usize {
+    match text[offset..].find('\n') {
+        Some(rel) => {
+            let end = offset + rel;
+            if end > offset && text.as_bytes()[end - 1] == b'\r' {
+                end - 1
+            } else {
+                end
+            }
+        }
+        None => text.len(),
+    }
+}
+
+/// Byte offset at scalar `column` within the line that
+/// starts at `start`, bounded by `limit` (line end).
+fn offset_at_column(text: &str, start: usize, limit: usize, column: usize) -> usize {
+    for (seen, (index, _)) in text[start..limit].char_indices().enumerate() {
+        if seen == column {
+            return start + index;
+        }
+    }
+    limit
+}
+
+/// Same-column target offset one line up/down from
+/// `offset`; at the boundary lines, the line start (up)
+/// or line end (down) of the current line.
+fn target_line_offset(text: &str, offset: usize, direction: LineDirection) -> usize {
+    let offset = clamp_to_boundary(text, offset);
+    let start = line_start(text, offset);
+    let column = text[start..offset].chars().count();
+    match direction {
+        LineDirection::Up => {
+            if start == 0 {
+                return 0;
+            }
+            // Previous line: ends just before the newline.
+            let prev_end = line_end(text, start - 1);
+            let prev_start = line_start(text, prev_end);
+            offset_at_column(text, prev_start, prev_end, column)
+        }
+        LineDirection::Down => {
+            let end = line_end(text, offset);
+            if end >= text.len() {
+                return end;
+            }
+            // Skip the line terminator (LF or CRLF).
+            let mut next = end;
+            if text.as_bytes()[next] == b'\r' {
+                next += 1;
+            }
+            if next < text.len() && text.as_bytes()[next] == b'\n' {
+                next += 1;
+            }
+            let next_end = line_end(text, next);
+            offset_at_column(text, next, next_end, column)
+        }
+    }
 }
 
 fn advance_utf16_units(text: &str, from: usize, units: usize) -> usize {

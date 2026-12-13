@@ -620,3 +620,115 @@ fn extend_selection_start_and_end_keep_anchor() {
     assert_eq!(c.selection().end(), 0);
     assert_invariants(&c);
 }
+
+#[test]
+fn line_navigation_preserves_scalar_column() {
+    // Lines: "abcd" (0..4), "xy" (5..7), "w12345" (8..14).
+    let mut c = TextEditingController::with_text("abcd\nxy\nw12345");
+    c.set_cursor(11).unwrap(); // line 3, column 3
+    assert!(c.move_up());
+    assert_eq!(c.cursor(), 7, "line 2 has only 2 scalars: clamp to its end");
+    assert!(c.move_up());
+    assert_eq!(c.cursor(), 2, "line 1 column 2 preserved");
+    assert!(c.move_up());
+    assert_eq!(c.cursor(), 0, "first line: up goes to line start");
+    assert!(!c.move_up(), "already at document start");
+    assert!(c.move_down());
+    assert_eq!(c.cursor(), 5, "down keeps column 0");
+    assert!(c.move_down());
+    assert_eq!(c.cursor(), 8);
+    assert!(c.move_down());
+    assert_eq!(c.cursor(), 14, "last line: down goes to line end");
+    assert!(!c.move_down());
+    assert_invariants(&c);
+}
+
+#[test]
+fn line_navigation_handles_utf8_and_crlf() {
+    // Multibyte scalars count as one column each.
+    let mut c = TextEditingController::with_text("áé\nxy");
+    c.set_cursor(4).unwrap(); // after "áé", column 2
+    assert!(c.move_down());
+    assert_eq!(c.cursor(), 7, "column 2 on line 2 (bytes, not chars)");
+    assert!(c.move_up());
+    assert_eq!(c.cursor(), 4);
+
+    // CRLF: line end excludes the CR.
+    let mut c = TextEditingController::with_text("ab\r\ncd");
+    assert_eq!(c.line_end_of(0), 2);
+    assert_eq!(c.line_start_of(5), 4);
+    c.set_cursor(1).unwrap();
+    assert!(c.move_down());
+    assert_eq!(c.cursor(), 5, "column 1 on second line");
+
+    // Extend selection vertically keeps the anchor.
+    let mut c = TextEditingController::with_text("abcd\nxy\nw12345");
+    c.set_cursor(11).unwrap();
+    assert!(c.extend_selection_up());
+    assert_eq!(c.selection().anchor(), 11);
+    assert_eq!(c.selection().focus(), 7);
+    assert!(c.insert_newline());
+    assert_eq!(c.text(), "abcd\nxy\n345");
+    assert_invariants(&c);
+}
+
+#[test]
+fn multiline_geometry_cursor_hit_and_selection() {
+    use kairux::editing::{MultilineTextGeometry, layout_geometry};
+    use kairux::typography::{FontManager, TextStyle};
+    let fonts = FontManager::with_builtin_fonts().unwrap();
+    let style = TextStyle::new(16.0);
+    let family = kairux::FontFamily::default();
+    let g0 = layout_geometry(&fonts, &family, "abc", &style).unwrap();
+    let g1 = layout_geometry(&fonts, &family, "de", &style).unwrap();
+    let line_height = g0.height().max(1.0);
+    let geo = MultilineTextGeometry::new(vec![g0.clone(), g1.clone()], vec![0, 4], line_height, 200.0);
+    assert_eq!(geo.line_count(), 2);
+    assert_eq!(geo.line_of(0), 0);
+    assert_eq!(geo.line_of(4), 1);
+    // Cursor at start of line 2 / middle of line 1.
+    assert_eq!(geo.cursor_position(4), (0.0, line_height));
+    let (x1, y1) = geo.cursor_position(1);
+    assert!(x1 > 0.0 && y1 == 0.0);
+    // Hit testing round-trips through cursor positions.
+    assert_eq!(geo.offset_at(0.0, line_height + 1.0), 4);
+    assert_eq!(geo.offset_at(x1, 1.0), 1);
+    // Selection spanning both lines yields two rects.
+    let rects = geo.selection_rects(1, 5);
+    assert_eq!(rects.len(), 2);
+    assert_eq!(rects[0].1, 0.0);
+    assert!(rects[0].2 > 0.0, "first line segment has width");
+    assert_eq!(rects[1].1, line_height);
+    assert!(rects[1].2 > 0.0, "second line segment has width");
+    let _ = (g0, g1);
+}
+
+#[test]
+fn canvas_draw_text_renders_glyphs() {
+    use kairux::widgets::{Custom, Widget};
+    use kairux::{Color, CustomPaint, Frame, PaintSink, Point};
+    struct TextPaint;
+    impl CustomPaint for TextPaint {
+        fn measure(&self) -> (usize, usize) {
+            (200, 60)
+        }
+        fn paint(&self, canvas: &mut dyn PaintSink) {
+            canvas.draw_text(
+                "Hola",
+                Point::new(10.0, 10.0),
+                &kairux::TextStyle::new(20.0),
+                &kairux::FontFamily::default(),
+                Color(240, 240, 240),
+            );
+        }
+    }
+    let view = Custom::from_paint(TextPaint).build();
+    let mut frame = Frame::new(200, 60, Color(10, 10, 10)).unwrap();
+    frame.render(&view).unwrap();
+    let lit = frame
+        .pixels()
+        .iter()
+        .filter(|p| p.0 > 120 && p.1 > 120)
+        .count();
+    assert!(lit > 50, "draw_text must rasterize glyphs, lit={lit}");
+}

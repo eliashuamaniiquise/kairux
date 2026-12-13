@@ -32,7 +32,7 @@ use super::surface::Clip;
 /// One paint instruction, in composition order.
 /// (Not `Copy`: `DrawPath` owns its path's verb storage.)
 #[derive(Clone)]
-pub(super) enum DrawCommand<'a> {
+pub(super) enum DrawCommand {
     /// Fills the whole surface with the color (frame start).
     Clear(Color),
     /// Fills a rounded rect with a vertical gradient
@@ -55,9 +55,9 @@ pub(super) enum DrawCommand<'a> {
     DrawText {
         x: i128,
         y: i128,
-        value: &'a str,
+        value: String,
         color: Color,
-        family: &'a FontFamily,
+        family: FontFamily,
         style: TextStyle,
         wrap: TextWrap,
         align: TextAlign,
@@ -111,7 +111,7 @@ pub(super) enum DrawCommand<'a> {
     PopOpacityMask,
 }
 
-impl core::fmt::Debug for DrawCommand<'_> {
+impl core::fmt::Debug for DrawCommand {
     /// Inspectable summary without dumping pixels or long texts:
     /// variant plus geometry (enough to compare lists in tests).
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -241,7 +241,7 @@ pub(super) enum OwnedDrawCommand {
 
 #[allow(dead_code)]
 impl OwnedDrawCommand {
-    pub(super) fn from_borrowed(command: &DrawCommand<'_>) -> Self {
+    pub(super) fn from_borrowed(command: &DrawCommand) -> Self {
         match command {
             DrawCommand::Clear(color) => Self::Clear(*color),
             DrawCommand::FillRoundedRect { rect, top, bottom } => Self::FillRoundedRect {
@@ -318,7 +318,7 @@ impl OwnedDrawCommand {
     }
 
     /// Borrowing view for backend execution (zero-copy).
-    pub(super) fn as_borrowed(&self) -> DrawCommand<'_> {
+    pub(super) fn as_borrowed(&self) -> DrawCommand {
         match self {
             Self::Clear(color) => DrawCommand::Clear(*color),
             Self::FillRoundedRect { rect, top, bottom } => DrawCommand::FillRoundedRect {
@@ -352,9 +352,9 @@ impl OwnedDrawCommand {
             } => DrawCommand::DrawText {
                 x: *x,
                 y: *y,
-                value,
+                value: value.clone(),
                 color: *color,
-                family,
+                family: family.clone(),
                 style: *style,
                 wrap: *wrap,
                 align: *align,
@@ -479,7 +479,7 @@ impl OwnedDrawCommand {
 /// Used by the Vulkan layer cache; CPU builds keep it for
 /// API parity (retention accounting does not hash).
 #[allow(dead_code)]
-pub(super) fn hash_commands(commands: &[DrawCommand<'_>]) -> (u64, bool) {
+pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
     use std::hash::{Hash, Hasher};
     fn mix<H: Hasher>(h: &mut H, v: impl Hash) {
         v.hash(h);
@@ -617,7 +617,7 @@ pub(super) fn hash_commands(commands: &[DrawCommand<'_>]) -> (u64, bool) {
                 mix(&mut hasher, 4u8);
                 mix(&mut hasher, *x);
                 mix(&mut hasher, *y);
-                mix(&mut hasher, *value);
+                mix(&mut hasher, value.as_str());
                 mix(&mut hasher, (color.0, color.1, color.2));
                 match family {
                     FontFamily::Roboto => mix(&mut hasher, 0u8),
