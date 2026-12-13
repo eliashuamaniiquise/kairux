@@ -182,6 +182,27 @@ Original design notes:
 
 ## 06E — Typography & CPU Optimization
 
+**Implemented in 06E (`0.0.0-1n`, `0.0.0-1n+06E.2`):** scope
+narrowed to what a real code editor needs. Glyph runs
+already existed (`TextLine`/`PositionedGlyph` plus the 06B
+shaped-layout cache keyed by content/font/size/density);
+06E adds line-aware controller navigation (up/down with
+scalar-column preservation over LF/CRLF and multibyte text,
+shift-extend variants, `InsertNewline`), `MultilineTextGeometry`
+(cursor XY per byte offset, hit testing, per-line selection
+rects), `PaintSink::draw_text` (custom paints can draw
+shaped text; `DrawCommand::DrawText` became owned), and
+generalized IME routing through the focused text binding
+(`EditEvent::Ime*` + optional `bind_text_snapshot`) — before
+this, IME commits only reached `TextField` states, which
+the `editor-codigo` real app exposed on device. SIMD was
+not pursued: no CPU text hot spot profiled as dominant
+(per-line shaping hits the cache; a 10001-line document
+opens and first-frames in ~0.2 s on desktop). The CPU
+rasterizer SIMD item below remains future work.
+
+Original design notes:
+
 - Glyph runs: shape once per text run (keyed by content,
   font, size, density), reuse layout + atlas rects;
   today text layout is re-measured in every layout pass.

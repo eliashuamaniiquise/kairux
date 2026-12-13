@@ -667,6 +667,21 @@ Text & paths scenario). Tile binning was evaluated and
 deferred: batched packed dispatches already bound overhead,
 and the CPU edge-bucket scanline remains the economical
 route for large edge counts.
+Phase 06E completes the text-editing stack for real
+multi-line editors: line-aware controller navigation
+(up/down preserving scalar column, shift-extend variants,
+`InsertNewline`), `MultilineTextGeometry` (cursor
+positions, hit testing and per-line selection rects derived
+from composed lines), canvas `draw_text` on `PaintSink`
+(custom paints can now draw shaped text), and generalized
+IME dispatch — commit/composing/selection/delete events
+route through the focused text binding (`EditEvent::Ime*`,
+optional `bind_text_snapshot`) instead of only reaching
+`TextField`. The `editor-codigo` example app in
+`kairux-ejemplos` is a working code editor on this stack
+(windowed per-line shaping through the typography cache,
+syntax highlighting, search, file open/save; validated on
+desktop and on a physical Adreno 619 including IME typing).
 `Frame::set_layout_cache_enabled(false)` restores the
 full reference measure path for differential testing;
 incremental and full renders are pixel- and hit-area-
