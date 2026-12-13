@@ -23,6 +23,14 @@ term as defined here and do not interchange paired concepts.
   the tree is* (which widgets, in which order) during a build.
   Changing composition usually requires a rebuild; layout runs
   again on every render inside the existing cache rules.
+- **Render transformation vs layout transformation.** A render
+  transformation (`Transform`, ADR-T1) changes only painted
+  geometry, clips and hit testing around an origin; measured
+  layout size and sibling positions are untouched. There is no
+  layout-transform behavior: transforms never re-measure.
+  Local, transformed, viewport and device coordinates are
+  distinct spaces composed in one documented order
+  (`transformation-contract.md`).
 - **Composition vs rasterization.** Composition produces the
   `View` tree (and display commands). Rasterization (CPU
   pipeline or Vulkan backend) executes those commands into

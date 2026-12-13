@@ -214,6 +214,16 @@ minimums only (insets are runtime-supplied, not intrinsic). These are
 now the documented semantics; `intrinsic_size_at(width)` remains a
 possible M09/M06 addition, not M03 scope.
 
+## Transform passthrough (M06.2, ADR-T1)
+
+`Content::Transform` is layout-transparent: measure delegates
+to the child with the node's constraints (minus padding
+inset) and takes the child's size; arrange propagates the
+full allotment (including at the root) so allotment-dependent
+children behave as unwrapped. Transform values are excluded
+from layout fingerprints (cached measures survive
+transform-only changes) and included in paint fingerprints.
+
 ## SafeArea & Scroll/VirtualList contracts (LAY-16/20, unchanged core)
 
 SafeArea keeps the 07H.2 contract (consumed/unconsumed threading,

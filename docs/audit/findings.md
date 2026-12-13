@@ -81,7 +81,7 @@ register as audited; resolution status lives in the table's Status column.
 | LAY-11 | Layout | P2 | **Fixed in M03** (`f616144`) | M03 | Layout-cache key defects (safe quantization, mins, font generation) |
 | LAY-13 | Layout | P3 | **Fixed in M03** (`dcae87e`) | M09 | Reveal probe bypasses sized measure |
 | LAY-14 | Layout | P1 | Confirmed | M06 | = REN-01 (image opacity); duplicate report merged there |
-| LAY-15 | Layout | P2 | **Fixed in M03** (`dcae87e`; CustomPaint rect parameter remains M06) | M03 | Paint re-derives sizes invisible to inspector |
+| LAY-15 | Layout | P2 | **Fixed in M03** (`dcae87e`) for text; **CustomPaint rect parameter completed in M06.2** (`PaintSink::local_bounds`, ADR-T7) | M03→M06.2 | Paint re-derives sizes invisible to inspector |
 | LAY-16 | Layout | P3 | **Fixed in M03** (`56c2b93`) | M03 | VirtualList height is build-time field, not constraint-driven |
 | LAY-17 | Layout | P4 | Confirmed | M03 | Quadratic subtree hashing per measure |
 | LAY-18 | Layout | P4 | Confirmed | M03 | Per-node/per-frame layout allocations |
@@ -93,7 +93,7 @@ register as audited; resolution status lives in the table's Status column.
 | REN-02 | Rendering | P1 | **Fixed in M00.1** (`a770d23`) | M06 | `hash_commands` omits Paint fields → retained-layer false hits |
 | REN-03 | Rendering | P1 | **Fixed in M00.1** (`1a55cf3`, propagation; recovery partial); recovery classes formalized in M06.1 (ADR-P5: recreate/surface-recreate/deferred-fallback/fatal-explicit) | M06 | GPU execute/finish swallow all errors; no device-lost path |
 | REN-04 | Rendering | **P0** | **Confirmed by construction; fixed in M00.1** (`1a55cf3`); discipline preserved and re-verified in M06.1 (ADR-P4) | M06 | Present-mode shared buffers race the other frame slot |
-| REN-05 | Rendering | P2 | Confirmed | M06 | CPU text ignores exact transformed-clip test |
+| REN-05 | Rendering | P2 | **Fixed in M06.2** (CPU text/images test rotated clips per pixel via inverse mapping; regression test `cpu_text_respects_rotated_clip_exactly`) | M06.2 | CPU text ignores exact transformed-clip test |
 | REN-06 | Rendering | P2 | Confirmed | M06 | Retained OwnedDrawCommand is write-only, byte-uncapped |
 | REN-07 | Rendering | P2 | Confirmed | M06 | "Partial" does not skip execution; metric hides it |
 | REN-08 | Rendering | P2 | Confirmed/suspicion | M06 | Vector coverage has no aggregate SSBO bound or binning |
@@ -190,7 +190,7 @@ register as audited; resolution status lives in the table's Status column.
 | GST-08 | Gestures | P3 | **Decided in M05.1, strengthened in M05.4**: vertical-dominant drags losable to scroll (ADR-012/014); provisional Down no longer commits in Slider/TextField, arena loss delivers `PointerPhase::Cancel` and restores pre-press state (ADR-023, tested) | M05.1→M05.4 | Capture monopolizes vertical drag; no scroll escape |
 | GST-09 | Gestures | P4 | Confirmed | M05 | Hover device fidelity (hard-coded Mouse leave; eraser merged) |
 | GST-10 | Gestures | P3 | **Fixed in M05.1** (Linux sends PointerMove while pressed; runtime ignores hover during any active contact) | M05.1 | Linux held-drag emits Hover while pressed |
-| GST-11 | Gestures | P3 | Confirmed | M05 | Hit shape is rectangle-only |
+| GST-11 | Gestures | P3 | **Partially addressed in M06.2** (transformed hit testing via inverse mapping is exact for rotated/scaled subtrees; base shapes remain rectangular — no rounded/shape hits) | M06.2 | Hit shape is rectangle-only |
 | GST-12 | Gestures | P3 | **Partially addressed in M05.3** (wheel deltas are logical px in the runtime envelope with `horizontal_delta`; Linux buttons 6/7 and Shift axis-swap, Android `ACTION_SCROLL`; per-notch magnitude remains host-defined) | M05 | Wheel units host-defined; no smooth scrolling |
 | GST-13 | Gestures | P3 | Confirmed behaviour — **retained as documented policy in M05.3** (compositor write-back clamp unchanged; logical position never exceeds the current range) | M05 | Scroll offset clamping on shrink is lossy |
 | GST-14 | Gestures | P3 | **Policy defined in M05.1** (ADR-013: explicit documented migration, no `non_exhaustive`; editor-codigo migration recorded for M11); applied again in M05.4 for `PointerPhase::Cancel` (ADR-023, `api-migration.md`) | M05.1→M11 | Public event/gesture enums break downstream exhaustive matches when variants are added (registered at M04 baseline) |
@@ -1230,6 +1230,12 @@ motion while down is never Hover.
 `engine/surface.rs:31-36`; rounded/transparent/effects hit full rects;
 Canvas transforms don't affect hit areas. Document as model limit or add
 shape hits if design requires.
+*Update (M06.2): transformed subtrees now hit-test exactly via
+inverse mapping (rotated/scaled/mirrored shapes, nested
+composition, transformed clips) — the transform half of this
+finding is closed. Base shapes remain rectangular (rounded
+corners and transparency still hit the full rect); that model
+limit stands and is documented in the transformation contract.*
 
 **GST-12 — Wheel units host-defined (P3, confirmed, M05).**
 Linux ±18 logical px fixed (`platforms/linux/mod.rs:15,476-482`); Android
@@ -2220,3 +2226,39 @@ Contract: `docs/modernization/presentation-contract.md`
   input in the Gallery text-field demo (pre-existing), so no
   IME-driven resize occurred; swapchain recreation on
   window-resized callbacks was exercised instead.
+
+## M06.2 resolutions — Subtree Transformations & Geometry
+
+Contract: `docs/modernization/transformation-contract.md`
+(ADR-T1…T8). Implementation: `0fa1caf` (core/layout),
+`724b0ce` (compositor + executors), `2831a9e` (widget/ui!/tests),
+`45b4a0f` (animation), REN-05 clip exactness for CPU text/images.
+
+- **Subtree render transforms are real**: `Transform` widget +
+  `ui!` support translation (incl. negative), rotation, uniform
+  and non-uniform scale, skew and explicit matrices around a
+  configurable origin; layout is transparent and
+  transform-only changes reuse cached measurements.
+- **Hit testing** uses inverse transforms (exact for rotated,
+  scaled, mirrored and nested subtrees; singular transforms
+  register nothing). GST-11's transform half is closed; base
+  shapes remain rectangular.
+- **Clipping**: transformed clips are exact on both backends
+  including CPU text/images (REN-05 fixed, regression-tested);
+  the Transform passthrough itself pushes no clip, so visual
+  overflow beyond the layout rect is not wrongly cropped.
+- **CustomPaint (LAY-15 completed)**: `PaintSink::local_bounds`
+  delivers the solved local rect; canvas text under transforms
+  is now exact instead of the position-map + font-scale
+  approximation.
+- **Animation**: `AnimatedTranslation` is a real render
+  translation (negatives supported, no layout growth);
+  `SwitchTransition::Scale` applies a real 0.85→1.0 scale.
+- **Damage**: any frame touching a transform takes the
+  full-damage fallback (layout rects cannot bound transformed
+  pixels); retained-rendering optimization remains M06.3.
+- **Native evidence**: Gallery Layout transform section under
+  direct Vulkan presentation on POCO `e552b01b422a` — rotated
+  box/button render and tap correctly, gesture-driven scale is
+  proven deterministically (synthetic) rather than by ADB drag
+  (page-scroll arbitration/sequential input), HOT-resume intact.

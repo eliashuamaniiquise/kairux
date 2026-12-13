@@ -263,6 +263,24 @@ format matrix, hinting/gamma defaults, hot paths).
 Exit: fault-injection tests for device-lost; validation-layer-clean
 present-mode run on hardware; CPU↔GPU parity within documented budget.
 
+#### M06.2 — Subtree Transformations & Geometry (completed)
+
+Layout-transparent render transforms (`Transform` widget + `ui!`)
+apply accumulated affine geometry to painting, exact transformed
+clipping, and inverse-transform hit testing across nested
+transforms and scroll containers, identically on CPU and Vulkan
+(`docs/modernization/transformation-contract.md`, ADR-T1…T8).
+CustomPaint receives authoritative local bounds (LAY-15
+completed); CPU text/images respect rotated clips exactly
+(REN-05 fixed); `AnimatedTranslation` and `Scale` transitions use
+real transforms. Damage falls back to full redraw for transformed
+frames (retained optimization remains M06.3). Verified on CPU,
+Vulkan (desktop validation clean) and Android native presentation
+(Gallery Layout demo, rotated-button taps, HOT-resume).
+Gesture-pan-driven scaling is proven deterministically; proving
+it by sequential ADB drags inside the scrollable Gallery page was
+not observed (reported, not claimed).
+
 #### M06.1 — Vulkan Presentation & GPU Lifecycle (completed)
 
 Rendering backend and presentation path are now independent,

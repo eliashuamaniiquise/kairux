@@ -216,3 +216,14 @@ source break in the GST-14/ADR-013 migration policy; see
 `api-migration.md`). Custom `bind_pointer` handlers that match
 `PointerPhase` exhaustively must add a `Cancel` arm; handlers may
 treat arena-loss `Cancel` as "restore pre-press provisional state".
+
+### Transformed hit testing (M06.2, ADR-T5)
+
+Hit areas registered under a render transform store the
+layout-space clip plus the device→layout inverse; queries
+inverse-map the point and test the layout rect exactly
+(AABB broad-phase only). Gesture/detector/scroll/text areas
+share the mechanism. Singular accumulations register nothing.
+Public `GestureEvent` coordinates stay in untransformed
+logical space; arena arbitration, capture and incarnation
+rules are unchanged. See `transformation-contract.md`.

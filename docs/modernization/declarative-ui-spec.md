@@ -199,6 +199,22 @@ names expand generically and rustc validates the contract:
   it must return a builder/`View` (`View` itself satisfies both
   build paths).
 
+`Transform` (M06.2) has a registry entry (`CtorKind::Zero`,
+`SingleSetter` children; plain props `rotation`, `scale`,
+`scale_xy`, `translation`, `skew`, `origin`, `matrix` passed
+verbatim to the builder setters), so the target form compiles:
+
+```rust
+ui!(ctx;
+    Transform {
+        rotation: 0.45,
+        scale: 1.2,
+        origin: TransformOrigin::Center,
+        Card { Text("Transformed content") {} }
+    }
+)
+```
+
 `GestureDetector` (M05.2) needs no registry entry: the generic
 convention above expands it (`Name::new`, setters for `key:` and each
 `on_*:` callback, `child`/`child_ctx`, then `build_with_context` in

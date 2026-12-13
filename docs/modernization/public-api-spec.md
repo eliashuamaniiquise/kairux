@@ -195,6 +195,12 @@ Contracts the expansion must satisfy (decided in M01):
 - **State**: sketches declare state explicitly in Rust code
   (`ctx.state`/`bind_*`, or stateful widget constructors with
   `key:`/`id:`); the macro imposes no syntax and hides no ownership.
+- **Transforms (M06.2)**: `Transform` widget (builder and `ui!`
+  registry entry; `rotation`/`scale`/`scale_xy`/`translation`/
+  `skew`/`origin`/`matrix` props) applies a render-only affine
+  transform around a `TransformOrigin`. Layout metrics are
+  unaffected; hit testing uses the inverse transform. Contract:
+  `transformation-contract.md` (ADR-T1…T8).
 
 ## 8. Themes (spec §10)
 
