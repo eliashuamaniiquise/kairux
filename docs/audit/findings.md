@@ -221,6 +221,7 @@ register as audited; resolution status lives in the table's Status column.
 | ECO-12 | Ecosystem | P4 | Confirmed | M11 | Dirty READMEs are translation-only |
 | ECO-13 | Ecosystem | P3 | Confirmed | M11 | Web-generated projects carry a placeholder SDK path and fail `cargo metadata` until edited (registered at M04 baseline) |
 | ECO-14 | Ecosystem | P3 | Confirmed | M11 | Generated projects are not validated (`cargo metadata` + `cargo check`) in the generation pipeline (registered at M04 baseline) |
+| ECO-15 | Ecosystem | P3 | Confirmed | M11 | Legacy Spanish content in framework source/docs to normalize to English (registered at M04 baseline) |
 | A11Y-01 | Accessibility | P3 | Pending validation | M10 | TalkBack spoken validation never exercised (service absent on ROM) |
 | A11Y-02 | Accessibility | P3 | By-design absent | M10 | No AT-SPI bridge on Linux (internal tree only) |
 | A11Y-03 | Accessibility | P3 | Confirmed limitation | M10 | Flat hierarchy, no structural-change events, ScrollTo unsupported |
@@ -1404,6 +1405,23 @@ deps (ECO-13), template API drift and broken paths ship silently.
 M11 acceptance: the generation pipeline (web + CLI) validates each
 generated project with `cargo metadata` and `cargo check` before
 presenting it as ready.
+
+**ECO-15 — Legacy Spanish in framework artifacts (P3, confirmed, M11).**
+Registered at the M04 baseline update (`ce005c0`) together with the
+permanent English-first policy (`AGENTS.md`, `32f49a1`+). Audit at
+registration: 1828 lines with Spanish diacritics across 120 files
+(`lib/src` 1355, android host 99, linux platform 49, tests ~350,
+benches 9), plus accent-free Spanish prose in doc comments and
+Gallery/Performance Lab UI strings. Normalization proceeds in
+dedicated commits by subsystem (runtime/widgets first as they are
+touched, then engine/typography/platforms, tests, and finally
+Gallery UI strings), preserving meaning, identifiers, finding/ADR
+IDs and commit references; public identifiers are never renamed
+for language reasons without a compatibility decision. Acceptance:
+no Spanish technical content remains in framework source, docs or
+Gallery strings (in-app example content stays as-is per language
+policy), verified by the same diacritic/keyword audit returning
+zero outside historical quotations.
 
 ---
 

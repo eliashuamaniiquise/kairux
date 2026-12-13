@@ -1,0 +1,112 @@
+# Architectural Glossary
+
+Canonical terminology for Kairux technical documentation,
+specifications and code comments (permanent standard, see
+`AGENTS.md`). When a document needs one of these concepts, use the
+term as defined here and do not interchange paired concepts.
+
+## Paired distinctions
+
+- **Framework vs application.** The framework (`kairux`) provides
+  the engine, runtime and public API. An application (Widget
+  Gallery, BrasaCine, a user program) consumes the framework
+  through that API and owns its content and state policy. Example
+  applications are consumers, not part of the framework.
+- **Runtime vs rendering engine.** The runtime (`lib/src/runtime`)
+  owns application lifecycle, event dispatch, invalidation,
+  rebuilds and frame scheduling. The rendering engine (frame,
+  compositor, CPU/Vulkan backends) turns a view tree into pixels.
+  The runtime never rasterizes; the engine never dispatches
+  application events.
+- **Layout vs composition.** Layout measures and arranges views
+  into rectangles (`engine/layout`). Composition decides *what
+  the tree is* (which widgets, in which order) during a build.
+  Changing composition usually requires a rebuild; layout runs
+  again on every render inside the existing cache rules.
+- **Composition vs rasterization.** Composition produces the
+  `View` tree (and display commands). Rasterization (CPU
+  pipeline or Vulkan backend) executes those commands into
+  pixels. A retained command representation is input to
+  rasterization, not proof of retained execution.
+- **Widget vs component.** A *widget* is a by-value builder type
+  implementing `Widget` or `CtxWidget` whose `build` produces a
+  `View` (the framework vocabulary in `lib/src/widgets`). A
+  *component* is a user-level reusable unit composed from
+  widgets — a function returning `View`, a builder, or a
+  `Widget`/`CtxWidget` type. Framework docs say "widget" for the
+  built-in builders and "component" for user compositions.
+- **Signal vs computed value.** A `Signal<T>` is an observable
+  cell claimed in the state store; `set` bumps its version and
+  notifies. A `Computed<T>` is a memoized derivation over fixed
+  dependencies; it has no setter and recomputes pull-based when
+  a dependency version changed. Neither is a widget.
+- **Task scheduler vs asynchronous executor.** `TaskHub` is a
+  scheduler: it runs closures on a bounded pool of worker
+  threads and delivers results at frame boundaries. It is not an
+  async executor: there are no `Future`s, no polling of futures,
+  and no waker protocol for user futures. Interoperability with
+  external async runtimes is an application-level integration,
+  currently unverified (not claimed).
+- **Worker thread vs Future.** Worker threads are OS threads in
+  the hub pool executing plain closures to completion. A
+  `Future` is a pollable state machine from the Rust ecosystem;
+  Kairux core neither creates nor polls user futures.
+- **Native host vs rendering backend.** A native host
+  (Linux/X11, Android activity, Windows, macOS in
+  `lib/src/platforms` / `platforms/`) owns the window, input
+  translation and vsync/wake plumbing. A rendering backend (CPU,
+  Vulkan) draws frames into the host surface. The backend is
+  selectable per application config; the host is per-platform.
+- **Declarative macro expansion vs runtime interpretation.**
+  `ui!` is a compile-time proc-macro expansion into ordinary
+  builder calls; there is no UI interpreter at runtime. The
+  separate `live_layout` developer tooling parses at runtime for
+  hot reload and is not the application UI mechanism.
+- **State invalidation vs visual damage.** Invalidation
+  (`Invalidation::Paint`/`Rebuild`) is a *request* produced by
+  state changes and events, merged into one pending slot.
+  Damage is the set of screen regions the engine computes that
+  actually changed between frames. An invalidation does not
+  imply damage, and damage tracking does not imply the app must
+  rebuild.
+- **Component rebuild vs layout recalculation.** A rebuild
+  re-runs `Application::build_with_context` and produces a new
+  `View` tree. Layout recalculation measures/arranges the
+  existing tree. Granular (subtree) rebuilding, when it lands,
+  skips *building* unrelated subtrees; layout may still
+  recalculate broadly. Neither implies granular rasterization.
+- **Plugin vs internal module.** Plugins are external, separately
+  compiled extensions loaded by an application (none exist in
+  core today). Internal modules are private source organization
+  inside the framework crate (`runtime/focus`, `engine/layout`,
+  …) and are not extension points.
+- **Public API vs internal implementation.** The public API is
+  the documented surface (`kairux`, `prelude`, `ui`, `layout`,
+  `theme`, `reactive` facades). Everything else — module layout,
+  helper structs, internal fields — may change without a
+  migration path. Internal types named in docs are implementation
+  detail unless a spec marks them public.
+
+## Runtime vocabulary
+
+- **Build**: one execution of `build_with_context` producing a
+  root `View` plus a `BuildOutcome` (registries, subscriptions,
+  claimed state). A *pass* is one build inside a multi-pass
+  rebuild; passes are staged and committed atomically.
+- **Flush**: applying the pending invalidation (rebuild and/or
+  render) exactly once. **Render**: rasterizing the current
+  root; it never rebuilds by itself outside a flush/tick.
+- **Claim**: registering a `WidgetKey` as present in a build so
+  its state survives garbage collection. `observe` subscribes
+  the build to a signal/computed for one applied cycle.
+- **Pending slot**: the single merged invalidation with its
+  epoch counter; merges during a build bump the epoch and
+  survive the consuming flush.
+- **Backends**: `Cpu` is the semantic reference backend;
+  `Vulkan` is the GPU backend; `Auto` probes once and falls back
+  permanently to CPU on GPU rejection. Backend selection is a
+  rendering decision, never a layout or runtime one.
+- **Damage / frame plans**: engine-side reuse levels
+  (Full/ReusePrevious/Partial) describing how much of the
+  previous frame is repainted. They are rendering facts, not
+  runtime invalidation ranks.

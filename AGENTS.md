@@ -10,8 +10,14 @@
 - The official website (`kairux-web`) defaults to English, with Latin
   American Spanish as a secondary translation.
 - In-app UI strings follow each application's existing language; do
-  not mix languages inside one screen. (The Widget Gallery UI remains
-  Spanish for now — documented exception, not a precedent for docs.)
+  not mix languages inside one screen. (Widget Gallery and
+  Performance Lab content are framework artifacts and follow the
+  English-first policy below; their remaining Spanish strings are
+  registered legacy debt — see ECO-15 in `docs/audit/findings.md` —
+  not a precedent for docs.)
+- Developer-facing implementation reports addressed to the project
+  owner may remain in Spanish. Application content and
+  localization are not restricted by this policy.
 
 ## License
 
@@ -102,4 +108,81 @@ dependencies. This is the reference HEAD for M04.
 - During implementation run targeted checks for the change being
   made; reserve full suites for phase end (and whenever a change
   touches memory, concurrency, FFI or state-corruption risk).
+
+## English-first policy (permanent)
+
+Kairux is an international open-source framework. All official
+project artifacts are written in English: source identifiers and
+comments, rustdoc, READMEs, this file, architecture documentation,
+technical specifications, ADRs, audit findings, roadmaps,
+migration guides, commit messages, framework errors and compiler
+diagnostics, Widget Gallery and Performance Lab content, and test
+names/descriptions. Do not mix English and Spanish within
+technical documentation or framework source code.
+
+Existing Spanish content is audited debt (ECO-15): translate it
+into clear professional English without altering technical
+meaning, architecture, finding/ADR identifiers, commit references,
+public API contracts or historical evidence. Do not perform blind
+translations, do not rename public identifiers without evaluating
+compatibility, and keep language normalization in dedicated
+commits instead of unrelated massive changes during
+implementation phases. Translate any Spanish you touch.
+
+## Architectural terminology (permanent)
+
+Use terms precisely and consistently; the canonical reference is
+`docs/architecture/glossary.md`. In particular, do not conflate:
+framework vs application; runtime vs rendering engine; layout vs
+composition; composition vs rasterization; widget vs component;
+signal vs computed value; task scheduler vs asynchronous
+executor; worker thread vs Future; native host vs rendering
+backend; macro expansion vs runtime interpretation; state
+invalidation vs visual damage; component rebuild vs layout
+recalculation; plugin vs internal module; public API vs internal
+implementation. Document responsibilities and ownership boundaries
+where behavior is defined.
+
+## Technical accuracy of claims (permanent)
+
+Never describe planned capabilities as implemented. Distinguish
+implemented, verified, partially implemented, experimental,
+planned, unsupported and deprecated. Compilation does not prove
+native platform support; a worker pool is not a Future executor;
+a retained command representation does not prove retained
+execution; partial damage tracking does not imply partial
+rasterization; granular rebuilding does not imply granular layout
+or rendering; fractional dimensions do not imply full subpixel
+layout. Do not claim performance improvements without
+measurements.
+
+## Architectural integrity (permanent)
+
+Keep a single implementation per fundamental responsibility: no
+duplicate runtimes, state stores, event dispatchers or layout
+engines, no unnecessary abstraction layers, no inconsistent
+naming, no conceptual coupling between unrelated subsystems, and
+no hidden state introduced by macros without explicit lifecycle
+contracts. Before adding an abstraction, verify whether an
+existing one already fulfills the responsibility.
+
+## Rust ecosystem interoperability (permanent)
+
+The zero-external-dependency policy applies to the Kairux core
+only. Applications built with Kairux remain free to use
+third-party Rust crates: framework independence is not ecosystem
+isolation. Preserve interoperability with external HTTP clients,
+networking libraries, databases and asynchronous runtimes. Do not
+implement custom TLS, cryptographic protocols or network stacks
+merely to avoid application-level dependencies, and do not claim
+compatibility with external async executors until the integration
+contracts are verified.
+
+## Documentation requirements (permanent)
+
+Keep `docs/architecture/glossary.md` as the canonical terminology
+reference and follow it in every technical specification. Keep
+documentation synchronized with the actual implementation. Do not
+introduce new repositories or modify unrelated projects; never
+push without explicit authorization.
 
