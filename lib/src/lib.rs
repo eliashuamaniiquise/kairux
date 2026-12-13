@@ -96,7 +96,7 @@ pub use typography::{
 /// modules; diagnostics stay in [`debug`].
 pub mod prelude {
     pub use crate::app::{App, AppError};
-    pub use crate::core::{BoxConstraints, EdgePadding, OverflowPolicy};
+    pub use crate::core::{BoxConstraints, EdgePadding, Insets, Length, OverflowPolicy};
     pub use crate::material::{MaterialApp, MaterialTheme, Scaffold};
     pub use crate::Theme;
     pub use crate::runtime::{
@@ -129,8 +129,8 @@ pub mod ui {
 /// Layout contracts and containers (Phase M01 facade).
 pub mod layout {
     pub use crate::core::{
-        BoxConstraints, CrossAxisAlignment, EdgePadding, HorizontalAlignment, MainAxisAlignment,
-        OverflowPolicy, VerticalAlignment, WindowInsets,
+        BoxConstraints, CrossAxisAlignment, EdgePadding, HorizontalAlignment, Insets, Length,
+        MainAxisAlignment, OverflowPolicy, VerticalAlignment, WindowInsets,
     };
     pub use crate::widgets::{
         Align, Center, Column, ConstrainedBox, Container, Expanded, Flexible, FlexibleFit,
