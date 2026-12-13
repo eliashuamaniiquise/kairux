@@ -146,11 +146,13 @@ fn responsive_buttons_stack_only_when_the_row_no_longer_fits() {
     .gap(2)
     .stretch();
     let root = column([actions]).padding(2).stretch();
-    // Intrínseco (24, 44) ya apilado. En 40 px de ancho los
-    // botones caben en fila (primero x2..=14, segundo x17..=37,
-    // ambos y2..=20); al reducir a 26 px se apilan.
+    // Intrinsic probe is unbounded (LAY-02/M03): the row
+    // fits, so intrinsic is the row size (38, 23). En 40 px
+    // de ancho los botones caben en fila (primero x2..=14,
+    // segundo x17..=37, ambos y2..=20); al reducir a 26 px
+    // se apilan.
     let mut frame = Frame::new(40, 44, CLEAR).unwrap();
-    assert_eq!(frame.intrinsic_size(&root).unwrap(), (24, 44));
+    assert_eq!(frame.intrinsic_size(&root).unwrap(), (38, 23));
     frame.render(&root).unwrap();
 
     frame.pointer_down(2, 2);

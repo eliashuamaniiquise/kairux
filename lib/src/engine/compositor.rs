@@ -62,6 +62,31 @@ impl<'list> Compositor<'list> {
         path: &mut Vec<usize>,
     ) {
         let Some(bounds) = clip.intersect(x, y, layout.width, layout.height) else {
+            // LAY-07 (Phase M03): zero-size nodes intersect
+            // nothing and would otherwise escape the
+            // inspector entirely (a zero-height Scroll with
+            // content renders nothing, silently). In debug
+            // builds, still visit degenerate subtrees so
+            // the overlay can report them.
+            #[cfg(debug_assertions)]
+            {
+                if matches!(layout.view.content, Content::Scroll(..)) && layout.height == 0 {
+                    self.debug_overlay(layout, x, y, suppress_overflow, path);
+                } else if layout.width == 0 || layout.height == 0 {
+                    let content_x = x + layout.view.padding as i128;
+                    let content_y = y + layout.view.padding as i128;
+                    for (dx, dy, child) in &layout.children {
+                        self.paint(
+                            child,
+                            content_x + *dx as i128,
+                            content_y + *dy as i128,
+                            clip,
+                            suppress_overflow,
+                            path,
+                        );
+                    }
+                }
+            }
             return;
         };
         // Visual effects wrap the whole subtree (background,
@@ -234,8 +259,15 @@ impl<'list> Compositor<'list> {
                 wrap,
                 align,
             } => {
+                // Paint breaks at the MEASURED width
+                // (LAY-15, Phase M03): the painter re-layouts
+                // with this max_width, so feeding it the
+                // arranged width let stretch/flex allotments
+                // silently re-wrap text differently from
+                // measure. Ancestor clips still bound the
+                // painted result to the arranged rect.
                 let inner_width = layout
-                    .width
+                    .measured_width
                     .saturating_sub(layout.view.padding.saturating_mul(2));
                 self.list.push(DrawCommand::DrawText {
                     x: content_x,
@@ -555,7 +587,10 @@ impl<'list> Compositor<'list> {
         if config.overflow
             && !suppress_overflow
             && layout.view.overflow_policy != crate::OverflowPolicy::Allow
-            && !matches!(layout.view.content, Content::Scroll(..))
+            // Scrollable overflow is valid by design —
+            // except a degenerate zero-height Scroll with
+            // content, which renders nothing (LAY-07).
+            && !(matches!(layout.view.content, Content::Scroll(..)) && layout.height > 0)
         {
             let (left, top, right, bottom) = overflow_amounts(layout);
             let amounts = [
@@ -717,7 +752,16 @@ impl<'list> Compositor<'list> {
 fn overflow_amounts(layout: &Layout<'_>) -> (usize, usize, usize, usize) {
     let padding = layout.view.padding;
     let (mut extent_r, mut extent_b) = (0usize, 0usize);
-    for (dx, dy, child) in &layout.children {
+    // Overlay layers above the base are exempt by design
+    // (LAY-06): only the base child defines the extent.
+    let overlay = matches!(
+        layout.view.content,
+        Content::Stack(crate::core::Flow::Overlay, _)
+    );
+    for (index, (dx, dy, child)) in layout.children.iter().enumerate() {
+        if overlay && index > 0 {
+            continue;
+        }
         extent_r = extent_r.max(
             padding
                 .saturating_add(*dx)
@@ -735,6 +779,17 @@ fn overflow_amounts(layout: &Layout<'_>) -> (usize, usize, usize, usize) {
     }
     let mut right = extent_r.saturating_sub(layout.width);
     let mut bottom = extent_b.saturating_sub(layout.height);
+    // LAY-04 (Phase M03): also compare against the offered
+    // constraints. When a parent "grows" the allocated
+    // rect to the measured size, allocated-based spill
+    // reads zero even though the content exceeds what was
+    // offered (root/stretch false negatives).
+    if let Some(max_w) = layout.local_constraints.max_width {
+        right = right.max(extent_r.saturating_sub(max_w));
+    }
+    if let Some(max_h) = layout.local_constraints.max_height {
+        bottom = bottom.max(extent_b.saturating_sub(max_h));
+    }
     let (mut left, mut top) = (0usize, 0usize);
     if let Some((_, _, child)) = layout.children.first() {
         let (halign, valign) = match &layout.view.content {

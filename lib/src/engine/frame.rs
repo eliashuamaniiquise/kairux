@@ -635,7 +635,7 @@ impl Frame {
     pub(crate) fn measure_layout_builders(
         &mut self,
         root: &View,
-    ) -> HashMap<crate::widgets::WidgetKey, crate::BoxConstraints> {
+    ) -> Result<HashMap<crate::widgets::WidgetKey, crate::BoxConstraints>, FontManagerError> {
         let (width, height) = self.backend.dimensions();
         let layout = Layout::measure_sized(
             root,
@@ -645,12 +645,10 @@ impl Frame {
             &self.typography,
             self.density(),
             self.layout_cache_enabled.then_some(&mut self.layout_cache),
-        );
+        )?;
         let mut collected = HashMap::new();
-        if let Ok(layout) = layout {
-            collect_layout_builder_constraints(&layout, &mut collected);
-        }
-        collected
+        collect_layout_builder_constraints(&layout, &mut collected);
+        Ok(collected)
     }
 
     /// Cambia el tamaño de la superficie. Renderiza de nuevo antes de leerla.
@@ -1318,7 +1316,19 @@ impl Frame {
         target: ButtonId,
     ) -> Result<HashMap<ScrollId, usize>, FontManagerError> {
         let (width, height) = self.dimensions();
-        let mut layout = Layout::measure(root, width, &self.typography, self.density())?;
+        // LAY-13 (Phase M03): probe with the same sized
+        // measure render uses (height bound + safe insets),
+        // not the compat entry, so reveal geometry inside
+        // a SafeArea matches the rendered tree.
+        let mut layout = Layout::measure_sized(
+            root,
+            width,
+            Some(height),
+            self.safe_insets,
+            &self.typography,
+            self.density(),
+            None,
+        )?;
         layout.arrange_root(width, height);
         let mut offsets = self.scroll_offsets.clone();
         layout.reveal_text_field(target, &mut offsets);

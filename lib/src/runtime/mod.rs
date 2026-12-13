@@ -411,6 +411,10 @@ pub struct Runtime<A: Application> {
     /// measure pass (Phase 07H.2), shared into builds.
     builder_constraints:
         std::sync::Arc<std::collections::HashMap<WidgetKey, crate::BoxConstraints>>,
+    /// One-shot warning latch for unconverged/failed
+    /// LayoutBuilder measure passes (RT-12/13, Phase M03);
+    /// reset when a measure converges or builders go away.
+    builder_unconverged_warned: bool,
     /// Virtual keyboard open on a resized host (Phase 07C;
     /// set by `rebuild_for_keyboard`).
     keyboard_visible: bool,
@@ -753,20 +757,34 @@ impl<A: Application> Runtime<A> {
             &shared(&builder_constraints),
         )
         .map_err(state_io)?;
-        if !built.1.layout_builders.is_empty() {
-            let measured = frame.measure_layout_builders(&built.0);
-            if measured != *builder_constraints {
-                builder_constraints = std::sync::Arc::new(measured);
-                built = build_with_store(
-                    &application,
-                    config.theme(),
-                    &mut store,
-                    diagnostics,
-                    scroll_offsets,
-                    None,
-                    &shared(&builder_constraints),
-                )
-                .map_err(state_io)?;
+        // Convergence loop (RT-12, Phase M03): rebuild with
+        // fresh allotments while they keep changing, at most
+        // 2 corrections; measure errors keep the previous
+        // constraints instead of silently storing empty.
+        let mut builder_corrections = 0u8;
+        while !built.1.layout_builders.is_empty() && builder_corrections < 2 {
+            match frame.measure_layout_builders(&built.0) {
+                Ok(measured) if measured != *builder_constraints => {
+                    builder_constraints = std::sync::Arc::new(measured);
+                    builder_corrections += 1;
+                    built = build_with_store(
+                        &application,
+                        config.theme(),
+                        &mut store,
+                        diagnostics.clone(),
+                        scroll_offsets.clone(),
+                        None,
+                        &shared(&builder_constraints),
+                    )
+                    .map_err(state_io)?;
+                }
+                Ok(_) => break,
+                Err(error) => {
+                    eprintln!(
+                        "[kairux layout] LayoutBuilder measure failed ({error}); keeping previous constraints"
+                    );
+                    break;
+                }
             }
         }
         let (root, outcome) = built;
@@ -815,6 +833,7 @@ impl<A: Application> Runtime<A> {
             consumed_insets: None,
             layout_debug_config,
             builder_constraints,
+            builder_unconverged_warned: false,
             keyboard_visible: false,
             keyboard_height: 0.0,
             store,
@@ -1883,7 +1902,7 @@ impl<A: Application> Runtime<A> {
         // ya refleje el foco liberado en este mismo frame; y una
         // pasada extra cuando los LayoutBuilder (07H.2) cambian
         // sus constraints locales tras la medición.
-        let mut builder_pass_done = false;
+        let mut builder_corrections = 0u8;
         for _pass in 0..3 {
             let mut store = std::mem::take(&mut self.store);
             let diagnostics = self.diagnostics_snapshot();
@@ -1944,18 +1963,49 @@ impl<A: Application> Runtime<A> {
                 self.frame.set_layout_debug(config);
             }
             let focus_released = self.focus.apply_registry(outcome.destinations);
-            // LayoutBuilder pass (Phase 07H.2): measure
-            // the applied tree; when the recorded local
-            // constraints changed, rebuild once with them
-            // so this same frame renders the corrected
-            // layout. Bounded by builder_pass_done.
-            if !outcome.layout_builders.is_empty() && !builder_pass_done {
-                builder_pass_done = true;
+            // LayoutBuilder pass (Phase 07H.2/M03, RT-12/13):
+            // measure the applied tree; while allotments keep
+            // changing, rebuild with them (at most 2
+            // corrections, then warn once and render with the
+            // last measured set). Measure errors keep the
+            // previous constraints (warned once) instead of
+            // silently storing an empty map. Builders that
+            // disappeared prune their stale constraints.
+            if outcome.layout_builders.is_empty() {
+                if !self.builder_constraints.is_empty() {
+                    self.builder_constraints =
+                        std::sync::Arc::new(std::collections::HashMap::new());
+                }
+                self.builder_unconverged_warned = false;
+            } else {
                 self.sync_frame_layout_inputs();
-                let measured = self.frame.measure_layout_builders(&self.root);
-                if measured != *self.builder_constraints {
-                    self.builder_constraints = std::sync::Arc::new(measured);
-                    continue;
+                match self.frame.measure_layout_builders(&self.root) {
+                    Ok(measured) => {
+                        if measured != *self.builder_constraints {
+                            if builder_corrections < 2 {
+                                builder_corrections += 1;
+                                self.builder_constraints = std::sync::Arc::new(measured);
+                                continue;
+                            }
+                            if !self.builder_unconverged_warned {
+                                self.builder_unconverged_warned = true;
+                                #[cfg(debug_assertions)]
+                                eprintln!(
+                                    "[kairux layout] LayoutBuilder constraints did not converge after 2 corrections; rendering with the last measured allotments"
+                                );
+                            }
+                        } else {
+                            self.builder_unconverged_warned = false;
+                        }
+                    }
+                    Err(error) => {
+                        if !self.builder_unconverged_warned {
+                            self.builder_unconverged_warned = true;
+                            eprintln!(
+                                "[kairux layout] LayoutBuilder measure failed ({error}); keeping previous constraints"
+                            );
+                        }
+                    }
                 }
             }
             if !focus_released {

@@ -2,11 +2,18 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::Widget;
 use crate::{BoxConstraints, Content, View};
 
-/// Caja que acota el tamaño de su hijo con `BoxConstraints`
-/// (píxeles lógicos): el tamaño medido se clampea a
-/// `[min, max]` por eje y el contenido que exceda el máximo
-/// queda recortado por los límites de la caja al pintar
-/// (igual que un `SizedBox` más pequeño que su hijo).
+/// Box that bounds its child with `BoxConstraints`
+/// (logical px): the measured size clamps to `[min, max]`
+/// per axis and content past the maximum is clipped at
+/// paint time (like a smaller `SizedBox`).
+///
+/// Precedence (LAY-21, Phase M03): when ranges conflict
+/// the **minimum wins** over both the maximum and any
+/// explicit size (`BoxConstraints::new` normalization).
+/// Explicit `SizedBox` dimensions on this box are
+/// content-box (padding is added on top), while
+/// `View::width/height` (M03 `Length`) are outer sizes —
+/// see `docs/modernization/layout-contract.md`.
 pub struct ConstrainedBox {
     constraints: BoxConstraints,
     child: Option<View>,

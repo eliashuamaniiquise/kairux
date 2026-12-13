@@ -730,6 +730,183 @@ fn minimums_propagate_into_layout_builder_constraints() {
 }
 
 #[test]
+fn paint_wraps_at_measured_width_not_arranged() {
+    // LAY-15 (M03): text measured wrapped at 50px inside a
+    // SizedBox must paint with those breaks even when a
+    // flex allotment arranges the box wider (Box keeps the
+    // measured size, but the Text node itself is arranged
+    // at the full inner width — paint must not re-wrap).
+    use kairux::widgets::Text;
+
+    let root = Row::new()
+        .child(Expanded::new(
+            SizedBox::new().size(50, 60).child(
+                Text::new("aaaa bbbb cccc dddd eeee ffff")
+                    .color(INK)
+                    .wrap(kairux::TextWrap::Word),
+            ),
+        ))
+        .build();
+    let frame = render(&root, 220, 70);
+    // Second wrapped line lives below the first (~y>=18)
+    // and inside the measured 50px column.
+    let second_line_ink = (18..70).any(|y| (0..50).any(|x| px(&frame, x, y) == INK));
+    assert!(second_line_ink, "painted breaks must match measured breaks");
+}
+
+#[test]
+fn inspector_reports_constraint_overflow_when_parent_grows() {
+    // LAY-04 (M03): a stretch Column adopts the child's
+    // natural width (allocated == measured), hiding the
+    // spill from allocated-based detection. Comparing
+    // against the offered constraints (frame width) finds it.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let root = Column::new().stretch().child(bx(RED, 500, 10)).build();
+    let frame = render_debug(&root, 100, 40);
+    assert!(
+        frame
+            .overflow_reports()
+            .iter()
+            .any(|r| r.axis == OverflowAxis::Right && r.amount == 400),
+        "expected 400px right spill vs offered width, got {:?}",
+        frame.overflow_reports()
+    );
+}
+
+#[test]
+fn zero_height_scroll_is_reported() {
+    // LAY-07 (M03): a Scroll without flex/height arranges
+    // to zero height and renders nothing — the inspector
+    // flags it instead of staying silent.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let root =
+        SizedBox::new()
+            .size(100, 60)
+            .child(Column::new().child(VerticalScroll::new(ScrollId(71)).child(
+                Column::new().children((0..5).map(|_| bx(RED, 40, 20)).collect::<Vec<_>>()),
+            )))
+            .build();
+    let frame = render_debug(&root, 100, 60);
+    assert!(
+        frame
+            .overflow_reports()
+            .iter()
+            .any(|r| r.kind == "VerticalScroll" && r.axis == OverflowAxis::Bottom),
+        "expected zero-height scroll report, got {:?}",
+        frame.overflow_reports()
+    );
+}
+
+#[test]
+fn overlay_layers_do_not_count_toward_stack_extent() {
+    // LAY-06 (M03): positioned layers above the base are
+    // exempt by design; only the base defines the extent.
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let root = SizedBox::new()
+        .size(60, 60)
+        .child(
+            Stack::new()
+                .child(bx(TRACK, 50, 50))
+                .child(Positioned::new(bx(RED, 200, 10)).right(0).top(0)),
+        )
+        .build();
+    let frame = render_debug(&root, 80, 80);
+    assert!(
+        frame.overflow_reports().is_empty(),
+        "overlay layer spill must not report: {:?}",
+        frame.overflow_reports()
+    );
+}
+
+struct DupBuilderApp;
+
+impl Application for DupBuilderApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let dup = || LayoutBuilder::new(key("dup"), |_c: BoxConstraints| bx(GREEN, 10, 10));
+        Column::new()
+            .child_ctx(ctx, dup())
+            .child_ctx(ctx, dup())
+            .build()
+    }
+}
+
+#[test]
+fn duplicate_layout_builder_key_fails_the_build() {
+    // RT-13 (M03): duplicate builder keys are a build
+    // error (recorded like DuplicateKey for state), not a
+    // silent last-wins.
+    let cfg: AppConfig = "width = 200\nheight = 120\ntheme = light\nfont = roboto\nbackend = cpu"
+        .parse()
+        .unwrap();
+    assert!(Runtime::new(cfg, DupBuilderApp).is_err());
+}
+
+struct FlipBuilderApp {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Application for FlipBuilderApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let calls = self.calls.clone();
+        Column::new()
+            .child_ctx(
+                ctx,
+                LayoutBuilder::new(key("flip"), move |_c: BoxConstraints| {
+                    let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let w = if n % 2 == 0 { 50 } else { 150 };
+                    labeled(GREEN, w, 10, "flip")
+                }),
+            )
+            .build()
+    }
+}
+
+#[test]
+fn oscillating_builder_terminates_within_correction_bound() {
+    // RT-12 (M03): a builder whose choice flips every call
+    // cannot converge; the runtime must stop after the
+    // correction bound and still present a frame.
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cfg: AppConfig = "width = 200\nheight = 120\ntheme = light\nfont = roboto\nbackend = cpu"
+        .parse()
+        .unwrap();
+    let mut runtime = Runtime::new(
+        cfg,
+        FlipBuilderApp {
+            calls: calls.clone(),
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    let n = calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(n <= 6, "closure calls must stay bounded, got {n}");
+    let node = runtime
+        .semantics_tree()
+        .iter()
+        .find(|x| x.label.as_deref() == Some("flip"))
+        .expect("flip semantics");
+    assert!(
+        node.bounds.2 == 50.0 || node.bounds.2 == 150.0,
+        "final width must be one of the two choices, got {}",
+        node.bounds.2
+    );
+}
+
+#[test]
 fn gallery_layout_screen_fits_viewport_widths() {
     // §8 matrix: the Layout screen (with its intentional
     // overflow demo at the left edge) never reports

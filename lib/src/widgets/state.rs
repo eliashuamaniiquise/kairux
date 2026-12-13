@@ -1308,7 +1308,12 @@ impl<'store> BuildContext<'store> {
     /// the applied tree and rebuilds once with the
     /// recorded local constraints when they changed.
     pub fn register_layout_builder(&mut self, key: WidgetKey) {
-        if !self.layout_builders.contains(&key) {
+        // RT-13 (Phase M03): duplicate builder keys are a
+        // build error, not a silent last-wins — same rule
+        // as duplicate state claims.
+        if self.layout_builders.contains(&key) {
+            self.record(StateError::DuplicateKey(key));
+        } else {
             self.layout_builders.push(key);
         }
     }

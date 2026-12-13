@@ -329,12 +329,17 @@ impl<'a> Layout<'a> {
                 // reporting the full text width and
                 // widening ancestor columns past the
                 // viewport (Phase 07G gallery audit).
-                // Unbounded (None) keeps the natural width;
-                // a real zero bound measures zero.
+                // Unbounded (None) keeps the natural width.
+                // Bounded clamps to the inner width (the
+                // field scrolls internally); a bound eaten
+                // by padding keeps the natural width, as
+                // before LAY-02 (fields never invented a
+                // zero measure from padding saturation).
                 let natural = managed.layout.logical_width().ceil().max(0.0) as usize;
                 let width = match available_width {
                     None => natural,
-                    Some(avail) => natural.min(avail.saturating_sub(inset)),
+                    Some(avail) if avail > inset => natural.min(avail - inset),
+                    Some(_) => natural,
                 };
                 if managed.layout.ascender.is_finite() {
                     baseline =
@@ -366,24 +371,21 @@ impl<'a> Layout<'a> {
                     .density(density)
                     .wrap(*wrap)
                     .align(*align);
-                if *wrap != TextWrap::None && inner.is_some_and(|i| i > 0) {
-                    config = config.max_width(inner.unwrap() as f32);
+                // LAY-02 refinement: a real zero bound still
+                // wraps (per-character) instead of measuring
+                // unbounded; wrap(None) keeps the historical
+                // natural width even then (overflow is for
+                // the inspector to report, LAY-03/04).
+                if *wrap != TextWrap::None && let Some(inner) = inner {
+                    config = config.max_width(inner as f32);
                 }
                 let managed = fonts.layout(family, value, style, &config)?;
                 if managed.layout.ascender.is_finite() {
                     baseline =
                         view.padding + (managed.layout.ascender / density).max(0.0).ceil() as usize;
                 }
-                let measured_w = managed.layout.logical_width().ceil().max(0.0) as usize;
                 (
-                    // A real zero bound measures zero width
-                    // (LAY-02); height still comes from the
-                    // composed layout.
-                    if available_width == Some(0) {
-                        0
-                    } else {
-                        measured_w
-                    },
+                    managed.layout.logical_width().ceil().max(0.0) as usize,
                     managed.layout.logical_height().ceil().max(0.0) as usize,
                 )
             }
@@ -564,6 +566,13 @@ impl<'a> Layout<'a> {
                 let inner_width = available_width.map(|avail| avail.saturating_sub(inset));
                 let child_h = height_bound.map(|h| h.saturating_sub(inset));
                 for child in views {
+                    // LAY-06: stack positioning only applies
+                    // inside an overlapping Stack; elsewhere
+                    // it is silently ignored — flag misuse.
+                    debug_assert!(
+                        matches!(flow, Flow::Overlay) || child.stack_position.is_none(),
+                        "Positioned only applies inside Stack"
+                    );
                     children.push((
                         0,
                         0,
