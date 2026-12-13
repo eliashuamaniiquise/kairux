@@ -346,7 +346,7 @@ fn invalid_declarations_fail_with_targeted_diagnostics() {
         (
             "closure handler",
             "fn f() -> kairux::View { ui! { Button(\"x\") { on_click: |id| {} } } }",
-            "closure handlers are not supported yet",
+            "closure handlers require ui!(ctx; ...)",
         ),
         (
             "prop inside if block",

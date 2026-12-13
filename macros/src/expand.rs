@@ -262,10 +262,15 @@ fn expand_known(
                 prop.name_span,
             ));
         }
-        if prop.name == "on_click" && is_closure_start(&prop.values[0]) {
+        if node.name == "Button" && matches!(prop.name.as_str(), "id" | "on_click" | "callback")
+            && seen.iter().filter(|&&p| matches!(p, "id" | "on_click" | "callback")).count() > 1
+        {
+            errors.push(diag("choose exactly one of id, on_click or callback", prop.name_span));
+        }
+        if ctx.is_none() && (prop.name == "callback"
+            || (prop.name == "on_click" && is_closure_start(&prop.values[0]))) {
             errors.push(diag(
-                "closure handlers are not supported yet (ADR-004): use a ButtonId constant \
-                 for routing, or bind_button in Rust code",
+                "closure handlers require ui!(ctx; ...) and a zero-argument callback",
                 prop.value_span,
             ));
         }
@@ -345,6 +350,22 @@ fn expand_known(
                 );
             }
             PropKind::Plain => {
+                if node.name == "Button"
+                    && (prop.name == "callback"
+                        || (prop.name == "on_click" && is_closure_start(&prop.values[0])))
+                    && let Some(ctx) = ctx
+                {
+                    // A track_caller in generated code sees the enclosing
+                    // invocation, not distinct properties in that invocation.
+                    let span = prop.name_span;
+                    let mut site = Literal::string(&format!("{}:{}:{}", span.file(), span.line(), span.column()));
+                    site.set_span(span);
+                    let args = join_commas(&[ctx_borrow(ctx), TokenTree::Literal(site).into(), prop.values[0].clone()], prop.value_span);
+                    push_stmt(&mut statements, call_chain(
+                        builder.clone(), vec![("callback", args)], prop.value_span,
+                    ));
+                    continue;
+                }
                 push_stmt(
                     &mut statements,
                     call_chain(
@@ -764,8 +785,7 @@ fn expand_generic(
     for prop in &node.props {
         if prop.name == "on_click" && is_closure_start(&prop.values[0]) {
             errors.push(diag(
-                "closure handlers are not supported yet (ADR-004): use a ButtonId constant \
-                 for routing, or bind_button in Rust code",
+                "custom components must expose their own typed callback setter",
                 prop.value_span,
             ));
         }

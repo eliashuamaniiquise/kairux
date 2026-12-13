@@ -246,6 +246,7 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
             vec![
                 p("id"),
                 p("on_click"),
+                p("callback"),
                 p("enabled"),
                 p("selected"),
                 p("text_color"),
