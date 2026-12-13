@@ -6,7 +6,7 @@ use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::typography::{FontManager, LayoutConfig, TextStyle, TextWrap};
-use kairux::widgets::{BuildContext, Column, Row, Text, WidgetKey};
+use kairux::widgets::{BuildContext, Column, RgbImage, Row, Text, WidgetKey};
 use kairux::{ButtonId, Color, Frame, View};
 
 fn config() -> AppConfig {
@@ -193,7 +193,7 @@ fn image_opacity_change_invalidates_reuse() {
     // fingerprint, so an opacity-only change reused the
     // previous frame's pixels indefinitely.
     static RGB: [u8; 3] = [240, 48, 32];
-    let img = kairux::RgbImage::new(&RGB, 1, 1).unwrap();
+    let img = RgbImage::new(&RGB, 1, 1).unwrap();
     let mut frame = Frame::new(20, 20, Color(0, 0, 0)).unwrap();
     frame
         .render(&img.cover(10, 10).opacity(255).build())
