@@ -608,8 +608,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "Integración: fondo degradado, tarjeta con sombra y opacidad de grupo, acento en modo Multiply anidado y chip con blur — todo por el pipeline propio.",
             Custom::from_paint(CombinedPaint { sigma, opacity }).build(),
         ))
-        .child(Text::new(
-            "Todo pasa por DisplayList -> CpuBackend -> superficies premultiplicadas (sin GPU).",
-        ))
+        .child(
+            Text::new("Todo pasa por DisplayList -> CpuBackend -> superficies premultiplicadas (sin GPU).")
+                .wrap(crate::TextWrap::Word),
+        )
         .build()
 }

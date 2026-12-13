@@ -9,12 +9,12 @@
 //! reduced motion. Buttons 1400..=1499 belong to here.
 
 use super::GalleryApp;
-use super::section;
+use super::{responsive_row, section, wrapped_text};
 use crate::material::MaterialTheme;
 use crate::runtime::{CursorKind, KeyChord, KeyCode, KeyModifiers};
 use crate::widgets::{
     AnimatedContainer, AnimationSpec, BuildContext, Button, Checkbox, Column, Container, Focusable,
-    PointerPhase, Row, Slider, Switch, Text, TextField, Tooltip, Widget, WidgetKey,
+    PointerPhase, Slider, Switch, Text, TextField, Tooltip, Widget, WidgetKey,
 };
 use crate::{ButtonId, Color, Frame, View};
 
@@ -185,14 +185,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .spacing(8)
                 .child(focusable)
                 .child(
-                    Row::new()
-                        .spacing(8)
-                        .child(
+                    responsive_row(
+                        ctx,
+                        vec![
                             Button::new("Cursor cruz: deja el puntero encima")
                                 .id(ButtonId(1401))
                                 .build_with_context(ctx),
-                        )
-                        .child(button(1407, "Cambiar color motor")),
+                            button(1407, "Cambiar color motor"),
+                        ],
+                    ),
                 ),
         ))
         .child(section(
@@ -219,7 +220,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .semantics_label("Volumen")
                         .build(ctx),
                 )
-                .child(theme.text("Con el slider enfocado: flechas ajustan, Home/End van a min/max.")),
+                .child(wrapped_text(theme, "Con el slider enfocado: flechas ajustan, Home/End van a min/max.")),
         ))
         .child(section(
             theme,
@@ -259,7 +260,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .children(
                     inspector_lines
                         .into_iter()
-                        .map(|line| theme.text(line).build())
+                        .map(|line| wrapped_text(theme, line).build())
                         .collect::<Vec<_>>(),
                 ),
         ))
@@ -282,13 +283,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         })
                         .padding(12)
                         .rounded(10)
-                        .child(theme.text("Caja animada (o instantanea)"))
+                        .child(wrapped_text(theme, "Caja animada (o instantanea)"))
                         .build(ctx),
                 ),
         ))
         .child(
             Container::new()
-                .child(theme.text(
+                .child(wrapped_text(
+                    theme,
                     "Los cursores son del sistema (nunca dibujados): X11 los aplica de forma nativa; en Android solo hay cursor con mouse/stylus.",
                 ))
                 .padding(8)

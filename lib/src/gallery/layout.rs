@@ -79,34 +79,25 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
             Row::new()
                 .spacing(6)
                 .child(
-                    SizedBox::new()
-                        .size(56, 40)
-                        .background(TRACK)
-                        .child(
-                            Align::new(bx(RED, 12, 12))
-                                .horizontal(HorizontalAlignment::Start)
-                                .vertical(VerticalAlignment::Start),
-                        ),
+                    SizedBox::new().size(56, 40).background(TRACK).child(
+                        Align::new(bx(RED, 12, 12))
+                            .horizontal(HorizontalAlignment::Start)
+                            .vertical(VerticalAlignment::Start),
+                    ),
                 )
                 .child(
-                    SizedBox::new()
-                        .size(56, 40)
-                        .background(TRACK)
-                        .child(
-                            Align::new(bx(GREEN, 12, 12))
-                                .horizontal(HorizontalAlignment::Center)
-                                .vertical(VerticalAlignment::Center),
-                        ),
+                    SizedBox::new().size(56, 40).background(TRACK).child(
+                        Align::new(bx(GREEN, 12, 12))
+                            .horizontal(HorizontalAlignment::Center)
+                            .vertical(VerticalAlignment::Center),
+                    ),
                 )
                 .child(
-                    SizedBox::new()
-                        .size(56, 40)
-                        .background(TRACK)
-                        .child(
-                            Align::new(bx(BLUE, 12, 12))
-                                .horizontal(HorizontalAlignment::End)
-                                .vertical(VerticalAlignment::End),
-                        ),
+                    SizedBox::new().size(56, 40).background(TRACK).child(
+                        Align::new(bx(BLUE, 12, 12))
+                            .horizontal(HorizontalAlignment::End)
+                            .vertical(VerticalAlignment::End),
+                    ),
                 ),
         )
         .build();
@@ -163,12 +154,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         .child(main_row(MainAxisAlignment::SpaceEvenly))
         .build();
 
-    let cross_cell = |child: View| {
-        SizedBox::new()
-            .size(60, 16)
-            .background(TRACK)
-            .child(child)
-    };
+    let cross_cell = |child: View| SizedBox::new().size(60, 16).background(TRACK).child(child);
     let cross_alignments = Row::new()
         .spacing(10)
         .child(cross_cell(

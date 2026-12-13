@@ -2,16 +2,12 @@ use super::GalleryApp;
 use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    Badge, BuildContext, Button, Checkbox, Column, CounterWidget, Row, Slider, Spacer,
-    Text, VirtualList, VirtualListState, WidgetKey,
+    Badge, BuildContext, Button, Checkbox, Column, CounterWidget, Row, Slider, Spacer, Text,
+    VirtualList, VirtualListState, WidgetKey,
 };
 use crate::{ButtonId, ScrollId, View};
 
-pub(super) fn build(
-    app: &GalleryApp,
-    theme: &MaterialTheme,
-    ctx: &mut BuildContext,
-) -> View {
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let ink = theme.colors.on_surface;
     let main_key = WidgetKey::new("gallery-lists", "main");
     let main = VirtualList::new(main_key.clone(), ScrollId(70))
@@ -53,10 +49,7 @@ pub(super) fn build(
                 .child(Text::new(format!("Dato {id}")).color(ink))
                 .child(
                     CounterWidget::new(
-                        WidgetKey::new(
-                            "gallery-lists-persist",
-                            format!("item-{id}"),
-                        ),
+                        WidgetKey::new("gallery-lists-persist", format!("item-{id}")),
                         ButtonId(500_000 + id as u64),
                     )
                     .build(ctx),
@@ -68,43 +61,37 @@ pub(super) fn build(
     let retained = persist_state.map(|s| s.retained_count()).unwrap_or(0);
     let persist_window = persist_state.map(|s| s.last_window()).unwrap_or((0, 0));
 
-    let sliders = VirtualList::new(
-        WidgetKey::new("gallery-lists", "sliders"),
-        ScrollId(73),
-    )
-    .item_count(50)
-    .item_height(52)
-    .height(160)
-    .overscan(2)
-    .item_builder(move |index, ctx| {
-        Slider::new(
-            WidgetKey::new("gallery-lists-sliders", format!("item-{index}")),
-            ButtonId(700_000 + index as u64),
-        )
-        .range(0.0, 100.0)
-        .initial(((index * 37) % 101) as f32)
-        .label(Text::new(format!("Nivel {index}")).color(ink))
-        .build(ctx)
-    })
-    .build(ctx);
+    let sliders = VirtualList::new(WidgetKey::new("gallery-lists", "sliders"), ScrollId(73))
+        .item_count(50)
+        .item_height(52)
+        .height(160)
+        .overscan(2)
+        .item_builder(move |index, ctx| {
+            Slider::new(
+                WidgetKey::new("gallery-lists-sliders", format!("item-{index}")),
+                ButtonId(700_000 + index as u64),
+            )
+            .range(0.0, 100.0)
+            .initial(((index * 37) % 101) as f32)
+            .label(Text::new(format!("Nivel {index}")).color(ink))
+            .build(ctx)
+        })
+        .build(ctx);
 
-    let checks = VirtualList::new(
-        WidgetKey::new("gallery-lists", "checks"),
-        ScrollId(72),
-    )
-    .item_count(50)
-    .item_height(36)
-    .height(160)
-    .overscan(2)
-    .item_builder(|index, ctx| {
-        Checkbox::new(
-            WidgetKey::new("gallery-lists-checks", format!("item-{index}")),
-            ButtonId(600_000 + index as u64),
-        )
-        .label(format!("Fila {index}"))
-        .build(ctx)
-    })
-    .build(ctx);
+    let checks = VirtualList::new(WidgetKey::new("gallery-lists", "checks"), ScrollId(72))
+        .item_count(50)
+        .item_height(36)
+        .height(160)
+        .overscan(2)
+        .item_builder(|index, ctx| {
+            Checkbox::new(
+                WidgetKey::new("gallery-lists-checks", format!("item-{index}")),
+                ButtonId(600_000 + index as u64),
+            )
+            .label(format!("Fila {index}"))
+            .build(ctx)
+        })
+        .build(ctx);
 
     Column::new()
         .spacing(16)

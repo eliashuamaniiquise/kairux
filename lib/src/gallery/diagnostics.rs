@@ -12,7 +12,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
     let _ = app;
     let d = ctx.diagnostics();
     let row = |label: &str, value: String| {
-        Text::new(format!("{label}: {value}")).color(theme.colors.on_surface)
+        Text::new(format!("{label}: {value}"))
+            .color(theme.colors.on_surface)
+            .wrap(crate::TextWrap::Word)
     };
 
     Column::new()
@@ -166,8 +168,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Plataforma", format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH)))
                 .child(row("Renderer", if d.gpu_available { format!("Vulkan ({})", d.gpu_device_name) } else { "Software propio (CPU, sin GPU)".to_string() })),
         ))
-        .child(Text::new(
-            "Navega o toca un botón para reconstruir y refrescar estos valores.",
-        ))
+        .child(
+            Text::new("Navega o toca un botón para reconstruir y refrescar estos valores.")
+                .wrap(crate::TextWrap::Word),
+        )
         .build()
 }

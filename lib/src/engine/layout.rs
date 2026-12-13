@@ -72,8 +72,9 @@ impl<'a> Layout<'a> {
         view: &'a View,
         available_width: usize,
         fonts: &FontManager,
+        density: f32,
     ) -> Result<Self, FontManagerError> {
-        Self::measure_entry(view, available_width, fonts, &mut None)
+        Self::measure_entry(view, available_width, fonts, density, &mut None)
     }
 
     /// Measure with the incremental layout cache (06B):
@@ -85,36 +86,50 @@ impl<'a> Layout<'a> {
         view: &'a View,
         available_width: usize,
         fonts: &FontManager,
+        density: f32,
         cache: &mut LayoutCache,
     ) -> Result<Self, FontManagerError> {
-        Self::measure_entry(view, available_width, fonts, &mut Some(cache))
+        Self::measure_entry(view, available_width, fonts, density, &mut Some(cache))
     }
 
     fn measure_entry(
         view: &'a View,
         available_width: usize,
         fonts: &FontManager,
+        density: f32,
         cache: &mut Option<&mut LayoutCache>,
     ) -> Result<Self, FontManagerError> {
+        let density = if density.is_finite() && density > 0.0 {
+            density
+        } else {
+            1.0
+        };
         if let Some(cache) = cache.as_deref_mut() {
             let (hash, has_custom) = view.layout_hash();
-            let key = (hash, available_width, fonts.generation());
+            let key = (hash, available_width, fonts.generation(), density.to_bits());
             if !has_custom && let Some(cached) = cache.get(key) {
                 return Ok(cached.restore(view));
             }
-            let layout = Self::measure_inner(view, available_width, fonts, &mut Some(&mut *cache))?;
+            let layout = Self::measure_inner(
+                view,
+                available_width,
+                fonts,
+                density,
+                &mut Some(&mut *cache),
+            )?;
             if !has_custom {
                 cache.insert(key, CachedLayout::capture(&layout));
             }
             return Ok(layout);
         }
-        Self::measure_inner(view, available_width, fonts, cache)
+        Self::measure_inner(view, available_width, fonts, density, cache)
     }
 
     fn measure_inner(
         view: &'a View,
         available_width: usize,
         fonts: &FontManager,
+        density: f32,
         cache: &mut Option<&mut LayoutCache>,
     ) -> Result<Self, FontManagerError> {
         let inset = view.padding.saturating_mul(2);
@@ -155,26 +170,40 @@ impl<'a> Layout<'a> {
                 } else {
                     text
                 };
-                let config = LayoutConfig::new().density(1.0).wrap(TextWrap::None);
+                let config = LayoutConfig::new().density(density).wrap(TextWrap::None);
                 let managed = fonts.layout(family, shown, style, &config)?;
                 if let Some(line) = managed.layout.lines.first() {
                     text_positions = line
                         .glyphs
                         .iter()
-                        .map(|glyph| (glyph.byte_index, glyph.x))
+                        .map(|glyph| (glyph.byte_index, glyph.x / density))
                         .collect();
                     let end_byte = line
                         .glyphs
                         .last()
                         .map(|glyph| glyph.byte_index + glyph.character.len_utf8())
                         .unwrap_or(0);
-                    text_positions.push((end_byte, line.width));
+                    text_positions.push((end_byte, line.width / density));
                 } else {
                     text_positions.push((0, 0.0));
                 }
+                // Single-line fields scroll internally
+                // (scroll_x), so their measured width
+                // clamps to the available width instead of
+                // reporting the full text width and
+                // widening ancestor columns past the
+                // viewport (Phase 07G gallery audit).
+                // Available 0 (intrinsic probes) keeps the
+                // natural width.
+                let natural = managed.layout.logical_width().ceil().max(0.0) as usize;
+                let width = if available_width > inset {
+                    natural.min(available_width - inset)
+                } else {
+                    natural
+                };
                 (
-                    managed.layout.width.ceil().max(0.0) as usize,
-                    managed.layout.height.ceil().max(0.0) as usize,
+                    width,
+                    managed.layout.logical_height().ceil().max(0.0) as usize,
                 )
             }
             Content::Typography {
@@ -185,20 +214,26 @@ impl<'a> Layout<'a> {
                 align,
                 ..
             } => {
-                // Misma composición que el pintado, en densidad 1:
-                // el tamaño del estilo es lógico y el layout no
-                // rasteriza ni toca la caché de glifos. Con
-                // wrapping, el ancho disponible (interior) es el
-                // límite; sin él, comportamiento histórico.
+                // Same composition as painting, at the
+                // frame density (Phase 07G width audit):
+                // measuring at density 1 while painting at
+                // presentation density lets hinted advances
+                // diverge a few percent, so wrapped lines
+                // painted wider than they measured and
+                // clipped at the screen edge on devices.
+                // Sizes are converted back to logical px.
                 let inner = available_width.saturating_sub(inset);
-                let mut config = LayoutConfig::new().density(1.0).wrap(*wrap).align(*align);
+                let mut config = LayoutConfig::new()
+                    .density(density)
+                    .wrap(*wrap)
+                    .align(*align);
                 if *wrap != TextWrap::None && inner > 0 {
                     config = config.max_width(inner as f32);
                 }
                 let managed = fonts.layout(family, value, style, &config)?;
                 (
-                    managed.layout.width.ceil().max(0.0) as usize,
-                    managed.layout.height.ceil().max(0.0) as usize,
+                    managed.layout.logical_width().ceil().max(0.0) as usize,
+                    managed.layout.logical_height().ceil().max(0.0) as usize,
                 )
             }
             Content::Box {
@@ -225,7 +260,7 @@ impl<'a> Layout<'a> {
                 if let Some(m) = min_width {
                     child_avail = child_avail.max(*m);
                 }
-                let child = Self::measure_entry(child, child_avail, fonts, cache)?;
+                let child = Self::measure_entry(child, child_avail, fonts, density, cache)?;
                 let mut size_w = width.unwrap_or(child.width);
                 if let Some(m) = max_width {
                     size_w = size_w.min(*m);
@@ -248,6 +283,7 @@ impl<'a> Layout<'a> {
                     child,
                     available_width.saturating_sub(inset),
                     fonts,
+                    density,
                     cache,
                 )?;
                 let max = u128::from(u16::MAX);
@@ -260,7 +296,7 @@ impl<'a> Layout<'a> {
             Content::Scroll(_, child) => {
                 let inner_width = available_width.saturating_sub(inset);
                 let width = inner_width.min(view.content_max_width.unwrap_or(usize::MAX));
-                let child = Self::measure_entry(child, width, fonts, cache)?;
+                let child = Self::measure_entry(child, width, fonts, density, cache)?;
                 let width = child.width;
                 children.push((0, 0, child));
                 (width, 0)
@@ -268,7 +304,11 @@ impl<'a> Layout<'a> {
             Content::Stack(flow, views) => {
                 let inner_width = available_width.saturating_sub(inset);
                 for child in views {
-                    children.push((0, 0, Self::measure_entry(child, inner_width, fonts, cache)?));
+                    children.push((
+                        0,
+                        0,
+                        Self::measure_entry(child, inner_width, fonts, density, cache)?,
+                    ));
                 }
                 let gaps = view.gap.saturating_mul(views.len().saturating_sub(1));
                 let direction = match flow {
@@ -294,46 +334,52 @@ impl<'a> Layout<'a> {
                         .map(|(_, _, child)| (child.width, child.height))
                         .unwrap_or((0, 0))
                 } else {
-                axis = Some(direction);
-                // Flex children in a row must be measured
-                // with the width that actually remains after
-                // their fixed siblings and the gaps, not the
-                // full inner width. Otherwise wrappable text
-                // inside a flex column wraps at the full row
-                // width and overflows by the fixed siblings'
-                // size (Phase 07B, MessageItem regression).
-                if matches!(direction, Axis::Horizontal) {
-                    let total_weight: u32 =
-                        children.iter().map(|(_, _, child)| child.view.flex).sum();
-                    if total_weight > 0 {
-                        let fixed: usize = children
-                            .iter()
-                            .filter(|(_, _, child)| child.view.flex == 0)
-                            .map(|(_, _, child)| child.width)
-                            .sum();
-                        let mut pool = inner_width.saturating_sub(fixed.saturating_add(gaps));
-                        let mut weight_left = u128::from(total_weight);
-                        for index in 0..children.len() {
-                            let weight = children[index].2.view.flex;
-                            if weight == 0 {
-                                continue;
+                    axis = Some(direction);
+                    // Flex children in a row must be measured
+                    // with the width that actually remains after
+                    // their fixed siblings and the gaps, not the
+                    // full inner width. Otherwise wrappable text
+                    // inside a flex column wraps at the full row
+                    // width and overflows by the fixed siblings'
+                    // size (Phase 07B, MessageItem regression).
+                    if matches!(direction, Axis::Horizontal) {
+                        let total_weight: u32 =
+                            children.iter().map(|(_, _, child)| child.view.flex).sum();
+                        if total_weight > 0 {
+                            let fixed: usize = children
+                                .iter()
+                                .filter(|(_, _, child)| child.view.flex == 0)
+                                .map(|(_, _, child)| child.width)
+                                .sum();
+                            let mut pool = inner_width.saturating_sub(fixed.saturating_add(gaps));
+                            let mut weight_left = u128::from(total_weight);
+                            for index in 0..children.len() {
+                                let weight = children[index].2.view.flex;
+                                if weight == 0 {
+                                    continue;
+                                }
+                                let share =
+                                    (pool as u128 * u128::from(weight) / weight_left) as usize;
+                                pool = pool.saturating_sub(share);
+                                weight_left -= u128::from(weight);
+                                children[index].2 = Self::measure_entry(
+                                    &views[index],
+                                    share,
+                                    fonts,
+                                    density,
+                                    cache,
+                                )?;
                             }
-                            let share = (pool as u128 * u128::from(weight) / weight_left) as usize;
-                            pool = pool.saturating_sub(share);
-                            weight_left -= u128::from(weight);
-                            children[index].2 =
-                                Self::measure_entry(&views[index], share, fonts, cache)?;
                         }
                     }
-                }
-                let mut along = gaps;
-                let mut across = 0;
-                for (_, _, child) in &children {
-                    let (advance, breadth) = direction.orient(child.width, child.height);
-                    along = along.saturating_add(advance);
-                    across = across.max(breadth);
-                }
-                direction.orient(along, across)
+                    let mut along = gaps;
+                    let mut across = 0;
+                    for (_, _, child) in &children {
+                        let (advance, breadth) = direction.orient(child.width, child.height);
+                        along = along.saturating_add(advance);
+                        across = across.max(breadth);
+                    }
+                    direction.orient(along, across)
                 }
             }
         };
@@ -437,7 +483,12 @@ impl<'a> Layout<'a> {
             let inset = self.view.padding.saturating_mul(2);
             let inner_width = width.saturating_sub(inset);
             let content_width = inner_width.min(self.view.content_max_width.unwrap_or(usize::MAX));
-            child.arrange_root(content_width, height.saturating_sub(inset));
+            // Arrange at the child's natural height, not
+            // the viewport height: aligned boxes take the
+            // arranged height verbatim, which would erase
+            // the scrollable overflow (max_offset became
+            // 0 and centered content could not scroll).
+            child.arrange_root(content_width, child.height);
             if self.view.content_max_width.is_some() {
                 *offset_x = inner_width.saturating_sub(child.width.min(content_width)) / 2;
             }

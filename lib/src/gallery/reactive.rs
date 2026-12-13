@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::GalleryApp;
-use super::section;
+use super::{responsive_row, section, wrapped_text};
 use crate::material::MaterialTheme;
 use crate::runtime::{AsyncValue, CancellationToken, TaskHandle, TaskHub};
 use crate::widgets::{
@@ -214,20 +214,23 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "El valor derivado se recalcula solo cuando cambia una dependencia; los updates iguales no notifican.",
             Column::new()
                 .spacing(6)
-                .child(theme.text(format!("Contador: {count}")))
+                .child(wrapped_text(theme, format!("Contador: {count}")))
                 .child(theme.styled_text(
                     derived_text,
                     theme.typography.body,
                     theme.colors.on_surface,
                 ))
                 .child(
-                    Row::new()
-                        .spacing(8)
-                        .child(button(1200, "+1", ComponentVariant::Primary))
-                        .child(button(1201, "-1", ComponentVariant::Secondary))
-                        .child(button(1202, "Batch +3", ComponentVariant::Ghost))
-                        .child(button(1203, "Nombre", ComponentVariant::Ghost))
-                        .child(button(1204, "Sin nombre", ComponentVariant::Ghost)),
+                    responsive_row(
+                        ctx,
+                        vec![
+                            button(1200, "+1", ComponentVariant::Primary),
+                            button(1201, "-1", ComponentVariant::Secondary),
+                            button(1202, "Batch +3", ComponentVariant::Ghost),
+                            button(1203, "Nombre", ComponentVariant::Ghost),
+                            button(1204, "Sin nombre", ComponentVariant::Ghost),
+                        ],
+                    ),
                 ),
         ))
         .child(section(
@@ -236,13 +239,16 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "La interfaz no bloquea: Loading inmediato, resultado al despertar el Runtime, cancelación cooperativa.",
             Column::new()
                 .spacing(6)
-                .child(theme.text(format!("Estado async: {async_label}")))
+                .child(wrapped_text(theme, format!("Estado async: {async_label}")))
                 .child(
-                    Row::new()
-                        .spacing(8)
-                        .child(button(1210, "Tarea OK", ComponentVariant::Primary))
-                        .child(button(1211, "Tarea error", ComponentVariant::Danger))
-                        .child(button(1212, "Cancelar", ComponentVariant::Ghost)),
+                    responsive_row(
+                        ctx,
+                        vec![
+                            button(1210, "Tarea OK", ComponentVariant::Primary),
+                            button(1211, "Tarea error", ComponentVariant::Danger),
+                            button(1212, "Cancelar", ComponentVariant::Ghost),
+                        ],
+                    ),
                 ),
         ))
         .child(section(
@@ -251,7 +257,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "La misma instancia se resuelve dentro del scope; fuera no existe (sin contenedor global).",
             Column::new()
                 .spacing(6)
-                .child(theme.text(format!(
+                .child(wrapped_text(theme, format!(
                     "Hits en scope: {} · servicio en raíz visible: {root_service}",
                     service_hits.unwrap_or(0)
                 )))
@@ -267,7 +273,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "Detail es una ruta empujada del Navigator; contador y tarea sobreviven al ir y volver.",
             Column::new()
                 .spacing(6)
-                .child(theme.text(format!(
+                .child(wrapped_text(theme, format!(
                     "Pantalla actual: {}",
                     if on_detail { "Detail" } else { "Root" }
                 )))

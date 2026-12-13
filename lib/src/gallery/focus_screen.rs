@@ -1,5 +1,5 @@
 use super::GalleryApp;
-use super::section;
+use super::{responsive_row, section};
 use crate::material::MaterialTheme;
 use crate::widgets::{
     BuildContext, Button, Column, Focusable, Row, Text, TextField, TextFieldState, VirtualList,
@@ -15,11 +15,7 @@ fn button_for(name: &str) -> ButtonId {
     }
 }
 
-pub(super) fn build(
-    app: &GalleryApp,
-    theme: &MaterialTheme,
-    ctx: &mut BuildContext,
-) -> View {
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let ink = theme.colors.on_surface;
 
     // Destinos principales (orden vivo en app.focus_order).
@@ -44,30 +40,27 @@ pub(super) fn build(
         .child(Text::new("Deshabilitado").color(theme.colors.on_surface_variant))
         .build(ctx);
 
-    let virtual_rows = VirtualList::new(
-        WidgetKey::new("gallery-focus", "list"),
-        ScrollId(80),
-    )
-    .item_count(50)
-    .item_height(40)
-    .height(160)
-    .overscan(2)
-    .item_builder(move |index, ctx| {
-        Focusable::new(WidgetKey::new(
-            "gallery-focus-rows",
-            format!("item-{index}"),
-        ))
-        .button_id(ButtonId(700_000 + index as u64))
-        .padding(6)
-        .child(
-            Row::new()
-                .spacing(8)
-                .child(Text::new(format!("Fila {index}")).color(ink))
-                .child(Button::new("Tocar").id(ButtonId(700_000 + index as u64))),
-        )
-        .build(ctx)
-    })
-    .build(ctx);
+    let virtual_rows = VirtualList::new(WidgetKey::new("gallery-focus", "list"), ScrollId(80))
+        .item_count(50)
+        .item_height(40)
+        .height(160)
+        .overscan(2)
+        .item_builder(move |index, ctx| {
+            Focusable::new(WidgetKey::new(
+                "gallery-focus-rows",
+                format!("item-{index}"),
+            ))
+            .button_id(ButtonId(700_000 + index as u64))
+            .padding(6)
+            .child(
+                Row::new()
+                    .spacing(8)
+                    .child(Text::new(format!("Fila {index}")).color(ink))
+                    .child(Button::new("Tocar").id(ButtonId(700_000 + index as u64))),
+            )
+            .build(ctx)
+        })
+        .build(ctx);
 
     let focused_text = match ctx.focused_widget() {
         Some(key) => format!("{}:{}", key.scope(), key.name()),
@@ -93,18 +86,30 @@ pub(super) fn build(
         .initial("Hola, Kairux")
         .placeholder("Escribe aquí")
         .build(ctx);
-    ctx.bind_button(ButtonId(911), field_a_key.clone(), |s: &mut TextFieldState| {
-        s.note_action("insertar á (botón)");
-        s.controller_mut().insert_text("á")
-    });
-    ctx.bind_button(ButtonId(912), field_a_key.clone(), |s: &mut TextFieldState| {
-        s.note_action("borrar atrás (botón)");
-        s.controller_mut().delete_backward()
-    });
-    ctx.bind_button(ButtonId(913), field_a_key.clone(), |s: &mut TextFieldState| {
-        s.note_action("seleccionar todo (botón)");
-        s.controller_mut().select_all()
-    });
+    ctx.bind_button(
+        ButtonId(911),
+        field_a_key.clone(),
+        |s: &mut TextFieldState| {
+            s.note_action("insertar á (botón)");
+            s.controller_mut().insert_text("á")
+        },
+    );
+    ctx.bind_button(
+        ButtonId(912),
+        field_a_key.clone(),
+        |s: &mut TextFieldState| {
+            s.note_action("borrar atrás (botón)");
+            s.controller_mut().delete_backward()
+        },
+    );
+    ctx.bind_button(
+        ButtonId(913),
+        field_a_key.clone(),
+        |s: &mut TextFieldState| {
+            s.note_action("seleccionar todo (botón)");
+            s.controller_mut().select_all()
+        },
+    );
     // Diagnóstico en vivo del campo A (valores del estado real,
     // leídos tras construirlo en esta misma pasada).
     let (field_a_diag, ime_diag) = {
@@ -115,7 +120,12 @@ pub(super) fn build(
                 let c = s.controller();
                 let composing = c.composing_range();
                 let comp_text = match composing.clone() {
-                    Some(r) => format!("{}..{} ({})", r.start, r.end, c.composing_text().unwrap_or("")),
+                    Some(r) => format!(
+                        "{}..{} ({})",
+                        r.start,
+                        r.end,
+                        c.composing_text().unwrap_or("")
+                    ),
                     None => "ninguna".to_string(),
                 };
                 let sel_utf16 = c.selection_utf16();
@@ -135,13 +145,23 @@ pub(super) fn build(
             }
             None => ("Cursor UTF-8: —".to_string(), "Composición: —".to_string()),
         };
-        (Text::new(text).color(theme.colors.on_surface_variant), Text::new(ime).color(theme.colors.on_surface_variant))
+        (
+            Text::new(text)
+                .color(theme.colors.on_surface_variant)
+                .wrap(crate::TextWrap::Word),
+            Text::new(ime)
+                .color(theme.colors.on_surface_variant)
+                .wrap(crate::TextWrap::Word),
+        )
     };
     #[cfg(target_os = "linux")]
     let keyboard_support = "Teclado físico: X11/XIM activo en esta sesión Linux";
     #[cfg(not(target_os = "linux"))]
-    let keyboard_support = "Teclado físico: sin entrada nativa en esta plataforma (usa los botones)";
-    let keyboard_support = Text::new(keyboard_support).color(theme.colors.on_surface_variant);
+    let keyboard_support =
+        "Teclado físico: sin entrada nativa en esta plataforma (usa los botones)";
+    let keyboard_support = Text::new(keyboard_support)
+        .color(theme.colors.on_surface_variant)
+        .wrap(crate::TextWrap::Word);
 
     Column::new()
         .spacing(16)
@@ -156,21 +176,27 @@ pub(super) fn build(
             theme,
             "Controles de foco",
             "Siguiente/Anterior recorren en orden de registro sin circular; Limpiar libera.",
-            Row::new()
-                .spacing(8)
-                .child(Button::new("Siguiente").id(ButtonId(401)))
-                .child(Button::new("Anterior").id(ButtonId(402)))
-                .child(Button::new("Limpiar").id(ButtonId(403))),
+            responsive_row(
+                ctx,
+                vec![
+                    Button::new("Siguiente").id(ButtonId(401)).build(),
+                    Button::new("Anterior").id(ButtonId(402)).build(),
+                    Button::new("Limpiar").id(ButtonId(403)).build(),
+                ],
+            ),
         ))
         .child(section(
             theme,
             "Reordenar, eliminar y restaurar",
             "Eliminar A con el foco en A lo libera (sin transferir). Restaurar lo reinicializa sin foco.",
-            Row::new()
-                .spacing(8)
-                .child(Button::new("Reordenar").id(ButtonId(404)))
-                .child(Button::new("Eliminar A").id(ButtonId(405)))
-                .child(Button::new("Restaurar A").id(ButtonId(406))),
+            responsive_row(
+                ctx,
+                vec![
+                    Button::new("Reordenar").id(ButtonId(404)).build(),
+                    Button::new("Eliminar A").id(ButtonId(405)).build(),
+                    Button::new("Restaurar A").id(ButtonId(406)).build(),
+                ],
+            ),
         ))
         .child(section(
             theme,
@@ -344,24 +370,26 @@ fn editor_demo(
                 .style(theme.typography.supporting)
                 .color(theme.colors.on_surface_variant),
         )
-        .child(
-            Row::new()
-                .spacing(6)
-                .child(Button::new("Insertar ñ").id(id(0)))
-                .child(Button::new("Insertar á").id(id(1)))
-                .child(Button::new("<").id(id(2)))
-                .child(Button::new(">").id(id(3)))
-                .child(Button::new("Inicio").id(id(4)))
-                .child(Button::new("Fin").id(id(5))),
-        )
-        .child(
-            Row::new()
-                .spacing(6)
-                .child(Button::new("Seleccionar todo").id(id(6)))
-                .child(Button::new("Borrar atrás").id(id(7)))
-                .child(Button::new("Borrar adelante").id(id(8)))
-                .child(Button::new("Limpiar").id(id(9)))
-                .child(Button::new("Sustituir sel.").id(id(10))),
-        )
+        .child(responsive_row(
+            ctx,
+            vec![
+                Button::new("Insertar ñ").id(id(0)).build(),
+                Button::new("Insertar á").id(id(1)).build(),
+                Button::new("<").id(id(2)).build(),
+                Button::new(">").id(id(3)).build(),
+                Button::new("Inicio").id(id(4)).build(),
+                Button::new("Fin").id(id(5)).build(),
+            ],
+        ))
+        .child(responsive_row(
+            ctx,
+            vec![
+                Button::new("Seleccionar todo").id(id(6)).build(),
+                Button::new("Borrar atrás").id(id(7)).build(),
+                Button::new("Borrar adelante").id(id(8)).build(),
+                Button::new("Limpiar").id(id(9)).build(),
+                Button::new("Sustituir sel.").id(id(10)).build(),
+            ],
+        ))
         .build()
 }

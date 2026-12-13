@@ -1,14 +1,12 @@
 use super::GalleryApp;
 use super::section;
 use crate::material::MaterialTheme;
-use crate::widgets::{AppBar, Avatar, Badge, BuildContext, Card, Chip, Column, Divider, Row, Text, component_gallery};
+use crate::widgets::{
+    AppBar, Avatar, Badge, BuildContext, Card, Chip, Column, Divider, Row, Text, component_gallery,
+};
 use crate::{Button, ButtonId, Color, View};
 
-pub(super) fn build(
-    app: &GalleryApp,
-    theme: &MaterialTheme,
-    ctx: &mut BuildContext,
-) -> View {
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let _ = app;
     let sample = crate::widgets::RgbImage::new(
         &[218, 92, 67, 239, 171, 103, 68, 79, 153, 50, 149, 153],

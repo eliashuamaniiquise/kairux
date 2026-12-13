@@ -19,7 +19,7 @@ use crate::material::MaterialTheme;
 use crate::widgets::{BuildContext, Column, Custom, Row, Text, VirtualList, Widget, WidgetKey};
 use crate::{ButtonId, Color, CustomPaint, ScrollId, View};
 
-use super::{GalleryApp, section};
+use super::{GalleryApp, responsive_row, section};
 
 /// Scenario indices (GalleryApp::lab_scenario).
 pub(crate) const LAB_STATIC: u32 = 0;
@@ -216,7 +216,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     let d_owned = ctx.diagnostics().clone();
     let d = &d_owned;
     let row = |label: &str, value: String| {
-        Text::new(format!("{label}: {value}")).color(theme.colors.on_surface)
+        Text::new(format!("{label}: {value}"))
+            .color(theme.colors.on_surface)
+            .wrap(crate::TextWrap::Word)
     };
     let scenario = *app.lab_scenario.get();
     let count = *app.lab_count.get();
@@ -233,47 +235,47 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     };
     let controls = Column::new()
         .spacing(6)
-        .child(
-            Row::new()
-                .spacing(6)
-                .cross_alignment(crate::CrossAxisAlignment::Center)
-                .child(scenario_button(0, SCENARIO_NAMES[0]))
-                .child(scenario_button(1, SCENARIO_NAMES[1]))
-                .child(scenario_button(2, SCENARIO_NAMES[2]))
-                .build(),
-        )
-        .child(
-            Row::new()
-                .spacing(6)
-                .cross_alignment(crate::CrossAxisAlignment::Center)
-                .child(scenario_button(3, SCENARIO_NAMES[3]))
-                .child(scenario_button(4, SCENARIO_NAMES[4]))
-                .child(theme.filled_tonal_button(
+        .child(responsive_row(
+            ctx,
+            vec![
+                scenario_button(0, SCENARIO_NAMES[0]),
+                scenario_button(1, SCENARIO_NAMES[1]),
+                scenario_button(2, SCENARIO_NAMES[2]),
+            ],
+        ))
+        .child(responsive_row(
+            ctx,
+            vec![
+                scenario_button(3, SCENARIO_NAMES[3]),
+                scenario_button(4, SCENARIO_NAMES[4]),
+                theme.filled_tonal_button(
                     ButtonId(1022),
                     match *app.lab_vector_mode.get() {
                         1 => "Vector: GPU",
                         2 => "Vector: Hybrid",
                         _ => "Vector: Auto",
                     },
-                ))
-                .build(),
-        );
+                ),
+            ],
+        ));
 
-    let counts = Row::new()
-        .spacing(6)
-        .cross_alignment(crate::CrossAxisAlignment::Center)
-        .child(theme.filled_tonal_button(ButtonId(1011), "100"))
-        .child(theme.filled_tonal_button(ButtonId(1012), "1000"))
-        .child(theme.filled_tonal_button(ButtonId(1013), "10000"))
-        .child(theme.filled_tonal_button(
-            ButtonId(1020),
-            if *app.lab_overlay.get() {
-                "Overlay: on"
-            } else {
-                "Overlay: off"
-            },
-        ))
-        .child(theme.filled_tonal_button(ButtonId(1021), "Run animation"));
+    let counts = responsive_row(
+        ctx,
+        vec![
+            theme.filled_tonal_button(ButtonId(1011), "100"),
+            theme.filled_tonal_button(ButtonId(1012), "1000"),
+            theme.filled_tonal_button(ButtonId(1013), "10000"),
+            theme.filled_tonal_button(
+                ButtonId(1020),
+                if *app.lab_overlay.get() {
+                    "Overlay: on"
+                } else {
+                    "Overlay: off"
+                },
+            ),
+            theme.filled_tonal_button(ButtonId(1021), "Run animation"),
+        ],
+    );
 
     let scenario_view: View = match scenario {
         LAB_ANIMATION => {

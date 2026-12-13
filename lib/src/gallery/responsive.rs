@@ -3,7 +3,7 @@
 //! and long-word wrapping. Buttons 800..=803 belong here.
 
 use super::GalleryApp;
-use super::section;
+use super::{responsive_row, section};
 use crate::material::MaterialTheme;
 use crate::widgets::{
     Align, Breakpoints, Button, Column, ComponentVariant, Expanded, Row, SizeClass, Text,
@@ -159,12 +159,15 @@ pub(super) fn build(
             Column::new()
                 .spacing(8)
                 .child(
-                    Row::new()
-                        .spacing(8)
-                        .child(mode_button(800, "Auto"))
-                        .child(mode_button(801, "Compacto"))
-                        .child(mode_button(802, "Medio"))
-                        .child(mode_button(803, "Expandido")),
+                    responsive_row(
+                        ctx,
+                        vec![
+                            mode_button(800, "Auto"),
+                            mode_button(801, "Compacto"),
+                            mode_button(802, "Medio"),
+                            mode_button(803, "Expandido"),
+                        ],
+                    ),
                 )
                 .child(theme.card(distribution)),
         ))

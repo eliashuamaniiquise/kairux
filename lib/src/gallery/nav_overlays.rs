@@ -4,7 +4,7 @@
 //! Buttons 1100..=1199 belong to this screen.
 
 use super::GalleryApp;
-use super::section;
+use super::{responsive_row, section, wrapped_text};
 use crate::material::MaterialTheme;
 use crate::widgets::{
     BuildContext, Button, Column, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack,
@@ -184,15 +184,18 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "Push/pop con resultado tipado; Back y Escape cierran primero overlays y luego la ruta.",
             Column::new()
                 .spacing(6)
-                .child(theme.text(format!("Actual: {current_label}")))
-                .child(theme.text(format!("Historial: {history_label}")))
-                .child(theme.text(format!("Último resultado: {last_result}")))
+                .child(wrapped_text(theme, format!("Actual: {current_label}")))
+                .child(wrapped_text(theme, format!("Historial: {history_label}")))
+                .child(wrapped_text(theme, format!("Último resultado: {last_result}")))
                 .child(
-                    Row::new()
-                        .spacing(8)
-                        .child(button(1100, "Push Detail"))
-                        .child(button(1101, "Pop con resultado"))
-                        .child(button(1102, "Push Settings")),
+                    responsive_row(
+                        ctx,
+                        vec![
+                            button(1100, "Push Detail"),
+                            button(1101, "Pop con resultado"),
+                            button(1102, "Push Settings"),
+                        ],
+                    ),
                 ),
         ))
         .child(section(
@@ -202,14 +205,18 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             Column::new()
                 .spacing(6)
                 .child(
-                    Row::new()
-                        .spacing(8)
-                        .child(button(1103, "Diálogo"))
-                        .child(button(1106, "BottomSheet"))
-                        .child(button(1108, "Popup"))
-                        .child(button(1111, "Snackbar")),
+                    responsive_row(
+                        ctx,
+                        vec![
+                            button(1103, "Diálogo"),
+                            button(1106, "BottomSheet"),
+                            button(1108, "Popup"),
+                            button(1111, "Snackbar"),
+                        ],
+                    ),
                 )
-                .child(theme.text(
+                .child(wrapped_text(
+                    theme,
                     "La barrera bloquea el contenido de atrás; tocar fuera cierra. Escape/Back también.",
                 )),
         ))
@@ -253,7 +260,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = Column::new()
                     .spacing(8)
                     .padding(16)
-                    .child(theme.text("BottomSheet de opciones"))
+                    .child(wrapped_text(theme, "BottomSheet de opciones"))
                     .child(button(1105, "Cerrar"))
                     .build();
                 let content = crate::widgets::Container::new()

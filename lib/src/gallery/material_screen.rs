@@ -10,7 +10,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         Row::new()
             .spacing(8)
             .cross_alignment(crate::CrossAxisAlignment::Center)
-            .child(SizedBox::new().size(36, 14).background(color).outline(Color(150, 150, 150)))
+            .child(
+                SizedBox::new()
+                    .size(36, 14)
+                    .background(color)
+                    .outline(Color(150, 150, 150)),
+            )
             .child(Text::new(name.to_string()).color(theme.colors.on_surface))
     };
 

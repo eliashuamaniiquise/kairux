@@ -393,8 +393,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             })
             .build(),
         ))
-        .child(Text::new(
-            "Todo lo dibujado aquí pasa por DisplayList -> CpuBackend -> Surface (sin GPU).",
-        ))
+        .child(
+            Text::new("Todo lo dibujado aquí pasa por DisplayList -> CpuBackend -> Surface (sin GPU).")
+                .wrap(crate::TextWrap::Word),
+        )
         .build()
 }

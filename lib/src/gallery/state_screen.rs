@@ -12,16 +12,11 @@ fn counter_button(name: &str) -> ButtonId {
     }
 }
 
-pub(super) fn build(
-    app: &GalleryApp,
-    theme: &MaterialTheme,
-    ctx: &mut BuildContext,
-) -> View {
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let mut counters = Row::new().spacing(12);
     for key in &app.order {
-        counters = counters.child(
-            CounterWidget::new(key.clone(), counter_button(key.name())).build(ctx),
-        );
+        counters =
+            counters.child(CounterWidget::new(key.clone(), counter_button(key.name())).build(ctx));
     }
     let retained = ctx.claimed_count();
 
@@ -49,7 +44,8 @@ pub(super) fn build(
             "Diagnóstico de estado",
             "Estados retenidos ahora mismo en el almacén del Runtime (sale de esta construcción).",
             Text::new(format!("Estados locales retenidos tras esta construcción: {retained}"))
-                .color(theme.colors.on_surface),
+                .color(theme.colors.on_surface)
+                .wrap(crate::TextWrap::Word),
         ))
         .build()
 }

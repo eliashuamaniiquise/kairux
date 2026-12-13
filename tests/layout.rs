@@ -712,3 +712,47 @@ fn wrap_at_fractional_densities_and_accents() {
         );
     }
 }
+
+#[test]
+fn scroll_with_aligned_content_keeps_natural_height() {
+    // Regression (gallery width audit): content wrapped
+    // in a horizontally-centered Align inside a
+    // VerticalScroll used to lose its natural height in
+    // arrange (aligned boxes take the arranged height),
+    // so max_offset collapsed to 0 and scrolling never
+    // moved. Scroll must arrange content at its natural
+    // height.
+    let tall = || {
+        VerticalScroll::new(ScrollId(77))
+            .flex(1)
+            .child(
+                Align::new(
+                    Column::new()
+                        .spacing(0)
+                        .children(
+                            (0..12)
+                                .map(|i| {
+                                    colored_box(
+                                        if i % 2 == 0 { RED } else { BLUE },
+                                        60,
+                                        30,
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                        .build(),
+                )
+                .horizontal(HorizontalAlignment::Center)
+                .build(),
+            )
+            .build()
+    };
+    let mut frame = Frame::new(120, 100, CLEAR).unwrap();
+    frame.render(&tall()).unwrap();
+    assert!(frame.scroll_vertical(60, 50, 90), "aligned scroll content must scroll");
+    assert_eq!(frame.scroll_offset(ScrollId(77)), 90);
+    frame.render(&tall()).unwrap();
+    // After scrolling 90px, content y 90..120 (band 3,
+    // BLUE for odd indices) is visible at the top.
+    assert_eq!(pixel(&frame, 120, 60, 2), BLUE);
+}

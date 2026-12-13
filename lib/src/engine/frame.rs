@@ -644,7 +644,7 @@ impl Frame {
     /// Mide con el mismo `FontManager` y las mismas restricciones
     /// que el pintado, sin rasterizar glifos.
     pub fn intrinsic_size(&self, root: &View) -> Result<(usize, usize), FontManagerError> {
-        let layout = Layout::measure(root, 0, &self.typography)?;
+        let layout = Layout::measure(root, 0, &self.typography, self.density())?;
         Ok((layout.width, layout.height))
     }
 
@@ -795,9 +795,15 @@ impl Frame {
         let cache_hits_before = self.layout_cache.hits;
         let cache_misses_before = self.layout_cache.misses;
         let mut layout = if self.layout_cache_enabled {
-            Layout::measure_with_cache(root, width, &self.typography, &mut self.layout_cache)?
+            Layout::measure_with_cache(
+                root,
+                width,
+                &self.typography,
+                self.density(),
+                &mut self.layout_cache,
+            )?
         } else {
-            Layout::measure(root, width, &self.typography)?
+            Layout::measure(root, width, &self.typography, self.density())?
         };
         let layout_cache_hits = self.layout_cache.hits - cache_hits_before;
         let layout_cache_misses = self.layout_cache.misses - cache_misses_before;
@@ -1160,7 +1166,7 @@ impl Frame {
         target: ButtonId,
     ) -> Result<HashMap<ScrollId, usize>, FontManagerError> {
         let (width, height) = self.dimensions();
-        let mut layout = Layout::measure(root, width, &self.typography)?;
+        let mut layout = Layout::measure(root, width, &self.typography, self.density())?;
         layout.arrange_root(width, height);
         let mut offsets = self.scroll_offsets.clone();
         layout.reveal_text_field(target, &mut offsets);
@@ -1434,5 +1440,83 @@ impl Frame {
                 .collect();
             (regions, percent, false, clipped)
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_fit_tests {
+    use crate::app::Application;
+    use crate::gallery::{GalleryApp, GalleryScreen};
+    use crate::material::MaterialTheme;
+    use crate::widgets::{BuildContext, StateStore};
+
+    fn max_width(layout: &super::super::layout::Layout<'_>) -> usize {
+        layout
+            .children
+            .iter()
+            .map(|(_, _, child)| max_width(child))
+            .max()
+            .unwrap_or(0)
+            .max(layout.width)
+    }
+
+    /// Every gallery screen must fit a narrow phone
+    /// viewport (393 logical px): no node may measure
+    /// wider than the available width, or ancestors
+    /// widen past the screen and content clips at the
+    /// right edge (Phase 07G gallery layout audit).
+    #[test]
+    fn gallery_screens_fit_narrow_viewport() {
+        let mut frame = super::Frame::new(393, 784, crate::Color(255, 255, 255)).unwrap();
+        let theme = MaterialTheme::light();
+        for density in [1.0f32, 2.75] {
+            frame.resize_with_density_f32(393, 784, density).unwrap();
+            for screen in GalleryScreen::ALL {
+                let app = GalleryApp::with_screen(screen);
+                let mut store = StateStore::default();
+                let mut ctx = BuildContext::new(&mut store);
+                let root = app.build_with_context(&theme, &mut ctx);
+                let layout = super::super::layout::Layout::measure(
+                    &root,
+                    393,
+                    &frame.typography,
+                    frame.density(),
+                )
+                .unwrap();
+                let widest = max_width(&layout);
+                assert!(
+                    widest <= 393,
+                    "{screen:?} has a node measuring {widest}px at 393px viewport (density {density})"
+                );
+            }
+        }
+        let _ = &mut frame;
+    }
+
+    /// A single-line text field with long content clamps
+    /// its measured width to the available width (it
+    /// scrolls internally) instead of widening parents.
+    #[test]
+    fn text_field_measure_clamps_to_available_width() {
+        use crate::widgets::{TextField, WidgetKey};
+        let mut frame = super::Frame::new(393, 784, crate::Color(255, 255, 255)).unwrap();
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        let view = TextField::new(WidgetKey::new("test", "field"), crate::ButtonId(1))
+            .initial("Un texto largo que debe desplazarse horizontalmente al editarlo")
+            .build(&mut ctx);
+        let layout =
+            super::super::layout::Layout::measure(&view, 300, &frame.typography, frame.density())
+                .unwrap();
+        assert!(
+            layout.width <= 300,
+            "text field measured {}px at 300px available",
+            layout.width
+        );
+        let natural =
+            super::super::layout::Layout::measure(&view, 0, &frame.typography, frame.density())
+                .unwrap();
+        assert!(natural.width > 300, "intrinsic probe keeps natural width");
+        let _ = &mut frame;
     }
 }

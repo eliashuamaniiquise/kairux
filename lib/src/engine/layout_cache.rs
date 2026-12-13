@@ -71,10 +71,12 @@ fn child_views<'a>(view: &'a crate::View) -> Vec<&'a crate::View> {
 }
 
 /// Bounded content-addressed cache: (subtree hash,
-/// available width, font generation) -> measured skeleton.
+/// available width, font generation, density bits) ->
+/// measured skeleton. Density is part of the key because
+/// measured text widths are taken at presentation density.
 #[derive(Default)]
 pub(crate) struct LayoutCache {
-    map: HashMap<(u64, usize, u64), CachedLayout>,
+    map: HashMap<(u64, usize, u64, u32), CachedLayout>,
     pub(crate) hits: u64,
     pub(crate) misses: u64,
 }
@@ -82,7 +84,7 @@ pub(crate) struct LayoutCache {
 const MAX_ENTRIES: usize = 1024;
 
 impl LayoutCache {
-    pub(crate) fn get(&mut self, key: (u64, usize, u64)) -> Option<&CachedLayout> {
+    pub(crate) fn get(&mut self, key: (u64, usize, u64, u32)) -> Option<&CachedLayout> {
         match self.map.get(&key) {
             Some(cached) => {
                 self.hits += 1;
@@ -95,7 +97,7 @@ impl LayoutCache {
         }
     }
 
-    pub(crate) fn insert(&mut self, key: (u64, usize, u64), cached: CachedLayout) {
+    pub(crate) fn insert(&mut self, key: (u64, usize, u64, u32), cached: CachedLayout) {
         if self.map.len() >= MAX_ENTRIES && !self.map.contains_key(&key) {
             self.map.clear();
         }

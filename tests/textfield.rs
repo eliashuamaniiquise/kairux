@@ -492,16 +492,45 @@ fn gallery_textfields_are_real_and_independent() {
         .unwrap();
     let mut runtime = Runtime::new(config, GalleryApp::new()).unwrap();
     click(&mut runtime, GalleryScreen::FocusInput.nav_id());
-    for _ in 0..4 {
+    // Scroll in small steps until field A (901) enters
+    // the viewport (the redesigned page is taller, and
+    // large jumps could skip past the field).
+    let mut found = false;
+    for _ in 0..60 {
+        // The field shrink-wraps its text (91px), so scan
+        // a coarse grid across the width, not one column.
+        let (w, h) = runtime.dimensions();
+        'scan: for yy in 0..h {
+            for xx in (0..w).step_by(8) {
+                runtime.pointer_down(xx, yy);
+                if runtime.pressed_button() == Some(ButtonId(901)) {
+                    runtime.pointer_cancel();
+                    // Comfortably inside the viewport (the
+                    // test scrolls back up 110px next).
+                    if yy < 800 {
+                        found = true;
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        if found {
+            break;
+        }
+        // Scroll from y=200 (below the header): a point
+        // lower down can land inside the nested
+        // VirtualList viewport, which would swallow the
+        // deltas instead of scrolling the page.
         runtime
             .dispatch(Event::Scroll {
                 x: 320,
-                y: 500,
-                delta: 500,
+                y: 200,
+                delta: 200,
             })
             .unwrap();
         runtime.render().unwrap();
     }
+    assert!(found, "field A (901) should scroll into view");
     let (x, y) = find_point(&mut runtime, ButtonId(901));
     assert!(runtime.scroll_vertical(x, y, -110));
     runtime.render().unwrap();

@@ -258,95 +258,119 @@ impl GalleryApp {
     }
 
     fn body(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let content_width = page_width(ctx);
         match self.screen() {
             GalleryScreen::Overview => self.overview(theme, ctx),
             GalleryScreen::Typography => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::Typography,
                 typography::build(self, theme),
             ),
-            GalleryScreen::Layout => {
-                self.with_header(theme, GalleryScreen::Layout, layout::build(self, theme))
-            }
+            GalleryScreen::Layout => self.with_header(
+                content_width,
+                theme,
+                GalleryScreen::Layout,
+                layout::build(self, theme),
+            ),
             GalleryScreen::BasicComponents => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::BasicComponents,
                 basic::build(self, theme, ctx),
             ),
             GalleryScreen::Interactive => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::Interactive,
                 interactive::build(self, theme, ctx),
             ),
             GalleryScreen::Scrolling => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::Scrolling,
                 scrolling::build(self, theme, ctx),
             ),
-            GalleryScreen::Lists => {
-                self.with_header(theme, GalleryScreen::Lists, lists::build(self, theme, ctx))
-            }
+            GalleryScreen::Lists => self.with_header(
+                content_width,
+                theme,
+                GalleryScreen::Lists,
+                lists::build(self, theme, ctx),
+            ),
             GalleryScreen::FocusInput => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::FocusInput,
                 focus_screen::build(self, theme, ctx),
             ),
             GalleryScreen::StateIdentity => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::StateIdentity,
                 state_screen::build(self, theme, ctx),
             ),
             GalleryScreen::Animation => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::Animation,
                 animation::build(self, theme, ctx),
             ),
             GalleryScreen::Material => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::Material,
                 material_screen::build(self, theme),
             ),
             GalleryScreen::Diagnostics => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::Diagnostics,
                 diagnostics::build(self, theme, ctx),
             ),
             GalleryScreen::VectorGraphics => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::VectorGraphics,
                 vector::build(self, theme, ctx),
             ),
             GalleryScreen::LayersEffects => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::LayersEffects,
                 layers::build(self, theme, ctx),
             ),
             GalleryScreen::PerformanceLab => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::PerformanceLab,
                 performance_lab::build(self, theme, ctx),
             ),
             GalleryScreen::StylesTemplates => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::StylesTemplates,
                 styles::build(self, theme, ctx),
             ),
             GalleryScreen::Responsive => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::Responsive,
                 responsive::build(self, theme, ctx),
             ),
             GalleryScreen::NavigationOverlays => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::NavigationOverlays,
                 nav_overlays::build(self, theme, ctx),
             ),
             GalleryScreen::ReactiveServices => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::ReactiveServices,
                 reactive::build(self, theme, ctx),
             ),
             GalleryScreen::AccessibilityInteraction => self.with_header(
+                content_width,
                 theme,
                 GalleryScreen::AccessibilityInteraction,
                 accessibility::build(self, theme, ctx),
@@ -354,7 +378,13 @@ impl GalleryApp {
         }
     }
 
-    fn with_header(&self, theme: &MaterialTheme, screen: GalleryScreen, content: View) -> View {
+    fn with_header(
+        &self,
+        content_width: usize,
+        theme: &MaterialTheme,
+        screen: GalleryScreen,
+        content: View,
+    ) -> View {
         Column::new()
             .spacing(12)
             .stretch()
@@ -365,7 +395,11 @@ impl GalleryApp {
                     .child(theme.filled_tonal_button(NAV_BACK_ID, "Volver"))
                     .child(header_title(theme, screen.title())),
             )
-            .child(VerticalScroll::new(ScrollId(50)).flex(1).child(content))
+            .child(
+                VerticalScroll::new(ScrollId(50))
+                    .flex(1)
+                    .child(page_content(content_width, content)),
+            )
             .build()
     }
 
@@ -379,30 +413,45 @@ impl GalleryApp {
                         .style(theme.typography.headline)
                         .color(theme.colors.primary),
                 )
-                .child(theme.text(format!(
-                    "Laboratorio de pruebas · v{} · {} demostraciones registradas",
-                    env!("CARGO_PKG_VERSION"),
-                    registry_len()
-                )))
-                .child(theme.text(format!(
-                    "Plataforma: {} · Arquitectura: {}",
-                    std::env::consts::OS,
-                    std::env::consts::ARCH
-                )))
-                .child(theme.text(if d.gpu_available {
-                    format!("Renderer: Vulkan ({})", d.gpu_device_name)
-                } else {
-                    "Renderer: software propio (CPU)".to_string()
-                }))
-                .child(theme.text(format!(
-                    "Densidad: {:.2} · Lógico: {}×{} · Físico: {}×{}",
-                    d.density,
-                    d.logical_width,
-                    d.logical_height,
-                    d.physical_width,
-                    d.physical_height
-                )))
-                .child(theme.text(format!("Último evento: {}", self.last_event.get()))),
+                .child(wrapped_text(
+                    theme,
+                    format!(
+                        "Laboratorio de pruebas · v{} · {} demostraciones registradas",
+                        env!("CARGO_PKG_VERSION"),
+                        registry_len()
+                    ),
+                ))
+                .child(wrapped_text(
+                    theme,
+                    format!(
+                        "Plataforma: {} · Arquitectura: {}",
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    ),
+                ))
+                .child(wrapped_text(
+                    theme,
+                    if d.gpu_available {
+                        format!("Renderer: Vulkan ({})", d.gpu_device_name)
+                    } else {
+                        "Renderer: software propio (CPU)".to_string()
+                    },
+                ))
+                .child(wrapped_text(
+                    theme,
+                    format!(
+                        "Densidad: {:.2} · Lógico: {}×{} · Físico: {}×{}",
+                        d.density,
+                        d.logical_width,
+                        d.logical_height,
+                        d.physical_width,
+                        d.physical_height
+                    ),
+                ))
+                .child(wrapped_text(
+                    theme,
+                    format!("Último evento: {}", self.last_event.get()),
+                )),
         );
         for screen in GalleryScreen::NAVIGABLE {
             let count = registry_count_in(screen.title());
@@ -412,10 +461,18 @@ impl GalleryApp {
         }
         // Scrollable so every category stays reachable on short
         // viewports (e.g. Android phones), not only at 640x900.
+        // Page padding (design pass): content never touches
+        // the screen edges on narrow viewports.
         VerticalScroll::new(ScrollId(51))
             .flex(1)
-            .child(column.child(
-                theme.text("Toca una categoría para abrir su demostración. Volver regresa aquí."),
+            .child(page_content(
+                page_width(ctx),
+                column
+                    .child(wrapped_text(
+                        theme,
+                        "Toca una categoría para abrir su demostración. Volver regresa aquí.",
+                    ))
+                    .build(),
             ))
             .build()
     }
@@ -682,11 +739,58 @@ impl Application for GalleryApp {
     }
 }
 
+/// Usable content width for a gallery page: viewport
+/// minus the 20px page margins on both sides (design
+/// pass: content never touches or crosses the edges).
+pub(super) fn page_width(ctx: &BuildContext) -> usize {
+    let available = ctx.viewport().available_width();
+    (available - 40.0).max(200.0) as usize
+}
+
+/// Centers `content` in the viewport with an explicit
+/// measure cap: the SizedBox width bounds descendant
+/// measurement to the page width regardless of any
+/// ancestor's natural width, so nothing can widen the
+/// page past the screen (design-pass width guarantee).
+pub(super) fn page_content(width: usize, content: View) -> View {
+    widgets::Align::new(widgets::SizedBox::new().width(width).child(content).build())
+        .horizontal(crate::HorizontalAlignment::Center)
+        .build()
+}
+
 fn header_title(theme: &MaterialTheme, title: &str) -> View {
     Text::new(format!("Kairux · {title}"))
         .style(theme.typography.title)
         .color(theme.colors.on_surface)
+        .wrap(crate::TextWrap::Word)
         .build()
+}
+
+/// Body text that wraps at the available width instead
+/// of clipping at the screen edge (design pass: long
+/// status/info lines on narrow viewports).
+pub(super) fn wrapped_text(theme: &MaterialTheme, text: impl Into<String>) -> View {
+    Text::new(text)
+        .style(theme.typography.body)
+        .color(theme.colors.on_surface)
+        .wrap(crate::TextWrap::Word)
+        .build()
+}
+
+/// Button row that goes vertical on compact viewports
+/// (design pass): rows of actions never overflow the
+/// right edge on phones; on wider screens they stay a
+/// single row as before.
+pub(super) fn responsive_row(ctx: &BuildContext, children: Vec<View>) -> View {
+    let viewport = ctx.viewport();
+    match viewport.size_class(&widgets::Breakpoints::default()) {
+        widgets::SizeClass::Compact => widgets::Column::new()
+            .spacing(8)
+            .stretch()
+            .children(children)
+            .build(),
+        _ => widgets::Row::new().spacing(8).children(children).build(),
+    }
 }
 
 /// Pequeña ayuda compartida entre pantallas (título + descripción + cuerpo).
@@ -697,12 +801,13 @@ pub(super) fn section(
     body: impl widgets::Widget,
 ) -> View {
     Column::new()
-        .spacing(6)
+        .spacing(8)
         .stretch()
         .child(
             Text::new(title)
                 .style(theme.typography.title)
-                .color(theme.colors.on_surface),
+                .color(theme.colors.on_surface)
+                .wrap(crate::TextWrap::Word),
         )
         .child(
             Text::new(description)
