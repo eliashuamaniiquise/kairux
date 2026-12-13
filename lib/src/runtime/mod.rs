@@ -1109,6 +1109,10 @@ impl<A: Application> Runtime<A> {
         self.frame.pointer_cancel();
         self.capture_session = None;
         self.live_layouts.insert(name.to_owned(), layout);
+        // The patch replaces a subtree outside any build: retained
+        // boundary paths may have shifted (M04.3 planner safety).
+        let (paths, _) = self.root.retained_paths();
+        self.retained_paths = paths;
         self.request_redraw();
         Ok(())
     }

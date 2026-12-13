@@ -202,6 +202,9 @@ impl<A: Application> Runtime<A> {
             let Some(subtree) = self.root.node_at(path) else {
                 return Plan::Fallback("missing-boundary");
             };
+            if !subtree.retained_boundaries.contains(&target) {
+                return Plan::Fallback("missing-boundary");
+            }
             if self
                 .live_layouts
                 .keys()
@@ -419,6 +422,10 @@ impl<A: Application> Runtime<A> {
                 store.rollback_insertions(std::mem::take(&mut outcome.inserted));
                 return Err(RegionalFailure::Unsupported);
             };
+            if !node.retained_boundaries.contains(target) {
+                store.rollback_insertions(std::mem::take(&mut outcome.inserted));
+                return Err(RegionalFailure::Unsupported);
+            }
             // Preserve markers of ancestors sharing this root node; the
             // target marker and any re-registered descendants are on the
             // new subtree already.
@@ -438,7 +445,6 @@ impl<A: Application> Runtime<A> {
             let was_owned = self
                 .bindings
                 .iter()
-                .chain(std::iter::empty())
                 .any(|binding| {
                     binding.id() == hovered
                         && binding

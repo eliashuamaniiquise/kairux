@@ -631,6 +631,49 @@ fn invalidation_during_regional_execution_is_not_lost() {
     assert_eq!(rt.regional_build_executions(), regional, "consumed once");
 }
 
+struct LiveSiblingApp {
+    execs: Arc<AtomicUsize>,
+}
+
+impl Application for LiveSiblingApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let execs = self.execs.clone();
+        let region = ctx.retained("counter", move |ctx| {
+            execs.fetch_add(1, Ordering::SeqCst);
+            let value = ctx.signal(&ctx.local_key("count"), || 0u32);
+            let current = ctx.observe(&value);
+            let label = format!("Counter: {current}");
+            ui!(ctx; Button(label) {
+                on_click: move || value.update(|n| *n += 1)
+            })
+        });
+        Column::new()
+            .child(region)
+            .child(Text::new("zone").build().live_region("zone"))
+            .build()
+    }
+}
+
+#[test]
+fn live_patch_keeps_regional_paths_consistent() {
+    let execs = exec();
+    let mut rt = runtime(LiveSiblingApp {
+        execs: execs.clone(),
+    });
+    rt.patch_live_layout("zone", "text - patched").unwrap();
+    rt.flush().unwrap();
+    node(&rt, "patched");
+    let roots = rt.root_build_executions();
+    click_label(&mut rt, "Counter: 0");
+    assert_eq!(rt.root_build_executions(), roots);
+    node(&rt, "Counter: 1");
+    assert_eq!(count(&execs), 2);
+}
+
 struct PerfApp {
     execs: Vec<Arc<AtomicUsize>>,
 }
