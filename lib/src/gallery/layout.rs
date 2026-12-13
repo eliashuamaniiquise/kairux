@@ -589,6 +589,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     .clone();
                 let taps = demo.taps.clone();
                 let gesture_scale = demo.scale.clone();
+                let taps_now = ctx.observe(&demo.taps);
+                let scale_now = ctx.observe(&demo.scale);
+                let rotated_button = Button::new(format!("rotated taps: {taps_now}"))
+                    .callback(ctx, "transform-tap", move || {
+                        taps.set(taps.get() + 1);
+                    });
+                let scaled_box = Transform::new()
+                    .scale(scale_now)
+                    .child(bx(RED, 48, 32));
                 Column::new()
                     .spacing(10)
                     .child(
@@ -616,16 +625,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                             .child(
                                 Transform::new()
                                     .rotation(-0.25)
-                                    .child_ctx(
-                                        ctx,
-                                        Button::new(format!(
-                                            "rotated taps: {}",
-                                            ctx.observe(&demo.taps)
-                                        ))
-                                        .callback(ctx, "transform-tap", move || {
-                                            taps.set(taps.get() + 1);
-                                        }),
-                                    ),
+                                    .child_ctx(ctx, rotated_button),
                             )
                             .child(Text::new("button rotated -0.25 rad").color(ink)),
                     )
@@ -638,12 +638,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                                     .clamp(0.4, 2.5);
                                 gesture_scale.set(next);
                             })
-                            .child_ctx(
-                                ctx,
-                                Transform::new()
-                                    .scale(ctx.observe(&demo.scale))
-                                    .child(bx(RED, 48, 32)),
-                            ),
+                            .child_ctx(ctx, scaled_box),
                     )
                     .child(
                         Text::new(format!(
