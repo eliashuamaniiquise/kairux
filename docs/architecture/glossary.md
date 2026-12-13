@@ -89,6 +89,16 @@ term as defined here and do not interchange paired concepts.
 
 ## Runtime vocabulary
 
+- **Component identity**: an explicitly named composition instance in
+  its parent's scope. A scope qualifies local keys without owning state.
+- **Widget identity**: an absolute `WidgetKey` used for claims such as
+  local state and focus. It is not an event destination.
+- **Reactive dependency identity**: a signal or computed cell's identity,
+  distinct from its changing version and from any number of observers.
+- **Event identity**: a `ButtonId` routed by the dispatcher. A managed
+  callback site has a mounted incarnation; removal retires its number.
+  A binding is the current handler, not the identity itself.
+
 - **Build**: one execution of `build_with_context` producing a
   root `View` plus a `BuildOutcome` (registries, subscriptions,
   claimed state). A *pass* is one build inside a multi-pass

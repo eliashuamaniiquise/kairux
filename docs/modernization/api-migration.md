@@ -84,8 +84,21 @@ obligations** for M11 (and the reason M01 kept every old path working):
 | Path / item | Class | Notes |
 |---|---|---|
 | `kairux::ui` macro + prelude | New | Std-only proc-macro in internal workspace crate `kairux-macros`; additive only, no existing signature changed |
-| `ui! { … }` / `ui!(ctx; …)` | New syntax | Expands to existing builders/`Widget`/`CtxWidget`; see `declarative-ui-spec.md`. Closure `on_click` forms are a diagnostic deferred to M04 |
-| Gallery Layout Wrap/Flexible demos | Migrated in-tree | Same setters/values via `ui!`; new “ui! declarativo (M02)” section added. No consumer migration required |
+| `ui! { … }` / `ui!(ctx; …)` | New syntax | Expands to existing builders/`Widget`/`CtxWidget`; see `declarative-ui-spec.md`. M04.2 adds contextual callbacks |
+| Gallery Layout Wrap/Flexible demos | Migrated in-tree | Same setters/values via `ui!`; new declarative M02 section. No consumer migration required |
+
+## 3d. M04.2 changes
+
+- Keep existing `Widget`, `CtxWidget`, absolute keys, `bind_button` and
+  `on_click: SAVE`. Use just one route per button. To migrate a repeated
+  component, enter `with_component(domain_id, …)` and pass `local_key`
+  results to stateful constructors. Manual IDs are still global.
+- For contextual `Button` callbacks use an owned zero-argument closure or
+  `callback: function_name`. Keep explicit IDs outside `0xfffe_…` when
+  adopting callbacks. The allocator is bounded; exhaustive matches on
+  `StateError` must handle `EventCapacity`. See ADR-007.
+- Diagnostics are English. Match structured errors instead of strings.
+  No application dependency or external executor is required.
 | `extern crate self as kairux;` (lib.rs) | Internal | Lets generated `::kairux::…` paths resolve inside the crate; renamed-dependency use is a documented limitation |
 
 ## 4. Compatibility verification performed in M01

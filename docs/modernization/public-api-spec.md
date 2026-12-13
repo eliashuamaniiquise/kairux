@@ -90,17 +90,17 @@ One trait, one runtime, three entries onto the same path:
   keys are GC'd transactionally on successful builds. No memory addresses,
   no dynamic indexes, no random values, **no silently synthesized keys**
   in M01. Future `ui!` synthesis rules are constrained in §7.
-- Interactive identity: `ButtonId` (now `Hash`), `ScrollId`, overlay ids,
-  animation keys — hand-allocated constants by the author (no allocator
-  type in M01; considered and deferred, see ADR-002).
+- Interactive identity: `ButtonId` (now `Hash`), `ScrollId`, overlay IDs
+  and animation keys are author-assigned except for managed button
+  callbacks (ADR-007).
 - Stateful constructors require identity positionally
   (`new(key, button_id)`); `Button` identity is optional via
-  `.id()`/`.on_click()` — a button without an id is inert (documented).
+  `.id()`/`.on_click()` or `.callback()` — without a route it is inert.
 
 ## 6. Events contract (spec §8)
 
 One dispatch architecture (unchanged): `Runtime` dispatch → bindings or
-`Application::on_click`. Two sanctioned binding paths:
+`Application::on_click`. Three sanctioned binding paths:
 
 1. **Const-id routing**: `.id(ButtonId)` / `.on_click(ButtonId)` →
    `Application::on_click`. This is what `ui! { on_click: START }` expands to.
@@ -109,11 +109,12 @@ One dispatch architecture (unchanged): `Runtime` dispatch → bindings or
    same build; closures are `'static + Send` and mutate store-owned
    state (they cannot capture `&mut App`).
 
-Closure form (`on_click: handle_save`): **not supported in M02** —
-the macro emits a clear diagnostic deferring to M04 binding-capture
-staging (synthesizing a key + state claim would hide ownership):
-**no macro magic may hide ownership**. Stale bindings cannot outlive a
-build (registries are replaced atomically per applied build).
+3. **Owned callbacks (M04.2)**: `Button::callback(ctx, site, handler)`,
+   direct `on_click: move || …` or `callback: handle_save` in contextual
+   `ui!`. See ADR-006/007 and `reactive-runtime-contract.md`. A scoped
+   event is distinct from local widget state. `with_component` establishes
+   an explicit instance; `local_key` and `WidgetKey::child` derive absolute
+   keys. Duplicate sites reject the pass; replacement is transactional.
 
 ## 7. `ui!` specification (implemented in M02)
 
@@ -129,11 +130,11 @@ ui! {
         spacing: 12.0,
         padding: 16.0,
 
-        Text("Bienvenido") {
+        Text("Welcome") {
             font_size: 28.0
         }
 
-        Button("Comenzar") {
+        Button("Start") {
             on_click: START
         }
     }
@@ -162,11 +163,11 @@ Contracts the expansion must satisfy (decided in M01):
   `ui!(ctx_expr; …)` (required for stateful nodes). The context
   expression is written by the user; no ambient name is assumed
   and none is fabricated (M02 decision, declarative-ui-spec §2).
-- **Identity**: stateful/interactive nodes require explicit `key:`/`id:`
+- **Identity**: stateful nodes require explicit `key:`/`id:`
   properties (or constructor args); the macro **must not** synthesize
   path-based keys (UI-05). Stateless nodes need none.
 - **Events**: `on_click: CONST_ID` → `.on_click(CONST_ID)` routing
-  (path 1). Closure forms are a macro diagnostic deferred to M04 (§6).
+  (path 1). Contextual callbacks use path 3 (§6).
 - **Custom components**: user types implementing `Widget` (pure) or
   `CtxWidget` (context) participate via the generic convention
   (PascalCase → `Name::new(..)`, lowercase → direct call);
@@ -206,8 +207,8 @@ so M07 does not break imports again.
 
 - `Length`/`Constraints`/`Insets` types and literal policy → **M03**
   (done; entry criterion for M02 was met).
-- `ui!` parser/expansion → **M02** (done; closure callbacks and
-  identity allocator/scope limits deferred to M04).
+- `ui!` parser/expansion → **M02**; contextual callbacks and
+  identity allocator/scope limits → **M04.2** (implemented).
 - Granular rebuild → **M04** (RT-22 staging in roadmap).
 - Control/theme completion (`themed()` unification API-20, animated
   modifier dedup API-19, `ColorA` acceptance API-24, token units API-23)

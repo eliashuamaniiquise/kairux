@@ -164,7 +164,7 @@ register as audited; resolution status lives in the table's Status column.
 | API-22 | Types | P3 | **Fixed in M03** (`e034c05` Length + conversions; padding stays whole-px by design ADR-L3) | M03 | Length split: `usize` px vs `f32` metrics |
 | API-23 | Design tokens | P4 | Confirmed | M07 | Token structs mix `f32`/`usize` units |
 | API-24 | Design system | P3 | Confirmed | M07 | `Color` vs `ColorA` split in widget APIs |
-| API-25 | Public API | P3 | Partially fixed in M01 (`12b4714` Hash derive; allocator deferred) | M01 | `ButtonId` lacks `Hash`; all ids hand-allocated |
+| API-25 | Public API | P3 | `Hash` in M01 (`12b4714`); bounded callback allocator in M04.2 (ADR-007); manual IDs remain explicit | M01→M04.2 | `ButtonId` lacks `Hash`; all ids hand-allocated |
 | API-26 | Public API | P4 | Documented intentional in M01 (spec §9) | M01 | Hand-rolled bitflags pattern |
 | API-27 | Types | P3 | **Fixed in M03** (`e034c05` Length-based setters; SizedBox exact documented exception) | M03 | "None = intrinsic" expressed three ways |
 | API-28 | Public API | P4 | Documented in M01 (spec §9) | M01 | Bool setters vs argless opt-ins mixed |
@@ -175,10 +175,10 @@ register as audited; resolution status lives in the table's Status column.
 | API-33 | Public API | P3 | Deferred (documented; removal needs M11 launcher renegotiation) | M01 | Demo/example code (`component_gallery`, Counter) in facade |
 | API-34 | Public API | P4 | Documented in M01 (spec §2); unification deferred | M01 | `render_app` third divergent launch path |
 | UI-01 | ui! | P2 | **Fixed in M02** (`Button::on_click` const-id routing in `ui!`) | M02 | No `Button::on_click` exists (id routing or bindings) |
-| UI-02 | ui! | P2 | Partially fixed in M02: const-id only; closure synthesis deferred to M04 with clear diagnostic | M04 | Bindings need pre-claimed state; closures `'static+Send` |
-| UI-03 | ui! | P2 | **Fixed in M02** (sketch compiles to id-routing; closures diagnosed) | M02 | Sketch `on_click: CONST` maps only to App-level routing |
+| UI-02 | ui! | P2 | **Fixed for contextual button clicks in M04.2** (ADR-007, owned callbacks without synthesized state) | M04.2 | Bindings need pre-claimed state; closures `'static+Send` |
+| UI-03 | ui! | P2 | **Fixed in M02** (ID routing); extended to contextual callbacks in M04.2 | M02→M04.2 | Sketch `on_click: CONST` maps only to App-level routing |
 | UI-04 | ui! | P2 | **Fixed in M01** (`2c2ddbb`, ADR-001); `ui!(ctx; …)` form in M02 | M01→M02 | `Widget` has no ctx; stateful widgets not composable |
-| UI-05 | ui! | P2 | **Enforced in M02** (ADR-002; explicit key/id required, no synthesis; allocator limits M04) | M01→M02 | Identity policy forbids auto-derived hierarchy keys |
+| UI-05 | ui! | P2 | **Enforced** (ADR-002, ADR-006/007); explicit component scopes and bounded event sites in M04.2 | M01→M04.2 | Identity policy forbids auto-derived hierarchy keys |
 | UI-06 | ui! | P3 | **Decided in M02**: std-only `proc_macro` parser in `kairux-macros` (zero deps) | M02 | Zero-dep std-only proc-macro limits diagnostics |
 | GST-01 | Gestures | P2 | By-design absent | M05 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
 | GST-02 | Gestures | P2 | Confirmed structural | M05 | Pointer envelope lacks id/device/time |
@@ -1124,7 +1124,7 @@ context with sequential reborrows; claim order equals source order.
 
 **UI-05 — Identity policy vs synthesized keys (P2, confirmed, M01→M02).**
 `widgets/key.rs:3-10` explicitly forbids auto-derived hierarchy keys
-("introduciría orden-dependencia"). Macro path-based keys would break
+("would introduce order dependence", translated). Macro path-based keys would break
 state on reorder/insert and still can't name ButtonId/ScrollId (no
 allocator, API-25). Viable contract: explicit `key:`/`id:` props required
 for stateful/interactive nodes; synthesis only for stateless ones.
@@ -1688,9 +1688,8 @@ vulkan`) all clean; full regressions **734 passed** (CPU) /
   cell ids (never addresses), and generation entries are evicted
   when a sink applies its completion (`evict_generation`).
 - **RT-06 — Fixed**: worker panics are caught and delivered as
-  `Error("task panicked")` completions (current Rust panic
-  payloads are opaque to downcast; the default hook still logs
-  the panic message); a panicking sink is isolated per
+  `Error("task panicked")` completions (generic message by policy;
+  the default hook still logs the panic message); a panicking sink is isolated per
   completion so following completions still deliver.
 - **RT-07 — Fixed**: bounded pool (4 worker threads, 1024 queued
   jobs) replaces thread-per-task; `Runtime::terminate` and hub
@@ -1754,3 +1753,40 @@ vulkan`) all clean; full regressions **734 passed** (CPU) /
 - **TST-F1 — Fixed in passing**: the pacing test now anchors
   its synthetic grid after the real render; the runtime suite
   passes repeatedly (3 consecutive runs) and standalone.
+
+## M04.2 evidence — Component Identity & Declarative Events
+
+Baseline `0ca8066`. ADR-006/007 in `docs/modernization/component-contract.md`
+and `reactive-runtime-contract.md` supersede the M02 closure deferral.
+
+- **UI-01/03/04** remain compatible: direct `ButtonId` events still
+  route through the dispatcher. `Widget`/`CtxWidget` are unchanged.
+- **UI-02/05, API-25**: `1302c45`, `cab95b8`, `afec673` implement
+  explicit scopes and owned button handlers. No synthesized state.
+  Compile-fail cases cover missing context, ambiguous routing and escaped
+  borrows. Existing state-bound pointer, keyboard, text and back APIs
+  still require typed claims. The managed allocator is for clicks only.
+- **RT-05**: `f20809c` fixes generation reuse when an older operation
+  outlives delivery, eviction and a new operation on the same signal.
+  Verified with two gated workers and a third delivery.
+- **RT-17**: insertion rollback and final-pass reclamation now extend
+  to the shared store. This does not undo mutations to existing values.
+  Dirty identities survive a failed rebuild. Unmounted claims release
+  notifier leases; captured user handles can still own their data.
+- **Evidence**: `tests/component_events.rs` exercises stale frames,
+  replacement, cleanup, budget rejection, disabled/modal behavior,
+  panic propagation, failed focus correction and service publication.
+  The Gallery scenario (`b8ca9ce`, English normalization `b4c563e`)
+  was also exercised on physical Android arm64, Adreno 619: reverse
+  retained Blue 2 and Amber 1; removal and restoration produced Blue 0,
+  Amber 1 and shared total 3. Gallery identified Vulkan; host resize
+  logs reported CPU mirror. No direct presentation claim.
+- **RT-22 remains open**: no retained regional factories or verified
+  skipping of unrelated builds. M04.3 entry requirements are design only.
+
+Validation at `afec673`: workspace tests **743 default / 786 Vulkan**
+(zero failed, three ignored documentation examples per configuration).
+Workspace all-targets check and Clippy with `-D warnings` in default and
+Vulkan configurations passed. The dependency tree contains only the
+framework and its internal macro crate. The scoped counter and contextual
+actions examples also compiled against the local library with stable Rust.

@@ -77,13 +77,12 @@ interpreted runtime language. **Done**: internal `kairux-macros` crate
 (std-only `proc_macro`, hand-written parser/registry/expansion),
 `kairux::ui` + prelude. Contract: `declarative-ui-spec.md`.
 Explicit ctx form `ui!(ctx; …)` (no assumed ambient name);
-const-id `on_click` only — closure forms are a clear diagnostic
-deferred to **M04** (binding-capture staging), as are identity
-allocator/scope limits. Gallery: Wrap/Flexible demos migrated to
-`ui!` plus a dedicated “ui! declarativo (M02)” Layout section
+M02 supported const-id `on_click`; **M04.2** adds contextual callbacks
+and bounded event allocation. Gallery: Wrap/Flexible demos migrated to
+`ui!` plus a dedicated declarative M02 Layout section
 (Length, SafeArea, if/for, Scroll, Slider state). Macro-crate
 compile cost measured (~0.8 s cold / ~0.2 s incremental, isolated
-target dir). Next phase is **M04** (do not advance from M02).
+target dir).
 Findings: UI-01…06, ECO-07 (additive-only, as recommended).
 
 ## M03 — UI Construction & Layout Engine (completed)
@@ -113,7 +112,7 @@ passed, rustc/clippy zero warnings in `--workspace --all-targets`
 (default and `--features vulkan`, `-D warnings`), zero external
 crate dependencies. The zero-warnings policy is permanent
 (`AGENTS.md`). RT-01/RT-02/RT-09 were already fixed in M00.1;
-remaining M04 scope is the rest of Step 1 plus RT-22 staging.
+remaining M04 acceptance requires verified localized reconstruction.
 Secondary repositories are out of scope for M04; BrasaCine is
 explicitly out of scope.
 Goal: correct wake/invalidation semantics, then staged granular rebuilds.
@@ -136,6 +135,20 @@ landed; retained subtree factories and registry slices are
 pending, so the exit criterion above is not yet met for
 subtree skipping. One runtime, one store throughout; no second
 runtime was introduced.
+
+### M04.2 — Component Identity & Declarative Events
+
+Baseline `0ca8066` (734 default / 777 Vulkan). Explicit component scopes,
+mounted callback sites, typed functions and multi-pass retention rollback
+are implemented. See ADR-006/007, `reactive-runtime-contract.md` and the
+Reactive State & Services Gallery counters.
+
+### M04.3 — Entry requirements only
+
+Not started. Require repeatable owned inputs, position and inherited
+context, regional dependency mapping, transactional registry replacement
+and safe root fallback as specified in `reactive-runtime-contract.md`.
+RT-22 remains open until build counts demonstrate unrelated subtree skipping.
 
 ## M05 — Gesture & Scroll Engine
 
@@ -240,7 +253,7 @@ blocks the preview; P2s carry explicit waivers).
 |---|---|
 | M00.1 (done) | REN-01, REN-02, REN-03, REN-04, SEC-01, SEC-02, GST-04, RT-01, RT-02, RT-09, REN-16, TYP-01 (partial) |
 | M01 (done) | API-01…06, API-08…18, API-21, API-25, API-26, API-28, API-29, API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05, LAY-19; UI-04/UI-05 decisions (macro in M02) |
-| M02 (done) | UI-01…06, ECO-07 (closure callbacks + identity allocator limits deferred to M04) |
+| M02 (done) | UI-01…06, ECO-07 (callback and allocator extension in M04.2) |
 | M03 (done) | LAY-01, LAY-02, LAY-03, LAY-06, LAY-08, LAY-09, LAY-10, LAY-11, LAY-15, LAY-16, LAY-20 (partial), LAY-21, LAY-22 (decision), API-22, API-27, RT-12, RT-13. LAY-17/18 remain open (perf, M09-gated) |
 | M04 | RT-01, RT-02, RT-04…11, RT-15, RT-17…22, ARQ-02, SEC-12 |
 | M05 | GST-01…13, RT-14, SEC-10 |

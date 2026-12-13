@@ -1,9 +1,9 @@
-# Declarative UI (`ui!`) — specification (Phase M02)
+# Declarative UI (`ui!`) — specification (M02 and M04.2)
 
 Status: **implemented** in `kairux-macros` (std-only proc-macro,
 no syn/quote/proc-macro2), re-exported as `kairux::ui` and through
 the prelude. This document is the normative grammar/contract;
-`component-contract.md` (ADR-001…005), `public-api-spec.md` §6–7 and
+`component-contract.md` (ADR-001…007), `public-api-spec.md` §6–7 and
 `layout-contract.md` (ADR-L1) remain in force where they overlap.
 
 ## 1. Canonical form (must compile and work exactly)
@@ -13,8 +13,8 @@ ui! {
     Column {
         spacing: 12.0,
         padding: 16.0,
-        Text("Bienvenido") { font_size: 28.0 }
-        Button("Comenzar") { on_click: START }
+        Text("Welcome") { font_size: 28.0 }
+        Button("Start") { on_click: START }
     }
 }
 ```
@@ -129,24 +129,48 @@ require explicit stable identity — `(key, id)` positional args or
 `key:`/`id:` properties, but not both. `VerticalScroll` requires
 its `ScrollId` (positional or `id:`). The macro never synthesizes
 keys from position, addresses or randomness; collisions remain
-the store's diagnosable concern. Identity allocator/scope limits
-are deferred to M04 (see roadmap).
+the store's diagnosable concern. Component scopes are explicit
+(`with_component`, `local_key`, ADR-006). Only callback event sites
+derive from source spans. A `for` loop never establishes row identity.
 
-## 7. Events (ADR-004)
+## 7. Events (ADR-004, ADR-007)
 
-Only the const-id form is supported in M02:
+Both pure and contextual forms accept a `ButtonId`:
 
 ```rust
-Button("Guardar") { on_click: SAVE } // SAVE: ButtonId const
+ui! { Button("Save") { on_click: SAVE } } // SAVE: ButtonId const
 ```
 
 It expands to the existing `Button::on_click(ButtonId)` setter and
 rides the one dispatcher (`Application::on_click` or a
-`bind_button` binding registered in Rust code). Closure forms
-(`on_click: |id| { … }`, `move |…| …`) are a clear macro
-diagnostic deferring to M04 binding-capture staging; implementing
-them would require synthesized state claims, which M02 must not
-hide. There is no second event system.
+`bind_button` binding registered in Rust code).
+
+With a mutable context, `on_click` also accepts direct `||` and
+`move ||` closures. `callback:` accepts a zero-argument function item,
+function pointer or compatible closure expression. Use only one of
+`id`, `on_click` and `callback`. A bare path in `on_click` still means
+an ID. See `tests/component_events.rs` and the builder doctest.
+
+```rust
+use kairux::prelude::*;
+fn save() {}
+fn actions(ctx: &mut BuildContext, save_state: Signal<u32>) -> View {
+    ui!(ctx; Column {
+        Button("Save") {
+            on_click: move || { save_state.update(|value| *value += 1); }
+        }
+        Button("Commit") { callback: save }
+    })
+}
+```
+
+Both forms call `Button::callback(ctx, site, handler)` with a literal
+derived from the property span. The runtime owns the boxed handler;
+the compiler creates no state or route. Captures must meet
+`FnMut() + Send + 'static`; use a block with a semicolon for expressions
+that return a value. Async closures and event arguments are unsupported.
+For repeated sites, use keyed components as in `gallery/reactive.rs`.
+See `reactive-runtime-contract.md` for cleanup and panic behavior.
 
 ## 8. Control flow
 
@@ -183,7 +207,8 @@ Macro diagnostics (single `compile_error!` with the joined
 messages, spanned at the offending token): syntax errors,
 unknown/duplicate properties on known components, wrong argument
 counts, disallowed children, missing/ambiguous identity, invalid
-dimension literals, incomplete declarations, closure handlers,
+dimension literals, incomplete declarations, callbacks without context,
+ambiguous button routing,
 properties in control-flow bodies, and stateful components used
 without the `ui!(ctx; …)` form. Native rustc errors (types,
 ownership, lifetimes, unknown methods on custom components) are
@@ -198,7 +223,7 @@ crate.
   macro through a renamed dependency (`kairux = { package = … }`
   under another name) is a documented limitation.
 - Expansion is plain builder calls on a block-local builder: no
-  interpreter, no `Box`, no hidden state. `tests/ui_macro.rs`
+  interpreter or hidden state. `tests/ui_macro.rs`
   proves pixel-for-pixel equivalence with the builder forms
   (geometry, click routing, slider identity across rebuilds,
   claim order).
@@ -206,7 +231,7 @@ crate.
   `cargo build -p kairux-macros`, isolated target dir): ~0.8 s
   cold, ~0.2 s incremental rebuild — one dependency-free crate.
 - Gallery validation: the Layout screen's Wrap and Flexible
-  demos are migrated to `ui!`, and a dedicated “ui! declarativo
-  (M02)” section exercises Length, SafeArea, `if`/`for`,
+  demos are migrated to `ui!`, and a dedicated M02 declarative
+  section exercises Length, SafeArea, `if`/`for`,
   `VerticalScroll`, const-id routing and a stateful `Slider`
   through `ui!(ctx; …)` (`lib/src/gallery/layout.rs`).

@@ -1,4 +1,7 @@
-# Component Contract — Architecture Decision Records (Phase M01)
+# Component Contract — Architecture Decision Records (M01 and M04.2)
+
+ADR-006 and ADR-007 extend ADR-002 and supersede the proposed closure
+synthesis in ADR-004. The earlier records describe the M01 decisions.
 
 ## ADR-001: One composition contract via `CtxWidget` + `child_ctx` (API-13/UI-04)
 
@@ -50,7 +53,7 @@ state directly.
 **Cost.** Zero per-widget allocation/erasure added: `child_ctx` calls the
 same inherent/trait build the manual pattern called, at the same moment,
 in the same order. Verified by the interaction contract tests (drag,
-identity across rebuilds, duplicate-key rejectionidentical to before).
+identity across rebuilds, duplicate-key rejection identical to before).
 
 **Consequences.** `ui!` expansion (M02) emits `child_ctx(ctx, …)` calls
 with the ambient context — no trait change needed later. New stateful
@@ -135,3 +138,78 @@ documented in `core/mod.rs`).
 **Alternatives.** Keeping the inversion (rejected: every M01 module
 reshuffle would touch three layers); moving whole subsystems (rejected:
 mass churn for no contract gain — re-export facades carry the organization).
+
+## ADR-006: Explicit component scopes, absolute widget keys (M04.2, accepted)
+
+**Decision.** A component is still a function, a pure `Widget`, or a
+context-aware `CtxWidget`. `ctx.with_component(name, |ctx| …)` enters an
+explicit instance for one synchronous composition. Its identity is the
+parent's `WidgetKey::child(name)`, or `WidgetKey::root(name)` at the root.
+`ctx.local_key(name)` derives an absolute child key for `signal`, `state`,
+focus, animation or a widget constructor. A child scope encodes the parent
+scope's byte length, scope and name. Use `child` rather than constructing
+that encoding manually. Equality compares both strings, not just a hash.
+Existing absolute keys stay absolute. Scope, state, focus and event claims
+have distinct roles; duplicates within a role fail the pass.
+
+Choose stable domain IDs, independent of order, labels and mutable props.
+Include the component kind in the name when replacing incompatible types.
+Compatible instances retain state by key; an absent key is reclaimed on
+successful application unless explicitly retained (e.g. virtual rows).
+Reinsertion after reclamation initializes new state. See the retention
+boundary in [the reactive contract](reactive-runtime-contract.md).
+
+```rust
+use kairux::prelude::*;
+fn counter(ctx: &mut BuildContext, name: &str) -> View {
+    ctx.with_component(name, |ctx| {
+        let count = ctx.signal(&ctx.local_key("count"), || 0u32);
+        let label = format!("Count: {}", ctx.observe(&count));
+        ui!(ctx; Button(label) {
+            on_click: move || count.update(|n| *n += 1)
+        })
+    })
+}
+```
+
+This is a `Button::callback` doctest. For a typed builder see `Counter`
+in `lib/src/gallery/reactive.rs`: `new` receives the name, step and shared
+signal; `CtxWidget` consumes the builder. `Counter(name, step, total.clone())`
+inside `ui!(ctx; …)` uses the same constructor and trait as manual composition.
+Synchronous properties may be borrowed or moved. Only captured data must
+outlive the build; clone handles selectively. No blanket `Clone` requirement.
+
+**Rejected.** Implicit sibling indexes break reordering. Automatically
+prefixing all widget references would double-scope absolute keys and break
+cross-component access. `#[component]` would currently add syntax without
+solving ownership or retained reconstruction; no attribute was added.
+
+## ADR-007: Mounted callback sites in the existing click registry (M04.2, accepted)
+
+`Button::callback(ctx, site, handler)` declares a named local event slot.
+For `ui!`, the site is the property token's file, line and column. Its
+identity is stable for the same compiled declaration under the same
+component path, independent of captured values. Source edits, rebuilding
+the binary and new runtimes have no continuity guarantee. Multiple
+expansions with the same span or repeated rows require distinct scopes
+or named builder sites. Do not use a shared site for unrelated logical
+actions without changing the component key.
+
+The runtime's store holds allocator metadata, **not** callback bodies.
+The applied key-to-`ButtonId` map is replaced on commit. Each pass permits
+4,096 distinct callback declarations including disabled controls. Fresh
+incarnations use a 48-bit non-wrapping counter under prefix `0xfffe`.
+Capacity exhaustion rejects the build. Removed slots leave the map;
+their numbers never return to the pool. This avoids stale events without
+unbounded tombstones. Legacy applications can use the whole `u64` range,
+but explicit use of that prefix and callback allocation are mutually
+exclusive for a runtime's lifetime, including explicit focus and pointer
+routes. Mixing them rejects the build, regardless of declaration order.
+Use other prefixes for manual IDs. Live-layout patches cannot introduce
+reserved IDs or replace a region owning callbacks.
+
+The existing `ButtonBinding` owns either a typed store adapter or an
+owned closure. A view carries routing metadata only. No dummy state
+claim, second dispatcher, global counter or retained component tree.
+Numeric recycling without generations and compiler-owned registries
+were rejected because neither can safely reject stale input.
