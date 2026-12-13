@@ -207,6 +207,21 @@ impl TextField {
                 state.sync_flags(enabled, readonly);
                 apply_edit_event(state, event, readonly)
             });
+            ctx.bind_text_snapshot(key.clone(), |state: &TextFieldState| {
+                let c = state.controller();
+                let (a, f) = c.selection_utf16();
+                let (s0, e0) = if a <= f { (a, f) } else { (f, a) };
+                let comp = c.composing_range().and_then(|r| {
+                    let s = crate::editing::utf8_offset_to_utf16(c.text(), r.start).ok()?;
+                    let e = crate::editing::utf8_offset_to_utf16(c.text(), r.end).ok()?;
+                    Some((s, e))
+                });
+                Some(crate::widgets::TextSnapshot {
+                    text: c.text().to_string(),
+                    selection_utf16: (s0, e0),
+                    composing_utf16: comp,
+                })
+            });
         }
 
         let focused = self.enabled && ctx.is_focused(&key);
@@ -375,6 +390,66 @@ fn apply_edit_event(
                 (state.controller.extend_selection_end(), "extender al final")
             }
         },
+        EditEvent::ImeCommit {
+            text,
+            new_cursor_position,
+        } => (
+            !readonly && state.controller.commit_text(text, *new_cursor_position),
+            "ime commit",
+        ),
+        EditEvent::ImeSetComposing {
+            text,
+            new_cursor_position,
+        } => (
+            !readonly && state.controller.set_composing_text(text, *new_cursor_position),
+            "ime composing",
+        ),
+        EditEvent::ImeSetComposingRegion {
+            start_utf16,
+            end_utf16,
+        } => (
+            !readonly
+                && state
+                    .controller
+                    .set_composing_region_utf16(*start_utf16, *end_utf16)
+                    .unwrap_or(false),
+            "ime composing region",
+        ),
+        EditEvent::ImeFinishComposing => (
+            !readonly && state.controller.finish_composing_text(),
+            "ime finish",
+        ),
+        EditEvent::ImeCancelComposing => (
+            !readonly && state.controller.cancel_composing_text(),
+            "ime cancel",
+        ),
+        EditEvent::ImeSetSelection {
+            start_utf16,
+            end_utf16,
+        } => (
+            state
+                .controller
+                .set_selection_utf16(*start_utf16, *end_utf16)
+                .unwrap_or(false),
+            "ime set selection",
+        ),
+        EditEvent::ImeDeleteSurrounding {
+            before_utf16,
+            after_utf16,
+        } => (
+            !readonly
+                && state
+                    .controller
+                    .delete_surrounding_text_utf16(*before_utf16, *after_utf16),
+            "ime delete surrounding",
+        ),
+        EditEvent::ImeDeleteSurroundingCodePoints { before, after } => (
+            !readonly
+                && state
+                    .controller
+                    .delete_surrounding_text_in_code_points(*before, *after),
+            "ime delete surrounding",
+        ),
     };
     if changed {
         state.last_action = Some(label);

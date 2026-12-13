@@ -83,6 +83,32 @@ pub enum EditCommand {
 pub enum EditEvent {
     Text(String),
     Command(EditCommand),
+    /// IME commit (replaces any composing region).
+    ImeCommit {
+        text: String,
+        new_cursor_position: i32,
+    },
+    /// IME composing text update.
+    ImeSetComposing {
+        text: String,
+        new_cursor_position: i32,
+    },
+    /// IME composing region set by UTF-16 offsets.
+    ImeSetComposingRegion {
+        start_utf16: usize,
+        end_utf16: usize,
+    },
+    ImeFinishComposing,
+    ImeCancelComposing,
+    ImeSetSelection {
+        start_utf16: usize,
+        end_utf16: usize,
+    },
+    ImeDeleteSurrounding {
+        before_utf16: usize,
+        after_utf16: usize,
+    },
+    ImeDeleteSurroundingCodePoints { before: usize, after: usize },
 }
 
 /// Editor de texto por valores escalares Unicode.

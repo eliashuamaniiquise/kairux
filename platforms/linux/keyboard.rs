@@ -478,11 +478,19 @@ mod tests {
     }
 
     #[test]
-    fn dead_keys_and_enter_produce_nothing() {
+    fn dead_keys_produce_nothing_and_enter_is_a_newline_command() {
         let dead_acute: KeySym = 0xfe51;
         assert_eq!(classify(dead_acute, mods(), None), KeyAction::None);
-        assert_eq!(classify(XK_RETURN, mods(), Some("\n".to_string())), KeyAction::None);
-        assert_eq!(classify(XK_KP_ENTER, mods(), None), KeyAction::None);
+        // Enter is a newline command at this layer; the
+        // single-line TextField policy ignores it there.
+        assert_eq!(
+            classify(XK_RETURN, mods(), Some("\n".to_string())),
+            KeyAction::Command(EditCommand::InsertNewline)
+        );
+        assert_eq!(
+            classify(XK_KP_ENTER, mods(), None),
+            KeyAction::Command(EditCommand::InsertNewline)
+        );
     }
 
     #[test]

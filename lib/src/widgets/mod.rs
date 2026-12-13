@@ -123,7 +123,7 @@ pub use virtual_list::{
 pub use sized_box::SizedBox;
 pub use state::{
     BuildContext, DiagnosticsInfo, PointerPhase, PointerSample, StatefulWidget, StateError,
-    StateStore,
+    StateStore, TextSnapshot,
 };
 pub(crate) use state::{BuildOutcome, ButtonBinding, PointerBinding, TextBinding};
 pub use text::Text;

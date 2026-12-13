@@ -1438,7 +1438,20 @@ impl<A: Application> Runtime<A> {
         let mut se = 0usize;
         let mut comp = None;
         if let Some(key) = key {
-            if let Some(state) = self.store.get_ref::<crate::widgets::TextFieldState>(&key) {
+            let snap = self
+                .text_bindings
+                .iter_mut()
+                .find(|b| b.key() == &key)
+                .and_then(|binding| {
+                    let state = self.store.get_any(&key)?;
+                    binding.snapshot(state)
+                });
+            if let Some(snap) = snap {
+                text = snap.text;
+                ss = snap.selection_utf16.0;
+                se = snap.selection_utf16.1;
+                comp = snap.composing_utf16;
+            } else if let Some(state) = self.store.get_ref::<crate::widgets::TextFieldState>(&key) {
                 let c = state.controller();
                 text = c.text().to_string();
                 let (a, f) = c.selection_utf16();
@@ -1485,15 +1498,12 @@ impl<A: Application> Runtime<A> {
         true
     }
 
-    fn dispatch_ime_mut<F>(
+    fn dispatch_ime_event(
         &mut self,
         session: u64,
         target_generation: u64,
-        f: F,
-    ) -> io::Result<EventOutcome>
-    where
-        F: FnOnce(&mut crate::editing::TextEditingController) -> bool,
-    {
+        event: crate::editing::EditEvent,
+    ) -> io::Result<EventOutcome> {
         if !self.focus.window_focused() {
             return Ok(EventOutcome::default());
         }
@@ -1504,16 +1514,14 @@ impl<A: Application> Runtime<A> {
         let Some(key) = self.ime_last_editor.clone() else {
             return Ok(EventOutcome::default());
         };
-        let changed = {
-            let Some(state) = self.store.get_any_mut(&key) else {
-                return Ok(EventOutcome::default());
-            };
-            let Some(tf) = state.downcast_mut::<crate::widgets::TextFieldState>() else {
-                return Ok(EventOutcome::default());
-            };
-            f(tf.controller_mut())
+        let Some(position) = self
+            .text_bindings
+            .iter()
+            .position(|binding| binding.key() == &key)
+        else {
+            return Ok(EventOutcome::default());
         };
-        if !changed {
+        if !self.text_bindings[position].invoke(&mut self.store, &event) {
             return Ok(EventOutcome::default());
         }
         let rebuilt = self.rebuild_after_click();
@@ -1869,63 +1877,92 @@ impl<A: Application> Runtime<A> {
                 new_cursor_position,
                 session,
                 target_generation,
-            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
-                c.commit_text(&text, new_cursor_position)
-            })?,
+            } if !suspended => self.dispatch_ime_event(
+                session,
+                target_generation,
+                crate::editing::EditEvent::ImeCommit {
+                    text,
+                    new_cursor_position,
+                },
+            )?,
             Event::ImeSetComposing {
                 text,
                 new_cursor_position,
                 session,
                 target_generation,
-            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
-                c.set_composing_text(&text, new_cursor_position)
-            })?,
+            } if !suspended => self.dispatch_ime_event(
+                session,
+                target_generation,
+                crate::editing::EditEvent::ImeSetComposing {
+                    text,
+                    new_cursor_position,
+                },
+            )?,
             Event::ImeSetComposingRegion {
                 start_utf16,
                 end_utf16,
                 session,
                 target_generation,
-            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
-                c.set_composing_region_utf16(start_utf16, end_utf16)
-                    .unwrap_or(false)
-            })?,
+            } if !suspended => self.dispatch_ime_event(
+                session,
+                target_generation,
+                crate::editing::EditEvent::ImeSetComposingRegion {
+                    start_utf16,
+                    end_utf16,
+                },
+            )?,
             Event::ImeFinishComposing {
                 session,
                 target_generation,
-            } if !suspended => {
-                self.dispatch_ime_mut(session, target_generation, |c| c.finish_composing_text())?
-            }
+            } if !suspended => self.dispatch_ime_event(
+                session,
+                target_generation,
+                crate::editing::EditEvent::ImeFinishComposing,
+            )?,
             Event::ImeCancelComposing {
                 session,
                 target_generation,
-            } if !suspended => {
-                self.dispatch_ime_mut(session, target_generation, |c| c.cancel_composing_text())?
-            }
+            } if !suspended => self.dispatch_ime_event(
+                session,
+                target_generation,
+                crate::editing::EditEvent::ImeCancelComposing,
+            )?,
             Event::ImeSetSelection {
                 start_utf16,
                 end_utf16,
                 session,
                 target_generation,
-            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
-                c.set_selection_utf16(start_utf16, end_utf16)
-                    .unwrap_or(false)
-            })?,
+            } if !suspended => self.dispatch_ime_event(
+                session,
+                target_generation,
+                crate::editing::EditEvent::ImeSetSelection {
+                    start_utf16,
+                    end_utf16,
+                },
+            )?,
             Event::ImeDeleteSurrounding {
                 before_utf16,
                 after_utf16,
                 session,
                 target_generation,
-            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
-                c.delete_surrounding_text_utf16(before_utf16, after_utf16)
-            })?,
+            } if !suspended => self.dispatch_ime_event(
+                session,
+                target_generation,
+                crate::editing::EditEvent::ImeDeleteSurrounding {
+                    before_utf16,
+                    after_utf16,
+                },
+            )?,
             Event::ImeDeleteSurroundingCodePoints {
                 before,
                 after,
                 session,
                 target_generation,
-            } if !suspended => self.dispatch_ime_mut(session, target_generation, |c| {
-                c.delete_surrounding_text_in_code_points(before, after)
-            })?,
+            } if !suspended => self.dispatch_ime_event(
+                session,
+                target_generation,
+                crate::editing::EditEvent::ImeDeleteSurroundingCodePoints { before, after },
+            )?,
             Event::ImeEditorAction { .. } if !suspended => EventOutcome::default(),
             Event::PointerCancel if !suspended => EventOutcome::new(self.pointer_cancel(), false),
             Event::Scroll { x, y, delta } if !suspended => {

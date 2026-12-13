@@ -136,9 +136,8 @@ impl StateStore {
         self.entries.get(key).map(|state| (**state).type_id())
     }
 
-    /// Acceso mutable tipado-erased para el Runtime (IME). Uso interno.
-    pub(crate) fn get_any_mut(&mut self, key: &WidgetKey) -> Option<&mut (dyn Any + 'static)> {
-        self.entries.get_mut(key).map(|b| &mut **b)
+    pub(crate) fn get_any(&self, key: &WidgetKey) -> Option<&(dyn Any + 'static)> {
+        self.entries.get(key).map(|b| &**b)
     }
 
     pub(crate) fn get_ref<S: 'static>(&self, key: &WidgetKey) -> Option<&S> {
@@ -179,14 +178,34 @@ pub(crate) struct BuildOutcome {
 pub(crate) type TextHandler =
     Box<dyn FnMut(&mut dyn Any, &crate::editing::EditEvent) -> bool + Send>;
 
+/// Snapshot of an editor's text/selection/composing range
+/// (UTF-16 offsets) for IME queries from the platform glue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextSnapshot {
+    pub text: String,
+    pub selection_utf16: (usize, usize),
+    pub composing_utf16: Option<(usize, usize)>,
+}
+
+pub(crate) type TextSnapshotHandler =
+    Box<dyn FnMut(&dyn Any) -> Option<TextSnapshot> + Send>;
+
 pub(crate) struct TextBinding {
     pub(crate) key: WidgetKey,
     handler: Option<TextHandler>,
+    snapshot: Option<TextSnapshotHandler>,
 }
 
 impl TextBinding {
     pub(crate) fn key(&self) -> &WidgetKey {
         &self.key
+    }
+
+    pub(crate) fn snapshot(&mut self, state: &(dyn Any + 'static)) -> Option<TextSnapshot> {
+        let mut handler = self.snapshot.take()?;
+        let result = handler(state);
+        self.snapshot = Some(handler);
+        result
     }
 
     pub(crate) fn invoke(
@@ -634,6 +653,7 @@ impl<'store> BuildContext<'store> {
         }
         self.text_bindings.push(TextBinding {
             key,
+            snapshot: None,
             handler: Some(Box::new(move |raw: &mut dyn Any, event| {
                 match raw.downcast_mut::<S>() {
                     Some(state) => handler(state, event),
@@ -826,6 +846,28 @@ impl<'store> BuildContext<'store> {
         self.store
             .get_ref(key)
             .or_else(|| self.staged.get(key).and_then(|s| s.downcast_ref::<S>()))
+    }
+
+    /// Registers the IME snapshot provider for a binding
+    /// previously registered with `bind_text` under the same
+    /// key (Phase 06E: custom editors outside `TextField`).
+    /// Without one, the Runtime falls back to the legacy
+    /// `TextFieldState` snapshot path.
+    pub fn bind_text_snapshot<S: 'static>(
+        &mut self,
+        key: WidgetKey,
+        mut handler: impl FnMut(&S) -> Option<TextSnapshot> + Send + 'static,
+    ) {
+        let Some(binding) = self.text_bindings.iter_mut().find(|b| b.key == key) else {
+            self.record(StateError::BindingWithoutState {
+                id: crate::ButtonId(0),
+                key,
+            });
+            return;
+        };
+        binding.snapshot = Some(Box::new(move |raw: &(dyn Any + 'static)| {
+            raw.downcast_ref::<S>().and_then(&mut handler)
+        }));
     }
 
     /// Registra la captura de puntero de un control deslizante:
