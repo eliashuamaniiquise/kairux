@@ -38,10 +38,49 @@ pub(super) struct DetectorArea {
     pub(super) clip: Clip,
 }
 
-pub(super) struct ScrollArea {
-    pub(super) id: ScrollId,
-    pub(super) clip: Clip,
-    pub(super) max_offset: usize,
+#[derive(Clone, Copy)]
+pub(crate) struct ScrollArea {
+    pub(crate) id: ScrollId,
+    pub(crate) clip: Clip,
+    pub(crate) direction: crate::core::ScrollDirection,
+    pub(crate) physics: crate::core::ScrollPhysics,
+    pub(crate) max_offset: (f32, f32),
+    pub(crate) viewport: (usize, usize),
+    pub(crate) content_extent: (usize, usize),
+}
+
+/// Canonical scroll state for one container (M05.3, ADR-019):
+/// logical position (always clamped per physics at consumption)
+/// plus visual-only overscroll beyond the bounds. Units are
+/// logical pixels; fractions are preserved for physics.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ScrollState {
+    pub(crate) position: (f32, f32),
+    pub(crate) overscroll: (f32, f32),
+}
+
+impl ScrollState {
+    /// Effective paint/hit offset: position plus overscroll.
+    pub(crate) fn effective(&self) -> (f32, f32) {
+        (
+            self.position.0 + self.overscroll.0,
+            self.position.1 + self.overscroll.1,
+        )
+    }
+}
+
+/// Maximum visual overscroll in logical pixels (M05.3).
+pub(crate) const MAX_OVERSCROLL_LOGICAL_PX: f32 = 120.0;
+
+/// Resistance applied when converting leftover drag delta into
+/// visual overscroll (M05.3): half of the delta becomes overscroll.
+pub(crate) const OVERSCROLL_RESISTANCE: f32 = 0.5;
+
+/// Result of one axis-aware scroll consumption (M05.3).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ScrollApply {
+    /// Innermost container that moved (logical or overscroll).
+    pub first_moved: Option<ScrollId>,
 }
 
 /// Measurements of the last render (diagnostics; see Gallery).
@@ -387,7 +426,7 @@ pub struct Frame {
     /// (Phase 07G); cleared with the hit areas.
     semantics_nodes: Vec<crate::widgets::SemanticsNode>,
     scroll_areas: Vec<ScrollArea>,
-    scroll_offsets: HashMap<ScrollId, usize>,
+    scroll_states: HashMap<ScrollId, ScrollState>,
     text_areas: Vec<TextHitArea>,
     pressed: Option<ButtonId>,
     typography: FontManager,
@@ -417,7 +456,7 @@ pub struct Frame {
     /// pressed hash, scroll hash) of the last executed frame.
     prev_owned: Vec<super::commands::OwnedDrawCommand>,
     prev_paint_key: Option<(u64, u64, u64, u64, u64, u8)>,
-    prev_scroll_offsets: HashMap<ScrollId, usize>,
+    prev_scroll_offsets: HashMap<ScrollId, ScrollState>,
     /// Layout debug inspector configuration (Phase
     /// 07H.2); acted on only in debug builds.
     layout_debug: LayoutDebugConfig,
@@ -570,7 +609,7 @@ impl Frame {
             detector_areas: Vec::new(),
             semantics_nodes: Vec::new(),
             scroll_areas: Vec::new(),
-            scroll_offsets: HashMap::new(),
+            scroll_states: HashMap::new(),
             text_areas: Vec::new(),
             pressed: None,
             typography,
@@ -911,7 +950,13 @@ impl Frame {
         let layout_cache_misses = self.layout_cache.misses - cache_misses_before;
         layout.arrange_root(width, height);
         if let Some(target) = target {
-            layout.reveal_text_field(target, &mut self.scroll_offsets);
+            let mut offsets = self.scroll_offsets_snapshot();
+            layout.reveal_text_field(target, &mut offsets);
+            for (id, offset) in offsets {
+                if offset != self.scroll_offset(id) {
+                    self.set_scroll_offset(id, offset);
+                }
+            }
         }
         let layout_duration = layout_started.elapsed();
         // Damage vs previous frame (06B): computed from the
@@ -936,7 +981,7 @@ impl Frame {
                 hit_areas: &mut self.hit_areas,
                 detector_areas: &mut self.detector_areas,
                 scroll_areas: &mut self.scroll_areas,
-                scroll_offsets: &mut self.scroll_offsets,
+                scroll_states: &mut self.scroll_states,
                 text_areas: &mut self.text_areas,
                 pressed: self.pressed,
                 debug_config: self.layout_debug,
@@ -1012,10 +1057,13 @@ impl Frame {
             use std::hash::{Hash, Hasher};
             let mut scroll_hasher = std::collections::hash_map::DefaultHasher::new();
             let mut folded = 0u64;
-            for (id, offset) in &self.scroll_offsets {
+            for (id, state) in &self.scroll_states {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 id.0.hash(&mut h);
-                offset.hash(&mut h);
+                state.position.0.to_bits().hash(&mut h);
+                state.position.1.to_bits().hash(&mut h);
+                state.overscroll.0.to_bits().hash(&mut h);
+                state.overscroll.1.to_bits().hash(&mut h);
                 folded ^= h.finish();
             }
             folded.hash(&mut scroll_hasher);
@@ -1322,15 +1370,63 @@ impl Frame {
     /// Copia de los offsets de scroll por `ScrollId` (para que
     /// una lista virtual pueda construirse en la ventana actual).
     pub(crate) fn scroll_offsets_snapshot(&self) -> std::collections::HashMap<ScrollId, usize> {
-        self.scroll_offsets.clone()
+        self.scroll_states
+            .iter()
+            .map(|(id, state)| (*id, state.position.1.max(0.0).round() as usize))
+            .filter(|(_, offset)| *offset > 0)
+            .collect()
+    }
+
+    /// Canonical state of one container (zero when never scrolled).
+    pub(crate) fn scroll_state(&self, id: ScrollId) -> ScrollState {
+        self.scroll_states.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Sets the logical position of one container (clamped >= 0,
+    /// non-finite components ignored). Overscroll is untouched.
+    pub(crate) fn set_scroll_position(&mut self, id: ScrollId, position: (f32, f32)) {
+        let state = self.scroll_states.entry(id).or_default();
+        if position.0.is_finite() {
+            state.position.0 = position.0.max(0.0);
+        }
+        if position.1.is_finite() {
+            state.position.1 = position.1.max(0.0);
+        }
+    }
+
+    /// Sets the visual overscroll of one container (spring steps).
+    pub(crate) fn set_scroll_overscroll(&mut self, id: ScrollId, overscroll: (f32, f32)) {
+        let state = self.scroll_states.entry(id).or_default();
+        if overscroll.0.is_finite() {
+            state.overscroll.0 = overscroll.0;
+        }
+        if overscroll.1.is_finite() {
+            state.overscroll.1 = overscroll.1;
+        }
+    }
+
+    /// All registered scroll areas from the last render, paint order.
+    pub(crate) fn scroll_areas(&self) -> Vec<ScrollArea> {
+        self.scroll_areas.clone()
+    }
+
+    /// Registered area for one container from the last render.
+    pub(crate) fn scroll_area(&self, id: ScrollId) -> Option<ScrollArea> {
+        self.scroll_areas.iter().rev().find(|area| area.id == id).copied()
+    }
+
+    /// All registered areas containing a point, innermost first.
+    pub(crate) fn scroll_areas_at_full(&self, x: usize, y: usize) -> Vec<ScrollArea> {
+        self.scroll_areas
+            .iter()
+            .rev()
+            .filter(|area| area.clip.contains(x, y))
+            .copied()
+            .collect()
     }
 
     pub(crate) fn set_scroll_offset(&mut self, id: ScrollId, offset: usize) {
-        if offset == 0 {
-            self.scroll_offsets.remove(&id);
-        } else {
-            self.scroll_offsets.insert(id, offset);
-        }
+        self.set_scroll_position(id, (self.scroll_state(id).position.0, offset as f32));
     }
 
     pub(crate) fn scroll_offsets_to_reveal(
@@ -1353,7 +1449,7 @@ impl Frame {
             None,
         )?;
         layout.arrange_root(width, height);
-        let mut offsets = self.scroll_offsets.clone();
+        let mut offsets = self.scroll_offsets_snapshot();
         layout.reveal_text_field(target, &mut offsets);
         offsets.retain(|&id, offset| *offset != self.scroll_offset(id));
         Ok(offsets)
@@ -1362,7 +1458,7 @@ impl Frame {
     /// Offset vertical actual de un contenedor de scroll
     /// (0 si nunca se registró). Diagnóstico para hosts/tests.
     pub fn scroll_offset(&self, id: ScrollId) -> usize {
-        self.scroll_offsets.get(&id).copied().unwrap_or(0)
+        self.scroll_state(id).position.1.max(0.0).round() as usize
     }
 
     /// Desplaza el contenedor visible bajo el puntero. Un delta positivo baja.
@@ -1371,51 +1467,144 @@ impl Frame {
         self.scroll_vertical_id(x, y, delta).is_some()
     }
 
-    /// Scroll areas containing a logical point, innermost first
-    /// (paint order reversed), for arena registration (M05.1).
-    pub(crate) fn scroll_areas_at(&self, x: usize, y: usize) -> Vec<ScrollId> {
-        self.scroll_areas
-            .iter()
-            .rev()
-            .filter(|area| area.clip.contains(x, y))
-            .map(|area| area.id)
-            .collect()
-    }
 
     /// Como `scroll_vertical`, devolviendo el `ScrollId` desplazado.
-    pub(crate) fn scroll_vertical_id(
-        &mut self,
-        x: usize,
-        y: usize,
-        delta: isize,
-    ) -> Option<ScrollId> {
-        // Innermost-first consumption with remainder
-        // chaining (GST-04, Phase M00.1): each area
-        // absorbs what it can (clamped to its range) and
-        // the unconsumed remainder flows to the next
-        // outer area. Previously the first area that
-        // moved swallowed the full delta and discarded
-        // the remainder. Returns the innermost moved id
-        // (the Runtime's virtual-window check key).
-        let mut remaining = delta as i128;
+    /// Consumes one area's axis component: existing overscroll
+    /// first (moving back toward the range), then the clamped
+    /// logical position. Returns the applied logical delta and
+    /// whether anything moved. `Never` physics consumes nothing.
+    fn consume_area_component(
+        state: &mut ScrollState,
+        max_offset: f32,
+        component: usize,
+        delta: f32,
+    ) -> (f32, bool) {
+        let position = if component == 0 {
+            &mut state.position.0
+        } else {
+            &mut state.position.1
+        };
+        let overscroll = if component == 0 {
+            &mut state.overscroll.0
+        } else {
+            &mut state.overscroll.1
+        };
+        let mut remaining = delta;
+        let mut moved = false;
+        // Moving back toward the range first eats overscroll.
+        if *overscroll > 0.0 && remaining < 0.0 {
+            let take = overscroll.min(-remaining);
+            *overscroll -= take;
+            remaining += take;
+            moved = true;
+        } else if *overscroll < 0.0 && remaining > 0.0 {
+            let take = (-*overscroll).min(remaining);
+            *overscroll += take;
+            remaining -= take;
+            moved = true;
+        }
+        let next = (*position + remaining).clamp(0.0, max_offset.max(0.0));
+        let applied = next - *position;
+        *position = next;
+        if applied != 0.0 {
+            moved = true;
+        }
+        (applied, moved)
+    }
+
+    /// Converts leftover delta into visual overscroll on a bouncing
+    /// area (resistance + cap). Returns the delta portion consumed
+    /// by the conversion.
+    fn apply_overscroll(state: &mut ScrollState, component: usize, delta: f32) -> f32 {
+        let overscroll = if component == 0 {
+            &mut state.overscroll.0
+        } else {
+            &mut state.overscroll.1
+        };
+        let wanted = delta * OVERSCROLL_RESISTANCE;
+        let next = (*overscroll + wanted).clamp(-MAX_OVERSCROLL_LOGICAL_PX, MAX_OVERSCROLL_LOGICAL_PX);
+        let applied_overscroll = next - *overscroll;
+        *overscroll = next;
+        if OVERSCROLL_RESISTANCE > 0.0 {
+            applied_overscroll / OVERSCROLL_RESISTANCE
+        } else {
+            0.0
+        }
+    }
+
+    /// Axis-aware scroll consumption at a logical point (M05.3):
+    /// each component is consumed independently, innermost matching
+    /// area first, with remainder chaining outward; any remainder
+    /// after chaining becomes overscroll on the innermost bouncing
+    /// area of that axis. Never-physics areas consume nothing (the
+    /// delta chains past them). Detached `remaining` reports what
+    /// nobody consumed (ballistic transfer input).
+    pub(crate) fn scroll_by_at(&mut self, x: usize, y: usize, dx: f32, dy: f32) -> ScrollApply {
+        let areas = self.scroll_areas_at_full(x, y);
+        let mut remaining = (dx, dy);
         let mut first_moved = None;
-        for area in self
-            .scroll_areas
-            .iter()
-            .rev()
-            .filter(|area| area.clip.contains(x, y))
-        {
-            if remaining == 0 {
-                break;
+        for area in &areas {
+            let component = match area.direction {
+                crate::core::ScrollDirection::Horizontal => 0,
+                crate::core::ScrollDirection::Vertical => 1,
+            };
+            let delta = if component == 0 {
+                remaining.0
+            } else {
+                remaining.1
+            };
+            if delta == 0.0 {
+                continue;
             }
-            let (id, max_offset) = (area.id, area.max_offset);
-            let offset = self.scroll_offsets.get(&id).copied().unwrap_or(0) as i128;
-            let next = (offset + remaining).clamp(0, max_offset as i128);
-            if next != offset {
-                remaining -= next - offset;
-                self.scroll_offsets.insert(id, next as usize);
+            if area.physics == crate::core::ScrollPhysics::Never {
+                continue;
+            }
+            let max_offset = if component == 0 {
+                area.max_offset.0
+            } else {
+                area.max_offset.1
+            };
+            let state = self.scroll_states.entry(area.id).or_default();
+            let (applied, moved) = Self::consume_area_component(state, max_offset, component, delta);
+            if component == 0 {
+                remaining.0 -= applied;
+            } else {
+                remaining.1 -= applied;
+            }
+            if moved && first_moved.is_none() {
+                first_moved = Some(area.id);
+            }
+        }
+        // Overscroll conversion for whatever is left, innermost
+        // bouncing area per axis.
+        for component in 0..2 {
+            let leftover = if component == 0 {
+                remaining.0
+            } else {
+                remaining.1
+            };
+            if leftover == 0.0 {
+                continue;
+            }
+            let Some(area) = areas.iter().find(|area| {
+                area.physics == crate::core::ScrollPhysics::Bouncing
+                    && (component == 0
+                        && area.direction == crate::core::ScrollDirection::Horizontal
+                        || component == 1
+                            && area.direction == crate::core::ScrollDirection::Vertical)
+            }) else {
+                continue;
+            };
+            let state = self.scroll_states.entry(area.id).or_default();
+            let converted = Self::apply_overscroll(state, component, leftover);
+            if converted != 0.0 {
                 if first_moved.is_none() {
-                    first_moved = Some(id);
+                    first_moved = Some(area.id);
+                }
+                if component == 0 {
+                    remaining.0 -= converted;
+                } else {
+                    remaining.1 -= converted;
                 }
             }
         }
@@ -1424,7 +1613,71 @@ impl Frame {
             self.detector_areas.clear();
             self.pressed = None;
         }
-        first_moved
+        ScrollApply { first_moved }
+    }
+
+    /// Scrolls one specific container (ballistic/programmatic steps,
+    /// M05.3): consumes on its axis only, with overscroll conversion
+    /// when the container bounces. Returns (consumed, remaining).
+    pub(crate) fn scroll_area_by(
+        &mut self,
+        id: ScrollId,
+        dx: f32,
+        dy: f32,
+    ) -> ((f32, f32), (f32, f32)) {
+        let Some(area) = self.scroll_area(id) else {
+            return ((0.0, 0.0), (dx, dy));
+        };
+        let component = match area.direction {
+            crate::core::ScrollDirection::Horizontal => 0,
+            crate::core::ScrollDirection::Vertical => 1,
+        };
+        let delta = if component == 0 { dx } else { dy };
+        let max_offset = if component == 0 {
+            area.max_offset.0
+        } else {
+            area.max_offset.1
+        };
+        let state = self.scroll_states.entry(id).or_default();
+        let (applied, moved) = Self::consume_area_component(state, max_offset, component, delta);
+        let mut remaining = delta - applied;
+        let mut consumed_component = applied;
+        if remaining != 0.0 && area.physics == crate::core::ScrollPhysics::Bouncing {
+            let converted = Self::apply_overscroll(state, component, remaining);
+            remaining -= converted;
+            consumed_component += converted;
+            if converted != 0.0 {
+                self.hit_areas.clear();
+                self.detector_areas.clear();
+                self.pressed = None;
+            }
+        } else if moved {
+            self.hit_areas.clear();
+            self.detector_areas.clear();
+            self.pressed = None;
+        }
+        let consumed = if component == 0 {
+            (consumed_component, 0.0)
+        } else {
+            (0.0, consumed_component)
+        };
+        let remaining_pair = if component == 0 {
+            (remaining, dy)
+        } else {
+            (dx, remaining)
+        };
+        (consumed, remaining_pair)
+    }
+
+    /// Como `scroll_by_at` para el eje vertical, devolviendo el
+    /// `ScrollId` desplazado (compatibilidad de rueda/asistencia).
+    pub(crate) fn scroll_vertical_id(
+        &mut self,
+        x: usize,
+        y: usize,
+        delta: isize,
+    ) -> Option<ScrollId> {
+        self.scroll_by_at(x, y, 0.0, delta as f32).first_moved
     }
 
     pub fn write_ppm(&self, output: impl Write) -> io::Result<()> {
@@ -1569,12 +1822,12 @@ impl Frame {
     ) -> (usize, f64, bool, Vec<DamageRect>) {
         // Scroll changes move content we do not track per
         // node: conservative full damage (06C.2).
-        if self.prev_scroll_offsets != self.scroll_offsets {
+        if self.prev_scroll_offsets != self.scroll_states {
             let mut new_bounds: NodeBoundsMap = HashMap::new();
             let mut path = Vec::new();
             collect_bounds(layout, 0, 0, &mut path, &mut new_bounds);
             self.prev_bounds = new_bounds;
-            self.prev_scroll_offsets = self.scroll_offsets.clone();
+            self.prev_scroll_offsets = self.scroll_states.clone();
             return (1, 100.0, true, Vec::new());
         }
         let mut new_bounds: NodeBoundsMap = HashMap::new();
@@ -1615,7 +1868,7 @@ impl Frame {
             }
         }
         self.prev_bounds = new_bounds;
-        self.prev_scroll_offsets = self.scroll_offsets.clone();
+        self.prev_scroll_offsets = self.scroll_states.clone();
         // Merge overlapping/touching regions (bounded
         // passes): ancestors and descendants of a changed
         // node otherwise inflate the count past the

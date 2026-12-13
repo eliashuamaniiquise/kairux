@@ -38,6 +38,7 @@ pub(crate) enum RecognizerKind {
     DetectorDrag,
     Pan,
     CollectiveProbe,
+    HorizontalScroll,
 }
 
 /// Who a tap participant completes for (M05.2).
@@ -98,6 +99,12 @@ pub(crate) trait GestureRecognizer: Send {
     fn detector(&self) -> Option<&crate::WidgetKey> {
         None
     }
+    /// Detector mounting incarnation frozen at registration
+    /// (M05.3 §20); 0 for non-detector participants.
+    fn incarnation(&self) -> u64 {
+        0
+    }
+
     fn on_move(&mut self, snapshot: &SequenceSnapshot) -> MoveVerdict;
     /// Tap-style resolution on release: a still-pending tap completes.
     fn on_up(&mut self) {}
@@ -115,6 +122,7 @@ pub(crate) trait GestureRecognizer: Send {
 /// rejected by any beyond-slop travel, completed on release.
 pub(crate) struct TapRecognizer {
     pub target: TapTarget,
+    pub incarnation: u64,
     state: GestureState,
 }
 
@@ -122,13 +130,15 @@ impl TapRecognizer {
     pub(crate) fn new(button: ButtonId) -> Self {
         Self {
             target: TapTarget::Button(button),
+            incarnation: 0,
             state: GestureState::Pending,
         }
     }
 
-    pub(crate) fn for_detector(detector: crate::WidgetKey) -> Self {
+    pub(crate) fn for_detector(detector: crate::WidgetKey, incarnation: u64) -> Self {
         Self {
             target: TapTarget::Detector(detector),
+            incarnation,
             state: GestureState::Pending,
         }
     }
@@ -148,6 +158,10 @@ impl GestureRecognizer for TapRecognizer {
             TapTarget::Detector(key) => Some(key),
             TapTarget::Button(_) => None,
         }
+    }
+
+    fn incarnation(&self) -> u64 {
+        self.incarnation
     }
 
     fn on_move(&mut self, snapshot: &SequenceSnapshot) -> MoveVerdict {
@@ -302,14 +316,16 @@ pub(crate) enum ArenaMove {
 pub(crate) struct LongPressRecognizer {
     detector: crate::WidgetKey,
     deadline_us: u64,
+    incarnation: u64,
     state: GestureState,
 }
 
 impl LongPressRecognizer {
-    pub(crate) fn new(detector: crate::WidgetKey, deadline_us: u64) -> Self {
+    pub(crate) fn new(detector: crate::WidgetKey, deadline_us: u64, incarnation: u64) -> Self {
         Self {
             detector,
             deadline_us,
+            incarnation,
             state: GestureState::Pending,
         }
     }
@@ -326,6 +342,10 @@ impl GestureRecognizer for LongPressRecognizer {
 
     fn detector(&self) -> Option<&crate::WidgetKey> {
         Some(&self.detector)
+    }
+
+    fn incarnation(&self) -> u64 {
+        self.incarnation
     }
 
     fn on_move(&mut self, snapshot: &SequenceSnapshot) -> MoveVerdict {
@@ -366,14 +386,16 @@ pub(crate) struct DetectorDragRecognizer {
     detector: crate::WidgetKey,
     axis: DragAxis,
     locked: Option<DragAxis>,
+    incarnation: u64,
     state: GestureState,
 }
 
 impl DetectorDragRecognizer {
-    pub(crate) fn new(detector: crate::WidgetKey, axis: DragAxis) -> Self {
+    pub(crate) fn new(detector: crate::WidgetKey, axis: DragAxis, incarnation: u64) -> Self {
         Self {
             detector,
             axis,
+            incarnation,
             locked: None,
             state: GestureState::Pending,
         }
@@ -391,6 +413,10 @@ impl GestureRecognizer for DetectorDragRecognizer {
 
     fn detector(&self) -> Option<&crate::WidgetKey> {
         Some(&self.detector)
+    }
+
+    fn incarnation(&self) -> u64 {
+        self.incarnation
     }
 
     fn on_move(&mut self, snapshot: &SequenceSnapshot) -> MoveVerdict {
@@ -453,13 +479,15 @@ impl GestureRecognizer for DetectorDragRecognizer {
 /// Free pan participant (M05.2): claims on any beyond-slop travel.
 pub(crate) struct PanRecognizer {
     detector: crate::WidgetKey,
+    incarnation: u64,
     state: GestureState,
 }
 
 impl PanRecognizer {
-    pub(crate) fn new(detector: crate::WidgetKey) -> Self {
+    pub(crate) fn new(detector: crate::WidgetKey, incarnation: u64) -> Self {
         Self {
             detector,
+            incarnation,
             state: GestureState::Pending,
         }
     }
@@ -476,6 +504,10 @@ impl GestureRecognizer for PanRecognizer {
 
     fn detector(&self) -> Option<&crate::WidgetKey> {
         Some(&self.detector)
+    }
+
+    fn incarnation(&self) -> u64 {
+        self.incarnation
     }
 
     fn on_move(&mut self, snapshot: &SequenceSnapshot) -> MoveVerdict {
@@ -505,13 +537,15 @@ impl GestureRecognizer for PanRecognizer {
 /// decision when a second contact shares the detector.
 pub(crate) struct CollectiveProbeRecognizer {
     detector: crate::WidgetKey,
+    incarnation: u64,
     state: GestureState,
 }
 
 impl CollectiveProbeRecognizer {
-    pub(crate) fn new(detector: crate::WidgetKey) -> Self {
+    pub(crate) fn new(detector: crate::WidgetKey, incarnation: u64) -> Self {
         Self {
             detector,
+            incarnation,
             state: GestureState::Pending,
         }
     }
@@ -528,6 +562,10 @@ impl GestureRecognizer for CollectiveProbeRecognizer {
 
     fn detector(&self) -> Option<&crate::WidgetKey> {
         Some(&self.detector)
+    }
+
+    fn incarnation(&self) -> u64 {
+        self.incarnation
     }
 
     fn on_move(&mut self, _snapshot: &SequenceSnapshot) -> MoveVerdict {
@@ -632,6 +670,7 @@ impl VelocityTracker {
 /// Active two-contact collective transform gesture (M05.2 ADR-017).
 pub(crate) struct CollectiveGesture {
     pub detector: crate::WidgetKey,
+    pub incarnation: u64,
     pub contacts: [PointerId; 2],
     pub start_focal: (f64, f64),
     pub last_focal: (f64, f64),
@@ -656,6 +695,7 @@ pub(crate) const DEFAULT_LONG_PRESS_US: u64 = 500_000;
 /// the window expires or the second attempt resolves otherwise.
 pub(crate) struct PendingDoubleTap {
     pub detector: crate::WidgetKey,
+    pub incarnation: u64,
     pub position: (usize, usize),
     pub expires_us: u64,
     pub event: crate::widgets::GestureEvent,
@@ -679,6 +719,57 @@ pub(crate) fn wrapped_angle_delta(previous: f64, current: f64) -> f64 {
         delta + TAU
     } else {
         delta
+    }
+}
+
+/// Horizontal mirror of the vertical scroll participant (M05.3):
+/// claims horizontal-dominant travel beyond slop.
+pub(crate) struct HorizontalScrollRecognizer {
+    state: GestureState,
+}
+
+impl HorizontalScrollRecognizer {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: GestureState::Pending,
+        }
+    }
+}
+
+impl GestureRecognizer for HorizontalScrollRecognizer {
+    fn kind(&self) -> RecognizerKind {
+        RecognizerKind::HorizontalScroll
+    }
+
+    fn state(&self) -> GestureState {
+        self.state
+    }
+
+    fn on_move(&mut self, snapshot: &SequenceSnapshot) -> MoveVerdict {
+        let (dx, dy) = snapshot.displacement();
+        let (adx, ady) = (dx.unsigned_abs() as f32, dy.unsigned_abs() as f32);
+        let slop = snapshot.slop_logical_px.max(0.0);
+        if adx > slop && adx >= ady {
+            self.state = GestureState::Accepted;
+            MoveVerdict::Claim
+        } else if ady > slop && ady > adx {
+            self.state = GestureState::Rejected;
+            MoveVerdict::Reject
+        } else {
+            MoveVerdict::Pending
+        }
+    }
+
+    fn reject(&mut self) {
+        if self.state == GestureState::Pending {
+            self.state = GestureState::Rejected;
+        }
+    }
+
+    fn on_cancel(&mut self) {
+        if self.state == GestureState::Pending {
+            self.state = GestureState::Cancelled;
+        }
     }
 }
 
@@ -773,6 +864,10 @@ impl GestureArena {
     }
 
     /// Wheel takeover: tap and axis-drag lose immediately.
+    pub(crate) fn incarnation_at(&self, index: usize) -> u64 {
+        self.participants[index].incarnation()
+    }
+
     pub(crate) fn detector_at(&self, index: usize) -> Option<crate::WidgetKey> {
         self.participants[index].detector().cloned()
     }
@@ -877,4 +972,7 @@ pub(crate) struct PointerSequence {
     pub(crate) detectors: Vec<crate::WidgetKey>,
     /// Bounded velocity samples for this contact (M05.2).
     pub(crate) velocity: VelocityTracker,
+    /// Innermost scroll container that accepted this contact's
+    /// drag (M05.3 fling target), once known.
+    pub(crate) scroll_target: Option<crate::ScrollId>,
 }

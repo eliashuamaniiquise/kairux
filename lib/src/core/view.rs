@@ -149,10 +149,35 @@ pub(crate) struct StackPosition {
     pub(crate) bottom: Option<usize>,
 }
 
+/// Scroll axis of a scroll container (M05.3, ADR-019).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScrollDirection {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
+/// Scroll physics policy of a container (M05.3, ADR-019).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScrollPhysics {
+    /// Logical position clamps to [0, max]; remainders chain outward.
+    #[default]
+    Clamping,
+    /// Beyond-bound drags become visual overscroll that springs back.
+    Bouncing,
+    /// User scrolling is disabled; programmatic commands still apply.
+    Never,
+}
+
 pub(crate) enum Content {
     Image(RgbImage, usize, usize, u8),
     Stack(Flow, Vec<View>),
-    Scroll(ScrollId, Box<View>),
+    Scroll {
+        id: ScrollId,
+        direction: ScrollDirection,
+        physics: ScrollPhysics,
+        child: Box<View>,
+    },
     Box {
         child: Box<View>,
         width: Option<usize>,
@@ -293,7 +318,17 @@ impl Clone for Content {
                 Content::Image(*image, *width, *height, *opacity)
             }
             Content::Stack(flow, views) => Content::Stack(*flow, views.clone()),
-            Content::Scroll(id, child) => Content::Scroll(*id, Box::new((**child).clone())),
+            Content::Scroll {
+                id,
+                direction,
+                physics,
+                child,
+            } => Content::Scroll {
+                id: *id,
+                direction: *direction,
+                physics: *physics,
+                child: Box::new((**child).clone()),
+            },
             Content::Box {
                 child,
                 width,
@@ -524,7 +559,7 @@ impl View {
                         has_custom |= hash_node(child, hasher);
                     }
                 }
-                Content::Scroll(_, child) => {
+                Content::Scroll { child, .. } => {
                     mix(hasher, 3u8);
                     has_custom |= hash_node(child, hasher);
                 }
@@ -621,7 +656,7 @@ impl View {
         match &self.content {
             Content::Image(..) => 1,
             Content::Stack(..) => 2,
-            Content::Scroll(..) => 3,
+            Content::Scroll { .. } => 3,
             Content::Box { .. } => 4,
             Content::Typography { .. } => 5,
             Content::TextField { .. } => 6,
@@ -655,7 +690,7 @@ impl View {
             Content::Stack(_, children) => children
                 .iter_mut()
                 .find_map(|child| child.find_live_region(name)),
-            Content::Scroll(_, child)
+            Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.find_live_region(name),
@@ -672,7 +707,7 @@ impl View {
                     child.collect_retained_markers(out);
                 }
             }
-            Content::Scroll(_, child)
+            Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.collect_retained_markers(out),
@@ -711,7 +746,7 @@ impl View {
                         path.pop();
                     }
                 }
-                Content::Scroll(_, child)
+                Content::Scroll { child, .. }
                 | Content::Box { child, .. }
                 | Content::Reveal(_, child)
                 | Content::SafeArea { child, .. } => {
@@ -736,7 +771,7 @@ impl View {
         let (head, tail) = path.split_first()?;
         match &self.content {
             Content::Stack(_, children) => children.get(*head)?.node_at(tail),
-            Content::Scroll(_, child)
+            Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } if *head == 0 => child.node_at(tail),
@@ -753,7 +788,7 @@ impl View {
         let (head, tail) = path.split_first()?;
         match &mut self.content {
             Content::Stack(_, children) => children.get_mut(*head)?.node_at_mut(tail),
-            Content::Scroll(_, child)
+            Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } if *head == 0 => child.node_at_mut(tail),
@@ -771,7 +806,7 @@ impl View {
                     child.collect_gesture_detectors(out);
                 }
             }
-            Content::Scroll(_, child)
+            Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.collect_gesture_detectors(out),
@@ -788,7 +823,7 @@ impl View {
             Content::Stack(_, children) => children
                 .iter()
                 .any(|child| child.contains_live_region(name)),
-            Content::Scroll(_, child)
+            Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.contains_live_region(name),
@@ -805,7 +840,7 @@ impl View {
             Content::Stack(_, children) => children.iter_mut().fold(false, |changed, child| {
                 child.replace_live_text(before, after) | changed
             }),
-            Content::Scroll(_, child)
+            Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.replace_live_text(before, after),
@@ -820,7 +855,7 @@ impl View {
                 .iter()
                 .map(|child| child.count_live_text(text))
                 .sum(),
-            Content::Scroll(_, child)
+            Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.count_live_text(text),
@@ -875,7 +910,7 @@ impl View {
     /// Does this view contain a virtual region with this ID?
     pub fn contains_virtual_scroll(&self, id: ScrollId) -> bool {
         match &self.content {
-            Content::Scroll(scroll_id, child) => {
+            Content::Scroll { id: scroll_id, child, .. } => {
                 (self.virtualized && *scroll_id == id) || child.contains_virtual_scroll(id)
             }
             Content::Stack(_, children) => children
@@ -1171,10 +1206,37 @@ pub fn row_or_column(children: impl IntoIterator<Item = View>) -> View {
     ))
 }
 
+/// Clips the child to a scrollable viewport with the given axis and
+/// physics (M05.3). Assign the viewport size with `flex`/explicit
+/// sizing inside a column; at the root it fills the buffer.
+pub fn scroll_view(
+    id: ScrollId,
+    direction: ScrollDirection,
+    physics: ScrollPhysics,
+    child: View,
+) -> View {
+    View::new(Content::Scroll {
+        id,
+        direction,
+        physics,
+        child: Box::new(child),
+    })
+}
+
 /// Clips the child to a vertically scrollable viewport. Assign height with `flex`
 /// inside a column. At the root it fills the buffer.
 pub fn vertical_scroll(id: ScrollId, child: View) -> View {
-    View::new(Content::Scroll(id, Box::new(child)))
+    scroll_view(id, ScrollDirection::Vertical, ScrollPhysics::Clamping, child)
+}
+
+/// Clips the child to a horizontally scrollable viewport.
+pub fn horizontal_scroll(id: ScrollId, child: View) -> View {
+    scroll_view(
+        id,
+        ScrollDirection::Horizontal,
+        ScrollPhysics::Clamping,
+        child,
+    )
 }
 
 /// A button with custom content, including other presentation components.
@@ -1328,7 +1390,11 @@ impl View {
                 mix(&mut hasher, opacity);
             }
             Content::Stack(_, _) => mix(&mut hasher, 2u8),
-            Content::Scroll(_, _) => mix(&mut hasher, 3u8),
+            Content::Scroll { direction, physics, .. } => {
+                mix(&mut hasher, 3u8);
+                mix(&mut hasher, std::mem::discriminant(direction));
+                mix(&mut hasher, std::mem::discriminant(physics));
+            }
             Content::Box { .. } => mix(&mut hasher, 4u8),
             Content::Typography {
                 value,
@@ -1476,7 +1542,7 @@ impl View {
                         has_custom |= hash_node(child, hasher);
                     }
                 }
-                Content::Scroll(_, child) | Content::Reveal(_, child) => {
+                Content::Scroll { child, .. } | Content::Reveal(_, child) => {
                     mix(hasher, 3u8);
                     has_custom |= hash_node(child, hasher);
                 }

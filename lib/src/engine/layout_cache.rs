@@ -86,7 +86,7 @@ impl CachedLayout {
 fn child_views(view: &crate::View) -> Vec<&crate::View> {
     match &view.content {
         Content::Stack(_, children) => children.iter().collect(),
-        Content::Scroll(_, child) | Content::Reveal(_, child) => vec![child.as_ref()],
+        Content::Scroll { child, .. } | Content::Reveal(_, child) => vec![child.as_ref()],
         Content::Box { child, .. } | Content::SafeArea { child, .. } => vec![child.as_ref()],
         _ => Vec::new(),
     }

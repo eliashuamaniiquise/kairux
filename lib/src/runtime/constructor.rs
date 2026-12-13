@@ -64,6 +64,11 @@ impl<A: Application> Runtime<A> {
                 accepted_gestures: 0,
                 rejected_gestures: 0,
                 cancelled_pointer_sequences: 0,
+                active_scroll_activities: 0,
+                scroll_offset_updates: 0,
+                fling_executions: 0,
+                nested_residual_transfers: 0,
+                virtualized_items_constructed: 0,
                 draw_commands: frame_stats.draw_commands,
                 display_list_bytes: frame_stats.display_list_bytes,
                 layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,
@@ -232,6 +237,8 @@ impl<A: Application> Runtime<A> {
             focused_button: None,
             hover_age: Duration::ZERO,
             builder_constraints: builder_constraints.clone(),
+            previous_detectors: std::collections::HashMap::new(),
+            scroll_metrics: std::collections::HashMap::new(),
         };
         let mut built = build_with_store(
             &application,
@@ -276,6 +283,11 @@ impl<A: Application> Runtime<A> {
             }
         }
         let (root, outcome) = built;
+        let virtualized_items_constructed: usize = outcome
+            .windows
+            .values()
+            .map(|window| window.end.saturating_sub(window.first))
+            .sum();
         let detector_map: std::collections::HashMap<WidgetKey, DetectorRegistration> = outcome
             .detectors
             .iter()
@@ -292,6 +304,13 @@ impl<A: Application> Runtime<A> {
         let (retained_paths, _) = root.retained_paths();
         store.retain_present(&outcome.retained);
         store.commit_events(outcome.events);
+        for (scroll_id, delta) in &outcome.scroll_adjustments {
+            let current = frame.scroll_state(*scroll_id).position;
+            frame.set_scroll_position(
+                *scroll_id,
+                (current.0 + delta.0, current.1 + delta.1),
+            );
+        }
         let layout_debug_config = outcome.layout_debug.unwrap_or_default();
         if outcome.layout_debug.is_some() {
             frame.set_layout_debug(layout_debug_config);
@@ -374,6 +393,16 @@ impl<A: Application> Runtime<A> {
             cancelled_pointer_sequences: 0,
             detectors: detector_map,
             gesture_bindings: outcome.gesture_bindings,
+            scroll_controllers: outcome
+                .scroll_controllers
+                .into_iter()
+                .map(|(id, inner, owner)| (id, (inner, owner)))
+                .collect(),
+            scroll_activities: std::collections::HashMap::new(),
+            scroll_offset_updates: 0,
+            fling_executions: 0,
+            nested_residual_transfers: 0,
+            virtualized_items_constructed,
             pending_double_tap: None,
             collective: None,
             double_tap_interval_us: 300_000,

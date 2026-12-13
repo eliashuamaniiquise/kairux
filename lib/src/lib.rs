@@ -45,8 +45,10 @@ pub use core::{
     CustomPaint, EdgePadding,
     FillRule, GradientStop, HorizontalAlignment, ImageFilter, Insets, LayerOptions, Length,
     MainAxisAlignment, OpacityMask, OverflowPolicy, Paint, PaintSink, PaintStyle,
-    Path, Point, Premultiplied, Rect, ScrollId, Size, StrokeCap, StrokeJoin, Transform2D, Vector,
-    VerticalAlignment, View, button, column, row, row_or_column, vertical_scroll,
+    Path, Point, Premultiplied, Rect, ScrollDirection, ScrollId, ScrollPhysics, Size, StrokeCap,
+    StrokeJoin, Transform2D, Vector,
+    VerticalAlignment, View, button, column, horizontal_scroll, row, row_or_column,
+    scroll_view, vertical_scroll,
 };
 pub(crate) use core::{Axis, Content, Flow};
 pub use editing::{EditError, TextEditingController, TextSelection};
@@ -118,12 +120,15 @@ pub mod prelude {
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
     pub use crate::widgets::{
         Align, Breakpoints, BuildContext, Button, Card, Center, Column, Computed, Container,
-        GestureDetector, GestureEvent,
+        GestureDetector, GestureEvent, ScrollBar, ScrollController, ScrollMetrics, ScrollView,
         ConstrainedBox, CtxWidget, Expanded, Flexible, LayoutBuilder, Orientation, Padding,
         Positioned, Row, SafeArea, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription,
         Text, VerticalScroll, ViewportInfo, Widget, WindowInsets, Wrap,
     };
-    pub use crate::{ButtonId, Color, ColorA, ScrollId, SizeClass, View, WidgetKey};
+    pub use crate::{
+        ButtonId, Color, ColorA, ScrollDirection, ScrollId, ScrollPhysics, SizeClass, View,
+        WidgetKey,
+    };
 }
 
 /// Component/layout vocabulary (Phase M01 facade): the

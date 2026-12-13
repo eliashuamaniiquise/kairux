@@ -350,7 +350,7 @@ pub(crate) fn count_nodes(view: &crate::View) -> u64 {
     use crate::Content;
     1 + match &view.content {
         Content::Stack(_, children) => children.iter().map(count_nodes).sum::<u64>(),
-        Content::Scroll(_, child)
+        Content::Scroll { child, .. }
         | Content::Box { child, .. }
         | Content::Reveal(_, child)
         | Content::SafeArea { child, .. } => count_nodes(child),
@@ -411,7 +411,7 @@ fn reconcile_with_hashes(
                         seen_regions.push(name);
                     }
                 }
-                if let Content::Scroll(id, _) = &child.content {
+                if let Content::Scroll { id, .. } = &child.content {
                     if seen_scrolls.contains(id) {
                         stats.duplicates += 1;
                     } else {
@@ -481,7 +481,7 @@ fn reconcile_with_hashes(
                 }
             }
         }
-        (Content::Scroll(_, oc), Content::Scroll(_, nc))
+        (Content::Scroll { child: oc, .. }, Content::Scroll { child: nc, .. })
         | (Content::Reveal(_, oc), Content::Reveal(_, nc)) => {
             let (oh, _) = oc.layout_hash();
             let (nh, _) = nc.layout_hash();

@@ -305,8 +305,14 @@ pub enum Event {
         session: u64,
         target_generation: u64,
     },
-    /// Wheel over logical `(x, y)`; positive delta lowers.
-    Scroll { x: usize, y: usize, delta: isize },
+    /// Wheel over logical `(x, y)`; positive vertical delta lowers
+    /// the offset, positive horizontal delta moves right (M05.3).
+    Scroll {
+        x: usize,
+        y: usize,
+        delta: isize,
+        horizontal_delta: isize,
+    },
     /// New logical dimensions and physical density.
     Resize {
         width: usize,

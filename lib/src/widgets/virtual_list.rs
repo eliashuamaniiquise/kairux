@@ -124,6 +124,8 @@ pub struct VirtualList {
     item_height: usize,
     height: Option<usize>,
     overscan: usize,
+    inserted_above: usize,
+    removed_above: usize,
     retention: StateRetention,
     removed_item_keys: Vec<String>,
     item_key_fn: Option<ItemKeyFn>,
@@ -140,6 +142,8 @@ impl VirtualList {
             item_height: 40,
             height: None,
             overscan: 2,
+            inserted_above: 0,
+            removed_above: 0,
             retention: StateRetention::KeepVisited,
             removed_item_keys: Vec::new(),
             item_key_fn: None,
@@ -170,6 +174,22 @@ impl VirtualList {
     /// Filas extra construidas a cada lado del viewport.
     pub fn overscan(mut self, overscan: usize) -> Self {
         self.overscan = overscan;
+        self
+    }
+
+    /// Items inserted above the visible window since the last
+    /// build (anchoring, ADR-021): the effective offset shifts by
+    /// this many rows so the anchor item stays put. Report structural
+    /// changes in the build where they happen.
+    pub fn inserted_above(mut self, count: usize) -> Self {
+        self.inserted_above = count;
+        self
+    }
+
+    /// Items removed above the visible window since the last build
+    /// (anchoring, ADR-021); see `inserted_above`.
+    pub fn removed_above(mut self, count: usize) -> Self {
+        self.removed_above = count;
         self
     }
 
@@ -252,7 +272,16 @@ impl VirtualList {
         // puede traer un offset mayor: la ventana se calcula
         // sobre el offset válido, sin pantalla vacía).
         let max_offset = total_height.saturating_sub(viewport_h);
-        let offset = ctx.scroll_offset(self.scroll_id).min(max_offset);
+        // Anchoring (ADR-021): structural changes above the window
+        // shift the effective offset so the anchor item stays put;
+        // the stored offset is adjusted at commit by the same delta.
+        let adjustment_px =
+            (self.inserted_above as i64 - self.removed_above as i64) * row_height as i64;
+        let offset = ((ctx.scroll_offset(self.scroll_id) as i64 + adjustment_px)
+            .clamp(0, max_offset as i64)) as usize;
+        if adjustment_px != 0 {
+            ctx.queue_scroll_adjustment(self.scroll_id, (0.0, adjustment_px as f32));
+        }
 
         let _ = ctx.state::<VirtualListState>(&self.key, VirtualListState::default);
         if let Some(state) = ctx.state_mut_existing::<VirtualListState>(&self.key) {

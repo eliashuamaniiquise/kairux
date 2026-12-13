@@ -123,9 +123,20 @@ impl std::error::Error for StateError {}
 pub struct StateStore {
     entries: HashMap<WidgetKey, Box<dyn Any>>,
     events: component::EventAllocator,
+    /// Monotonic per-key detector incarnation counter (M05.3 §20):
+    /// never reused, so a reinserted detector cannot inherit a
+    /// gesture started under its predecessor.
+    detector_incarnations: std::collections::HashMap<WidgetKey, u64>,
 }
 
 impl StateStore {
+    /// Next detector incarnation for `key` (starts at 1, never reused).
+    pub(crate) fn next_detector_incarnation(&mut self, key: &WidgetKey) -> u64 {
+        let entry = self.detector_incarnations.entry(key.clone()).or_insert(0);
+        *entry += 1;
+        *entry
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -184,6 +195,9 @@ pub(crate) struct DetectorRegistration {
     pub(crate) key: WidgetKey,
     pub(crate) owner: Option<WidgetKey>,
     pub(crate) kinds: super::gesture_detector::DetectorKinds,
+    /// Mounting incarnation (M05.3 §20): changes only when the
+    /// detector disappears and later reappears under this key.
+    pub(crate) incarnation: u64,
 }
 
 /// One owned gesture callback (M05.2), replaced atomically per build
@@ -247,6 +261,14 @@ pub(crate) struct BuildOutcome {
     pub(crate) detectors: Vec<DetectorRegistration>,
     /// Gesture callbacks registered in this pass (M05.2).
     pub(crate) gesture_bindings: Vec<GestureBinding>,
+    /// Scroll controllers linked in this pass: (id, inner, owner).
+    pub(crate) scroll_controllers: Vec<(
+        crate::ScrollId,
+        std::sync::Arc<super::scroll_view::ScrollControllerInner>,
+        Option<WidgetKey>,
+    )>,
+    /// Scroll position adjustments to apply at commit (anchoring).
+    pub(crate) scroll_adjustments: Vec<(crate::ScrollId, (f32, f32))>,
     /// Keyboard bindings claimed in this build (Phase
     /// 07G): shortcuts and focused-control key handlers.
     pub(crate) key_bindings: Vec<KeyBinding>,
@@ -697,6 +719,16 @@ pub struct DiagnosticsInfo {
     pub rejected_gestures: u64,
     /// Cumulative cancelled pointer sequences (M05.1).
     pub cancelled_pointer_sequences: u64,
+    /// Scroll containers with an active activity (M05.3).
+    pub active_scroll_activities: usize,
+    /// Cumulative scroll offset applications (M05.3).
+    pub scroll_offset_updates: u64,
+    /// Fling executions started (M05.3).
+    pub fling_executions: u64,
+    /// Ballistic residual transfers to parent containers (M05.3).
+    pub nested_residual_transfers: u64,
+    /// Window items constructed by the last applied build (M05.3).
+    pub virtualized_items_constructed: usize,
 }
 
 /// Captured pointer binding for controls such as `Slider`. Unlike clicks it
@@ -827,6 +859,21 @@ pub struct BuildContext<'store> {
     staged_detectors: Vec<DetectorRegistration>,
     gesture_bindings: Vec<GestureBinding>,
     detector_present: HashSet<WidgetKey>,
+    /// Scroll controllers linked in this pass (M05.3).
+    staged_scroll_controllers: Vec<(
+        crate::ScrollId,
+        std::sync::Arc<super::scroll_view::ScrollControllerInner>,
+        Option<WidgetKey>,
+    )>,
+    /// Detector incarnations committed by the previous build (M05.3).
+    previous_detectors: std::collections::HashMap<WidgetKey, u64>,
+    /// Scroll metrics snapshot installed by the runtime (M05.3).
+    scroll_metrics_snapshot: std::collections::HashMap<
+        crate::ScrollId,
+        super::scroll_view::ScrollMetrics,
+    >,
+    /// Anchoring adjustments queued by builders (M05.3).
+    scroll_adjustments: Vec<(crate::ScrollId, (f32, f32))>,
     callbacks: HashMap<WidgetKey, ButtonId>,
     issued: u64,
     diagnostics: DiagnosticsInfo,
@@ -922,6 +969,10 @@ impl<'store> BuildContext<'store> {
             staged_detectors: Vec::new(),
             gesture_bindings: Vec::new(),
             detector_present: HashSet::new(),
+            staged_scroll_controllers: Vec::new(),
+            previous_detectors: std::collections::HashMap::new(),
+            scroll_metrics_snapshot: std::collections::HashMap::new(),
+            scroll_adjustments: Vec::new(),
             callbacks: HashMap::new(),
             root_theme: MaterialTheme::light(),
             theme_stack: Vec::new(),
@@ -1547,10 +1598,15 @@ impl<'store> BuildContext<'store> {
             self.record(StateError::DuplicateKey(key.clone()));
         }
         let owner = self.current_owner();
+        let incarnation = match self.previous_detectors.get(&key) {
+            Some(&previous) => previous,
+            None => self.store.next_detector_incarnation(&key),
+        };
         self.staged_detectors.push(DetectorRegistration {
             key: key.clone(),
             owner: owner.clone(),
             kinds,
+            incarnation,
         });
         for (kind, handler) in handlers {
             self.gesture_bindings.push(GestureBinding {
@@ -1560,6 +1616,48 @@ impl<'store> BuildContext<'store> {
                 handler: Some(handler),
             });
         }
+    }
+
+    /// Installs the previous build's detector incarnations (M05.3):
+    /// keys that survive keep their incarnation; reappearing keys
+    /// receive a fresh one from the store counter.
+    pub(crate) fn set_previous_detectors(
+        &mut self,
+        previous: std::collections::HashMap<WidgetKey, u64>,
+    ) {
+        self.previous_detectors = previous;
+    }
+
+    /// Installs the scroll metrics snapshot from the last render.
+    pub(crate) fn set_scroll_metrics_snapshot(
+        &mut self,
+        snapshot: std::collections::HashMap<crate::ScrollId, super::scroll_view::ScrollMetrics>,
+    ) {
+        self.scroll_metrics_snapshot = snapshot;
+    }
+
+    /// Scroll metrics snapshot for `id` from the last render, if any.
+    pub fn scroll_metrics(&self, id: crate::ScrollId) -> Option<super::scroll_view::ScrollMetrics> {
+        self.scroll_metrics_snapshot.get(&id).copied()
+    }
+
+    /// Links a scroll controller to its container for this build.
+    /// A second link for the same id in one pass replaces the first.
+    pub(crate) fn register_scroll_controller(
+        &mut self,
+        id: crate::ScrollId,
+        inner: std::sync::Arc<super::scroll_view::ScrollControllerInner>,
+    ) {
+        let owner = self.current_owner();
+        self.staged_scroll_controllers
+            .retain(|(existing, _, _)| *existing != id);
+        self.staged_scroll_controllers.push((id, inner, owner));
+    }
+
+    /// Queues a scroll-position adjustment applied at commit
+    /// (virtualization anchoring, M05.3 ADR-021).
+    pub(crate) fn queue_scroll_adjustment(&mut self, id: crate::ScrollId, delta: (f32, f32)) {
+        self.scroll_adjustments.push((id, delta));
     }
 
     /// Binds accepted clicks to previously claimed state. The handler returns
@@ -1957,6 +2055,8 @@ impl<'store> BuildContext<'store> {
             callback_sites_by_owner: std::mem::take(&mut self.callbacks_by_owner),
             detectors: std::mem::take(&mut self.staged_detectors),
             gesture_bindings: std::mem::take(&mut self.gesture_bindings),
+            scroll_controllers: std::mem::take(&mut self.staged_scroll_controllers),
+            scroll_adjustments: std::mem::take(&mut self.scroll_adjustments),
         })
     }
 }

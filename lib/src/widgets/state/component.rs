@@ -450,7 +450,7 @@ fn collect(
                 collect(child, mounted, enabled, legacy)?;
             }
         }
-        Content::Scroll(_, child)
+        Content::Scroll { child, .. }
         | Content::Box { child, .. }
         | Content::Reveal(_, child)
         | Content::SafeArea { child, .. } => collect(child, mounted, enabled, legacy)?,

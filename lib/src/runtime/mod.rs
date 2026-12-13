@@ -18,6 +18,7 @@ mod keyboard_scroll;
 mod lifecycle;
 mod pointer;
 mod regional;
+mod scroll;
 mod scheduler;
 mod viewport;
 mod services;
@@ -45,7 +46,8 @@ use crate::typography::FontManagerError;
 use crate::widgets::{
     BackBinding, BuildContext, BuildOutcome, ButtonBinding, DetectorRegistration,
     DiagnosticsInfo, GestureBinding, GestureCallbackKind, GestureEvent, KeyBinding,
-    OwnedSubscription, PointerBinding, PointerPhase, PointerSample, RetainedRegion, StateError,
+    OwnedSubscription, PointerBinding, PointerPhase, PointerSample, RetainedRegion,
+    ScrollControllerInner, StateError,
     StateStore, ValueBinding, VirtualWindow, WidgetKey, dependency_owners_from,
     regions_from_outcome, visible_range,
 };
@@ -480,6 +482,19 @@ pub struct Runtime<A: Application> {
     accepted_gestures: u64,
     rejected_gestures: u64,
     cancelled_pointer_sequences: u64,
+    /// Linked scroll controllers by container id (M05.3).
+    scroll_controllers: std::collections::HashMap<
+        crate::ScrollId,
+        (std::sync::Arc<ScrollControllerInner>, Option<WidgetKey>),
+    >,
+    /// Active scroll activities by container id (M05.3).
+    scroll_activities: std::collections::HashMap<crate::ScrollId, scroll::ScrollActivity>,
+    /// Cumulative scroll offset applications (M05.3 diagnostics).
+    scroll_offset_updates: u64,
+    fling_executions: u64,
+    nested_residual_transfers: u64,
+    /// Window items constructed by the last applied build (M05.3).
+    virtualized_items_constructed: usize,
     /// Committed gesture detectors by key (M05.2).
     detectors: std::collections::HashMap<WidgetKey, DetectorRegistration>,
     /// Owned gesture callbacks of the last applied build (M05.2).
@@ -526,6 +541,10 @@ struct BuildShared {
     /// measure pass (Phase 07H.2).
     builder_constraints:
         std::sync::Arc<std::collections::HashMap<WidgetKey, crate::BoxConstraints>>,
+    /// Detector incarnations from the last applied build (M05.3).
+    previous_detectors: std::collections::HashMap<WidgetKey, u64>,
+    /// Scroll metrics from the last render (M05.3 build snapshot).
+    scroll_metrics: std::collections::HashMap<crate::ScrollId, crate::widgets::ScrollMetrics>,
 }
 
 fn build_with_store<A: Application>(
@@ -553,6 +572,8 @@ fn build_with_store<A: Application>(
         shared.hover_age,
     );
     ctx.set_builder_constraints(shared.builder_constraints.clone());
+    ctx.set_previous_detectors(shared.previous_detectors.clone());
+    ctx.set_scroll_metrics_snapshot(shared.scroll_metrics.clone());
     let root = application.build_with_context(theme, &mut ctx);
     let outcome = ctx.finish(&root)?;
     Ok((root, outcome))
@@ -1258,6 +1279,12 @@ impl<A: Application> Runtime<A> {
                     focused_button,
                     hover_age,
                     builder_constraints: staged_constraints.clone(),
+                    previous_detectors: self
+                        .detectors
+                        .iter()
+                        .map(|(key, registration)| (key.clone(), registration.incarnation))
+                        .collect(),
+                    scroll_metrics: self.scroll_metrics_map(),
                 },
             );
             self.last_build_duration = build_started.elapsed();
@@ -1358,6 +1385,11 @@ impl<A: Application> Runtime<A> {
         self.root = root;
         // Retained-boundary bookkeeping for the planner (M04.3), computed
         // before outcome fields move into the runtime registries.
+        let virtualized_items_constructed: usize = outcome
+            .windows
+            .values()
+            .map(|window| window.end.saturating_sub(window.first))
+            .sum();
         let detector_map: std::collections::HashMap<WidgetKey, DetectorRegistration> = outcome
             .detectors
             .iter()
@@ -1374,6 +1406,13 @@ impl<A: Application> Runtime<A> {
         let (retained_paths, _) = self.root.retained_paths();
         store.retain_present(&outcome.retained);
         store.commit_events(outcome.events);
+        for (scroll_id, delta) in &outcome.scroll_adjustments {
+            let current = self.frame.scroll_state(*scroll_id).position;
+            self.frame.set_scroll_position(
+                *scroll_id,
+                (current.0 + delta.0, current.1 + delta.1),
+            );
+        }
         self.retained_regions = retained_regions;
         self.retained_paths = retained_paths;
         self.dependency_owners = dependency_owners;
@@ -1396,6 +1435,12 @@ impl<A: Application> Runtime<A> {
         self.virtual_windows = outcome.windows;
         self.detectors = detector_map;
         self.gesture_bindings = outcome.gesture_bindings;
+        self.scroll_controllers = outcome
+            .scroll_controllers
+            .into_iter()
+            .map(|(id, inner, owner)| (id, (inner, owner)))
+            .collect();
+        self.virtualized_items_constructed = virtualized_items_constructed;
         self.last_observed = outcome.observed;
         if let Some(config) = outcome.layout_debug {
             self.layout_debug_config = config;
@@ -1636,8 +1681,14 @@ impl<A: Application> Runtime<A> {
             } if !suspended => self.dispatch_hover(x, y, device)?,
             Event::PointerLeave { .. } if !suspended => self.set_hover_target(None)?,
             Event::Key { chord } if !suspended => self.dispatch_key(chord)?,
-            Event::Scroll { x, y, delta } if !suspended => {
-                let (changed, rebuilt) = self.apply_scroll_at(x, y, delta);
+            Event::Scroll {
+                x,
+                y,
+                delta,
+                horizontal_delta,
+            } if !suspended => {
+                let (changed, rebuilt, _scrolled) =
+                    self.apply_scroll_at(x, y, horizontal_delta as f32, delta as f32);
                 if changed {
                     // GST-05: a wheel takeover ends any captured
                     // gesture cleanly; tap/drag participants of the

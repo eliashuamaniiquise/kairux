@@ -104,7 +104,9 @@ impl<'a> Layout<'a> {
                     .reveal_text_field(target, offsets)
                     .map(|bounds| (*y, child, bounds))
             })?;
-        if let Content::Scroll(id, _) = self.view.content {
+        if let Content::Scroll { id, direction, .. } = self.view.content
+            && direction == crate::core::ScrollDirection::Vertical
+        {
             let height = self
                 .height
                 .saturating_sub(self.view.padding.saturating_mul(2));
@@ -266,7 +268,7 @@ impl<'a> Layout<'a> {
         // any other node silently did nothing. Flag misuse
         // in debug builds instead of letting it pass.
         debug_assert!(
-            view.content_max_width.is_none() || matches!(view.content, Content::Scroll(..)),
+            view.content_max_width.is_none() || matches!(view.content, Content::Scroll { .. }),
             "content_max_width only applies to VerticalScroll"
         );
         let mut axis = None;
@@ -541,26 +543,51 @@ impl<'a> Layout<'a> {
                 children.push((0, 0, child));
                 (width, height)
             }
-            Content::Scroll(_, child) => {
-                let cap = view.content_max_width.unwrap_or(usize::MAX);
-                let width_bound = available_width.map(|avail| avail.saturating_sub(inset).min(cap));
-                // Scrollable axis is unbounded for the
-                // child: its natural height defines the
-                // scrollable extent.
-                let child = Self::measure_entry(
-                    child,
-                    BoxConstraints::new(0, width_bound, 0, None),
-                    safe,
-                    fonts,
-                    density,
-                    cache,
-                )?;
-                // LAY-08: report the capped width, not the
-                // child's (ancestors measure the cap now;
-                // centering/clipping already used it).
-                let width = child.width.min(cap);
-                children.push((0, 0, child));
-                (width, 0)
+            Content::Scroll { direction, child, .. } => {
+                match direction {
+                    crate::core::ScrollDirection::Vertical => {
+                        let cap = view.content_max_width.unwrap_or(usize::MAX);
+                        let width_bound = available_width
+                            .map(|avail| avail.saturating_sub(inset).min(cap));
+                        // Scrollable axis is unbounded for the
+                        // child: its natural height defines the
+                        // scrollable extent.
+                        let child = Self::measure_entry(
+                            child,
+                            BoxConstraints::new(0, width_bound, 0, None),
+                            safe,
+                            fonts,
+                            density,
+                            cache,
+                        )?;
+                        // LAY-08: report the capped width, not the
+                        // child's (ancestors measure the cap now;
+                        // centering/clipping already used it).
+                        let width = child.width.min(cap);
+                        children.push((0, 0, child));
+                        (width, 0)
+                    }
+                    crate::core::ScrollDirection::Horizontal => {
+                        // Symmetric: width unbounded (natural width
+                        // defines the extent), height bounded.
+                        let child = Self::measure_entry(
+                            child,
+                            BoxConstraints::new(
+                                0,
+                                None,
+                                0,
+                                height_bound.map(|h| h.saturating_sub(inset)),
+                            ),
+                            safe,
+                            fonts,
+                            density,
+                            cache,
+                        )?;
+                        let height = child.height;
+                        children.push((0, 0, child));
+                        (0, height)
+                    }
+                }
             }
             Content::Stack(flow, views) => {
                 let inner_width = available_width.map(|avail| avail.saturating_sub(inset));
@@ -829,7 +856,7 @@ impl<'a> Layout<'a> {
             &self.view.content,
             Content::Stack(crate::core::Flow::Wrap, _)
         );
-        if matches!(self.view.content, Content::Scroll(..))
+        if matches!(self.view.content, Content::Scroll { .. })
             || box_aligned
             || is_overlay
             || is_wrap
@@ -908,19 +935,29 @@ impl<'a> Layout<'a> {
             child.arrange_root(width.saturating_sub(inset), child.height);
             return;
         }
-        if let Content::Scroll(..) = self.view.content {
+        if let Content::Scroll { direction, .. } = self.view.content {
             let (offset_x, _, child) = &mut self.children[0];
             let inset = self.view.padding.saturating_mul(2);
-            let inner_width = width.saturating_sub(inset);
-            let content_width = inner_width.min(self.view.content_max_width.unwrap_or(usize::MAX));
-            // Arrange at the child's natural height, not
-            // the viewport height: aligned boxes take the
-            // arranged height verbatim, which would erase
-            // the scrollable overflow (max_offset became
-            // 0 and centered content could not scroll).
-            child.arrange_root(content_width, child.height);
-            if self.view.content_max_width.is_some() {
-                *offset_x = inner_width.saturating_sub(child.width.min(content_width)) / 2;
+            match direction {
+                crate::core::ScrollDirection::Vertical => {
+                    let inner_width = width.saturating_sub(inset);
+                    let content_width =
+                        inner_width.min(self.view.content_max_width.unwrap_or(usize::MAX));
+                    // Arrange at the child's natural height, not
+                    // the viewport height: aligned boxes take the
+                    // arranged height verbatim, which would erase
+                    // the scrollable overflow (max_offset became
+                    // 0 and centered content could not scroll).
+                    child.arrange_root(content_width, child.height);
+                    if self.view.content_max_width.is_some() {
+                        *offset_x =
+                            inner_width.saturating_sub(child.width.min(content_width)) / 2;
+                    }
+                }
+                crate::core::ScrollDirection::Horizontal => {
+                    let inner_height = height.saturating_sub(inset);
+                    child.arrange_root(child.width, inner_height);
+                }
             }
             return;
         }

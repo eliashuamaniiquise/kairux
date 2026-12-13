@@ -41,6 +41,8 @@ struct RegionalShared {
     focused_button: Option<ButtonId>,
     hover_age: Duration,
     dirty_snapshot: Arc<HashSet<usize>>,
+    previous_detectors: std::collections::HashMap<WidgetKey, u64>,
+    scroll_metrics: std::collections::HashMap<crate::ScrollId, crate::widgets::ScrollMetrics>,
 }
 
 impl<A: Application> Runtime<A> {
@@ -294,6 +296,12 @@ impl<A: Application> Runtime<A> {
                 focused_button,
                 hover_age,
                 dirty_snapshot: dirty_snapshot.clone(),
+                previous_detectors: self
+                    .detectors
+                    .iter()
+                    .map(|(key, registration)| (key.clone(), registration.incarnation))
+                    .collect(),
+                scroll_metrics: self.scroll_metrics_map(),
             };
             let mut store = std::mem::take(&mut self.store);
             let mut round_failed = false;
@@ -370,6 +378,8 @@ impl<A: Application> Runtime<A> {
             shared.hover_age,
         );
         ctx.set_builder_constraints(self.builder_constraints.clone());
+        ctx.set_previous_detectors(shared.previous_detectors.clone());
+        ctx.set_scroll_metrics_snapshot(shared.scroll_metrics.clone());
 
         self.regional_build_executions += 1;
         let started = Instant::now();
@@ -471,6 +481,13 @@ impl<A: Application> Runtime<A> {
             new_claims.extend(set.iter().cloned());
         }
         store.retain_present(&new_claims);
+        for (scroll_id, delta) in &outcome.scroll_adjustments {
+            let current = self.frame.scroll_state(*scroll_id).position;
+            self.frame.set_scroll_position(
+                *scroll_id,
+                (current.0 + delta.0, current.1 + delta.1),
+            );
+        }
 
         let removed_sites: HashSet<WidgetKey> = removed
             .iter()
@@ -525,6 +542,11 @@ impl<A: Application> Runtime<A> {
         self.gesture_bindings
             .retain(|binding| binding.owner.as_ref().is_none_or(|o| !removed.contains(o)));
         self.gesture_bindings.append(&mut outcome.gesture_bindings);
+        self.scroll_controllers
+            .retain(|_, (_, owner)| owner.as_ref().is_none_or(|o| !removed.contains(o)));
+        for (id, inner, owner) in &outcome.scroll_controllers {
+            self.scroll_controllers.insert(*id, (inner.clone(), owner.clone()));
+        }
         self.detectors
             .retain(|_, registration| registration.owner.as_ref().is_none_or(|o| !removed.contains(o)));
         for registration in &outcome.detectors {

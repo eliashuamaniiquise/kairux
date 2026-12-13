@@ -233,6 +233,12 @@ pub use card::Card;
 pub use key::WidgetKey;
 pub use padding::Padding;
 pub use scroll::VerticalScroll;
+mod scroll_bar;
+mod scroll_view;
+pub use scroll_bar::ScrollBar;
+pub use scroll_view::{
+    ScrollActivityState, ScrollController, ScrollMetrics, ScrollView,
+};
 pub(crate) use semantics::{SemanticsActionCall, semantics_id};
 pub use semantics::{
     AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
@@ -262,6 +268,7 @@ pub(crate) use state::{
     dependency_owners_from, regions_from_outcome,
 };
 pub(crate) use gesture_detector::GestureCallbackKind;
+pub(crate) use scroll_view::{ScrollCommand, ScrollControllerInner};
 pub use text::Text;
 mod image;
 pub use image::{Image, RgbImage};

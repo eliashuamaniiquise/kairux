@@ -284,6 +284,7 @@ impl<A: Application> Runtime<A> {
         }
         let tooltip_wait = self.tooltip_wait(now);
         let gesture_wait = self.next_gesture_deadline_wait(now);
+        let scroll_wait = self.next_scroll_wait();
         if !self.scheduler.animation_active()
             && !self.keyboard_scroll.is_active()
             && self.pending_now() == Invalidation::None
@@ -291,6 +292,7 @@ impl<A: Application> Runtime<A> {
             && !self.animation_registry.values().any(|c| c.is_active())
             && tooltip_wait.is_none()
             && gesture_wait.is_none()
+            && scroll_wait.is_none()
         {
             return None;
         }
@@ -299,6 +301,9 @@ impl<A: Application> Runtime<A> {
             wait = wait.min(remaining);
         }
         if let Some(remaining) = gesture_wait {
+            wait = wait.min(remaining);
+        }
+        if let Some(remaining) = scroll_wait {
             wait = wait.min(remaining);
         }
         Some(wait)
@@ -331,6 +336,10 @@ impl<A: Application> Runtime<A> {
         // due long presses resolve before the app tick.
         self.process_gesture_deadlines(now);
         let elapsed = self.scheduler.begin_tick(now);
+        // Scroll physics (M05.3): ballistic/spring/programmatic
+        // activities and controller commands advance by elapsed
+        // monotonic time before the application tick.
+        self.process_scroll_activities(elapsed);
         let step = self.application.tick(elapsed);
         if step.changed {
             self.invalidate();

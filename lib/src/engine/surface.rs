@@ -28,11 +28,11 @@ use crate::core::{ColorA, Premultiplied, Rect, Transform2D};
 /// Rectángulo de recorte en píxeles lógicos. Se escala a
 /// físicos únicamente en el momento de pintar.
 #[derive(Clone, Copy)]
-pub(super) struct Clip {
-    pub(super) left: usize,
-    pub(super) top: usize,
-    pub(super) right: usize,
-    pub(super) bottom: usize,
+pub(crate) struct Clip {
+    pub(crate) left: usize,
+    pub(crate) top: usize,
+    pub(crate) right: usize,
+    pub(crate) bottom: usize,
 }
 
 impl Clip {

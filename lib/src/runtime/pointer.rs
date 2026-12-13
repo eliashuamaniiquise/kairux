@@ -739,7 +739,22 @@ impl<A: Application> Runtime<A> {
                 .iter()
                 .any(|binding| binding.id() == id)
         });
-        let has_scroll = !self.frame.scroll_areas_at(x, y).is_empty();
+        let areas_at = self.frame.scroll_areas_at_full(x, y);
+        let has_scroll_v = areas_at
+            .iter()
+            .any(|area| area.direction == crate::core::ScrollDirection::Vertical);
+        let has_scroll_h = areas_at
+            .iter()
+            .any(|area| area.direction == crate::core::ScrollDirection::Horizontal);
+        // A fresh primary contact interrupts ballistic/spring/
+        // programmatic activity on the areas it lands on (M05.3).
+        if is_primary {
+            for area in &areas_at {
+                if self.scroll_activities.remove(&area.id).is_some() {
+                    self.publish_scroll_metrics(area.id);
+                }
+            }
+        }
         let detector_keys = self.frame.detectors_at(x, y);
         let mut participants: Vec<Box<dyn gesture::GestureRecognizer>> = Vec::new();
         if let Some(id) = pressed_button
@@ -758,6 +773,7 @@ impl<A: Application> Runtime<A> {
                 continue;
             };
             let kinds = registration.kinds;
+            let incarnation = registration.incarnation;
             if kinds.long_press {
                 let duration_us = kinds
                     .long_press_duration
@@ -766,30 +782,37 @@ impl<A: Application> Runtime<A> {
                 participants.push(Box::new(gesture::LongPressRecognizer::new(
                     key.clone(),
                     host_now.saturating_add(duration_us),
+                    incarnation,
                 )));
             }
             if kinds.pan {
-                participants.push(Box::new(gesture::PanRecognizer::new(key.clone())));
+                participants.push(Box::new(gesture::PanRecognizer::new(key.clone(), incarnation)));
             }
             if kinds.drag {
                 participants.push(Box::new(gesture::DetectorDragRecognizer::new(
                     key.clone(),
                     gesture::DragAxis::Both,
+                    incarnation,
                 )));
             }
             if kinds.scale || kinds.rotation {
                 participants.push(Box::new(gesture::CollectiveProbeRecognizer::new(
                     key.clone(),
+                    incarnation,
                 )));
             }
             if kinds.tap || kinds.double_tap {
                 participants.push(Box::new(gesture::TapRecognizer::for_detector(
                     key.clone(),
+                    incarnation,
                 )));
             }
         }
-        if has_scroll {
+        if has_scroll_v {
             participants.push(Box::new(gesture::VerticalScrollRecognizer::new()));
+        }
+        if has_scroll_h {
+            participants.push(Box::new(gesture::HorizontalScrollRecognizer::new()));
         }
         let mut velocity = gesture::VelocityTracker::new();
         velocity.push(host_now, x as f64, y as f64);
@@ -806,6 +829,7 @@ impl<A: Application> Runtime<A> {
                 winner_counted: false,
                 detectors: detector_keys,
                 velocity,
+                scroll_target: None,
             },
         );
         // Collective formation (ADR-017): a second pending contact
@@ -826,7 +850,12 @@ impl<A: Application> Runtime<A> {
                 (positions[0].1 as f64 + positions[1].1 as f64) / 2.0,
             );
             self.collective = Some(gesture::CollectiveGesture {
-                detector: detector_key,
+                detector: detector_key.clone(),
+                incarnation: self
+                    .detectors
+                    .get(&detector_key)
+                    .map(|registration| registration.incarnation)
+                    .unwrap_or(0),
                 contacts: [other, pointer],
                 start_focal: focal,
                 last_focal: focal,
@@ -949,13 +978,14 @@ impl<A: Application> Runtime<A> {
         }
         enum Action {
             ScrollFirst,
-            ScrollDelta(i64),
+            ScrollDelta((i64, i64)),
             Drag,
             ProvisionalDrag,
             DetectorFire {
                 detector: WidgetKey,
                 kind: gesture::RecognizerKind,
                 first: bool,
+                incarnation: u64,
             },
             RejectAll,
             Ignore,
@@ -977,6 +1007,7 @@ impl<A: Application> Runtime<A> {
                 slop_logical_px: self.touch_slop_logical_px,
             };
             let dy = y as i64 - snapshot.last.1 as i64;
+            let dx = x as i64 - snapshot.last.0 as i64;
             sequence.velocity.push(host_now, x as f64, y as f64);
             let velocity = sequence.velocity.estimate();
             copied = (sequence.is_primary, sequence.start, sequence.last, velocity);
@@ -991,11 +1022,12 @@ impl<A: Application> Runtime<A> {
                         self.accepted_gestures += 1;
                     }
                     match sequence.arena.kind_at(index) {
-                        gesture::RecognizerKind::VerticalScroll => {
+                        gesture::RecognizerKind::VerticalScroll
+                        | gesture::RecognizerKind::HorizontalScroll => {
                             if first {
                                 Action::ScrollFirst
                             } else {
-                                Action::ScrollDelta(dy)
+                                Action::ScrollDelta((dx, dy))
                             }
                         }
                         gesture::RecognizerKind::AxisDrag => Action::Drag,
@@ -1006,6 +1038,7 @@ impl<A: Application> Runtime<A> {
                                     detector,
                                     kind: sequence.arena.kind_at(index),
                                     first,
+                                    incarnation: sequence.arena.incarnation_at(index),
                                 },
                                 None => Action::Ignore,
                             }
@@ -1030,16 +1063,36 @@ impl<A: Application> Runtime<A> {
                     return (false, false);
                 }
                 self.capture_session = None;
+                if let Some(sequence) = self.sequences.get_mut(&pointer)
+                    && sequence.scroll_target.is_none()
+                {
+                    sequence.scroll_target = self
+                        .frame
+                        .scroll_areas_at_full(start.0, start.1)
+                        .into_iter()
+                        .find(|area| {
+                            area.direction == crate::core::ScrollDirection::Vertical
+                        })
+                        .map(|area| area.id);
+                }
                 (self.frame.pointer_cancel(), false)
             }
-            Action::ScrollDelta(dy) => {
-                if !is_primary || dy == 0 {
+            Action::ScrollDelta((dx, dy)) => {
+                if !is_primary || (dx == 0 && dy == 0) {
                     return (false, false);
                 }
                 // Finger-follow sign: dragging up (dy < 0) increases
                 // the offset, exactly like the pre-arena Android
                 // translator's negated delta.
-                self.apply_scroll_at(start.0, start.1, dy.saturating_neg() as isize)
+                let (changed, rebuilt, first_moved) =
+                    self.apply_scroll_at(start.0, start.1, dx.saturating_neg() as f32, dy.saturating_neg() as f32);
+                if let Some(target) = first_moved
+                    && let Some(sequence) = self.sequences.get_mut(&pointer)
+                    && sequence.scroll_target.is_none()
+                {
+                    sequence.scroll_target = Some(target);
+                }
+                (changed, rebuilt)
             }
             Action::Drag | Action::ProvisionalDrag => {
                 if is_primary {
@@ -1052,6 +1105,7 @@ impl<A: Application> Runtime<A> {
                 detector,
                 kind,
                 first,
+                incarnation,
             } => {
                 if !is_primary {
                     return (false, false);
@@ -1079,7 +1133,7 @@ impl<A: Application> Runtime<A> {
                     (_, true) => GestureCallbackKind::PanStart,
                     (_, false) => GestureCallbackKind::PanUpdate,
                 };
-                self.fire_gesture_callback(&detector, callback_kind, &event);
+                self.fire_gesture_callback_incarnation(&detector, incarnation, callback_kind, &event);
                 let (render, rebuilt) = self.after_gesture_callbacks();
                 (render, rebuilt)
             }
@@ -1216,6 +1270,7 @@ impl<A: Application> Runtime<A> {
             {
                 return self.finish_detector_tap(
                     &detector,
+                    sequence.arena.incarnation_at(index),
                     pointer,
                     device,
                     start,
@@ -1228,6 +1283,26 @@ impl<A: Application> Runtime<A> {
             return self.pointer_up_legacy(x, y);
         }
         match sequence.arena.winner_kind() {
+            Some(
+                gesture::RecognizerKind::VerticalScroll
+                | gesture::RecognizerKind::HorizontalScroll,
+            ) => {
+                self.capture_session = None;
+                let was_pressed = self.frame.pressed_button().is_some();
+                self.frame.pointer_up(x, y);
+                if let Some(target) = sequence.scroll_target {
+                    let axis_velocity = match self.frame.scroll_area(target).map(|a| a.direction) {
+                        Some(crate::core::ScrollDirection::Horizontal) => -velocity.0,
+                        _ => -velocity.1,
+                    };
+                    let fling_velocity = match self.frame.scroll_area(target).map(|a| a.direction) {
+                        Some(crate::core::ScrollDirection::Horizontal) => (axis_velocity, 0.0),
+                        _ => (0.0, axis_velocity),
+                    };
+                    self.start_fling(target, sequence.start, fling_velocity);
+                }
+                (was_pressed, false)
+            }
             Some(gesture::RecognizerKind::AxisDrag) => self.pointer_up_captured(x, y),
             Some(
                 kind @ (gesture::RecognizerKind::DetectorDrag
@@ -1257,7 +1332,12 @@ impl<A: Application> Runtime<A> {
                     } else {
                         GestureCallbackKind::PanEnd
                     };
-                    self.fire_gesture_callback(&detector, callback_kind, &event);
+                    self.fire_gesture_callback_incarnation(
+                        &detector,
+                        sequence.arena.incarnation_at(winner),
+                        callback_kind,
+                        &event,
+                    );
                 }
                 let (render, rebuilt) = self.after_gesture_callbacks();
                 (was_pressed || render, rebuilt)
@@ -1401,6 +1481,11 @@ impl<A: Application> Runtime<A> {
         } else {
             None
         };
+        let cancel_incarnation = sequence
+            .arena
+            .winner()
+            .map(|i| sequence.arena.incarnation_at(i))
+            .unwrap_or(0);
         let (cancel_start, cancel_last, cancel_velocity, cancel_device) = (
             sequence.start,
             sequence.last,
@@ -1423,7 +1508,7 @@ impl<A: Application> Runtime<A> {
                 0.0,
                 1,
             );
-            self.fire_gesture_callback(&detector, GestureCallbackKind::Cancel, &event);
+            self.fire_gesture_callback_incarnation(&detector, cancel_incarnation, GestureCallbackKind::Cancel, &event);
         }
         if self
             .collective
@@ -1468,11 +1553,14 @@ impl<A: Application> Runtime<A> {
         &mut self,
         x: usize,
         y: usize,
-        delta: isize,
-    ) -> (bool, bool) {
-        let scrolled_id = self.frame.scroll_vertical_id(x, y, delta);
+        dx: f32,
+        dy: f32,
+    ) -> (bool, bool, Option<crate::ScrollId>) {
+        let applied = self.frame.scroll_by_at(x, y, dx, dy);
+        let scrolled_id = applied.first_moved;
         if let Some(id) = scrolled_id {
             self.keyboard_scroll.cancel_motion(id);
+            self.scroll_offset_updates += 1;
         }
         let changed = scrolled_id.is_some();
         let mut rebuilt = false;
@@ -1501,7 +1589,7 @@ impl<A: Application> Runtime<A> {
                 rebuilt = self.rebuild_after_click();
             }
         }
-        (changed, rebuilt)
+        (changed, rebuilt, scrolled_id)
     }
 
     /// Current tap/drag movement threshold in logical pixels (M05.1).
@@ -1609,12 +1697,27 @@ impl<A: Application> Runtime<A> {
     }
 
     /// Fires one detector callback if its binding is still registered.
-    pub(super) fn fire_gesture_callback(
+    /// Fires only when the detector's current mounting incarnation
+    /// matches the gesture's (M05.3 §20): a removed-and-reinserted
+    /// detector never inherits an in-flight gesture by key alone.
+    /// `u64::MAX` is the legacy no-check sentinel used by plain
+    /// fire sites without a participant.
+    pub(super) fn fire_gesture_callback_incarnation(
         &mut self,
         detector: &WidgetKey,
+        incarnation: u64,
         kind: GestureCallbackKind,
         event: &GestureEvent,
     ) -> bool {
+        if incarnation != u64::MAX
+            && self
+                .detectors
+                .get(detector)
+                .map(|registration| registration.incarnation)
+                != Some(incarnation)
+        {
+            return false;
+        }
         let Some(position) = self
             .gesture_bindings
             .iter()
@@ -1648,7 +1751,7 @@ impl<A: Application> Runtime<A> {
             return false;
         }
         let pending = self.pending_double_tap.take().expect("checked above");
-        self.fire_gesture_callback(&pending.detector, GestureCallbackKind::Tap, &pending.event)
+        self.fire_gesture_callback_incarnation(&pending.detector, pending.incarnation, GestureCallbackKind::Tap, &pending.event)
     }
 
     /// Detector-tap release resolution (ADR-015): immediate single
@@ -1657,6 +1760,7 @@ impl<A: Application> Runtime<A> {
     pub(super) fn finish_detector_tap(
         &mut self,
         detector: &WidgetKey,
+        incarnation: u64,
         pointer: PointerId,
         device: PointerDevice,
         start: (usize, usize),
@@ -1697,16 +1801,17 @@ impl<A: Application> Runtime<A> {
             });
             if matched {
                 self.pending_double_tap = None;
-                self.fire_gesture_callback(detector, GestureCallbackKind::DoubleTap, &event);
+                self.fire_gesture_callback_incarnation(detector, incarnation, GestureCallbackKind::DoubleTap, &event);
                 let (render, rebuilt) = self.after_gesture_callbacks();
                 return (true || render, rebuilt);
             }
             if let Some(old) = self.pending_double_tap.take() {
                 let old_event = old.event.clone();
-                self.fire_gesture_callback(detector, GestureCallbackKind::Tap, &old_event);
+                self.fire_gesture_callback_incarnation(detector, incarnation, GestureCallbackKind::Tap, &old_event);
             }
             self.pending_double_tap = Some(gesture::PendingDoubleTap {
                 detector: detector.clone(),
+                incarnation,
                 position,
                 expires_us: host_now.saturating_add(self.double_tap_interval_us),
                 event,
@@ -1715,7 +1820,7 @@ impl<A: Application> Runtime<A> {
             return (true || render, rebuilt);
         }
         if registration.kinds.tap {
-            self.fire_gesture_callback(detector, GestureCallbackKind::Tap, &event);
+            self.fire_gesture_callback_incarnation(detector, incarnation, GestureCallbackKind::Tap, &event);
         }
         let (render, rebuilt) = self.after_gesture_callbacks();
         (true || render, rebuilt)
@@ -1740,8 +1845,12 @@ impl<A: Application> Runtime<A> {
             sequence.last = (x, y);
             sequence.velocity.estimate()
         };
-        let (detector, contacts) = match &self.collective {
-            Some(collective) => (collective.detector.clone(), collective.contacts),
+        let (detector, contacts, collective_incarnation) = match &self.collective {
+            Some(collective) => (
+                collective.detector.clone(),
+                collective.contacts,
+                collective.incarnation,
+            ),
             None => return (false, false),
         };
         let (a, b) = (
@@ -1828,17 +1937,17 @@ impl<A: Application> Runtime<A> {
         };
         if just_started {
             if registration.kinds.scale {
-                self.fire_gesture_callback(&detector, GestureCallbackKind::ScaleStart, &event);
+                self.fire_gesture_callback_incarnation(&detector, collective_incarnation, GestureCallbackKind::ScaleStart, &event);
             }
             if registration.kinds.rotation {
-                self.fire_gesture_callback(&detector, GestureCallbackKind::RotationStart, &event);
+                self.fire_gesture_callback_incarnation(&detector, collective_incarnation, GestureCallbackKind::RotationStart, &event);
             }
         } else {
             if registration.kinds.scale {
-                self.fire_gesture_callback(&detector, GestureCallbackKind::ScaleUpdate, &event);
+                self.fire_gesture_callback_incarnation(&detector, collective_incarnation, GestureCallbackKind::ScaleUpdate, &event);
             }
             if registration.kinds.rotation {
-                self.fire_gesture_callback(&detector, GestureCallbackKind::RotationUpdate, &event);
+                self.fire_gesture_callback_incarnation(&detector, collective_incarnation, GestureCallbackKind::RotationUpdate, &event);
             }
         }
         self.after_gesture_callbacks()
@@ -1905,13 +2014,13 @@ impl<A: Application> Runtime<A> {
             contact_count: 2,
         };
         if cancelled {
-            self.fire_gesture_callback(&detector, GestureCallbackKind::Cancel, &event);
+            self.fire_gesture_callback_incarnation(&detector, collective.incarnation, GestureCallbackKind::Cancel, &event);
         } else {
             if registration.kinds.scale {
-                self.fire_gesture_callback(&detector, GestureCallbackKind::ScaleEnd, &event);
+                self.fire_gesture_callback_incarnation(&detector, collective.incarnation, GestureCallbackKind::ScaleEnd, &event);
             }
             if registration.kinds.rotation {
-                self.fire_gesture_callback(&detector, GestureCallbackKind::RotationEnd, &event);
+                self.fire_gesture_callback_incarnation(&detector, collective.incarnation, GestureCallbackKind::RotationEnd, &event);
             }
         }
         self.after_gesture_callbacks()
@@ -1975,8 +2084,9 @@ impl<A: Application> Runtime<A> {
             && host_now >= pending.expires_us
         {
             let pending = self.pending_double_tap.take().expect("checked above");
-            self.fire_gesture_callback(
+            self.fire_gesture_callback_incarnation(
                 &pending.detector,
+                pending.incarnation,
                 GestureCallbackKind::Tap,
                 &pending.event,
             );
@@ -2014,15 +2124,21 @@ impl<A: Application> Runtime<A> {
                 )
             };
             let (detector, start, last, velocity, device) = snapshot;
-            let Some(sequence) = self.sequences.get_mut(&pointer_id) else {
-                continue;
+            let claimed = {
+                let Some(sequence) = self.sequences.get_mut(&pointer_id) else {
+                    continue;
+                };
+                let Some((claimed_index, newly_rejected)) =
+                    sequence.arena.claim_long_press(&detector)
+                else {
+                    continue;
+                };
+                sequence.winner_counted = true;
+                let incarnation = sequence.arena.incarnation_at(claimed_index);
+                self.accepted_gestures += 1;
+                self.rejected_gestures += newly_rejected as u64;
+                incarnation
             };
-            let Some((_index, newly_rejected)) = sequence.arena.claim_long_press(&detector) else {
-                continue;
-            };
-            sequence.winner_counted = true;
-            self.accepted_gestures += 1;
-            self.rejected_gestures += newly_rejected as u64;
             let event = self.make_gesture_event(
                 pointer_id,
                 device,
@@ -2036,7 +2152,12 @@ impl<A: Application> Runtime<A> {
                 0.0,
                 1,
             );
-            self.fire_gesture_callback(&detector, GestureCallbackKind::LongPress, &event);
+            self.fire_gesture_callback_incarnation(
+                &detector,
+                claimed,
+                GestureCallbackKind::LongPress,
+                &event,
+            );
         }
     }
 }

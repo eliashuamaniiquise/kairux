@@ -36,7 +36,7 @@ pub(super) struct Compositor<'list> {
     pub(super) hit_areas: &'list mut Vec<HitArea>,
     pub(super) detector_areas: &'list mut Vec<DetectorArea>,
     pub(super) scroll_areas: &'list mut Vec<ScrollArea>,
-    pub(super) scroll_offsets: &'list mut HashMap<ScrollId, usize>,
+    pub(super) scroll_states: &'list mut HashMap<ScrollId, super::frame::ScrollState>,
     pub(super) text_areas: &'list mut Vec<TextHitArea>,
     pub(super) pressed: Option<crate::ButtonId>,
     /// Layout debug inspector configuration (Phase 07H.2).
@@ -71,7 +71,7 @@ impl<'list> Compositor<'list> {
             // the overlay can report them.
             #[cfg(debug_assertions)]
             {
-                if matches!(layout.view.content, Content::Scroll(..)) && layout.height == 0 {
+                if matches!(layout.view.content, Content::Scroll { .. }) && layout.height == 0 {
                     self.debug_overlay(layout, x, y, suppress_overflow, path);
                 } else if layout.width == 0 || layout.height == 0 {
                     let content_x = x + layout.view.padding as i128;
@@ -233,7 +233,7 @@ impl<'list> Compositor<'list> {
                     | Content::Custom(_)
                     | Content::TextField { .. }
                     | Content::Image(..)
-                    | Content::Scroll(..)
+                    | Content::Scroll { .. }
             );
         if clip_for_content {
             self.list.push(DrawCommand::PushClip(bounds));
@@ -288,33 +288,54 @@ impl<'list> Compositor<'list> {
                     max_width: Some(inner_width as f32),
                 });
             }
-            Content::Scroll(id, _) => {
+            Content::Scroll {
+                id,
+                direction,
+                physics,
+                ..
+            } => {
                 let inset = layout.view.padding.saturating_mul(2);
                 let width = layout.width.saturating_sub(inset);
                 let height = layout.height.saturating_sub(inset);
                 if let Some(viewport) = bounds.intersect(content_x, content_y, width, height) {
-                    let (offset_x, _, child) = &layout.children[0];
-                    let max_offset = child.height.saturating_sub(height);
-                    let offset = self
-                        .scroll_offsets
-                        .get(id)
-                        .copied()
-                        .unwrap_or(0)
-                        .min(max_offset);
-                    if offset == 0 {
-                        self.scroll_offsets.remove(id);
+                    let (offset_x, offset_y, child) = &layout.children[0];
+                    let max_offset = (
+                        child.width.saturating_sub(width) as f32,
+                        child.height.saturating_sub(height) as f32,
+                    );
+                    let mut state = self.scroll_states.get(id).copied().unwrap_or_default();
+                    // Write-back clamp (GST-13 lossy policy): the
+                    // stored logical position never exceeds the
+                    // current range; overscroll is visual only.
+                    let clamp_component = |v: f32, max: f32| {
+                        if v.is_finite() {
+                            v.clamp(0.0, max.max(0.0))
+                        } else {
+                            0.0
+                        }
+                    };
+                    state.position.0 = clamp_component(state.position.0, max_offset.0);
+                    state.position.1 = clamp_component(state.position.1, max_offset.1);
+                    if state.position == (0.0, 0.0) && state.overscroll == (0.0, 0.0) {
+                        self.scroll_states.remove(id);
                     } else {
-                        self.scroll_offsets.insert(*id, offset);
+                        self.scroll_states.insert(*id, state);
                     }
                     self.scroll_areas.push(ScrollArea {
                         id: *id,
                         clip: viewport,
+                        direction: *direction,
+                        physics: *physics,
                         max_offset,
+                        viewport: (width, height),
+                        content_extent: (child.width, child.height),
                     });
-                    let child_x = content_x + *offset_x as i128;
+                    let effective = state.effective();
+                    let child_x = content_x + *offset_x as i128 - effective.0.max(-1.0e9).round() as i128;
+                    let child_y = content_y + *offset_y as i128 - effective.1.max(-1.0e9).round() as i128;
                     let visible_width = width.min(layout.view.content_max_width.unwrap_or(width));
                     if let Some(content_clip) =
-                        viewport.intersect(child_x, content_y, visible_width, height)
+                        viewport.intersect(child_x, child_y, visible_width, child.height)
                     {
                         self.list.push(DrawCommand::PushClip(content_clip));
                         self.push_debug_path(path, 0);
@@ -325,12 +346,12 @@ impl<'list> Compositor<'list> {
                         // constraints inside scrolled content
                         // is still a layout bug worth flagging.
                         // The scrolled child is arranged at its
-                        // natural height, so no false positives
+                        // natural size, so no false positives
                         // arise at the top of the subtree.
                         self.paint(
                             child,
                             child_x,
-                            content_y - offset as i128,
+                            child_y,
                             content_clip,
                             suppress_overflow,
                             path,
@@ -597,7 +618,7 @@ impl<'list> Compositor<'list> {
             // Scrollable overflow is valid by design —
             // except a degenerate zero-height Scroll with
             // content, which renders nothing (LAY-07).
-            && !(matches!(layout.view.content, Content::Scroll(..)) && layout.height > 0)
+            && !(matches!(layout.view.content, Content::Scroll { .. }) && layout.height > 0)
         {
             let (left, top, right, bottom) = overflow_amounts(layout);
             let amounts = [
@@ -847,7 +868,10 @@ fn overflow_kind_name(layout: &Layout<'_>) -> &'static str {
             Flow::Overlay => "Stack",
             Flow::Wrap => "Wrap",
         },
-        Content::Scroll(..) => "VerticalScroll",
+        Content::Scroll { direction, .. } => match direction {
+            crate::core::ScrollDirection::Vertical => "VerticalScroll",
+            crate::core::ScrollDirection::Horizontal => "HorizontalScroll",
+        },
         Content::Box { .. } => "Box",
         Content::Typography { .. } => "Text",
         Content::TextField { .. } => "TextField",

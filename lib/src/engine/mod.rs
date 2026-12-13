@@ -34,4 +34,5 @@ mod surface;
 
 pub use backend::{BackendPreference, NativeSurface, PresentMode, VectorRasterMode};
 pub use frame::{Frame, FrameStats, GpuInfo};
+pub(crate) use frame::ScrollArea;
 pub use layout_debug::{LayoutDebugConfig, OverflowAxis, OverflowReport};

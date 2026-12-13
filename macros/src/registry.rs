@@ -322,6 +322,12 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
             ChildrenKind::SingleSetter,
             vec![],
         ),
+        "ScrollView" => spec(
+            CtorKind::ScrollKeyed,
+            false,
+            ChildrenKind::SingleSetter,
+            vec![p("direction"), p("physics"), p("controller")],
+        ),
         "TextField" => spec(
             CtorKind::Keyed,
             true,
