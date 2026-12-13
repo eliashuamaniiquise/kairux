@@ -91,8 +91,8 @@ register as audited; resolution status lives in the table's Status column.
 | LAY-22 | Layout | P4 | Decided in M03: Grid not implemented (documented non-goal + sketch) | M03 | No Grid; dead/duplicate constraint helpers and size APIs |
 | REN-01 | Rendering | P1 | **Fixed in M00.1** (`a770d23`) | M06 | Image opacity in no fingerprint → stale reused frame |
 | REN-02 | Rendering | P1 | **Fixed in M00.1** (`a770d23`) | M06 | `hash_commands` omits Paint fields → retained-layer false hits |
-| REN-03 | Rendering | P1 | **Fixed in M00.1** (`1a55cf3`, propagation; recovery partial) | M06 | GPU execute/finish swallow all errors; no device-lost path |
-| REN-04 | Rendering | **P0** | **Confirmed by construction; fixed in M00.1** (`1a55cf3`) | M06 | Present-mode shared buffers race the other frame slot |
+| REN-03 | Rendering | P1 | **Fixed in M00.1** (`1a55cf3`, propagation; recovery partial); recovery classes formalized in M06.1 (ADR-P5: recreate/surface-recreate/deferred-fallback/fatal-explicit) | M06 | GPU execute/finish swallow all errors; no device-lost path |
+| REN-04 | Rendering | **P0** | **Confirmed by construction; fixed in M00.1** (`1a55cf3`); discipline preserved and re-verified in M06.1 (ADR-P4) | M06 | Present-mode shared buffers race the other frame slot |
 | REN-05 | Rendering | P2 | Confirmed | M06 | CPU text ignores exact transformed-clip test |
 | REN-06 | Rendering | P2 | Confirmed | M06 | Retained OwnedDrawCommand is write-only, byte-uncapped |
 | REN-07 | Rendering | P2 | Confirmed | M06 | "Partial" does not skip execution; metric hides it |
@@ -2147,6 +2147,16 @@ unchanged).
   suspend/resume itself is verified deterministically. M06
   acceptance should include: HOME → hot relaunch repaints the
   current frame without process restart.
+  *Correction (M06.1): the quoted BufferQueue lines belong to a
+  different process's surface (pid mismatch) and were not the
+  cause. Confirmed root cause: same-geometry GPU resizes on
+  resume recreated the render target and reset the mirror to
+  background while the Frame reused the previous frame without
+  re-executing, so the present posted pure background
+  indefinitely (pixel census on device: 0 non-background pixels
+  after resume vs 64,860 cold). Fixed by making same-geometry
+  GPU resizes no-ops (CPU-parity contract); verified over
+  repeated HOME/HOT cycles. See presentation-contract ADR-P6.*
 - **Scroll clipping/composition**: the M05.3 horizontal-tail
   culling defect (compositor intersecting with the visible width
   instead of the content extent) is fixed with a regression
@@ -2159,3 +2169,54 @@ unchanged).
 - **Damage**: scroll translation repaints the viewport clip;
   partial-damage limits for scrolled content remain recorded
   under REN-14 and are unchanged by M05.
+
+## M06.1 resolutions — Vulkan Presentation & GPU Lifecycle
+
+Contract: `docs/modernization/presentation-contract.md`
+(ADR-P1…P6). Baseline `896dbfe`.
+
+- **Android HOT-resume blank surface — fixed, root cause
+  confirmed on device** (`8067831`, ADR-P6). Same-geometry GPU
+  resizes replayed by lifecycle callbacks recreated the render
+  target and reset the CPU mirror to background while the Frame
+  reused the previous frame, so presents posted pure background
+  (pixel census on device: 0 non-background pixels after resume
+  vs 64,860 cold). GPU backend resizes are now no-ops when
+  physical dimensions and density are unchanged — parity with
+  the CPU `Surface::resize_checked` contract. Regression test
+  `gpu_same_size_resize_keeps_mirror_after_reused_frame` fails
+  pre-fix and passes post-fix. Verified over repeated HOME/HOT
+  cycles on POCO `e552b01b422a` under both mirror and native
+  presentation. The M05 handoff note blaming BufferQueueProducer
+  counters is corrected above: those lines were another
+  process's surface.
+- **Direct Vulkan presentation on Android under `Auto`**
+  (`c633082`). The host previously attempted native attach only
+  for explicit `Gpu`; `Auto` with an active GPU backend now
+  attempts it too (explicit `Cpu` never attaches). On the POCO
+  (Adreno 619) attach succeeds: `mode=native`, 5 swapchain
+  images, 0 errors, content and interaction verified across
+  HOME/HOT cycles, scrolling, Lists and diagnostics screens.
+  Attach failure keeps the mirror path with the backend
+  unchanged and is logged. A surface leak on the
+  swapchain-create failure branch was fixed in the same commit.
+- **Diagnostics (existing infrastructure, no new system):**
+  `gpu_info()` already reports backend/device, present mode,
+  swapchain images/recreations, acquire/present/readback
+  durations and counts, last error; Engine Diagnostics screen
+  surfaces them on device (acquire ≈0.10 ms, present call
+  ≈0.61 ms API durations on POCO — not display latency).
+- **Validation:** desktop RADV + Khronos validation layer
+  (`KAIRUX_VULKAN_VALIDATE=1`): GPU suite passes with no
+  validation messages. Validation layers were not exercised on
+  the Android device; zero device validation errors are not
+  claimed.
+- **Linux:** compile-checked in the workspace gates; no
+  in-repo runnable Linux host binary exists (the host is a
+  library for external apps), so graphical Linux validation was
+  not exercised in M06.1 and is not claimed.
+- **Keyboard/IME resize under native presentation** was not
+  exercised on device: this host build has no native keyboard
+  input in the Gallery text-field demo (pre-existing), so no
+  IME-driven resize occurred; swapchain recreation on
+  window-resized callbacks was exercised instead.

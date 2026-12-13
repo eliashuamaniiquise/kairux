@@ -57,6 +57,24 @@ term as defined here and do not interchange paired concepts.
   translation and vsync/wake plumbing. A rendering backend (CPU,
   Vulkan) draws frames into the host surface. The backend is
   selectable per application config; the host is per-platform.
+- **Rendering backend vs presentation path.** The backend
+  rasterizes commands (offscreen or into a swapchain image);
+  the presentation path gets finished pixels to the native
+  window: *native presentation* (swapchain acquire →
+  render/copy → `vkQueuePresentKHR`) or *CPU-mirror presentation*
+  (GPU offscreen render → readback into a CPU mirror → host
+  blit). They are selected independently; identifying a Vulkan
+  device proves neither. See `presentation-contract.md`.
+- **Surface vs swapchain vs native window.** The native window
+  is the host-owned OS handle; a `VkSurfaceKHR` is the Vulkan
+  view of it; a swapchain is a queue of presentable images
+  created from the surface against one queue family. The host
+  keeps the window reference alive for the whole attach and
+  detaches (idle + destroy) swapchains before releasing it.
+- **Frame submission vs completion vs presentation.** Submission
+  enqueues GPU work; completion is fence/semaphore signaling;
+  presentation is the queue-present hand-off to the compositor.
+  API durations measure the calls, not display latency.
 - **Declarative macro expansion vs runtime interpretation.**
   `ui!` is a compile-time proc-macro expansion into ordinary
   builder calls; there is no UI interpreter at runtime. The

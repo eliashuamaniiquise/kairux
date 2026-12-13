@@ -263,6 +263,23 @@ format matrix, hinting/gamma defaults, hot paths).
 Exit: fault-injection tests for device-lost; validation-layer-clean
 present-mode run on hardware; CPU↔GPU parity within documented budget.
 
+#### M06.1 — Vulkan Presentation & GPU Lifecycle (completed)
+
+Rendering backend and presentation path are now independent,
+diagnosable axes (`docs/modernization/presentation-contract.md`,
+ADR-P1…P6). The Android HOME → HOT-resume blank surface is fixed
+at its confirmed root cause (same-geometry GPU resize destroying
+the retained frame while the Frame reused it; correction to the
+M05 handoff note recorded in findings). Direct Vulkan
+presentation now attaches on Android under `Auto` with an active
+GPU backend (verified on POCO/Adreno 619: `mode=native`, 5
+swapchain images, repeated HOME/HOT cycles, scroll/navigation/
+virtualized screens); CPU-mirror remains the fallback on attach
+failure. Validation layers are clean on desktop (RADV); device
+validation was not available and is not claimed. Remaining M06
+work: M06.2 transforms, M06.3 retained/damage, M06.4 GPU
+resources, M06.5 typography, M06.6 performance, M06.7 acceptance.
+
 ## M07 — Design System & Controls
 
 Goal: controls that compose the M01 API consistently.
