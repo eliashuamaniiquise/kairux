@@ -255,8 +255,8 @@ pub use style::{
     token_style, variant_style,
 };
 pub(crate) use state::{
-    BackBinding, BuildOutcome, ButtonBinding, KeyBinding, PointerBinding, TextBinding,
-    ValueBinding,
+    BackBinding, BuildOutcome, ButtonBinding, KeyBinding, OwnedSubscription, PointerBinding,
+    RetainedRegion, TextBinding, ValueBinding, dependency_owners_from, regions_from_outcome,
 };
 pub use text::Text;
 mod image;

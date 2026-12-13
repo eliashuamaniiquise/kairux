@@ -31,20 +31,41 @@ fn click<A: Application>(rt: &mut Runtime<A>, label: &str) {
     rt.flush().unwrap();
 }
 
+fn node_prefix<A: Application>(rt: &Runtime<A>, prefix: &str) -> SemanticsNode {
+    rt.semantics_tree()
+        .iter()
+        .find(|n| n.label.as_deref().is_some_and(|label| label.starts_with(prefix)))
+        .unwrap_or_else(|| panic!("missing node with prefix {prefix}"))
+        .clone()
+}
+
+fn click_prefix<A: Application>(rt: &mut Runtime<A>, prefix: &str) {
+    let id = node_prefix(rt, prefix).id;
+    assert!(rt.perform_semantics_action(id, SemanticsAction::Activate));
+    rt.flush().unwrap();
+}
+
 #[test]
 fn gallery_keyed_counters_reorder_remove_and_reinsert() {
     let mut rt = runtime(GalleryApp::with_screen(GalleryScreen::ReactiveServices));
-    let original = node(&rt, "Blue: 0 (+2)");
-    click(&mut rt, "Amber: 0 (+1)");
-    click(&mut rt, "Blue: 0 (+2)");
+    let roots_at_start = rt.root_build_executions();
+    let original = node_prefix(&rt, "Blue:");
+    let blue_label_before = original.label.clone();
+    click_prefix(&mut rt, "Amber:");
+    // M04.3: one retained counter updates without the root or its sibling.
+    assert_eq!(rt.root_build_executions(), roots_at_start);
+    assert_eq!(node_prefix(&rt, "Blue:").label, blue_label_before);
+    click_prefix(&mut rt, "Blue:");
+    assert_eq!(rt.root_build_executions(), roots_at_start);
     click(&mut rt, "Reverse order");
-    let blue = node(&rt, "Blue: 2 (+2)");
+    let blue = node_prefix(&rt, "Blue:");
+    assert!(blue.label.as_deref().is_some_and(|label| label.starts_with("Blue: 2 (+2)")));
     let key = WidgetKey::root("gallery-counters")
         .child("Blue")
         .child("count");
     let orphan = rt.widget_state::<Signal<u32>>(&key).unwrap().clone();
     assert_eq!(blue.button_id, original.button_id);
-    assert!(blue.bounds.1 < node(&rt, "Amber: 1 (+1)").bounds.1);
+    assert!(blue.bounds.1 < node_prefix(&rt, "Amber:").bounds.1);
     click(&mut rt, "Remove Blue");
     assert!(rt.widget_state::<Signal<u32>>(&key).is_none());
     orphan.set(77);
@@ -54,10 +75,11 @@ fn gallery_keyed_counters_reorder_remove_and_reinsert() {
     );
     assert!(!rt.perform_semantics_action(original.id, SemanticsAction::Activate));
     click(&mut rt, "Restore Blue");
-    let fresh = node(&rt, "Blue: 0 (+2)");
+    let fresh = node_prefix(&rt, "Blue:");
+    assert!(fresh.label.as_deref().is_some_and(|label| label.starts_with("Blue: 0 (+2)")));
     assert_ne!(fresh.button_id, original.button_id);
     assert!(!rt.perform_semantics_action(original.id, SemanticsAction::Activate));
-    click(&mut rt, "Amber: 1 (+1)");
+    click_prefix(&mut rt, "Amber:");
     node(&rt, "Shared total: 4");
 }
 

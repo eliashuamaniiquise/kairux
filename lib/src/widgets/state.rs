@@ -25,6 +25,10 @@ use super::reactive::{Computed, Signal, SignalSource};
 
 mod component;
 
+pub(crate) use component::{
+    RetainedRegion, dependency_owners_from, regions_from_outcome,
+};
+
 /// First local state error. Reject the build and keep the applied root, bindings
 /// and retained keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +49,9 @@ pub enum StateError {
     BindingWithoutState { id: ButtonId, key: WidgetKey },
     /// Two focus destinations claimed the same key in one pass.
     DuplicateFocusDestination(WidgetKey),
+    /// A retained boundary was not mounted exactly once in the built
+    /// subtree, or a stale boundary marker reached the build (M04.3).
+    RetainedNotMounted(WidgetKey),
 }
 
 impl fmt::Display for StateError {
@@ -82,6 +89,12 @@ impl fmt::Display for StateError {
                     key.name()
                 )
             }
+            Self::RetainedNotMounted(key) => write!(
+                f,
+                "retained boundary {}:{} is not mounted exactly once in this build",
+                key.scope(),
+                key.name()
+            ),
             Self::BindingWithoutState { id, key } => write!(
                 f,
                 "button {} registered for {}:{} without matching state claimed in this build",
@@ -146,6 +159,15 @@ impl StateStore {
     }
 }
 
+/// One observation subscription guard tagged with its owner: the innermost
+/// retained boundary active at registration, or `None` for the root build
+/// (M04.3, ADR-008). Dropping the guard unsubscribes.
+pub(crate) struct OwnedSubscription {
+    pub(crate) owner: Option<WidgetKey>,
+    /// Held for its `Drop` (unsubscribes); never read directly.
+    pub(crate) _guard: Box<dyn Any + Send>,
+}
+
 /// Staged pass result: registry replacements and state retention journal.
 pub(crate) struct BuildOutcome {
     pub(crate) events: component::EventAllocator,
@@ -160,25 +182,37 @@ pub(crate) struct BuildOutcome {
     /// Signal/computed identities observed by this build
     /// (RT-22 stage 1 dirty-key capture source).
     pub(crate) observed: Vec<usize>,
+    /// Observed identities with their owner at observation time
+    /// (M04.3): the planner index source.
+    pub(crate) observed_owners: Vec<(usize, Option<WidgetKey>)>,
     /// Subscription guards from this build's observations
     /// (Phase 07E); replaced atomically on each applied
     /// build, releasing the previous build's subscriptions.
-    pub(crate) signal_subscriptions: Vec<Box<dyn Any + Send>>,
+    pub(crate) signal_subscriptions: Vec<OwnedSubscription>,
     /// Animation controllers claimed in this build (Phase
-    /// 07F); the Runtime registry retains exactly these.
-    pub(crate) animation_handles: Vec<(WidgetKey, AnimationController)>,
+    /// 07F) with owners; the Runtime registry retains exactly these.
+    pub(crate) animation_handles: Vec<(WidgetKey, AnimationController, Option<WidgetKey>)>,
+    /// Direct state claims and retention-only keys per owner (M04.3).
+    pub(crate) claimed_by_owner: HashMap<Option<WidgetKey>, HashSet<WidgetKey>>,
+    /// Retained boundaries declared in this pass, in declaration order.
+    pub(crate) retained_registrations: Vec<component::RetainedRegistration>,
+    /// Regional-rebuild feature usage per owner (focus, LayoutBuilder,
+    /// virtual windows): owners with any flag fall back to root rebuilds.
+    pub(crate) features_by_owner: HashMap<Option<WidgetKey>, component::RetainedFeatures>,
+    /// Managed callback sites per owner, pruned to mounted sites.
+    pub(crate) callback_sites_by_owner: HashMap<Option<WidgetKey>, HashMap<WidgetKey, ButtonId>>,
     /// Keyboard bindings claimed in this build (Phase
     /// 07G): shortcuts and focused-control key handlers.
     pub(crate) key_bindings: Vec<KeyBinding>,
     /// System cursors by button id claimed in this build
-    /// (Phase 07G); last registration per id wins.
-    pub(crate) cursors: Vec<(crate::ButtonId, CursorKind)>,
+    /// (Phase 07G) with owners; last registration per id wins.
+    pub(crate) cursors: Vec<(crate::ButtonId, CursorKind, Option<WidgetKey>)>,
     /// Semantics value-action handlers by widget key
     /// (Phase 07G), used by Runtime::perform_semantics_action.
     pub(crate) value_bindings: Vec<ValueBinding>,
-    /// Tooltip anchors claimed in this build (Phase 07G):
+    /// Tooltip anchors claimed in this build (Phase 07G) with owners:
     /// only these hover targets arm the delay reveal.
-    pub(crate) tooltip_anchors: Vec<crate::ButtonId>,
+    pub(crate) tooltip_anchors: Vec<(crate::ButtonId, Option<WidgetKey>)>,
     /// LayoutBuilder keys claimed in this build (Phase
     /// 07H.2): the Runtime measures the applied tree and
     /// rebuilds once with their local constraints.
@@ -205,6 +239,7 @@ pub(crate) type TextSnapshotHandler = Box<dyn FnMut(&dyn Any) -> Option<TextSnap
 
 pub(crate) struct TextBinding {
     pub(crate) key: WidgetKey,
+    pub(crate) owner: Option<WidgetKey>,
     handler: Option<TextHandler>,
     snapshot: Option<TextSnapshotHandler>,
 }
@@ -277,6 +312,7 @@ pub(crate) type PointerHandler = Box<dyn FnMut(&mut dyn Any, &PointerSample) -> 
 /// view.
 pub(crate) struct ButtonBinding {
     pub(crate) id: ButtonId,
+    pub(crate) owner: Option<WidgetKey>,
     handler: ClickHandler,
 }
 
@@ -308,6 +344,7 @@ impl ButtonBinding {
 /// back to `Application::on_back`.
 pub(crate) struct BackBinding {
     pub(crate) key: WidgetKey,
+    pub(crate) owner: Option<WidgetKey>,
     handler: Option<StateHandler>,
 }
 
@@ -586,6 +623,24 @@ pub struct DiagnosticsInfo {
     pub vector_coverage_duration: std::time::Duration,
     /// Local state entries retained before this build.
     pub retained_states: usize,
+    /// Application root build executions before this build (M04.3).
+    pub root_build_executions: u64,
+    /// Regional factory executions before this build (M04.3).
+    pub regional_build_executions: u64,
+    /// Boundary rebuild requests accepted by the planner (M04.3).
+    pub invalidated_boundaries: u64,
+    /// Boundary rebuilds committed regionally (M04.3).
+    pub rebuilt_boundaries: u64,
+    /// Redundant rebuild requests coalesced by the planner (M04.3).
+    pub coalesced_rebuild_requests: u64,
+    /// Root rebuilds taken instead of a regional plan (M04.3).
+    pub root_fallbacks: u64,
+    /// Most recent root fallback reason, when any (M04.3).
+    pub last_root_fallback_reason: Option<String>,
+    /// Active retained factories (M04.3).
+    pub active_retained_factories: usize,
+    /// Active subscriptions owned by retained boundaries (M04.3).
+    pub active_regional_subscriptions: usize,
 }
 
 /// Captured pointer binding for controls such as `Slider`. Unlike clicks it
@@ -593,6 +648,7 @@ pub struct DiagnosticsInfo {
 pub(crate) struct PointerBinding {
     pub(crate) id: ButtonId,
     pub(crate) key: WidgetKey,
+    pub(crate) owner: Option<WidgetKey>,
     handler: Option<PointerHandler>,
 }
 
@@ -626,6 +682,7 @@ impl PointerBinding {
 pub(crate) struct KeyBinding {
     pub(crate) chord: KeyChord,
     pub(crate) key: WidgetKey,
+    pub(crate) owner: Option<WidgetKey>,
     pub(crate) overlay_depth: usize,
     pub(crate) requires_focus: bool,
     handler: Option<StateHandler>,
@@ -652,6 +709,7 @@ pub(crate) type ValueActionHandler =
 /// Value-action registration for a widget key (Phase 07G).
 pub(crate) struct ValueBinding {
     pub(crate) key: WidgetKey,
+    pub(crate) owner: Option<WidgetKey>,
     handler: Option<ValueActionHandler>,
 }
 
@@ -694,6 +752,21 @@ pub struct BuildContext<'store> {
     store: &'store mut StateStore,
     component: Option<WidgetKey>,
     components: HashSet<WidgetKey>,
+    /// Retained boundary stack (M04.3): the last entry owns every
+    /// registration made while it is active.
+    retained_stack: Vec<WidgetKey>,
+    /// Boundaries declared in this pass, in declaration order.
+    staged_retained: Vec<component::RetainedRegistration>,
+    retained_present: HashSet<WidgetKey>,
+    /// Root boundary of a regional execution (M04.3 planner), when this
+    /// context rebuilds one region instead of the application root.
+    regional_root: Option<WidgetKey>,
+    /// Direct claims per owner in this pass (M04.3).
+    claimed_by_owner: HashMap<Option<WidgetKey>, HashSet<WidgetKey>>,
+    /// Regional feature usage per owner in this pass (M04.3).
+    features_by_owner: HashMap<Option<WidgetKey>, component::RetainedFeatures>,
+    /// Managed callback sites per owner in this pass (M04.3).
+    callbacks_by_owner: HashMap<Option<WidgetKey>, HashMap<WidgetKey, ButtonId>>,
     callbacks: HashMap<WidgetKey, ButtonId>,
     issued: u64,
     diagnostics: DiagnosticsInfo,
@@ -734,11 +807,11 @@ pub struct BuildContext<'store> {
     /// Subtree service overrides, innermost last.
     scoped_services: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
     /// Subscription guards taken by `observe` in this build.
-    signal_subscriptions: Vec<Box<dyn Any + Send>>,
+    signal_subscriptions: Vec<OwnedSubscription>,
     /// Animation controllers claimed in this build.
-    animation_handles: Vec<(WidgetKey, AnimationController)>,
-    /// Signal identities already observed in this build.
-    observed: Vec<usize>,
+    animation_handles: Vec<(WidgetKey, AnimationController, Option<WidgetKey>)>,
+    /// Signal identities observed in this build, with owners (M04.3).
+    observed_owners: Vec<(usize, Option<WidgetKey>)>,
     /// Live dirty-identity set shared with the Runtime
     /// (RT-22 stage 1): signal sets insert their identity.
     dirty_arc: Option<Arc<std::sync::Mutex<std::collections::HashSet<usize>>>>,
@@ -747,11 +820,11 @@ pub struct BuildContext<'store> {
     /// Keyboard bindings registered in this build (07G).
     key_bindings: Vec<KeyBinding>,
     /// System cursors registered in this build (07G).
-    cursors: Vec<(crate::ButtonId, CursorKind)>,
+    cursors: Vec<(crate::ButtonId, CursorKind, Option<WidgetKey>)>,
     /// Semantics value-action handlers (07G).
     value_bindings: Vec<ValueBinding>,
     /// Tooltip anchors claimed in this build (07G).
-    tooltip_anchors: Vec<crate::ButtonId>,
+    tooltip_anchors: Vec<(crate::ButtonId, Option<WidgetKey>)>,
     /// Local constraints per LayoutBuilder key from the
     /// previous measure pass (Phase 07H.2); empty on the
     /// first build and in manual previews.
@@ -779,6 +852,13 @@ impl<'store> BuildContext<'store> {
             store,
             component: None,
             components: HashSet::new(),
+            retained_stack: Vec::new(),
+            staged_retained: Vec::new(),
+            retained_present: HashSet::new(),
+            regional_root: None,
+            claimed_by_owner: HashMap::new(),
+            features_by_owner: HashMap::new(),
+            callbacks_by_owner: HashMap::new(),
             callbacks: HashMap::new(),
             root_theme: MaterialTheme::light(),
             theme_stack: Vec::new(),
@@ -801,7 +881,7 @@ impl<'store> BuildContext<'store> {
             scoped_services: Vec::new(),
             signal_subscriptions: Vec::new(),
             animation_handles: Vec::new(),
-            observed: Vec::new(),
+            observed_owners: Vec::new(),
             dirty_arc: None,
             dirty_snapshot: Arc::new(std::collections::HashSet::new()),
             key_bindings: Vec::new(),
@@ -817,6 +897,33 @@ impl<'store> BuildContext<'store> {
             hover_age: std::time::Duration::ZERO,
             fallback: HashMap::new(),
             error: None,
+        }
+    }
+
+    /// Innermost retained boundary active now (M04.3 owner), or `None`
+    /// for registrations made by the root build itself.
+    pub(crate) fn current_owner(&self) -> Option<WidgetKey> {
+        self.retained_stack.last().cloned()
+    }
+
+    /// Records a direct claim or retention-only key under the current owner.
+    fn record_claim(&mut self, key: &WidgetKey) {
+        self.claimed_by_owner
+            .entry(self.current_owner())
+            .or_default()
+            .insert(key.clone());
+    }
+
+    /// Flags regional-rebuild-relevant feature use under the current owner.
+    fn record_feature(&mut self, feature: component::RetainedFeature) {
+        let entry = self
+            .features_by_owner
+            .entry(self.current_owner())
+            .or_default();
+        match feature {
+            component::RetainedFeature::Focus => entry.focus = true,
+            component::RetainedFeature::LayoutBuilder => entry.layout_builder = true,
+            component::RetainedFeature::VirtualWindow => entry.virtual_window = true,
         }
     }
 
@@ -840,8 +947,10 @@ impl<'store> BuildContext<'store> {
             });
             return;
         }
+        let owner = self.current_owner();
         self.text_bindings.push(TextBinding {
             key,
+            owner,
             snapshot: None,
             handler: Some(Box::new(move |raw: &mut dyn Any, event| {
                 match raw.downcast_mut::<S>() {
@@ -861,6 +970,7 @@ impl<'store> BuildContext<'store> {
         enabled: bool,
         button_id: Option<crate::ButtonId>,
     ) {
+        self.record_feature(component::RetainedFeature::Focus);
         if self.focus_destinations.iter().any(|d| &d.key == key) {
             self.record(StateError::DuplicateFocusDestination(key.clone()));
             return;
@@ -895,6 +1005,7 @@ impl<'store> BuildContext<'store> {
 
     /// Records a virtual list window so scrolling inside it can skip rebuilding.
     pub(crate) fn set_virtual_window(&mut self, id: crate::ScrollId, window: super::VirtualWindow) {
+        self.record_feature(component::RetainedFeature::VirtualWindow);
         self.virtual_windows.insert(id, window);
     }
 
@@ -916,6 +1027,7 @@ impl<'store> BuildContext<'store> {
     /// outside the viewport.
     pub fn retain(&mut self, key: &WidgetKey) {
         self.retained.insert(key.clone());
+        self.record_claim(key);
     }
 
     /// Keys claimed or retained in this pass.
@@ -1029,6 +1141,7 @@ impl<'store> BuildContext<'store> {
             self.record(StateError::DuplicateKey(key.clone()));
             return self.fallback_state(initial());
         }
+        self.record_claim(key);
         let expected = TypeId::of::<S>();
         let actual = self
             .store
@@ -1121,9 +1234,11 @@ impl<'store> BuildContext<'store> {
             self.record(StateError::BindingWithoutState { id, key });
             return;
         }
+        let owner = self.current_owner();
         self.pointer_bindings.push(PointerBinding {
             id,
             key,
+            owner,
             handler: Some(Box::new(
                 move |raw: &mut dyn Any, sample: &PointerSample| match raw.downcast_mut::<S>() {
                     Some(state) => handler(state, sample),
@@ -1187,9 +1302,11 @@ impl<'store> BuildContext<'store> {
                 Some(state) => handler(state),
                 None => false,
             });
+        let owner = self.current_owner();
         self.key_bindings.push(KeyBinding {
             chord,
             key,
+            owner,
             overlay_depth: self.overlay_depth,
             requires_focus,
             handler: Some(boxed),
@@ -1200,8 +1317,9 @@ impl<'store> BuildContext<'store> {
     /// Runtime arms its delayed reveal only for claimed
     /// anchors, so plain hovers never schedule work.
     pub(crate) fn register_tooltip_anchor(&mut self, id: crate::ButtonId) {
-        if !self.tooltip_anchors.contains(&id) {
-            self.tooltip_anchors.push(id);
+        if !self.tooltip_anchors.iter().any(|(existing, _)| *existing == id) {
+            let owner = self.current_owner();
+            self.tooltip_anchors.push((id, owner));
         }
     }
 
@@ -1258,6 +1376,7 @@ impl<'store> BuildContext<'store> {
     /// the applied tree and rebuilds once with the
     /// recorded local constraints when they changed.
     pub fn register_layout_builder(&mut self, key: WidgetKey) {
+        self.record_feature(component::RetainedFeature::LayoutBuilder);
         // RT-13 (Phase M03): duplicate builder keys are a
         // build error, not a silent last-wins — same rule
         // as duplicate state claims.
@@ -1271,8 +1390,9 @@ impl<'store> BuildContext<'store> {
     /// Registers the system cursor shown while `id` is
     /// hovered (Phase 07G). Last registration per id wins.
     pub fn set_cursor(&mut self, id: crate::ButtonId, kind: CursorKind) {
-        self.cursors.retain(|(existing, _)| *existing != id);
-        self.cursors.push((id, kind));
+        self.cursors.retain(|(existing, _, _)| *existing != id);
+        let owner = self.current_owner();
+        self.cursors.push((id, kind, owner));
     }
 
     /// Registers the semantics value-action handler for
@@ -1297,8 +1417,10 @@ impl<'store> BuildContext<'store> {
             });
             return;
         }
+        let owner = self.current_owner();
         self.value_bindings.push(ValueBinding {
             key,
+            owner,
             handler: Some(Box::new(move |raw: &mut dyn Any, call| {
                 match raw.downcast_mut::<S>() {
                     Some(state) => handler(state, call),
@@ -1365,8 +1487,10 @@ impl<'store> BuildContext<'store> {
             self.record(StateError::BindingWithoutState { id, key });
             return;
         }
+        let owner = self.current_owner();
         self.bindings.push(ButtonBinding {
             id,
+            owner,
             handler: ClickHandler::State(key, Box::new(move |raw: &mut dyn Any| {
                 match raw.downcast_mut::<S>() {
                     Some(state) => handler(state),
@@ -1400,8 +1524,10 @@ impl<'store> BuildContext<'store> {
             });
             return;
         }
+        let owner = self.current_owner();
         self.back_bindings.push(BackBinding {
             key,
+            owner,
             handler: Some(Box::new(move |raw: &mut dyn Any| {
                 match raw.downcast_mut::<S>() {
                     Some(state) => handler(state),
@@ -1447,10 +1573,10 @@ impl<'store> BuildContext<'store> {
     }
 
     /// Number of distinct signal/computed identities marked
-    /// dirty since the previous applied build (RT-22 stage 1:
-    /// dirty-key capture from `observe`/`signal` notifiers,
-    /// snapshotted at this build's start). Retained-subtree
-    /// skipping itself is not implemented yet.
+    /// dirty since the previous applied build (RT-22: captured
+    /// by `observe`/`signal` notifiers and snapshotted at this
+    /// rebuild's start; the regional planner maps them to the
+    /// retained boundaries that observed them).
     pub fn dirty_signal_count(&self) -> usize {
         self.dirty_snapshot.len()
     }
@@ -1461,6 +1587,20 @@ impl<'store> BuildContext<'store> {
 
     pub(crate) fn set_services(&mut self, services: ServiceRegistry) {
         self.services = Some(services);
+    }
+
+    /// Installs the scoped-service stack captured at a retained boundary's
+    /// declaration (M04.3 regional execution).
+    pub(crate) fn set_scoped_services(
+        &mut self,
+        scoped: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
+    ) {
+        self.scoped_services = scoped;
+    }
+
+    /// Installs the overlay depth captured at declaration (M04.3).
+    pub(crate) fn set_overlay_depth(&mut self, depth: usize) {
+        self.overlay_depth = depth;
     }
 
     fn invalidation_notifier(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
@@ -1503,7 +1643,11 @@ impl<'store> BuildContext<'store> {
         if let Some(notifier) = self.invalidation_notifier() {
             let identity = signal.identity();
             let wrapped = self.dirty_wrapped(identity, notifier);
-            self.signal_subscriptions.push(Box::new(signal.install_notifier(wrapped)));
+            let owner = self.current_owner();
+            self.signal_subscriptions.push(OwnedSubscription {
+                owner,
+                _guard: Box::new(signal.install_notifier(wrapped)),
+            });
         }
         signal
     }
@@ -1553,10 +1697,10 @@ impl<'store> BuildContext<'store> {
         // `overlay_host_animated` claims it again) must return
         // the same handle without a DuplicateKey: the second
         // claim reuses the first instead of re-claiming state.
-        if let Some((_, existing)) = self
+        if let Some((_, existing, _)) = self
             .animation_handles
             .iter()
-            .find(|(existing_key, _)| existing_key == key)
+            .find(|(existing_key, _, _)| existing_key == key)
         {
             let controller = existing.clone();
             controller.configure(spec);
@@ -1566,8 +1710,9 @@ impl<'store> BuildContext<'store> {
             .state::<AnimationController>(key, || AnimationController::new(spec))
             .clone();
         controller.configure(spec);
+        let owner = self.current_owner();
         self.animation_handles
-            .push((key.clone(), controller.clone()));
+            .push((key.clone(), controller.clone(), owner));
         controller
     }
 
@@ -1597,13 +1742,16 @@ impl<'store> BuildContext<'store> {
         notifier: Arc<dyn Fn() + Send + Sync>,
         subscribe: impl FnOnce(Arc<dyn Fn() + Send + Sync>) -> Box<dyn Any + Send>,
     ) {
-        if self.observed.contains(&identity) {
+        // Deduplication is per (identity, owner): the same cell observed
+        // by two boundaries needs one subscription for each (M04.3).
+        let owner = self.current_owner();
+        if self.observed_owners.contains(&(identity, owner.clone())) {
             return;
         }
-        self.observed.push(identity);
+        self.observed_owners.push((identity, owner.clone()));
         let wrapped = self.dirty_wrapped(identity, notifier);
         let guard = subscribe(wrapped);
-        self.signal_subscriptions.push(guard);
+        self.signal_subscriptions.push(OwnedSubscription { owner, _guard: guard });
     }
 
     /// Task hub for background work (Phase 07E). Spawn from
@@ -1664,6 +1812,7 @@ impl<'store> BuildContext<'store> {
             return Err(error);
         }
         let events = self.validate_callbacks(root)?;
+        self.validate_retained_mounted(root)?;
         let all_ids = self
             .bindings
             .iter()
@@ -1697,7 +1846,19 @@ impl<'store> BuildContext<'store> {
             tooltip_anchors: std::mem::take(&mut self.tooltip_anchors),
             layout_builders: std::mem::take(&mut self.layout_builders),
             layout_debug: self.layout_debug,
-            observed: std::mem::take(&mut self.observed),
+            observed: {
+                let mut seen = HashSet::new();
+                self.observed_owners
+                    .iter()
+                    .filter(|(identity, _)| seen.insert(*identity))
+                    .map(|(identity, _)| *identity)
+                    .collect()
+            },
+            observed_owners: std::mem::take(&mut self.observed_owners),
+            claimed_by_owner: std::mem::take(&mut self.claimed_by_owner),
+            retained_registrations: std::mem::take(&mut self.staged_retained),
+            features_by_owner: std::mem::take(&mut self.features_by_owner),
+            callback_sites_by_owner: std::mem::take(&mut self.callbacks_by_owner),
         })
     }
 }

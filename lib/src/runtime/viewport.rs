@@ -24,16 +24,16 @@ impl<A: Application> Runtime<A> {
         );
         let changed = before != after && self.is_active();
         if changed && !self.virtual_windows.is_empty() {
-            // Las ventanas virtuales se calcularon para el
-            // viewport anterior: reconstruir ya, no esperar a
-            // la siguiente interacción.
-            self.rebuild_root().map_err(state_io)?;
+            // Virtual windows were computed for the previous
+            // viewport: rebuild now instead of waiting for the
+            // next interaction.
+            self.rebuild_root_forced().map_err(state_io)?;
             return Ok(EventOutcome::new(true, true));
         }
         Ok(EventOutcome::new(changed, false))
     }
 
-    /// Cancela la pulsación en curso. Devuelve si había una.
+    /// Cancels the current press. Returns whether one was active.
     pub fn pointer_cancel(&mut self) -> bool {
         if !self.is_active() {
             return false;
@@ -62,7 +62,7 @@ impl<A: Application> Runtime<A> {
     }
 
     pub fn resize(&mut self, width: usize, height: usize) -> io::Result<()> {
-        self.ensure_not_terminated("redimensionar")?;
+        self.ensure_not_terminated("resize")?;
         let before = (
             self.frame.dimensions(),
             self.frame.pixel_dimensions(),
@@ -80,7 +80,7 @@ impl<A: Application> Runtime<A> {
         height: usize,
         density: usize,
     ) -> io::Result<()> {
-        self.ensure_not_terminated("redimensionar")?;
+        self.ensure_not_terminated("resize")?;
         let before = (
             self.frame.dimensions(),
             self.frame.pixel_dimensions(),
@@ -98,7 +98,7 @@ impl<A: Application> Runtime<A> {
         height: usize,
         density: f32,
     ) -> io::Result<()> {
-        self.ensure_not_terminated("redimensionar")?;
+        self.ensure_not_terminated("resize")?;
         let before = (
             self.frame.dimensions(),
             self.frame.pixel_dimensions(),
@@ -117,7 +117,7 @@ impl<A: Application> Runtime<A> {
         physical_height: usize,
         density: f32,
     ) -> io::Result<()> {
-        self.ensure_not_terminated("redimensionar")?;
+        self.ensure_not_terminated("resize")?;
         let before = (
             self.frame.dimensions(),
             self.frame.pixel_dimensions(),

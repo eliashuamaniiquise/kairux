@@ -6,7 +6,7 @@ use super::{Application, Runtime, backend_requested_name};
 use crate::widgets::DiagnosticsInfo;
 
 impl<A: Application> Runtime<A> {
-    /// Instantánea para el contexto de la próxima construcción.
+    /// Snapshot for the next build context.
     pub(super) fn diagnostics_snapshot(&self) -> DiagnosticsInfo {
         let history_summary = self.frame_history.summarize();
         let (logical_width, logical_height) = self.frame.dimensions();
@@ -54,6 +54,19 @@ impl<A: Application> Runtime<A> {
             }),
             window_focused: self.focus.window_focused(),
             retained_states: self.store.len(),
+            root_build_executions: self.root_build_executions,
+            regional_build_executions: self.regional_build_executions,
+            invalidated_boundaries: self.invalidated_boundaries,
+            rebuilt_boundaries: self.rebuilt_boundaries,
+            coalesced_rebuild_requests: self.coalesced_rebuild_requests,
+            root_fallbacks: self.root_fallbacks,
+            last_root_fallback_reason: self.last_root_fallback_reason.clone(),
+            active_retained_factories: self.retained_regions.len(),
+            active_regional_subscriptions: self
+                .signal_subscriptions
+                .iter()
+                .filter(|subscription| subscription.owner.is_some())
+                .count(),
             draw_commands: frame_stats.draw_commands,
             display_list_bytes: frame_stats.display_list_bytes,
             layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,

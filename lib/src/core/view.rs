@@ -273,6 +273,12 @@ pub struct View {
     /// key, and the next build hands them back to the
     /// builder closure. Does not affect measure or paint.
     pub(crate) layout_builder_key: Option<WidgetKey>,
+    /// Retained component boundaries rooted at this node
+    /// (M04.3, ADR-008): composition metadata only. It does
+    /// not affect measure or paint; the runtime uses it to
+    /// locate the node a regional rebuild replaces. Nested
+    /// boundaries sharing one root node list every key.
+    pub(crate) retained_boundaries: Vec<WidgetKey>,
 }
 
 impl Clone for Content {
@@ -401,6 +407,7 @@ impl Clone for View {
             flex_loose: self.flex_loose,
             stack_position: self.stack_position,
             layout_builder_key: self.layout_builder_key.clone(),
+            retained_boundaries: self.retained_boundaries.clone(),
         }
     }
 }
@@ -649,6 +656,122 @@ impl View {
             _ => None,
         }
     }
+    /// Retained boundary markers on this node and below, in
+    /// traversal order (M04.3 validation of a staged subtree).
+    pub(crate) fn collect_retained_markers(&self, out: &mut Vec<WidgetKey>) {
+        out.extend(self.retained_boundaries.iter().cloned());
+        match &self.content {
+            Content::Stack(_, children) => {
+                for child in children {
+                    child.collect_retained_markers(out);
+                }
+            }
+            Content::Scroll(_, child)
+            | Content::Box { child, .. }
+            | Content::Reveal(_, child)
+            | Content::SafeArea { child, .. } => child.collect_retained_markers(out),
+            _ => {}
+        }
+    }
+
+    /// Maps every retained boundary key in this tree to its
+    /// child-index path from the root (stack children by index,
+    /// single-child containers at index 0). Duplicate markers
+    /// are reported in the second return value.
+    pub(crate) fn retained_paths(
+        &self,
+    ) -> (
+        std::collections::HashMap<WidgetKey, Vec<usize>>,
+        Vec<WidgetKey>,
+    ) {
+        fn walk(
+            view: &View,
+            path: &mut Vec<usize>,
+            map: &mut std::collections::HashMap<WidgetKey, Vec<usize>>,
+            duplicates: &mut Vec<WidgetKey>,
+        ) {
+            for key in &view.retained_boundaries {
+                if map.insert(key.clone(), path.clone()).is_some()
+                    && !duplicates.contains(key)
+                {
+                    duplicates.push(key.clone());
+                }
+            }
+            match &view.content {
+                Content::Stack(_, children) => {
+                    for (index, child) in children.iter().enumerate() {
+                        path.push(index);
+                        walk(child, path, map, duplicates);
+                        path.pop();
+                    }
+                }
+                Content::Scroll(_, child)
+                | Content::Box { child, .. }
+                | Content::Reveal(_, child)
+                | Content::SafeArea { child, .. } => {
+                    path.push(0);
+                    walk(child, path, map, duplicates);
+                    path.pop();
+                }
+                _ => {}
+            }
+        }
+        let mut map = std::collections::HashMap::new();
+        let mut duplicates = Vec::new();
+        walk(self, &mut Vec::new(), &mut map, &mut duplicates);
+        (map, duplicates)
+    }
+
+    /// Read-only node at a child-index path (planner pre-checks).
+    pub(crate) fn node_at(&self, path: &[usize]) -> Option<&View> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        let (head, tail) = path.split_first()?;
+        match &self.content {
+            Content::Stack(_, children) => children.get(*head)?.node_at(tail),
+            Content::Scroll(_, child)
+            | Content::Box { child, .. }
+            | Content::Reveal(_, child)
+            | Content::SafeArea { child, .. } if *head == 0 => child.node_at(tail),
+            _ => None,
+        }
+    }
+
+    /// Mutable node at a child-index path recorded by
+    /// `retained_paths`; `None` when the tree shape changed.
+    pub(crate) fn node_at_mut(&mut self, path: &[usize]) -> Option<&mut View> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        let (head, tail) = path.split_first()?;
+        match &mut self.content {
+            Content::Stack(_, children) => children.get_mut(*head)?.node_at_mut(tail),
+            Content::Scroll(_, child)
+            | Content::Box { child, .. }
+            | Content::Reveal(_, child)
+            | Content::SafeArea { child, .. } if *head == 0 => child.node_at_mut(tail),
+            _ => None,
+        }
+    }
+
+    /// Does any node below carry this live-region name?
+    pub(crate) fn contains_live_region(&self, name: &str) -> bool {
+        if self.live_region.as_deref() == Some(name) {
+            return true;
+        }
+        match &self.content {
+            Content::Stack(_, children) => children
+                .iter()
+                .any(|child| child.contains_live_region(name)),
+            Content::Scroll(_, child)
+            | Content::Box { child, .. }
+            | Content::Reveal(_, child)
+            | Content::SafeArea { child, .. } => child.contains_live_region(name),
+            _ => false,
+        }
+    }
+
     pub(crate) fn replace_live_text(&mut self, before: &str, after: &str) -> bool {
         match &mut self.content {
             Content::Typography { value, .. } if value == before => {
@@ -714,6 +837,7 @@ impl View {
             flex_loose: false,
             stack_position: None,
             layout_builder_key: None,
+            retained_boundaries: Vec::new(),
         }
     }
 

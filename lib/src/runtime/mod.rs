@@ -16,6 +16,7 @@ mod invalidation;
 mod keyboard_scroll;
 mod lifecycle;
 mod pointer;
+mod regional;
 mod scheduler;
 mod viewport;
 mod services;
@@ -41,8 +42,9 @@ use std::{
 use crate::typography::FontManagerError;
 use crate::widgets::{
     BackBinding, BuildContext, BuildOutcome, ButtonBinding, DiagnosticsInfo, KeyBinding,
-    PointerBinding, PointerPhase, PointerSample, StateError, StateStore, ValueBinding,
-    VirtualWindow, WidgetKey, visible_range,
+    OwnedSubscription, PointerBinding, PointerPhase, PointerSample, RetainedRegion, StateError,
+    StateStore, ValueBinding, VirtualWindow, WidgetKey, dependency_owners_from,
+    regions_from_outcome, visible_range,
 };
 use crate::{ButtonId, FontFamily, Frame, View, material::MaterialTheme};
 
@@ -345,19 +347,44 @@ pub struct Runtime<A: Application> {
     hub: std::sync::Arc<crate::runtime::async_task::TaskHub>,
     /// App-scoped services (Phase 07E).
     services: ServiceRegistry,
-    /// Subscription guards of the last applied build.
-    signal_subscriptions: Vec<Box<dyn std::any::Any + Send>>,
+    /// Subscription guards of the last applied build, owner-tagged (M04.3).
+    signal_subscriptions: Vec<OwnedSubscription>,
+    /// Retained component boundaries and lifecycle metadata (M04.3,
+    /// ADR-008). Not a second visual tree: paths index into `root`.
+    retained_regions: std::collections::HashMap<WidgetKey, RetainedRegion>,
+    /// Child-index path of each retained boundary in the applied tree.
+    retained_paths: std::collections::HashMap<WidgetKey, Vec<usize>>,
+    /// Cell identity -> owners that observed it at last application.
+    dependency_owners: std::collections::HashMap<usize, std::collections::HashSet<Option<WidgetKey>>>,
+    /// Direct claims made outside any retained boundary at last root build.
+    root_claimed: std::collections::HashSet<WidgetKey>,
+    /// Whether the applied tree contains any LayoutBuilder.
+    has_layout_builders: bool,
+    /// Root build executions (M04.3 metrics): actual
+    /// `build_with_context` calls, including failed passes.
+    root_build_executions: u64,
+    /// Regional factory executions attempted by the planner.
+    regional_build_executions: u64,
+    /// Boundary requests accepted by the planner (cumulative).
+    invalidated_boundaries: u64,
+    /// Regional rebuilds committed (cumulative).
+    rebuilt_boundaries: u64,
+    /// Redundant requests merged away by planner deduplication.
+    coalesced_rebuild_requests: u64,
+    /// Root fallbacks recorded while retained regions exist.
+    root_fallbacks: u64,
+    last_root_fallback_reason: Option<String>,
     /// Animation controllers claimed by the last applied
     /// build (Phase 07F), advanced on every tick.
     animation_registry: std::collections::HashMap<WidgetKey, crate::widgets::AnimationController>,
     /// Keyboard bindings of the last applied build (07G).
     key_bindings: Vec<KeyBinding>,
     /// System cursors by button id, last applied build (07G).
-    cursors: Vec<(ButtonId, CursorKind)>,
+    cursors: Vec<(ButtonId, CursorKind, Option<WidgetKey>)>,
     /// Semantics value-action handlers (07G).
     value_bindings: Vec<ValueBinding>,
     /// Tooltip anchors of the last applied build (07G).
-    tooltip_anchors: Vec<ButtonId>,
+    tooltip_anchors: Vec<(ButtonId, Option<WidgetKey>)>,
     /// Current hover target (07G), hover-capable devices only.
     hovered_button: Option<ButtonId>,
     hover_pos: (usize, usize),
@@ -645,7 +672,7 @@ impl<A: Application> Runtime<A> {
     pub fn rebuild_after_viewport_change(&mut self, reveal_editor: bool) -> io::Result<()> {
         self.ensure_active("rebuild")?;
         let epoch = self.pending_epoch();
-        self.rebuild_root().map_err(state_io)?;
+        self.rebuild_root_forced().map_err(state_io)?;
         let target = reveal_editor.then(|| self.active_editor_button()).flatten();
         self.render_revealing(None, target)?;
         self.clear_pending(epoch);
@@ -677,7 +704,7 @@ impl<A: Application> Runtime<A> {
             self.keyboard_height = 0.0;
         }
         let epoch = self.pending_epoch();
-        self.rebuild_root().map_err(state_io)?;
+        self.rebuild_root_forced().map_err(state_io)?;
         if open {
             self.keyboard_scroll.begin_reveal();
             if let Some(target) = self.active_editor_button() {
@@ -1025,8 +1052,8 @@ impl<A: Application> Runtime<A> {
             self.cursors
                 .iter()
                 .rev()
-                .find(|(existing, _)| *existing == id)
-                .map(|(_, kind)| *kind)
+                .find(|(existing, _, _)| *existing == id)
+                .map(|(_, kind, _)| *kind)
         };
         if let Some(pressed) = self.frame.pressed_button()
             && let Some(kind) = registered(pressed)
@@ -1121,8 +1148,9 @@ impl<A: Application> Runtime<A> {
     /// Rebuilds the root applying the state context. If the
     /// build records an error, the previous root and bindings
     /// are kept and no state is released (GC only after an
-    /// applied build).
-    fn rebuild_root(&mut self) -> Result<(), StateError> {
+    /// applied build). This is the forced root path: the
+    /// planner in `regional.rs` only intercepts `rebuild_root`.
+    fn rebuild_root_forced(&mut self) -> Result<(), StateError> {
         // A hovered control removed by the last applied
         // build is no longer hovered (Phase 07G): drop the
         // stale target before snapshotting. Hit areas
@@ -1190,6 +1218,7 @@ impl<A: Application> Runtime<A> {
                 },
             );
             self.last_build_duration = build_started.elapsed();
+            self.root_build_executions += 1;
             let patched = built.and_then(|(mut root, mut outcome)| {
                 inserted.append(&mut outcome.inserted);
                 let mut stats = history::ReconStats::default();
@@ -1284,13 +1313,33 @@ impl<A: Application> Runtime<A> {
             staged_outcome.expect("rebuild loop runs at least one pass"),
         );
         self.root = root;
+        // Retained-boundary bookkeeping for the planner (M04.3), computed
+        // before outcome fields move into the runtime registries.
+        let retained_regions = regions_from_outcome(&outcome);
+        let dependency_owners = dependency_owners_from(&outcome);
+        let root_claimed = outcome
+            .claimed_by_owner
+            .get(&None)
+            .cloned()
+            .unwrap_or_default();
+        let has_layout_builders = !outcome.layout_builders.is_empty();
+        let (retained_paths, _) = self.root.retained_paths();
         store.retain_present(&outcome.retained);
         store.commit_events(outcome.events);
+        self.retained_regions = retained_regions;
+        self.retained_paths = retained_paths;
+        self.dependency_owners = dependency_owners;
+        self.root_claimed = root_claimed;
+        self.has_layout_builders = has_layout_builders;
         self.bindings = outcome.bindings;
         self.pointer_bindings = outcome.pointer_bindings;
         self.back_bindings = outcome.back_bindings;
         self.signal_subscriptions = outcome.signal_subscriptions;
-        self.animation_registry = outcome.animation_handles.into_iter().collect();
+        self.animation_registry = outcome
+            .animation_handles
+            .into_iter()
+            .map(|(key, controller, _)| (key, controller))
+            .collect();
         self.key_bindings = outcome.key_bindings;
         self.cursors = outcome.cursors;
         self.value_bindings = outcome.value_bindings;

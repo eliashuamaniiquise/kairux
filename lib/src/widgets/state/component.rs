@@ -1,8 +1,131 @@
 //! Component scopes and callback identities. Only the applied bindings
 //! own closures. The allocator retains keys and numbers, never user state.
 use super::{BuildContext, ButtonBinding, ClickHandler, StateError, StateStore};
+use crate::material::MaterialTheme;
+use crate::runtime::ServiceRegistry;
 use crate::{ButtonId, Content, View, WidgetKey};
+use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// Repeatable factory retained for one boundary (M04.3, ADR-008). It runs
+/// synchronously on the dispatching thread with a scoped `BuildContext`;
+/// captures must be owned or shared (`Send + Sync + 'static`).
+pub(crate) type RetainedFactory = Arc<dyn Fn(&mut BuildContext) -> View + Send + Sync>;
+
+/// Feature that keeps a boundary on the root-rebuild path (M04.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RetainedFeature {
+    Focus,
+    LayoutBuilder,
+    VirtualWindow,
+}
+
+/// Per-owner feature usage recorded during a pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RetainedFeatures {
+    pub focus: bool,
+    pub layout_builder: bool,
+    pub virtual_window: bool,
+}
+
+impl RetainedFeatures {
+    /// Any feature that currently forces root fallback for this owner.
+    pub(crate) fn blocks_regional(self) -> bool {
+        self.focus || self.layout_builder || self.virtual_window
+    }
+}
+
+/// One boundary declaration staged by `BuildContext::retained`.
+pub(crate) struct RetainedRegistration {
+    pub key: WidgetKey,
+    pub parent: Option<WidgetKey>,
+    pub factory: RetainedFactory,
+    /// Resolved theme at declaration (local inheritance snapshot).
+    pub theme: MaterialTheme,
+    /// App service snapshot at declaration.
+    pub services: Option<ServiceRegistry>,
+    /// Scoped service overrides active at declaration.
+    pub scoped_services: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
+    pub overlay_depth: usize,
+}
+
+/// Committed lifecycle metadata for one retained boundary. The registry
+/// owns factories and bookkeeping only; the applied `View` tree remains
+/// the single visual tree (ADR-008).
+#[derive(Clone)]
+pub(crate) struct RetainedRegion {
+    pub parent: Option<WidgetKey>,
+    pub factory: RetainedFactory,
+    pub theme: MaterialTheme,
+    pub services: Option<ServiceRegistry>,
+    pub scoped_services: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
+    pub overlay_depth: usize,
+    /// Direct state claims of this boundary's last execution.
+    pub claimed: HashSet<WidgetKey>,
+    /// Managed callback sites of this boundary's last execution.
+    pub callback_sites: HashMap<WidgetKey, ButtonId>,
+    /// Animation controller keys claimed by this boundary directly.
+    pub animation_keys: HashSet<WidgetKey>,
+    pub features: RetainedFeatures,
+}
+
+/// Builds the committed region registry from a root pass outcome.
+pub(crate) fn regions_from_outcome(
+    outcome: &super::BuildOutcome,
+) -> HashMap<WidgetKey, RetainedRegion> {
+    outcome
+        .retained_registrations
+        .iter()
+        .map(|registration| {
+            let key = registration.key.clone();
+            let owned = Some(key.clone());
+            (
+                key.clone(),
+                RetainedRegion {
+                    parent: registration.parent.clone(),
+                    factory: registration.factory.clone(),
+                    theme: registration.theme.clone(),
+                    services: registration.services.clone(),
+                    scoped_services: registration.scoped_services.clone(),
+                    overlay_depth: registration.overlay_depth,
+                    claimed: outcome
+                        .claimed_by_owner
+                        .get(&owned)
+                        .cloned()
+                        .unwrap_or_default(),
+                    callback_sites: outcome
+                        .callback_sites_by_owner
+                        .get(&owned)
+                        .cloned()
+                        .unwrap_or_default(),
+                    animation_keys: outcome
+                        .animation_handles
+                        .iter()
+                        .filter(|(_, _, owner)| *owner == owned)
+                        .map(|(key, _, _)| key.clone())
+                        .collect(),
+                    features: outcome
+                        .features_by_owner
+                        .get(&owned)
+                        .copied()
+                        .unwrap_or_default(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// Builds the cell-to-owners planner index from a root pass outcome.
+pub(crate) fn dependency_owners_from(
+    outcome: &super::BuildOutcome,
+) -> HashMap<usize, HashSet<Option<WidgetKey>>> {
+    let mut map: HashMap<usize, HashSet<Option<WidgetKey>>> = HashMap::new();
+    for (identity, owner) in &outcome.observed_owners {
+        map.entry(*identity).or_default().insert(owner.clone());
+    }
+    map
+}
 
 const LIMIT: usize = 4096;
 const BASE: u64 = 0xfffe_0000_0000_0000;
@@ -39,6 +162,24 @@ impl StateStore {
         self.events = events;
     }
 
+    /// Merges a successful regional pass into the committed allocator:
+    /// sites owned by removed regions leave the map, staged sites join,
+    /// and the incarnation counter only advances (M04.3).
+    pub(crate) fn merge_events_regional(
+        &mut self,
+        staged: EventAllocator,
+        removed_sites: &HashSet<WidgetKey>,
+    ) {
+        self.events
+            .active
+            .retain(|site, _| !removed_sites.contains(site));
+        self.events.active.extend(staged.active);
+        self.events.issued = staged.issued;
+        if self.events.legacy.is_none() {
+            self.events.legacy = staged.legacy;
+        }
+    }
+
     pub(crate) fn managed_event(&self, id: ButtonId) -> bool {
         self.events.issued != 0 && reserved(id)
     }
@@ -60,6 +201,108 @@ impl BuildContext<'_> {
         let result = build(self);
         self.component = previous;
         result
+    }
+
+    /// Declares an independently rebuildable boundary (M04.3, ADR-008)
+    /// and composes it now by running `factory` with this boundary as the
+    /// current component scope and owner. The returned subtree root is
+    /// marked with the boundary key so the runtime can replace it in
+    /// place when only this boundary's dependencies change.
+    ///
+    /// The factory must be repeatable: capture owned values or shared
+    /// handles (`Signal`, `Arc` services), never borrowed build inputs.
+    /// Declare one boundary per instance with a stable domain name;
+    /// duplicate declarations in one pass reject the build. Ordinary
+    /// components without `retained` keep rebuilding with the root.
+    ///
+    /// ```
+    /// use kairux::prelude::*;
+    /// pub fn counter(ctx: &mut BuildContext, name: &str) -> View {
+    ///     ctx.retained(name, |ctx| {
+    ///         let count = ctx.signal(&ctx.local_key("count"), || 0u32);
+    ///         let label = format!("Count: {}", ctx.observe(&count));
+    ///         ui!(ctx; Button(label) {
+    ///             on_click: move || count.update(|n| *n += 1)
+    ///         })
+    ///     })
+    /// }
+    /// ```
+    pub fn retained(
+        &mut self,
+        name: impl Into<String>,
+        factory: impl Fn(&mut BuildContext) -> View + Send + Sync + 'static,
+    ) -> View {
+        let key = self.local_key(name);
+        if !self.retained_present.insert(key.clone()) {
+            self.record(StateError::DuplicateKey(key.clone()));
+        }
+        let registration = RetainedRegistration {
+            parent: self.retained_stack.last().cloned(),
+            key: key.clone(),
+            factory: Arc::new(factory),
+            theme: self.theme().clone(),
+            services: self.services.clone(),
+            scoped_services: self.scoped_services.clone(),
+            overlay_depth: self.overlay_depth,
+        };
+        let factory = registration.factory.clone();
+        self.staged_retained.push(registration);
+        let previous = self.component.replace(key.clone());
+        self.retained_stack.push(key.clone());
+        let mut view = factory(self);
+        self.retained_stack.pop();
+        self.component = previous;
+        if !view.retained_boundaries.contains(&key) {
+            view.retained_boundaries.push(key);
+        }
+        view
+    }
+
+    /// Executes one retained factory for a regional rebuild (M04.3
+    /// planner): the target becomes the current scope and owner, with its
+    /// registered ancestors below it on the owner stack so nested
+    /// declarations keep their parentage. Runtime-internal.
+    pub(crate) fn execute_retained(
+        &mut self,
+        key: &WidgetKey,
+        ancestors: &[WidgetKey],
+        factory: &RetainedFactory,
+    ) -> View {
+        self.regional_root = Some(key.clone());
+        self.component = Some(key.clone());
+        self.retained_stack = ancestors.to_vec();
+        self.retained_stack.push(key.clone());
+        let mut view = factory(self);
+        if !view.retained_boundaries.contains(key) {
+            view.retained_boundaries.push(key.clone());
+        }
+        view
+    }
+
+    /// Every declared boundary must be mounted exactly once in the built
+    /// subtree, and no stale boundary marker may appear (M04.3).
+    pub(super) fn validate_retained_mounted(&self, root: &View) -> Result<(), StateError> {
+        let mut expected: Vec<WidgetKey> = self
+            .staged_retained
+            .iter()
+            .map(|registration| registration.key.clone())
+            .collect();
+        if let Some(root_key) = &self.regional_root {
+            expected.push(root_key.clone());
+        }
+        let mut markers = Vec::new();
+        root.collect_retained_markers(&mut markers);
+        for key in &expected {
+            if markers.iter().filter(|marker| *marker == key).count() != 1 {
+                return Err(StateError::RetainedNotMounted(key.clone()));
+            }
+        }
+        for marker in &markers {
+            if !expected.contains(marker) {
+                return Err(StateError::RetainedNotMounted(marker.clone()));
+            }
+        }
+        Ok(())
     }
 
     /// Derives an absolute key for state, focus or a nested component.
@@ -100,9 +343,15 @@ impl BuildContext<'_> {
             self.issued += 1;
             id
         };
+        let owner = self.current_owner();
+        self.callbacks_by_owner
+            .entry(owner.clone())
+            .or_default()
+            .insert(key.clone(), id);
         self.callbacks.insert(key, id);
         self.bindings.push(ButtonBinding {
             id,
+            owner,
             handler: ClickHandler::Callback(Box::new(callback)),
         });
         id
@@ -114,6 +363,9 @@ impl BuildContext<'_> {
         let mut legacy = self.store.events.legacy;
         collect(root, &mut mounted, &mut enabled, &mut legacy)?;
         self.callbacks.retain(|_, id| mounted.remove(id));
+        for sites in self.callbacks_by_owner.values_mut() {
+            sites.retain(|site, _| self.callbacks.contains_key(site));
+        }
         if let Some(id) = mounted.into_iter().next() {
             return Err(StateError::DuplicateBinding(id));
         }

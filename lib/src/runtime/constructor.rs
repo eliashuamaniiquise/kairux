@@ -50,6 +50,15 @@ impl<A: Application> Runtime<A> {
                 layout_debug: crate::LayoutDebugConfig::default(),
                 overflow_reports: 0,
                 retained_states: 0,
+                root_build_executions: 0,
+                regional_build_executions: 0,
+                invalidated_boundaries: 0,
+                rebuilt_boundaries: 0,
+                coalesced_rebuild_requests: 0,
+                root_fallbacks: 0,
+                last_root_fallback_reason: None,
+                active_retained_factories: 0,
+                active_regional_subscriptions: 0,
                 draw_commands: frame_stats.draw_commands,
                 display_list_bytes: frame_stats.display_list_bytes,
                 layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,
@@ -229,6 +238,7 @@ impl<A: Application> Runtime<A> {
             &shared(&builder_constraints),
         )
         .map_err(state_io)?;
+        let mut root_executions = 1u64;
         // Convergence loop (RT-12, Phase M03): rebuild with
         // fresh allotments while they keep changing, at most
         // 2 corrections; measure errors keep the previous
@@ -249,6 +259,7 @@ impl<A: Application> Runtime<A> {
                         &shared(&builder_constraints),
                     )
                     .map_err(state_io)?;
+                    root_executions += 1;
                 }
                 Ok(_) => break,
                 Err(error) => {
@@ -260,6 +271,15 @@ impl<A: Application> Runtime<A> {
             }
         }
         let (root, outcome) = built;
+        let retained_regions = regions_from_outcome(&outcome);
+        let dependency_owners = dependency_owners_from(&outcome);
+        let root_claimed = outcome
+            .claimed_by_owner
+            .get(&None)
+            .cloned()
+            .unwrap_or_default();
+        let has_layout_builders = !outcome.layout_builders.is_empty();
+        let (retained_paths, _) = root.retained_paths();
         store.retain_present(&outcome.retained);
         store.commit_events(outcome.events);
         let layout_debug_config = outcome.layout_debug.unwrap_or_default();
@@ -282,7 +302,23 @@ impl<A: Application> Runtime<A> {
             hub,
             services,
             signal_subscriptions: outcome.signal_subscriptions,
-            animation_registry: outcome.animation_handles.into_iter().collect(),
+            retained_regions,
+            retained_paths,
+            dependency_owners,
+            root_claimed,
+            has_layout_builders,
+            root_build_executions: root_executions,
+            regional_build_executions: 0,
+            invalidated_boundaries: 0,
+            rebuilt_boundaries: 0,
+            coalesced_rebuild_requests: 0,
+            root_fallbacks: 0,
+            last_root_fallback_reason: None,
+            animation_registry: outcome
+                .animation_handles
+                .into_iter()
+                .map(|(key, controller, _)| (key, controller))
+                .collect(),
             key_bindings: outcome.key_bindings,
             cursors: outcome.cursors,
             value_bindings: outcome.value_bindings,

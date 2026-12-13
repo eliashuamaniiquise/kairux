@@ -199,15 +199,15 @@ impl<A: Application> Runtime<A> {
     /// again on retry).
     pub fn flush(&mut self) -> io::Result<()> {
         if self.lifecycle == LifecycleState::Suspended {
-            // Suspendido: nunca renderiza ni pierde lo pendiente.
+            // Suspended: never renders and never drops pending work.
             return Ok(());
         }
-        self.ensure_active("aplicar invalidaciones")?;
+        self.ensure_active("apply invalidations")?;
         let _ = self.flush_inner(None)?;
         Ok(())
     }
 
-    /// Como `flush`, registrando el frame en `at` si renderiza.
+    /// Like `flush`, recording the frame at `at` when it renders.
     /// Returns `(rendered, rebuilt)` sampled inside the flush
     /// after the async drain (RT-18): a completion drained here
     /// that merges `Rebuild` counts as rebuilt even when the
@@ -244,7 +244,7 @@ impl<A: Application> Runtime<A> {
     /// cualquier valor en 1..=1000). No afirma sincronización
     /// con el refresco físico: es un intervalo de temporizador.
     pub fn set_target_frame_rate(&mut self, hz: u32) -> io::Result<()> {
-        self.ensure_not_terminated("configurar el ritmo de frames")?;
+        self.ensure_not_terminated("configure the frame rate")?;
         if hz == 0 || hz > 1000 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -306,7 +306,7 @@ impl<A: Application> Runtime<A> {
     /// (resets the time reference to avoid accumulating debt)
     /// and errors if terminated.
     pub fn tick(&mut self, now: Instant) -> io::Result<FrameOutcome> {
-        self.ensure_not_terminated("ejecutar un tick")?;
+        self.ensure_not_terminated("run a tick")?;
         if now > self.now_hint {
             self.now_hint = now;
         }
@@ -358,7 +358,7 @@ impl<A: Application> Runtime<A> {
         // when continuous hover crosses the delay.
         let mut tooltip_announced_now = false;
         if let Some(id) = self.hovered_button
-            && self.tooltip_anchors.contains(&id)
+            && self.tooltip_anchors.iter().any(|(anchor, _)| *anchor == id)
             && self.hover_tooltip_announced != Some(id)
             && let Some(since) = self.hover_since
             && now.saturating_duration_since(since) >= crate::widgets::TOOLTIP_DELAY
@@ -418,7 +418,7 @@ impl<A: Application> Runtime<A> {
     /// suspensión sí ejecuta y conserva la invalidación; tras
     /// terminar devuelve error sin ejecutar el closure.
     pub fn update(&mut self, update: impl FnOnce(&mut A) -> bool) -> io::Result<bool> {
-        self.ensure_not_terminated("actualizar la aplicación")?;
+        self.ensure_not_terminated("update the application")?;
         let changed = update(&mut self.application);
         if changed {
             self.invalidate();

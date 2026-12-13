@@ -84,7 +84,7 @@ impl<A: Application> Runtime<A> {
             (self.hovered_button, self.hover_since),
             (Some(id), Some(_))
                 if self.hover_tooltip_announced != Some(id)
-                    && self.tooltip_anchors.contains(&id)
+                    && self.tooltip_anchors.iter().any(|(anchor, _)| *anchor == id)
         )
     }
 

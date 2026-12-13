@@ -103,30 +103,68 @@ fn demo_key() -> WidgetKey {
     WidgetKey::new("gallery-reactive", "demo")
 }
 
+/// Execution counters per retained counter, persisted in the state store
+/// so root rebuilds keep counting. The label shows actual factory runs.
+#[derive(Clone)]
+struct CounterExecutions {
+    amber: Arc<AtomicUsize>,
+    blue: Arc<AtomicUsize>,
+}
+
+impl CounterExecutions {
+    fn new() -> Self {
+        Self {
+            amber: Arc::new(AtomicUsize::new(0)),
+            blue: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn for_name(&self, name: &str) -> Arc<AtomicUsize> {
+        if name == "Blue" {
+            self.blue.clone()
+        } else {
+            self.amber.clone()
+        }
+    }
+}
+
+/// One retained counter (M04.3): `ctx.retained` establishes its component
+/// scope, so local keys derive from the boundary directly.
+#[derive(Clone)]
 struct Counter {
     name: &'static str,
     step: u32,
     total: Signal<u32>,
+    executions: Arc<AtomicUsize>,
 }
 
 impl Counter {
-    fn new(name: &'static str, step: u32, total: Signal<u32>) -> Self {
-        Self { name, step, total }
+    fn new(
+        name: &'static str,
+        step: u32,
+        total: Signal<u32>,
+        executions: Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            name,
+            step,
+            total,
+            executions,
+        }
     }
 }
 
 impl crate::CtxWidget for Counter {
     fn build_with_context(self, ctx: &mut BuildContext) -> View {
-        ctx.with_component(self.name, |ctx| {
-            let value = ctx.signal(&ctx.local_key("count"), || 0u32);
-            let count = ctx.observe(&value);
-            let label = format!("{}: {count} (+{})", self.name, self.step);
-            crate::ui!(ctx; Button(label) {
-                on_click: move || {
-                    value.update(|n| *n += self.step);
-                    self.total.update(|n| *n += self.step);
-                }
-            })
+        let builds = self.executions.fetch_add(1, Ordering::SeqCst) + 1;
+        let value = ctx.signal(&ctx.local_key("count"), || 0u32);
+        let count = ctx.observe(&value);
+        let label = format!("{}: {count} (+{}) · builds {builds}", self.name, self.step);
+        crate::ui!(ctx; Button(label) {
+            on_click: move || {
+                value.update(|n| *n += self.step);
+                self.total.update(|n| *n += self.step);
+            }
         })
     }
 }
@@ -136,30 +174,56 @@ fn keyed_counters(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
         let total = ctx.signal(&ctx.local_key("total"), || 0u32);
         let reverse = ctx.signal(&ctx.local_key("reverse"), || false);
         let visible = ctx.signal(&ctx.local_key("visible"), || true);
+        let executions = ctx
+            .state::<CounterExecutions>(&ctx.local_key("executions"), CounterExecutions::new)
+            .clone();
         let show = ctx.observe(&visible);
         let mut items = [("Amber", 1), ("Blue", 2)];
         if ctx.observe(&reverse) {
             items.reverse();
         }
-        let sum = ctx.observe(&total);
+        let root_builds = ctx.diagnostics().root_build_executions;
+        // The shared total is its own retained boundary: counter clicks
+        // rebuild it (and the clicked counter) without the root or the
+        // other counter factory executing.
+        let total_region = {
+            let total = total.clone();
+            ctx.retained("total", move |ctx| {
+                let sum = ctx.observe(&total);
+                crate::ui! { Text(format!("Shared total: {sum}")) }
+            })
+        };
         let toggle = if show { "Remove Blue" } else { "Restore Blue" };
-        let content = crate::ui!(ctx; Column {
-            spacing: 6.0,
-            Text(format!("Shared total: {sum}"))
-            for (name, step) in items {
-                if show || name != "Blue" {
-                    Counter(name, step, total.clone())
-                }
+        let mut content = Column::new()
+            .spacing(6)
+            .child(total_region)
+            .child(crate::Text::new(format!(
+                "Root builds at last root rebuild: {root_builds}"
+            )));
+        for (name, step) in items {
+            if show || name != "Blue" {
+                let total = total.clone();
+                let counter_executions = executions.for_name(name);
+                let counter = Counter::new(name, step, total, counter_executions);
+                content = content.child(ctx.retained(name, move |ctx| {
+                    crate::CtxWidget::build_with_context(counter.clone(), ctx)
+                }));
             }
-            Button("Reverse order") {
-                on_click: move || reverse.update(|v| *v = !*v)
-            }
-            Button(toggle) {
-                on_click: move || visible.update(|v| *v = !*v)
-            }
-        });
+        }
+        let reverse = reverse.clone();
+        content = content.child(
+            Button::new("Reverse order")
+                .callback(ctx, "reverse-order", move || reverse.update(|v| *v = !*v))
+                .build(),
+        );
+        let visible = visible.clone();
+        content = content.child(
+            Button::new(toggle)
+                .callback(ctx, "toggle-blue", move || visible.update(|v| *v = !*v))
+                .build(),
+        );
         section(theme, "Keyed counters",
-            "Reverse to keep each count. Restoring Blue resets only its local count.", content)
+            "Each counter is a retained boundary: updating one rebuilds only it and the shared total. Reverse to keep each count. Restoring Blue resets only its local count.", content.build())
     })
 }
 
