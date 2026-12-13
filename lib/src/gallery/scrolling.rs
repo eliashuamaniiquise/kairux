@@ -2,11 +2,13 @@ use super::GalleryApp;
 use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    BuildContext, Column, ExpandableTile, GestureDetector, ListTile, Signal, Slider, Text,
+    BuildContext, Column, ExpandableTile, GestureDetector, ListTile, Row, Signal, Slider, Text,
     VerticalScroll,
     WidgetKey,
 };
-use crate::{Button, ButtonId, ScrollId, SizedBox, View};
+use crate::widgets::{ScrollController, ScrollView};
+use crate::{Button, ButtonId, ScrollDirection, ScrollId, ScrollPhysics, SizedBox, View};
+use std::time::Duration;
 
 pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let _ = app;
@@ -39,6 +41,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
 
     #[derive(Clone)]
     struct ArenaDemo {
+        controller: ScrollController,
+        observed: bool,
+        horizontal_offset: Signal<f32>,
         clicks: Signal<u32>,
         doubles: Signal<u32>,
         longs: Signal<u32>,
@@ -46,8 +51,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         scale: Signal<f32>,
         rotation: Signal<f32>,
     }
+    let arena_key = WidgetKey::new("gallery-scrolling", "arena");
     let arena = ctx
-        .state::<ArenaDemo>(&WidgetKey::new("gallery-scrolling", "arena"), || ArenaDemo {
+        .state::<ArenaDemo>(&arena_key, || ArenaDemo {
+            controller: ScrollController::new(ScrollId(69)),
+            observed: false,
+            horizontal_offset: Signal::new(0.0),
             clicks: Signal::new(0),
             doubles: Signal::new(0),
             longs: Signal::new(0),
@@ -56,6 +65,17 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             rotation: Signal::new(0.0),
         })
         .clone();
+    if !arena.observed {
+        let offset_signal = arena.horizontal_offset.clone();
+        arena
+            .controller
+            .observe_metrics(move |metrics| {
+                offset_signal.set(metrics.primary_offset());
+            });
+        if let Some(state) = ctx.state_mut_existing::<ArenaDemo>(&arena_key) {
+            state.observed = true;
+        }
+    }
     let arena_clicks = ctx.observe(&arena.clicks);
     let arena_doubles = ctx.observe(&arena.doubles);
     let arena_longs = ctx.observe(&arena.longs);
@@ -163,6 +183,62 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .build(ctx),
                 ),
             ),
+        ))
+        .child(section(
+            theme,
+            "ScrollView: horizontal, physics and controller",
+            "Drag sideways, or drive it with the controller buttons. The offset label follows observer metrics.",
+            Column::new()
+                .spacing(8)
+                .child(
+                    SizedBox::new()
+                        .size(super::page_width(ctx), 70)
+                        .child(
+                            ScrollView::new(ScrollId(69))
+                                .direction(ScrollDirection::Horizontal)
+                                .physics(ScrollPhysics::Bouncing)
+                                .controller(arena.controller.clone())
+                                .child(
+                                    Row::new().children((1..=16).map(|i| {
+                                        SizedBox::new()
+                                            .size(90, 70)
+                                            .child(Text::new(format!("H{i:02}")))
+                                    })),
+                                )
+                                .build(ctx),
+                        ),
+                )
+                .child(
+                    Text::new(format!(
+                        "Horizontal offset: {:.0}",
+                        ctx.observe(&arena.horizontal_offset)
+                    ))
+                    .color(theme.colors.on_surface),
+                )
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(
+                            Button::new("Jump to end").callback(ctx, "scroll-jump-end", {
+                                let controller = arena.controller.clone();
+                                move || controller.jump_to_xy(1_000_000_000.0, 0.0)
+                            }),
+                        )
+                        .child(
+                            Button::new("Animate to start").callback(ctx, "scroll-anim-start", {
+                                let controller = arena.controller.clone();
+                                move || {
+                                    controller.animate_to_xy(0.0, 0.0, Duration::from_millis(300))
+                                }
+                            }),
+                        )
+                        .child(
+                            Button::new("Stop").callback(ctx, "scroll-stop", {
+                                let controller = arena.controller.clone();
+                                move || controller.stop()
+                            }),
+                        ),
+                ),
         ))
         .child(section(
             theme,

@@ -382,6 +382,7 @@ fn dispatch_scroll_inside_and_outside_the_viewport() {
             x: 0,
             y: 10,
             delta: 20,
+            horizontal_delta: 0,
         })
         .unwrap();
     assert_eq!(outside, EventOutcome::new(false, false));
@@ -391,6 +392,7 @@ fn dispatch_scroll_inside_and_outside_the_viewport() {
             x: 0,
             y: 20,
             delta: 20,
+            horizontal_delta: 0,
         })
         .unwrap();
     assert_eq!(inside, EventOutcome::new(true, false));

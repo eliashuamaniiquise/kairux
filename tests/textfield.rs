@@ -546,6 +546,7 @@ fn gallery_textfields_are_real_and_independent() {
                 x: 320,
                 y: 200,
                 delta: 200,
+                horizontal_delta: 0,
             })
             .unwrap();
         runtime.render().unwrap();
@@ -726,6 +727,7 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
             x: rect.0 + rect.2 / 2,
             y,
             delta: 120,
+            horizontal_delta: 0,
         })
         .unwrap();
     runtime.render().unwrap();

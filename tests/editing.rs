@@ -569,6 +569,7 @@ fn gallery_editors_are_real_and_independent() {
                 x: 320,
                 y: 500,
                 delta: 350,
+                horizontal_delta: 0,
             })
             .unwrap();
         runtime.render().unwrap();

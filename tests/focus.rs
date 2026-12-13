@@ -367,6 +367,7 @@ fn focus_clears_when_row_leaves_built_window_but_state_retains() {
             x: 20,
             y: 100,
             delta: 4800,
+            horizontal_delta: 0,
         })
         .unwrap();
     runtime.render().unwrap();
@@ -390,6 +391,7 @@ fn focus_clears_when_row_leaves_built_window_but_state_retains() {
             x: 20,
             y: 100,
             delta: -4800,
+            horizontal_delta: 0,
         })
         .unwrap();
     runtime.render().unwrap();

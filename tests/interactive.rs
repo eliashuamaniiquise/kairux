@@ -637,6 +637,7 @@ fn gallery_interactive_screen_drives_real_controls() {
                 x: 320,
                 y: 500,
                 delta: 200,
+                horizontal_delta: 0,
             })
             .unwrap();
         runtime.render().unwrap();
@@ -797,6 +798,7 @@ fn slider_drag_wins_over_scroll_and_scroll_wins_outside() {
             x: 160,
             y: 250,
             delta: 60,
+            horizontal_delta: 0,
         })
         .unwrap();
     assert!(

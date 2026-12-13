@@ -613,6 +613,7 @@ fn scroll_within_built_window_skips_rebuild() {
             x: 20,
             y: 100,
             delta: -10,
+            horizontal_delta: 0,
         })
         .unwrap();
     assert!(outcome.render_needed, "repinta con el nuevo offset");
@@ -630,6 +631,7 @@ fn scroll_within_built_window_skips_rebuild() {
             x: 20,
             y: 100,
             delta: 4000,
+            horizontal_delta: 0,
         })
         .unwrap();
     assert!(outcome.rebuilt);
