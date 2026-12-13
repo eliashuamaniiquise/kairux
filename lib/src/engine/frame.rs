@@ -1656,6 +1656,14 @@ impl Frame {
             self.detector_areas.clear();
             self.pressed = None;
         }
+        // Snap sub-thousandth residuals (f32 cancellation noise from
+        // `delta - applied`) to zero: callers branch on an exactly
+        // zero remainder to distinguish a bound hit from full
+        // consumption, and noise there killed ballistic flings
+        // after their first step.
+        if remaining.abs() < 0.001 {
+            remaining = 0.0;
+        }
         let consumed = if component == 0 {
             (consumed_component, 0.0)
         } else {
