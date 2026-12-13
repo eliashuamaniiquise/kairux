@@ -22,8 +22,8 @@ mod composition;
 mod effects;
 mod glyph_atlas;
 mod path_mask_cache;
-mod vector;
 mod texture_cache;
+mod vector;
 pub(super) mod vulkan;
 
 use std::io::{self, Write};
@@ -225,6 +225,14 @@ pub(crate) struct GpuBackend {
     pending_present: Option<(usize, usize)>,
     swapchain_dirty: bool,
     mirror_valid: bool,
+    /// Deferred execution error from `finish_frame`
+    /// (present/readback): surfaced by the next
+    /// `execute`/`execute_partial` call instead of being
+    /// swallowed (REN-03, Phase M00.1).
+    deferred_error: Option<GpuError>,
+    /// Whether the last execution error is in a class the
+    /// `Auto` policy may recover from on the CPU backend.
+    last_execution_fallback: bool,
     readback_enabled: bool,
     image_pipeline: Option<GpuImagePipeline>,
     image_stencil_pipeline: Option<GpuImagePipeline>,
@@ -402,6 +410,8 @@ impl GpuBackend {
             pending_present: None,
             swapchain_dirty: false,
             mirror_valid: true,
+            deferred_error: None,
+            last_execution_fallback: false,
             readback_enabled: true,
             image_pipeline: None,
             image_stencil_pipeline: None,
@@ -870,6 +880,38 @@ impl Drop for GpuBackend {
     }
 }
 
+/// Error-class contract for GPU execution failures
+/// (REN-03, Phase M00.1):
+/// - *scene unsupported* is rejected pre-execution by
+///   `unsupported_op` (strict Gpu fails there, Auto may
+///   transition before any draw);
+/// - *device lost / out-of-memory / surface lost / pool
+///   exhaustion* are fallback-eligible in `Auto` (the
+///   Frame re-executes the same list on CPU);
+/// - everything else (font errors, loader/symbol errors,
+///   unexpected Vulkan codes) propagates as a render error
+///   in every mode — never reported as success.
+fn gpu_error_fallback_eligible(error: &GpuError) -> bool {
+    match error {
+        GpuError::Vk(code, _) => matches!(
+            *code,
+            VK_ERROR_DEVICE_LOST
+                | VK_ERROR_OUT_OF_HOST_MEMORY
+                | VK_ERROR_OUT_OF_DEVICE_MEMORY
+                | VK_ERROR_SURFACE_LOST_KHR
+        ),
+        GpuError::Unsupported(_) => true,
+        _ => false,
+    }
+}
+
+fn gpu_error_to_frame_error(error: GpuError) -> FontManagerError {
+    match error {
+        GpuError::Font(inner) => inner,
+        other => FontManagerError::Unsupported(format!("GPU execution failed: {other}")),
+    }
+}
+
 impl RenderBackend for GpuBackend {
     fn name(&self) -> &'static str {
         "gpu-vulkan"
@@ -898,12 +940,32 @@ impl RenderBackend for GpuBackend {
         commands: &[DrawCommand],
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError> {
-        let started = Instant::now();
-        if let Err(error) = self.execute_inner(commands, fonts) {
-            self.stats.note_error(&error);
+        // A present/readback error deferred from the
+        // previous finish_frame surfaces now (REN-03):
+        // the frame that produced it was never presented,
+        // but the error must not vanish.
+        if let Some(deferred) = self.deferred_error.take() {
+            self.last_execution_fallback = gpu_error_fallback_eligible(&deferred);
+            return Err(gpu_error_to_frame_error(deferred));
         }
+        let started = Instant::now();
+        let result = self.execute_inner(commands, fonts);
         self.last_raster_duration = started.elapsed();
-        Ok(())
+        match result {
+            Ok(()) => {
+                self.last_execution_fallback = false;
+                Ok(())
+            }
+            Err(error) => {
+                self.stats.note_error(&error);
+                self.last_execution_fallback = gpu_error_fallback_eligible(&error);
+                Err(gpu_error_to_frame_error(error))
+            }
+        }
+    }
+
+    fn execution_error_fallback_eligible(&self) -> bool {
+        self.last_execution_fallback
     }
 
     fn finish_frame(&mut self) {
@@ -919,6 +981,11 @@ impl RenderBackend for GpuBackend {
         }
         if let Err(error) = self.readback() {
             self.stats.note_error(&error);
+            // Deferred: surfaces on the next execute()
+            // (REN-03) instead of vanishing here.
+            if self.deferred_error.is_none() {
+                self.deferred_error = Some(error);
+            }
         }
     }
 
@@ -1109,6 +1176,10 @@ impl RenderBackend for GpuBackend {
         if self.swapchain.is_none() || self.persistent.is_none() {
             return self.execute(commands, fonts);
         }
+        if let Some(deferred) = self.deferred_error.take() {
+            self.last_execution_fallback = gpu_error_fallback_eligible(&deferred);
+            return Err(gpu_error_to_frame_error(deferred));
+        }
         // Intersect damage rects into one logical clip
         // (bbox): disjoint rects still repaint correctly
         // because every command re-executes under the
@@ -1140,7 +1211,11 @@ impl RenderBackend for GpuBackend {
                 // Fall back to a full frame next time: the
                 // persistent contents are no longer trusted.
                 self.persistent_valid = false;
-                Ok(())
+                // REN-03: propagate (Frame may re-execute
+                // on CPU under Auto) instead of reporting
+                // success for a frame that did not present.
+                self.last_execution_fallback = gpu_error_fallback_eligible(&error);
+                Err(gpu_error_to_frame_error(error))
             }
         }
     }
@@ -1185,6 +1260,9 @@ impl RenderBackend for GpuBackend {
     fn readback(&mut self) {
         if let Err(error) = self.readback() {
             self.stats.note_error(&error);
+            if self.deferred_error.is_none() {
+                self.deferred_error = Some(error);
+            }
         }
     }
 
@@ -1331,9 +1409,7 @@ impl GpuBackend {
 
     fn attach_native(&mut self, surface: &crate::NativeSurface) -> bool {
         if let crate::NativeSurface::Android {
-            offset_x,
-            offset_y,
-            ..
+            offset_x, offset_y, ..
         } = surface
         {
             self.present_offset = (*offset_x, *offset_y);
@@ -1592,6 +1668,9 @@ impl GpuBackend {
                 Ok(f) => f,
                 Err(error) => {
                     self.stats.note_error(&error);
+                    if self.deferred_error.is_none() {
+                        self.deferred_error = Some(error);
+                    }
                     return;
                 }
             };
@@ -1606,6 +1685,15 @@ impl GpuBackend {
                     self.stats
                         .note_error(&GpuError::Vk(other, "vkQueuePresentKHR"));
                     self.swapchain_dirty = true;
+                    // Failure-class present errors (device
+                    // lost, OOM, surface lost) defer to the
+                    // next execute() so Auto can fall back
+                    // (REN-03); OUT_OF_DATE/SUBOPTIMAL stay
+                    // handled by swapchain recreation above.
+                    let error = GpuError::Vk(other, "vkQueuePresentKHR");
+                    if gpu_error_fallback_eligible(&error) && self.deferred_error.is_none() {
+                        self.deferred_error = Some(error);
+                    }
                 }
             }
             self.last_present_slot = slot_idx;
@@ -3317,7 +3405,9 @@ impl GpuBackend {
     /// swapchain path remains available).
     fn rebuild_persistent(&mut self) {
         self.destroy_persistent();
-        let Some(sc) = self.swapchain.as_ref() else { return };
+        let Some(sc) = self.swapchain.as_ref() else {
+            return;
+        };
         if sc.caps.supported_usage_flags & VK_IMAGE_USAGE_TRANSFER_DST_BIT == 0 {
             // Cannot copy into this surface's images.
             return;
@@ -3340,7 +3430,9 @@ impl GpuBackend {
         } else {
             (sc_width, sc_height)
         };
-        let Some(passes) = self.passes_present.as_ref() else { return };
+        let Some(passes) = self.passes_present.as_ref() else {
+            return;
+        };
         let (rp_clear, rp_load, rp_text) = (passes.clear, passes.load, passes.text);
         let color = match GpuImage::create_color_scratch(&self.ctx, width, height, format) {
             Ok(c) => c,
@@ -3355,8 +3447,15 @@ impl GpuBackend {
             Err(_) => return,
         };
         let scratch_view = text_scratch.view;
-        let fb_clear = create_framebuffer(&self.ctx, rp_clear, &[color.view, depth.view], width, height);
-        let fb_load = create_framebuffer(&self.ctx, rp_load, &[color.view, depth.view], width, height);
+        let fb_clear = create_framebuffer(
+            &self.ctx,
+            rp_clear,
+            &[color.view, depth.view],
+            width,
+            height,
+        );
+        let fb_load =
+            create_framebuffer(&self.ctx, rp_load, &[color.view, depth.view], width, height);
         let fb_text = create_framebuffer(
             &self.ctx,
             rp_text,
@@ -3878,12 +3977,8 @@ impl GpuBackend {
                 bottom: item.clip.3 as usize,
             };
             let geom_started = Instant::now();
-            let prepared = super::super::raster::prepare_path_contours(
-                path,
-                transform,
-                paint,
-                self.density,
-            );
+            let prepared =
+                super::super::raster::prepare_path_contours(path, transform, paint, self.density);
             let Some((contours, rule)) = prepared else {
                 ready.push(ReadyMask {
                     key: item.key,
@@ -3896,8 +3991,7 @@ impl GpuBackend {
                 });
                 continue;
             };
-            let geometry =
-                super::super::raster::path_geometry_from_contours(&contours, rule, clip);
+            let geometry = super::super::raster::path_geometry_from_contours(&contours, rule, clip);
             self.stats.vector_geometry_duration += geom_started.elapsed();
             let Some(geometry) = geometry else {
                 ready.push(ReadyMask {
@@ -4030,204 +4124,199 @@ impl GpuBackend {
                 }
                 staging.unmap(&self.ctx);
             }
-        // Grow coverage buffers BEFORE recording any
-        // dispatch/copy (recreating a buffer here
-        // would destroy a handle an already-recorded
-        // copy reads), and pack every job's edges
-        // into the shared edge buffer at cumulative
-        // offsets: host uploads must all land before
-        // the submission executes, or later jobs'
-        // edges would overwrite earlier dispatches.
-        let mut gpu_edge_offsets: Vec<u64> = vec![0; ready.len()];
-        let mut gpu_out_offsets: Vec<u32> = vec![0; ready.len()];
-        {
-            let (mut total_edges, mut total_out) = (0usize, 0usize);
-            for item in &ready {
-                if let ReadyPayload::Gpu { edges, .. } = &item.payload {
-                    total_edges +=
-                        edges.len() * std::mem::size_of::<self::vector::GpuEdge>();
-                    let row_words = (item.w as usize).div_ceil(4);
-                    total_out += row_words * item.h as usize * 4;
-                }
-            }
-            if total_edges > 0
-                && let Some(rt) = self.coverage.get(&self.ctx)
+            // Grow coverage buffers BEFORE recording any
+            // dispatch/copy (recreating a buffer here
+            // would destroy a handle an already-recorded
+            // copy reads), and pack every job's edges
+            // into the shared edge buffer at cumulative
+            // offsets: host uploads must all land before
+            // the submission executes, or later jobs'
+            // edges would overwrite earlier dispatches.
+            let mut gpu_edge_offsets: Vec<u64> = vec![0; ready.len()];
+            let mut gpu_out_offsets: Vec<u32> = vec![0; ready.len()];
             {
-                rt.ensure_buffers(&self.ctx, total_edges, total_out)?;
-                let mut offset = 0u64;
-                let mut out_words = 0u32;
-                for (slot, item) in ready.iter().enumerate() {
+                let (mut total_edges, mut total_out) = (0usize, 0usize);
+                for item in &ready {
                     if let ReadyPayload::Gpu { edges, .. } = &item.payload {
-                        gpu_edge_offsets[slot] = offset;
-                        gpu_out_offsets[slot] = out_words;
-                        rt.upload_edges(&self.ctx, offset, edges)?;
-                        offset +=
-                            (edges.len() * std::mem::size_of::<self::vector::GpuEdge>())
-                                as u64;
-                        out_words +=
-                            ((item.w as usize).div_ceil(4) * item.h as usize) as u32;
+                        total_edges += edges.len() * std::mem::size_of::<self::vector::GpuEdge>();
+                        let row_words = (item.w as usize).div_ceil(4);
+                        total_out += row_words * item.h as usize * 4;
+                    }
+                }
+                if total_edges > 0
+                    && let Some(rt) = self.coverage.get(&self.ctx)
+                {
+                    rt.ensure_buffers(&self.ctx, total_edges, total_out)?;
+                    let mut offset = 0u64;
+                    let mut out_words = 0u32;
+                    for (slot, item) in ready.iter().enumerate() {
+                        if let ReadyPayload::Gpu { edges, .. } = &item.payload {
+                            gpu_edge_offsets[slot] = offset;
+                            gpu_out_offsets[slot] = out_words;
+                            rt.upload_edges(&self.ctx, offset, edges)?;
+                            offset +=
+                                (edges.len() * std::mem::size_of::<self::vector::GpuEdge>()) as u64;
+                            out_words += ((item.w as usize).div_ceil(4) * item.h as usize) as u32;
+                        }
                     }
                 }
             }
-        }
-        let coverage_started = Instant::now();
-        let mut any_gpu = false;
-        // SAFETY: own command resources; each chunk is
-        // submitted and waited before its descriptor sets
-        // are freed and the buffer is reset for the next
-        // chunk. Copies stay inside each mask's extent.
-        unsafe {
-            for chunk_start in (0..ready.len()).step_by(64) {
-                self.commands.wait_previous(&self.ctx)?;
-                self.commands.begin(&self.ctx)?;
-                let cmd = self.commands.buffer;
-                let lib = &self.ctx.lib;
-                let barrier_fn = lib.dev(&lib.cmd_pipeline_barrier, "vkCmdPipelineBarrier")?;
-                // Pass 1 (GPU jobs only): one batched set of
-                // dispatches between chunk barriers; jobs
-                // write disjoint regions of the packed
-                // output buffer selected by push offsets.
-                if ready
-                    .iter()
-                    .skip(chunk_start)
-                    .take(64)
-                    .any(|i| matches!(i.payload, ReadyPayload::Gpu { .. }))
-                {
-                    any_gpu = true;
-                    let rt = self
-                        .coverage
-                        .get(&self.ctx)
-                        .expect("coverage runtime created at decision");
-                    rt.chunk_begin_barriers(&self.ctx, cmd)?;
-                    for (slot, item) in
-                        ready.iter().enumerate().skip(chunk_start).take(64)
+            let coverage_started = Instant::now();
+            let mut any_gpu = false;
+            // SAFETY: own command resources; each chunk is
+            // submitted and waited before its descriptor sets
+            // are freed and the buffer is reset for the next
+            // chunk. Copies stay inside each mask's extent.
+            unsafe {
+                for chunk_start in (0..ready.len()).step_by(64) {
+                    self.commands.wait_previous(&self.ctx)?;
+                    self.commands.begin(&self.ctx)?;
+                    let cmd = self.commands.buffer;
+                    let lib = &self.ctx.lib;
+                    let barrier_fn = lib.dev(&lib.cmd_pipeline_barrier, "vkCmdPipelineBarrier")?;
+                    // Pass 1 (GPU jobs only): one batched set of
+                    // dispatches between chunk barriers; jobs
+                    // write disjoint regions of the packed
+                    // output buffer selected by push offsets.
+                    if ready
+                        .iter()
+                        .skip(chunk_start)
+                        .take(64)
+                        .any(|i| matches!(i.payload, ReadyPayload::Gpu { .. }))
                     {
-                        if let ReadyPayload::Gpu {
-                            edges,
-                            fill_rule,
-                            samples,
-                        } = &item.payload
-                        {
-                            rt.dispatch(
-                                &self.ctx,
-                                cmd,
-                                (gpu_edge_offsets[slot] / 16) as u32,
-                                edges.len() as u32,
-                                gpu_out_offsets[slot],
-                                item.w,
-                                item.h,
-                                *fill_rule,
-                                *samples,
-                            )?;
-                            self.stats.vector_dispatches += 1;
+                        any_gpu = true;
+                        let rt = self
+                            .coverage
+                            .get(&self.ctx)
+                            .expect("coverage runtime created at decision");
+                        rt.chunk_begin_barriers(&self.ctx, cmd)?;
+                        for (slot, item) in ready.iter().enumerate().skip(chunk_start).take(64) {
+                            if let ReadyPayload::Gpu {
+                                edges,
+                                fill_rule,
+                                samples,
+                            } = &item.payload
+                            {
+                                rt.dispatch(
+                                    &self.ctx,
+                                    cmd,
+                                    (gpu_edge_offsets[slot] / 16) as u32,
+                                    edges.len() as u32,
+                                    gpu_out_offsets[slot],
+                                    item.w,
+                                    item.h,
+                                    *fill_rule,
+                                    *samples,
+                                )?;
+                                self.stats.vector_dispatches += 1;
+                            }
                         }
+                        rt.chunk_end_barrier(&self.ctx, cmd)?;
                     }
-                    rt.chunk_end_barrier(&self.ctx, cmd)?;
-                }
-                for (slot, item) in ready.iter().enumerate().skip(chunk_start).take(64) {
-                    let Some(image) = &images[slot] else { continue };
-                    let range = VkImageSubresourceRange {
-                        aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
-                        base_mip_level: 0,
-                        level_count: 1,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    };
-                    let barrier_to_dst = VkImageMemoryBarrier {
-                        s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                        p_next: std::ptr::null(),
-                        src_access_mask: 0,
-                        dst_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
-                        old_layout: VK_IMAGE_LAYOUT_UNDEFINED,
-                        new_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        src_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
-                        dst_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
-                        image: image.image,
-                        subresource_range: range,
-                    };
-                    barrier_fn(
-                        cmd,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        0,
-                        0,
-                        std::ptr::null(),
-                        0,
-                        std::ptr::null(),
-                        1,
-                        &barrier_to_dst,
-                    );
-                    // Source selection: CPU staging bytes
-                    // or this job's region of the packed
-                    // compute output buffer (pass 1 above
-                    // recorded every dispatch of the chunk).
-                    let (src_buffer, src_offset, row_length) = match &item.payload {
-                        ReadyPayload::Cpu(_) => (staging.buffer, offsets[slot], item.w),
-                        ReadyPayload::Gpu { .. } => {
-                            let rt = self
-                                .coverage
-                                .runtime
-                                .as_ref()
-                                .expect("coverage runtime created at decision");
-                            (
-                                rt.output_buffer(),
-                                gpu_out_offsets[slot] as u64 * 4,
-                                rt.output_row_texels(item.w),
-                            )
-                        }
-                    };
-                    let copy = VkBufferImageCopy {
-                        buffer_offset: src_offset,
-                        buffer_row_length: row_length,
-                        buffer_image_height: item.h,
-                        image_subresource: VkImageSubresourceLayers {
+                    for (slot, item) in ready.iter().enumerate().skip(chunk_start).take(64) {
+                        let Some(image) = &images[slot] else { continue };
+                        let range = VkImageSubresourceRange {
                             aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
-                            mip_level: 0,
+                            base_mip_level: 0,
+                            level_count: 1,
                             base_array_layer: 0,
                             layer_count: 1,
-                        },
-                        image_offset: VkOffset3D { x: 0, y: 0, z: 0 },
-                        image_extent: VkExtent3D {
-                            width: item.w,
-                            height: item.h,
-                            depth: 1,
-                        },
-                    };
-                    lib.dev(&lib.cmd_copy_buffer_to_image, "vkCmdCopyBufferToImage")?(
-                        cmd,
-                        src_buffer,
-                        image.image,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        1,
-                        &copy,
-                    );
-                    let barrier_to_read = VkImageMemoryBarrier {
-                        dst_access_mask: VK_ACCESS_SHADER_READ_BIT,
-                        old_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        new_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        ..barrier_to_dst
-                    };
-                    barrier_fn(
-                        cmd,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                        0,
-                        0,
-                        std::ptr::null(),
-                        0,
-                        std::ptr::null(),
-                        1,
-                        &barrier_to_read,
-                    );
+                        };
+                        let barrier_to_dst = VkImageMemoryBarrier {
+                            s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                            p_next: std::ptr::null(),
+                            src_access_mask: 0,
+                            dst_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
+                            old_layout: VK_IMAGE_LAYOUT_UNDEFINED,
+                            new_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            src_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+                            dst_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+                            image: image.image,
+                            subresource_range: range,
+                        };
+                        barrier_fn(
+                            cmd,
+                            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            0,
+                            0,
+                            std::ptr::null(),
+                            0,
+                            std::ptr::null(),
+                            1,
+                            &barrier_to_dst,
+                        );
+                        // Source selection: CPU staging bytes
+                        // or this job's region of the packed
+                        // compute output buffer (pass 1 above
+                        // recorded every dispatch of the chunk).
+                        let (src_buffer, src_offset, row_length) = match &item.payload {
+                            ReadyPayload::Cpu(_) => (staging.buffer, offsets[slot], item.w),
+                            ReadyPayload::Gpu { .. } => {
+                                let rt = self
+                                    .coverage
+                                    .runtime
+                                    .as_ref()
+                                    .expect("coverage runtime created at decision");
+                                (
+                                    rt.output_buffer(),
+                                    gpu_out_offsets[slot] as u64 * 4,
+                                    rt.output_row_texels(item.w),
+                                )
+                            }
+                        };
+                        let copy = VkBufferImageCopy {
+                            buffer_offset: src_offset,
+                            buffer_row_length: row_length,
+                            buffer_image_height: item.h,
+                            image_subresource: VkImageSubresourceLayers {
+                                aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+                                mip_level: 0,
+                                base_array_layer: 0,
+                                layer_count: 1,
+                            },
+                            image_offset: VkOffset3D { x: 0, y: 0, z: 0 },
+                            image_extent: VkExtent3D {
+                                width: item.w,
+                                height: item.h,
+                                depth: 1,
+                            },
+                        };
+                        lib.dev(&lib.cmd_copy_buffer_to_image, "vkCmdCopyBufferToImage")?(
+                            cmd,
+                            src_buffer,
+                            image.image,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            1,
+                            &copy,
+                        );
+                        let barrier_to_read = VkImageMemoryBarrier {
+                            dst_access_mask: VK_ACCESS_SHADER_READ_BIT,
+                            old_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            new_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            ..barrier_to_dst
+                        };
+                        barrier_fn(
+                            cmd,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                            0,
+                            0,
+                            std::ptr::null(),
+                            0,
+                            std::ptr::null(),
+                            1,
+                            &barrier_to_read,
+                        );
+                    }
+                    self.commands.submit(&self.ctx)?;
+                    self.commands.wait_previous(&self.ctx)?;
                 }
-                self.commands.submit(&self.ctx)?;
-                self.commands.wait_previous(&self.ctx)?;
             }
-        }
-        if any_gpu {
-            self.stats.vector_coverage_duration += coverage_started.elapsed();
-        }
-        drop(staging);
+            if any_gpu {
+                self.stats.vector_coverage_duration += coverage_started.elapsed();
+            }
+            drop(staging);
         }
         // Descriptor sets + cache insertion.
         for (item, image) in ready.into_iter().zip(images) {
@@ -6276,7 +6365,9 @@ impl GpuBackend {
                             .and_then(|scene| scene.layers.get(cmd_idx))
                             .and_then(|plan| plan.as_ref());
                         match plan {
-                            Some(plan) if plan.retained && plan.entry != self::composition::NO_ENTRY => {
+                            Some(plan)
+                                if plan.retained && plan.entry != self::composition::NO_ENTRY =>
+                            {
                                 // Retained layer (06C.3): surface
                                 // content is still valid; skip
                                 // recording, composite only.
@@ -6659,9 +6750,19 @@ impl GpuBackend {
             }
             let slot_idx = self.frame_index;
             let fence_started = Instant::now();
-            self.frame_slots[slot_idx]
-                .resources
-                .wait_previous(&self.ctx)?;
+            // REN-04 (Phase M00.1, elevated to P0): vertex/
+            // text/vector upload buffers are shared across
+            // frame slots, and prepare/upload below host-
+            // writes (and may destroy/replace) them. Waiting
+            // only this slot's fence raced the other slot's
+            // in-flight submission still reading those
+            // buffers. Wait every slot before prepare: the
+            // upload phase serializes, recording/submit/
+            // present still pipeline afterwards. Per-slot
+            // upload buffers remain the M06 optimization.
+            for slot in &mut self.frame_slots {
+                slot.resources.wait_previous(&self.ctx)?;
+            }
             self.stats.fence_wait_duration = fence_started.elapsed();
             let slot_pool = self.frame_slots[slot_idx].query_pool;
             let written = self.frame_slots[slot_idx].queries_written;
@@ -6729,8 +6830,8 @@ impl GpuBackend {
             // the retained frame into the acquired image.
             if let Some(p) = self.persistent.as_ref() {
                 let (persistent_image, extent, placed) = (p.color.image, p.extent, p.placed);
-                let swap_image = self.swapchain.as_ref().expect("present path").images
-                    [image_index as usize];
+                let swap_image =
+                    self.swapchain.as_ref().expect("present path").images[image_index as usize];
                 self.barrier_image(
                     cmd,
                     persistent_image,
@@ -8359,6 +8460,46 @@ fn color_to_f32(color: Color) -> [f32; 4] {
 mod tests {
     use super::*;
     use crate::core::{Brush, GradientStop, Path, Point};
+
+    #[test]
+    fn gpu_error_classes_distinguish_fallback_from_fatal() {
+        // REN-03 (M00.1): device-lost/OOM/surface-lost and
+        // pool exhaustion may recover on CPU under Auto;
+        // font/symbol/loader errors must propagate as-is.
+        for code in [
+            VK_ERROR_DEVICE_LOST,
+            VK_ERROR_OUT_OF_HOST_MEMORY,
+            VK_ERROR_OUT_OF_DEVICE_MEMORY,
+            VK_ERROR_SURFACE_LOST_KHR,
+        ] {
+            assert!(
+                gpu_error_fallback_eligible(&GpuError::Vk(code, "test")),
+                "code {code} must be fallback-eligible"
+            );
+        }
+        assert!(gpu_error_fallback_eligible(&GpuError::Unsupported(
+            "pool exhausted".to_string()
+        )));
+        assert!(!gpu_error_fallback_eligible(&GpuError::Vk(
+            VK_ERROR_OUT_OF_DATE_KHR_RESULT,
+            "test"
+        )));
+        assert!(!gpu_error_fallback_eligible(&GpuError::SymbolMissing(
+            "vkQueueSubmit"
+        )));
+        assert!(!gpu_error_fallback_eligible(&GpuError::LoaderNotFound(
+            "libvulkan.so".to_string()
+        )));
+        // Mapping preserves font errors verbatim and
+        // labels Vulkan failures as unsupported execution.
+        let font_error = gpu_error_to_frame_error(GpuError::Font(
+            crate::typography::FontManagerError::GlyphNotFound('x'),
+        ));
+        assert!(font_error.to_string().contains('x'));
+        let vk_error =
+            gpu_error_to_frame_error(GpuError::Vk(VK_ERROR_DEVICE_LOST, "vkQueueSubmit"));
+        assert!(vk_error.to_string().contains("GPU execution failed"));
+    }
 
     #[test]
     fn pack_gradient_kinds_and_stops() {

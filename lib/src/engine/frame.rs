@@ -1087,6 +1087,27 @@ impl Frame {
             self.backend.finish_frame();
             r
         };
+        // Auto execution-error recovery (REN-03, Phase
+        // M00.1): a fallback-eligible GPU execution failure
+        // (device lost, OOM, surface lost, pool exhaustion)
+        // transitions permanently to CPU and re-executes
+        // the same list once. Strict Gpu never falls back:
+        // the error propagates to the caller.
+        let result = if result.is_err()
+            && self.backend_preference == crate::BackendPreference::Auto
+            && !self.auto_resolved_cpu
+            && self.backend.is_gpu_backend()
+            && self.backend.execution_error_fallback_eligible()
+        {
+            self.transition_to_cpu();
+            partial_raster = false;
+            self.backend.begin_frame();
+            let r = self.backend.execute(list.commands(), &mut self.typography);
+            self.backend.finish_frame();
+            r
+        } else {
+            result
+        };
         if result.is_ok() && !reused_frame {
             // Retain an owned copy of what was executed
             // (bounded: oversized lists are not retained).

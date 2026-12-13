@@ -148,6 +148,16 @@ pub(super) trait RenderBackend {
     /// presentation: the framebuffer is ready when `execute` ends).
     fn finish_frame(&mut self);
 
+    /// Whether the most recent execution error belongs to a
+    /// class the `Auto` policy may recover from by falling
+    /// back to CPU (device lost, out of memory, surface
+    /// lost, pool exhaustion). Phase M00.1 (REN-03): GPU
+    /// execution errors were previously swallowed as `Ok`,
+    /// so this distinction had nowhere to live.
+    fn execution_error_fallback_eligible(&self) -> bool {
+        false
+    }
+
     /// Rasterization duration of the last `execute`.
     fn last_raster_duration(&self) -> Duration;
 
