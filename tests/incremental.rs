@@ -189,7 +189,14 @@ fn reuse_previous_skips_execution_on_static_frame() {
 
 #[test]
 fn cpu_partial_matches_full_render_after_mutations() {
-    let mut runtime = Runtime::new(config(), MutApp { step: 0 }).unwrap();
+    // CPU partial raster is the feature under test: force
+    // the CPU backend (Auto may now resolve to GPU, 06F).
+    fn cpu_config() -> AppConfig {
+        "width = 320\nheight = 300\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse()
+            .unwrap()
+    }
+    let mut runtime = Runtime::new(cpu_config(), MutApp { step: 0 }).unwrap();
     runtime.render().unwrap();
     // Last-row-only change (step 20): damage stays local.
     runtime.application_mut().step = 20;
@@ -204,7 +211,7 @@ fn cpu_partial_matches_full_render_after_mutations() {
         runtime.application_mut().step = step;
         runtime.rebuild().unwrap();
         // Fresh full render of the same final state must match exactly.
-        let mut reference = Runtime::new(config(), MutApp { step }).unwrap();
+        let mut reference = Runtime::new(cpu_config(), MutApp { step }).unwrap();
         reference.render().unwrap();
         {
             let a = runtime.frame().pixels();

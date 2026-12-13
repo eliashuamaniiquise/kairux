@@ -686,6 +686,18 @@ desktop and on a physical Adreno 619 including IME typing).
 full reference measure path for differential testing;
 incremental and full renders are pixel- and hit-area-
 identical across mutation sequences (tested).
+Phase 06F makes backend selection adaptive: `Auto` (the
+default) probes the device once at frame creation —
+Vulkan on eligible hardware, never on software (llvmpipe),
+CPU otherwise — records the reason in diagnostics, and
+transitions permanently to CPU if a scene is GPU-rejected
+(explicit `Gpu` stays strict). The scheduler gained a
+public frame-interval setter for host refresh-rate pacing
+and an opt-in periodic-tick mode for polling apps; pausing
+releases GPU caches for background memory relief. The
+`dashboard` example in `kairux-ejemplos` validates this
+end-to-end (real /proc telemetry, pause/resume, Auto
+selection recorded on a physical Adreno 619).
 
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/

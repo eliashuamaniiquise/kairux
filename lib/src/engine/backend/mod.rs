@@ -88,11 +88,13 @@ pub enum BackendPreference {
 
 /// `VkPhysicalDeviceType` of software (CPU) Vulkan
 /// implementations (llvmpipe and friends).
+#[allow(dead_code)] // used by the vulkan-feature Auto probe
 pub(crate) const CPU_DEVICE_TYPE: i32 = 4;
 
 /// Auto-selection eligibility by device type: hardware
 /// GPU types (integrated/discrete/virtual/other) are
 /// eligible; software CPU implementations are not.
+#[allow(dead_code)] // used by the vulkan-feature Auto probe
 pub(crate) fn auto_gpu_eligible(device_type: i32) -> bool {
     device_type != CPU_DEVICE_TYPE
 }
@@ -166,6 +168,7 @@ pub(super) trait RenderBackend {
 
     /// `VkPhysicalDeviceType` code of the selected device
     /// (-1 when not applicable, e.g. the CPU backend).
+    #[allow(dead_code)] // used by the vulkan-feature Auto probe
     fn device_type_code(&self) -> i32 {
         -1
     }

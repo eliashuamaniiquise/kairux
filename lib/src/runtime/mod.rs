@@ -207,6 +207,15 @@ pub trait Application {
         TickOutcome::default()
     }
 
+    /// Opt-in periodic ticking (06F): when true, the host
+    /// wakes the runtime at the frame interval even without
+    /// animations or pending invalidations, so `tick` can
+    /// poll/refresh on its own cadence (e.g. a dashboard).
+    /// Default false: static apps never wake the host.
+    fn wants_periodic_ticks(&self) -> bool {
+        false
+    }
+
     fn on_click(&mut self, _id: ButtonId) {}
 
     /// Optional vector coverage mode the runtime applies
@@ -972,6 +981,7 @@ impl<A: Application> Runtime<A> {
         if !self.scheduler.animation_active()
             && !self.keyboard_scroll.is_active()
             && self.pending == Invalidation::None
+            && !self.application.wants_periodic_ticks()
         {
             return None;
         }

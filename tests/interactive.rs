@@ -546,8 +546,14 @@ fn slider_disabled_and_initial_normalization() {
 
 #[test]
 fn controls_render_at_fractional_densities() {
+    // Exact-color assertions are CPU-rasterizer specific;
+    // Auto may resolve to GPU on this machine (06F).
+    let cpu_config: AppConfig =
+        "width = 320\nheight = 300\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse()
+            .unwrap();
     let mut runtime = Runtime::new(
-        config(),
+        cpu_config,
         SliderApp {
             clicks: Vec::new(),
             disabled: false,

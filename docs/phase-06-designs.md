@@ -217,6 +217,30 @@ Original design notes:
 
 ## 06F — Adaptive Backend & Frame Scheduling
 
+**Implemented in 06F (`0.0.0-1o`):** `Auto` probes once at
+frame creation — Vulkan on eligible hardware (integrated/
+discrete/virtual GPU types; never software/CPU Vulkan
+implementations such as llvmpipe), CPU otherwise — and an
+Auto-selected GPU backend that rejects a scene transitions
+permanently to CPU (state preserved, retained pixels
+invalidated, reason recorded; never alternating). Explicit
+`Gpu` keeps strict errors. Selection reason is reported in
+`FrameStats`/`DiagnosticsInfo`. Scheduling: hosts already
+block on `Runtime::frame_wait` (no idle wakeups; invalidation
+coalescing was already in place); 06F adds
+`Runtime::set_frame_interval` for host refresh-rate pacing,
+an opt-in `Application::wants_periodic_ticks` for polling
+apps (dashboard-class), and GPU-cache release on pause for
+background memory relief (lazily recreated on resume).
+Verified with the `dashboard` real app on a physical
+Adreno 619 (Auto→`gpu-vulkan` with reason recorded,
+periodic sampling, pause/resume, background/resume cycle)
+and on desktop. Deferred by evidence: blur-sigma quality
+scaling and energy/thermal adaptation (no reliable
+cross-platform signal; quality degradation stays opt-in).
+
+Original design notes:
+
 - Capability profiles from real device facts (already in
   GpuInfo: device class, API version, timestamp support,
   memory budget tier): pick backend per profile, never

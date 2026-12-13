@@ -66,13 +66,32 @@ fn gpu_preference_without_vulkan_feature_errors() {
 #[test]
 fn cpu_preference_and_auto_stay_on_cpu() {
     let view = Custom::from_paint(Scene).build();
-    for preference in [BackendPreference::Cpu, BackendPreference::Auto] {
-        let mut frame = Frame::with_backend_preference(200, 120, Color(10, 10, 10), preference)
-            .expect("CPU/Auto frame");
-        assert_eq!(frame.gpu_info().device_name, "");
-        frame.render(&view).expect("CPU render");
-        assert_eq!(frame.pixels()[60 * 200 + 100], Color(0, 220, 0));
-    }
+    // Explicit Cpu always stays on CPU (no Vulkan info).
+    let mut cpu =
+        Frame::with_backend_preference(200, 120, Color(10, 10, 10), BackendPreference::Cpu)
+            .expect("CPU frame");
+    assert_eq!(cpu.gpu_info().device_name, "");
+    assert_eq!(cpu.backend_reason(), "explicit-cpu");
+    cpu.render(&view).expect("CPU render");
+    assert_eq!(cpu.pixels()[60 * 200 + 100], Color(0, 220, 0));
+    // Auto (06F) resolves once: GPU on eligible hardware,
+    // CPU otherwise; either way the scene renders correctly.
+    let mut auto =
+        Frame::with_backend_preference(200, 120, Color(10, 10, 10), BackendPreference::Auto)
+            .expect("Auto frame");
+    auto.render(&view).expect("Auto render");
+    assert_eq!(auto.pixels()[60 * 200 + 100], Color(0, 220, 0));
+    assert!(
+        matches!(
+            auto.backend_reason(),
+            "auto-gpu-hardware"
+                | "auto-software-gpu"
+                | "auto-gpu-unavailable"
+                | "auto-cpu-no-vulkan-feature"
+        ),
+        "auto reason: {}",
+        auto.backend_reason()
+    );
 }
 
 #[cfg(feature = "vulkan")]

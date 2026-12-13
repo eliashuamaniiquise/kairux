@@ -55,7 +55,8 @@ impl Application for CounterApp {
 }
 
 fn counter_runtime() -> Runtime<CounterApp> {
-    let config: AppConfig = "width = 160\nheight = 90\ntheme = light\nfont = roboto"
+    let config: AppConfig =
+        "width = 160\nheight = 90\ntheme = light\nfont = roboto\nbackend = cpu"
         .parse()
         .unwrap();
     Runtime::new(
@@ -945,7 +946,8 @@ impl Application for AnimatedApp {
 }
 
 fn animated_runtime() -> Runtime<AnimatedApp> {
-    let config: AppConfig = "width = 200\nheight = 120\ntheme = light\nfont = roboto"
+    let config: AppConfig =
+        "width = 200\nheight = 120\ntheme = light\nfont = roboto\nbackend = cpu"
         .parse()
         .unwrap();
     Runtime::new(
@@ -1136,4 +1138,44 @@ fn frame_interval_setter_governs_pacing() {
     assert!(!early.rendered, "no frame before the interval elapses");
     let due = runtime.tick(base + Duration::from_millis(120)).unwrap();
     assert!(due.rendered, "frame due after the 120 Hz interval");
+}
+
+#[test]
+fn periodic_ticks_opt_in_wakes_the_host() {
+    use std::time::{Duration, Instant};
+    // An app that wants periodic ticks (06F dashboard-style)
+    // gets frame waits even with no animation or invalidation;
+    // a static app gets none (host blocks indefinitely).
+    struct PeriodicApp;
+    impl kairux::app::Application for PeriodicApp {
+        fn build(&self, theme: &MaterialTheme) -> View {
+            theme.text("periodic")
+        }
+        fn tick(&mut self, _elapsed: Duration) -> TickOutcome {
+            TickOutcome::new(false, true)
+        }
+        fn wants_periodic_ticks(&self) -> bool {
+            true
+        }
+    }
+    let config: AppConfig = "width = 200\nheight = 120\ntheme = light\nfont = roboto"
+        .parse()
+        .unwrap();
+    let mut runtime = Runtime::new(config, PeriodicApp).unwrap();
+    let base = Instant::now();
+    assert!(
+        runtime.frame_wait(base).is_some(),
+        "periodic opt-in must schedule a wakeup before any tick"
+    );
+    let outcome = runtime.tick(base).unwrap();
+    assert!(outcome.needs_next_frame);
+    assert!(!outcome.rendered, "unchanged tick renders nothing");
+    assert!(runtime.frame_wait(base).is_some());
+
+    let idle = animated_runtime();
+    assert_eq!(
+        idle.frame_wait(base),
+        None,
+        "static app (no opt-in) must not wake the host"
+    );
 }
