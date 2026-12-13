@@ -455,9 +455,8 @@ impl<A: Application> HostState<A> {
                 // so left/top are the system-bar areas of
                 // the window outside the drawable frame.
                 if self.density > 0.0 {
-                    let inset = |physical: i32| -> f32 {
-                        (physical.max(0) as f32 / self.density).max(0.0)
-                    };
+                    let inset =
+                        |physical: i32| -> f32 { (physical.max(0) as f32 / self.density).max(0.0) };
                     self.runtime.set_window_insets(kairux::WindowInsets {
                         left: inset(left),
                         top: inset(top),
@@ -612,14 +611,15 @@ unsafe extern "C" fn cb_on_destroy<A: Application>(activity: *mut ANativeActivit
     if activity.is_null() {
         return;
     }
-    let raw = unsafe { (*activity).instance };
+    // SEC-01 (Phase M00.1): detach under HOST_LOCK first
+    // (see detach_host_state_for_destroy), then drop
+    // outside the lock. Previously this cleared and freed
+    // without the lock, racing worker wakes that had
+    // already loaded the state pointer.
+    let raw = super::jni_bridge::detach_host_state_for_destroy(activity);
     if raw.is_null() {
         return;
     }
-    // First null the association: no later callback can
-    // recover the state.
-    super::jni_bridge::clear_host_state();
-    unsafe { (*activity).instance = std::ptr::null_mut() };
     let mut state = unsafe { Box::from_raw(raw as *mut HostState<A>) };
     if let Err(error) = state.runtime.terminate() {
         log_info(&format!("terminate failed: {error}"));
@@ -796,6 +796,10 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
         let callbacks = (*activity).callbacks;
         if callbacks.is_null() {
             log_info("activity has no callback table");
+            // SEC-02 (Phase M00.1): the global was already
+            // registered above; clear it before freeing so
+            // HOST_STATE never dangles at freed memory.
+            super::jni_bridge::clear_host_state();
             drop(Box::from_raw(raw as *mut HostState<A>));
             (*activity).instance = std::ptr::null_mut();
             return;
