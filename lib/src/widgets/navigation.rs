@@ -14,6 +14,18 @@
 //! because widget state is keyed (`WidgetKey`), scroll by
 //! `ScrollId`, and bindings are re-registered each build;
 //! navigation itself never resets those stores.
+//!
+//! Transitions (Phase 07F): every mutating operation
+//! records a [`NavTransition`] (kind, from, to) readable
+//! once via `take_transition`. Apps render it with
+//! `AnimatedSwitcher`/`transition_pair`: the incoming
+//! screen (`current()`) is the live one — its state,
+//! bindings and events are active and it is painted (and
+//! hit-tested) on top — while the outgoing screen is a
+//! snapshot retained only until its transition completes.
+//! Consecutive operations simply overwrite the record and
+//! retarget the switcher from the current incoming view;
+//! Back goes through the same `pop` path.
 
 use std::sync::Mutex;
 
@@ -22,9 +34,27 @@ use std::sync::Mutex;
 /// `S` is the screen type (typically an enum), `R` the
 /// result type a popped screen hands back (`()` when
 /// results are not used).
+/// What kind of navigation just happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavKind {
+    Push,
+    Pop,
+    Replace,
+}
+
+/// A recorded navigation change (Phase 07F): the screen
+/// left (`from`), the screen now active (`to`) and how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavTransition<S> {
+    pub kind: NavKind,
+    pub from: S,
+    pub to: S,
+}
+
 pub struct Navigator<S, R = ()> {
     stack: Vec<S>,
     result: Mutex<Option<R>>,
+    transition: Mutex<Option<NavTransition<S>>>,
 }
 
 impl<S, R> Clone for Navigator<S, R>
@@ -36,6 +66,7 @@ where
         Self {
             stack: self.stack.clone(),
             result: Mutex::new(self.lock_result().clone()),
+            transition: Mutex::new(self.lock_transition().clone()),
         }
     }
 }
@@ -46,7 +77,23 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
         Self {
             stack: vec![root],
             result: Mutex::new(None),
+            transition: Mutex::new(None),
         }
+    }
+
+    fn record(&self, kind: NavKind, from: S, to: S) {
+        *self.lock_transition() = Some(NavTransition { kind, from, to });
+    }
+
+    /// Takes the last recorded transition, if any (read
+    /// once; consecutive operations overwrite it).
+    pub fn take_transition(&self) -> Option<NavTransition<S>> {
+        self.lock_transition().take()
+    }
+
+    /// Peeks at the last recorded transition.
+    pub fn peek_transition(&self) -> Option<NavTransition<S>> {
+        self.lock_transition().clone()
     }
 
     /// The active (top) screen.
@@ -77,13 +124,18 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
 
     /// Pushes a screen on top.
     pub fn push(&mut self, screen: S) {
+        let from = self.current().clone();
+        self.record(NavKind::Push, from, screen.clone());
         self.stack.push(screen);
     }
 
     /// Replaces the active screen without changing depth.
     pub fn replace(&mut self, screen: S) {
-        if let Some(top) = self.stack.last_mut() {
-            *top = screen;
+        if let Some(from) = self.stack.last().cloned() {
+            self.record(NavKind::Replace, from, screen.clone());
+            if let Some(top) = self.stack.last_mut() {
+                *top = screen;
+            }
         } else {
             self.stack.push(screen);
         }
@@ -94,7 +146,9 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
     /// popped; hosts may exit when they see `None`).
     pub fn pop(&mut self) -> Option<S> {
         if self.can_pop() {
-            self.stack.pop()
+            let popped = self.stack.pop().expect("can_pop checked");
+            self.record(NavKind::Pop, popped.clone(), self.current().clone());
+            Some(popped)
         } else {
             None
         }
@@ -122,6 +176,10 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
         let Some(index) = self.stack.iter().position(|screen| screen == target) else {
             return false;
         };
+        if index + 1 < self.stack.len() {
+            let from = self.current().clone();
+            self.record(NavKind::Pop, from, self.stack[index].clone());
+        }
         self.stack.truncate(index + 1);
         true
     }
@@ -130,6 +188,10 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
     /// screens were popped.
     pub fn pop_to_root(&mut self) -> usize {
         let popped = self.stack.len().saturating_sub(1);
+        if popped > 0 {
+            let from = self.current().clone();
+            self.record(NavKind::Pop, from, self.stack[0].clone());
+        }
         self.stack.truncate(1);
         popped
     }
@@ -148,6 +210,12 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
 }
 
 impl<S, R: Send> Navigator<S, R> {
+    fn lock_transition(&self) -> std::sync::MutexGuard<'_, Option<NavTransition<S>>> {
+        self.transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn lock_result(&self) -> std::sync::MutexGuard<'_, Option<R>> {
         self.result
             .lock()

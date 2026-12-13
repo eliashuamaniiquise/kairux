@@ -123,6 +123,109 @@ pub struct View {
     pub(crate) backdrop_blur: Option<f32>,
 }
 
+impl Clone for Content {
+    fn clone(&self) -> Self {
+        match self {
+            Content::Image(image, width, height, opacity) => {
+                Content::Image(*image, *width, *height, *opacity)
+            }
+            Content::Stack(flow, views) => Content::Stack(*flow, views.clone()),
+            Content::Scroll(id, child) => Content::Scroll(*id, Box::new((**child).clone())),
+            Content::Box {
+                child,
+                width,
+                height,
+                min_width,
+                max_width,
+                min_height,
+                max_height,
+                halign,
+                valign,
+            } => Content::Box {
+                child: Box::new((**child).clone()),
+                width: *width,
+                height: *height,
+                min_width: *min_width,
+                max_width: *max_width,
+                min_height: *min_height,
+                max_height: *max_height,
+                halign: *halign,
+                valign: *valign,
+            },
+            Content::Typography {
+                value,
+                color,
+                style,
+                family,
+                wrap,
+                align,
+            } => Content::Typography {
+                value: value.clone(),
+                color: *color,
+                style: *style,
+                family: family.clone(),
+                wrap: *wrap,
+                align: *align,
+            },
+            Content::Reveal(progress, child) => {
+                Content::Reveal(*progress, Box::new((**child).clone()))
+            }
+            Content::TextField {
+                text,
+                color,
+                placeholder,
+                style,
+                family,
+                selection,
+                cursor,
+                scroll_x,
+                placeholder_color,
+                selection_color,
+                cursor_color,
+            } => Content::TextField {
+                text: text.clone(),
+                color: *color,
+                placeholder: placeholder.clone(),
+                style: *style,
+                family: family.clone(),
+                selection: *selection,
+                cursor: *cursor,
+                scroll_x: *scroll_x,
+                placeholder_color: *placeholder_color,
+                selection_color: *selection_color,
+                cursor_color: *cursor_color,
+            },
+            Content::Custom(paint) => Content::Custom(paint.clone()),
+        }
+    }
+}
+
+impl Clone for View {
+    fn clone(&self) -> Self {
+        Self {
+            content: self.content.clone(),
+            live_region: self.live_region.clone(),
+            background: self.background,
+            gradient_end: self.gradient_end,
+            outline: self.outline,
+            elevation: self.elevation,
+            pressed_overlay: self.pressed_overlay,
+            button: self.button,
+            padding: self.padding,
+            gap: self.gap,
+            flex: self.flex,
+            stretch: self.stretch,
+            main_alignment: self.main_alignment,
+            cross_alignment: self.cross_alignment,
+            radius: self.radius,
+            content_max_width: self.content_max_width,
+            virtualized: self.virtualized,
+            layer_options: self.layer_options,
+            backdrop_blur: self.backdrop_blur,
+        }
+    }
+}
+
 impl View {
     /// Mark a subtree as replaceable by a layout with the same name.
 

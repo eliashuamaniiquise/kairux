@@ -44,24 +44,28 @@ pub use engine::{
 };
 pub use runtime::{AsyncValue, CancellationToken, Runtime, ServiceRegistry, TaskHandle, TaskHub};
 pub use widgets::{
-    Align, AppBar, Avatar, Badge, Breakpoints, BuildContext, Button, ButtonParts, ButtonTemplate,
+    Align, AnimStatus, AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
+    AnimatedSwitcher, AnimatedTranslation, AnimationController, AnimationSpec, AppBar, Avatar,
+    Badge, Breakpoints, BuildContext, Button, ButtonParts, ButtonTemplate,
     Card, CardTemplate, Checkbox, CheckboxTemplate, Chip, Column, ComponentStyle, ComponentVariant,
-    Computed, ConstrainedBox, Container, ControlState, CounterState, CounterWidget,
+    Computed, ConstrainedBox, Container, ControlState, CounterState, CounterWidget, Curve,
     DANGER_BACKGROUND,
     DANGER_CONTENT, DefaultButtonTemplate, DefaultCardTemplate, DefaultListTileTemplate,
     DefaultTextFieldTemplate, DefaultToggleTemplate, Divider, ExpandableTile, Expanded,
-    LinearProgressIndicator, ListTile, ListTileParts, ListTileTemplate, Navigator, Orientation,
-    OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, Padding,
+    LinearProgressIndicator, ListTile, ListTileParts, ListTileTemplate, NavKind, NavTransition,
+    Navigator, Orientation,
+    OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, Padding, Repeat,
     RadioGroup, RadioState, ResolvedStyle, Row, SelectableChip, Signal, SignalSource, SizeClass,
     SizedBox, Slider, SliderState, Spacer,
     StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Subscription, Switch,
-    SwitchTemplate,
+    SwitchTemplate, SwitchTransition,
     TextField, TextFieldParts, TextFieldState, TextFieldTemplate,
     StateStore,
     ToggleParts,
     VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget, WidgetKey,
-    WindowInsets, component_gallery, overlay_host, pick_size_class, resolve_control_style,
-    state_style, token_style, variant_style,
+    Tween, Interpolate, WindowInsets, component_gallery, overlay_host, overlay_host_animated,
+    pick_size_class, resolve_control_style, state_style, token_style, transition_pair,
+    variant_style,
 };
 pub use motion::Transition;
 pub use state::State;

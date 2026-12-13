@@ -294,7 +294,7 @@ impl GalleryApp {
             GalleryScreen::Animation => self.with_header(
                 theme,
                 GalleryScreen::Animation,
-                animation::build(self, theme),
+                animation::build(self, theme, ctx),
             ),
             GalleryScreen::Material => self.with_header(
                 theme,

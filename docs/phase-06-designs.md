@@ -397,3 +397,45 @@ a registry (app-scoped via `Application::services`, plus
 Deferred: a bounded thread pool (thread-per-task is
 enough for widget-scale work), async/await syntax, and
 streaming/backpressure primitives.
+
+## Phase 07F implemented note
+
+Animations reuse the Runtime scheduler and the widget
+store: `AnimationController` handles are claimed by key
+(`BuildContext::animation`, deduplicated within a build)
+and stored like any widget state, so identity persists
+across rebuilds and controllers are released when their
+key leaves the build. The Runtime advances claimed
+controllers by the scheduler's monotonic elapsed time on
+every tick — never by frame count — and requests frames
+only while at least one is playing (`frame_wait` and
+`FrameOutcome::needs_next_frame` include claimed
+animations); suspension discards the elapsed gap via the
+scheduler's stale reference, so resume does not jump.
+Declarative widgets snapshot from/to values in state and
+retarget from the current interpolated value (progress
+restarts at the current value, no jump to the old
+origin); opacity/color changes are paint-only and reuse
+the incremental layout cache, while size/padding/
+translation go through layout. There is still no
+view-level render transform: scale/rotation interpolate
+as `Tween` values for custom-paint users (component-wise
+transform lerp documented; angles should be lerped and
+rebuilt). `Navigator` records the last
+push/pop/replace/pop_to as a `NavTransition`; apps render
+it with `AnimatedSwitcher`/`transition_pair`, where the
+incoming screen is current, painted and hit-tested on
+top, and the outgoing snapshot is released when its
+controller completes (consecutive operations overwrite
+the record and retarget). `overlay_host_animated` plays
+entries forward on open and in reverse on `closing`
+(idempotent per build), keeps the modal barrier *above*
+a closing panel so neither base nor dying-panel buttons
+receive presses, skips completed exits (apps prune them
+from their stack), and renders unanimated entries exactly
+like `overlay_host`. Deferred: render-transform views
+(true scale/rotation of arbitrary subtrees), a physical
+spring simulation (the curve is an analytic normalized-
+time oscillator), and per-widget granular rebuilds
+(invalidation remains the Runtime root rebuild with the
+incremental layout cache).

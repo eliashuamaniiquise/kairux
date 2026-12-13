@@ -46,6 +46,7 @@ use crate::ButtonId;
 use crate::material::MaterialTheme;
 use crate::runtime::{Invalidation, ServiceRegistry, TaskHub};
 
+use super::animation::{AnimationController, AnimationSpec};
 use super::key::WidgetKey;
 use super::reactive::{Computed, Signal, SignalSource};
 
@@ -181,6 +182,9 @@ pub(crate) struct BuildOutcome {
     /// (Phase 07E); replaced atomically on each applied
     /// build, releasing the previous build's subscriptions.
     pub(crate) signal_subscriptions: Vec<Box<dyn Any + Send>>,
+    /// Animation controllers claimed in this build (Phase
+    /// 07F); the Runtime registry retains exactly these.
+    pub(crate) animation_handles: Vec<(WidgetKey, AnimationController)>,
 }
 
 /// Asociación editor→estado para eventos de edición dirigidos
@@ -671,6 +675,8 @@ pub struct BuildContext<'store> {
     scoped_services: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
     /// Subscription guards taken by `observe` in this build.
     signal_subscriptions: Vec<Box<dyn Any + Send>>,
+    /// Animation controllers claimed in this build.
+    animation_handles: Vec<(WidgetKey, AnimationController)>,
     /// Signal identities already observed in this build.
     observed: Vec<usize>,
     fallback: HashMap<TypeId, Box<dyn Any>>,
@@ -703,6 +709,7 @@ impl<'store> BuildContext<'store> {
             services: None,
             scoped_services: Vec::new(),
             signal_subscriptions: Vec::new(),
+            animation_handles: Vec::new(),
             observed: Vec::new(),
             fallback: HashMap::new(),
             error: None,
@@ -1216,6 +1223,36 @@ impl<'store> BuildContext<'store> {
         computed.get()
     }
 
+    /// Claims (creating on first use) the animation
+    /// controller stored under `key` (Phase 07F). The same
+    /// handle persists across builds; `spec` is re-applied
+    /// each claim preserving progress. Claimed controllers
+    /// are advanced by the Runtime tick and released when
+    /// the key disappears from builds.
+    pub fn animation(&mut self, key: &WidgetKey, spec: AnimationSpec) -> AnimationController {
+        // Claiming twice in one build (e.g. an app pre-claims
+        // an overlay controller to prune finished exits, then
+        // `overlay_host_animated` claims it again) must return
+        // the same handle without a DuplicateKey: the second
+        // claim reuses the first instead of re-claiming state.
+        if let Some((_, existing)) = self
+            .animation_handles
+            .iter()
+            .find(|(existing_key, _)| existing_key == key)
+        {
+            let controller = existing.clone();
+            controller.configure(spec);
+            return controller;
+        }
+        let controller = self
+            .state::<AnimationController>(key, || AnimationController::new(spec))
+            .clone();
+        controller.configure(spec);
+        self.animation_handles
+            .push((key.clone(), controller.clone()));
+        controller
+    }
+
     fn observe_source(
         &mut self,
         identity: usize,
@@ -1314,6 +1351,7 @@ impl<'store> BuildContext<'store> {
             pointer_bindings: std::mem::take(&mut self.pointer_bindings),
             back_bindings: std::mem::take(&mut self.back_bindings),
             signal_subscriptions: std::mem::take(&mut self.signal_subscriptions),
+            animation_handles: std::mem::take(&mut self.animation_handles),
             windows: std::mem::take(&mut self.virtual_windows),
             destinations: std::mem::take(&mut self.focus_destinations),
             text_bindings: std::mem::take(&mut self.text_bindings),

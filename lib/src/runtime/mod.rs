@@ -322,6 +322,9 @@ pub struct Runtime<A: Application> {
     services: ServiceRegistry,
     /// Subscription guards of the last applied build.
     signal_subscriptions: Vec<Box<dyn std::any::Any + Send>>,
+    /// Animation controllers claimed by the last applied
+    /// build (Phase 07F), advanced on every tick.
+    animation_registry: std::collections::HashMap<WidgetKey, crate::widgets::AnimationController>,
     lifecycle: LifecycleState,
     scheduler: FrameScheduler,
     /// Bounded recent-frame history (06A profiling).
@@ -645,6 +648,7 @@ impl<A: Application> Runtime<A> {
             hub,
             services,
             signal_subscriptions: outcome.signal_subscriptions,
+            animation_registry: outcome.animation_handles.into_iter().collect(),
             lifecycle: LifecycleState::Active,
             scheduler,
             frame_history: history::FrameHistory::default(),
@@ -1193,6 +1197,7 @@ impl<A: Application> Runtime<A> {
             && !self.keyboard_scroll.is_active()
             && self.pending_now() == Invalidation::None
             && !self.application.wants_periodic_ticks()
+            && !self.animation_registry.values().any(|c| c.is_active())
         {
             return None;
         }
@@ -1224,13 +1229,28 @@ impl<A: Application> Runtime<A> {
         if step.changed {
             self.invalidate();
         }
-        self.scheduler.set_animation_active(step.needs_next_frame);
+        // Claimed animation controllers advance by real
+        // elapsed time (Phase 07F); suspended ticks never
+        // reach here, and the scheduler reference resets
+        // while suspended, so resume does not jump.
+        let mut animations_changed = false;
+        let mut animations_active = false;
+        for controller in self.animation_registry.values() {
+            animations_changed |= controller.advance(elapsed);
+            animations_active |= controller.is_active();
+        }
+        if animations_changed {
+            self.merge_pending(Invalidation::Rebuild);
+        }
+        self.scheduler
+            .set_animation_active(step.needs_next_frame || animations_active);
 
-        if !self.scheduler.is_due(now) && delivered == 0 {
+        if !self.scheduler.is_due(now) && delivered == 0 && !animations_changed {
             return Ok(FrameOutcome::new(
                 false,
                 false,
                 step.needs_next_frame
+                    || animations_active
                     || self.keyboard_scroll.is_active()
                     || self.pending_now() != Invalidation::None,
             ));
@@ -1255,6 +1275,7 @@ impl<A: Application> Runtime<A> {
             rendered,
             rendered && was_rebuild,
             step.needs_next_frame
+                || animations_active
                 || self.keyboard_scroll.is_active()
                 || self.pending_now() != Invalidation::None,
         ))
@@ -1513,6 +1534,7 @@ impl<A: Application> Runtime<A> {
             self.pointer_bindings = outcome.pointer_bindings;
             self.back_bindings = outcome.back_bindings;
             self.signal_subscriptions = outcome.signal_subscriptions;
+            self.animation_registry = outcome.animation_handles.into_iter().collect();
             self.text_bindings = outcome.text_bindings;
             self.virtual_windows = outcome.windows;
             if !self.focus.apply_registry(outcome.destinations) {

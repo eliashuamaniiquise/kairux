@@ -57,6 +57,7 @@ pub fn text(value: impl Into<String>, style: TextStyle, color: Color) -> View {
 }
 
 mod align;
+mod animation;
 mod checkbox;
 mod appbar;
 mod avatar;
@@ -96,6 +97,11 @@ mod text;
 mod textfield;
 
 pub use align::Align;
+pub use animation::{
+    AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize, AnimatedSwitcher,
+    AnimatedTranslation, AnimStatus, AnimationController, AnimationSpec, Curve, Interpolate,
+    Repeat, SwitchTransition, Tween, transition_pair,
+};
 pub use appbar::AppBar;
 pub use checkbox::Checkbox;
 pub use avatar::Avatar;
@@ -112,9 +118,10 @@ pub use divider::Divider;
 pub use expandable::ExpandableTile;
 pub use gallery::{GALLERY_COUNTER_IDS, GALLERY_TILE_ID, component_gallery};
 pub use list_tile::ListTile;
-pub use navigation::Navigator;
+pub use navigation::{NavKind, NavTransition, Navigator};
 pub use overlay::{
     OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, overlay_host,
+    overlay_host_animated,
 };
 pub use progress::LinearProgressIndicator;
 pub use radio::{RadioGroup, RadioState};

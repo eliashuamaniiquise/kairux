@@ -26,9 +26,11 @@
 use crate::core::{Content, Flow};
 use crate::{BoxConstraints, ButtonId, Color, HorizontalAlignment, View};
 
+use super::animation::{AnimationSpec, SwitchTransition};
 use super::constrained::ConstrainedBox;
 use super::responsive::ViewportInfo;
-use super::{Align, Button, Column, Row, SizedBox, VerticalAlignment};
+use super::state::BuildContext;
+use super::{Align, Button, Column, Row, SizedBox, VerticalAlignment, WidgetKey};
 
 /// Stable overlay identity, assigned explicitly by the app
 /// (same pattern as `ButtonId`: no automatic ids).
@@ -67,6 +69,11 @@ pub struct OverlayEntry<D> {
     pub kind: OverlayKind,
     pub modal: bool,
     pub dismiss_on_barrier: bool,
+    /// Marked for exit animation (Phase 07F): animated
+    /// hosts render it fading/sliding out (barrier above
+    /// the panel) until its controller completes, then the
+    /// app prunes it from the stack.
+    pub closing: bool,
     pub data: D,
 }
 
@@ -77,6 +84,7 @@ impl<D> OverlayEntry<D> {
             kind,
             modal: kind.modal_by_default(),
             dismiss_on_barrier: kind.dismiss_by_default(),
+            closing: false,
             data,
         }
     }
@@ -120,6 +128,21 @@ impl<D> OverlayStack<D> {
     pub fn close(&mut self, id: OverlayId) -> Option<OverlayEntry<D>> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
         Some(self.entries.remove(index))
+    }
+
+    /// Marks an entry for exit animation instead of
+    /// removing it now (Phase 07F). Animated hosts keep
+    /// rendering it (barrier above the panel) until its
+    /// controller completes; the app then removes it with
+    /// `close`/`pop`/`retain`.
+    pub fn begin_close(&mut self, id: OverlayId) -> bool {
+        match self.entries.iter_mut().find(|entry| entry.id == id) {
+            Some(entry) => {
+                entry.closing = true;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Removes and returns the topmost entry.
@@ -178,6 +201,14 @@ pub struct OverlayView {
     /// Anchor rectangle in logical px (x, y, width, height)
     /// for anchored menus (context/popup).
     pub anchor: Option<(f32, f32, f32, f32)>,
+    /// Enter/exit animation (Phase 07F): controller key +
+    /// spec claimed through the animated host. `closing`
+    /// plays it in reverse and keeps the barrier above the
+    /// panel until completion.
+    pub anim_key: Option<WidgetKey>,
+    pub anim_spec: Option<AnimationSpec>,
+    pub transition: SwitchTransition,
+    pub closing: bool,
     pub content: View,
 }
 
@@ -188,8 +219,31 @@ impl OverlayView {
             modal: kind.modal_by_default(),
             dismiss_on_barrier: kind.dismiss_by_default(),
             anchor: None,
+            anim_key: None,
+            anim_spec: None,
+            transition: SwitchTransition::Fade,
+            closing: false,
             content,
         }
+    }
+
+    /// Enables enter/exit animation driven by a controller
+    /// claimed under `key` in animated hosts.
+    pub fn animated(
+        mut self,
+        key: WidgetKey,
+        spec: AnimationSpec,
+        transition: SwitchTransition,
+    ) -> Self {
+        self.anim_key = Some(key);
+        self.anim_spec = Some(spec);
+        self.transition = transition;
+        self
+    }
+
+    pub fn closing(mut self, closing: bool) -> Self {
+        self.closing = closing;
+        self
     }
 
     pub fn modal(mut self, modal: bool) -> Self {
@@ -352,23 +406,96 @@ pub fn overlay_host(
     let mut children = vec![base];
     for overlay in overlays {
         if overlay.modal {
-            let barrier_size_w = if width == 0 { 1 } else { width };
-            let barrier_size_h = if height == 0 { 1 } else { height };
-            children.push(
-                Button::new("")
-                    .id(barrier_id)
-                    .child(
-                        SizedBox::new()
-                            .size(barrier_size_w, barrier_size_h)
-                            .background(SCRIM)
-                            .opacity(SCRIM_OPACITY),
-                    )
-                    // The translucent scrim must not leak the
-                    // functional button mint default behind it.
-                    .clear_default_background()
-                    .padding(0)
+            children.push(barrier_view(width, height, barrier_id));
+        }
+        children.push(place(overlay, viewport, width, height));
+    }
+    View::new(Content::Stack(Flow::Overlay, children))
+}
+
+fn barrier_view(width: usize, height: usize, barrier_id: ButtonId) -> View {
+    let barrier_size_w = if width == 0 { 1 } else { width };
+    let barrier_size_h = if height == 0 { 1 } else { height };
+    Button::new("")
+        .id(barrier_id)
+        .child(
+            SizedBox::new()
+                .size(barrier_size_w, barrier_size_h)
+                .background(SCRIM)
+                .opacity(SCRIM_OPACITY),
+        )
+        // The translucent scrim must not leak the
+        // functional button mint default behind it.
+        .clear_default_background()
+        .padding(0)
+        .build()
+}
+
+/// Animated variant of [`overlay_host`] (Phase 07F).
+/// Entries with `anim_key`/`anim_spec` claim a controller
+/// through the context: entering plays it once, `closing`
+/// entries play it in reverse with the barrier *above*
+/// the panel (nothing underneath — including the dying
+/// panel's own buttons — receives presses) and are skipped
+/// once completed (the app prunes them from its stack).
+/// Entries without animation render exactly as in
+/// `overlay_host`.
+pub fn overlay_host_animated(
+    base: View,
+    ctx: &mut BuildContext,
+    viewport: &ViewportInfo,
+    overlays: Vec<OverlayView>,
+    barrier_id: ButtonId,
+) -> View {
+    if overlays.is_empty() {
+        return base;
+    }
+    let width = to_usize(viewport.available_width());
+    let height = to_usize(viewport.visible_height());
+    let mut children = vec![base];
+    for overlay in overlays {
+        let mut overlay = overlay;
+        if let (Some(key), Some(spec)) = (&overlay.anim_key, overlay.anim_spec) {
+            let controller = ctx.animation(key, spec);
+            if overlay.closing {
+                // Idempotent across rebuilds: only the first
+                // build after closing flips direction.
+                if controller.direction() > 0 {
+                    controller.reverse();
+                }
+            } else {
+                controller.play_if_new();
+            }
+            if overlay.closing && controller.is_completed() {
+                continue;
+            }
+            let t = spec.curve.transform(controller.progress());
+            overlay.content = match overlay.transition {
+                SwitchTransition::Fade | SwitchTransition::Scale => overlay
+                    .content
+                    .opacity((t.clamp(0.0, 1.0) * 255.0).round() as u8),
+                SwitchTransition::Slide => Column::new()
+                    .spacing(0)
+                    .child(overlay.content)
+                    .child(SizedBox::new().height(((1.0 - t) * 48.0).max(0.0) as usize))
                     .build(),
-            );
+                SwitchTransition::None => overlay.content,
+            };
+        }
+        if overlay.modal && overlay.closing {
+            // Closing: panel first, barrier above it, so
+            // neither the base nor the dying panel buttons
+            // receive presses during the exit.
+            let closing = overlay.closing;
+            let placed = place(overlay, viewport, width, height);
+            children.push(placed);
+            if closing {
+                children.push(barrier_view(width, height, barrier_id));
+            }
+            continue;
+        }
+        if overlay.modal {
+            children.push(barrier_view(width, height, barrier_id));
         }
         children.push(place(overlay, viewport, width, height));
     }

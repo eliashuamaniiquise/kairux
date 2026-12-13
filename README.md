@@ -795,6 +795,31 @@ pending slot. The Gallery gained a *Reactive State &
 Services* screen, validated on a physical Adreno 619
 (counter/derived, loading→ok delivery, cancellation,
 error, shared service and navigation persistence).
+Phase 07F adds declarative animations on the existing
+scheduler: cloneable `AnimationController`s claimed per
+widget key (`BuildContext::animation`) with
+play/pause/resume/stop/reverse/reset/repeat/seek/cancel
+over monotonic elapsed time (frame-rate independent;
+suspension consumes no animation time), typed `Tween<T>`
+interpolation (`Interpolate` for scalars, colors,
+geometry and transforms), `Curve`s (Linear, EaseIn/Out/
+InOut, CubicBezier, underdamped Spring) with `AnimationSpec`
+presets from the motion tokens, and animated widgets
+(`AnimatedContainer/Opacity/Size/Padding/Translation`)
+that keep identity across rebuilds and retarget from the
+current interpolated value without jumps. Navigation
+transitions compose with `Navigator` records
+(`take_transition`) through `AnimatedSwitcher`/
+`transition_pair` (the incoming screen is live and on
+top; the outgoing is a snapshot released on completion),
+and `overlay_host_animated` animates dialog/sheet entry
+and exit with the modal barrier kept above a closing
+panel. While animations run the Runtime requests frames
+through the scheduler and rests afterwards; paint-only
+properties reuse the incremental layout cache. Validated
+on desktop and on a physical Adreno 619 (property toggles,
+manual play/reverse, scale+rotation custom paint,
+navigation push/Back, animated dialog/bottom-sheet).
 
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/

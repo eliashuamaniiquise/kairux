@@ -1,24 +1,499 @@
+//! Animation screen: the legacy `Transition` reveal plus the
+//! Phase 07F declarative system (animated container/opacity/
+//! size/padding/translation, curves, a manual controller with
+//! play/pause/reverse/seek/cancel, scale+rotation through
+//! `Tween` values in custom paint, navigation transitions via
+//! `AnimatedSwitcher`, and animated dialog/bottom-sheet
+//! overlays). Buttons 1300..=1399 belong to this screen.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
 use super::GalleryApp;
 use super::section;
+use crate::core::{Paint, PaintSink, Point, Rect, Vector};
 use crate::material::MaterialTheme;
-use crate::widgets::{Button, Column, Row, Text, reveal, sized_box};
-use crate::{ButtonId, View};
+use crate::widgets::{
+    AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize, AnimatedSwitcher,
+    AnimatedTranslation, AnimationController, AnimationSpec, BuildContext, Button, Column,
+    Container, Curve, Custom, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack,
+    OverlayView, Row, SwitchTransition, Text, Tween, Widget, WidgetKey, overlay_host_animated,
+    reveal, sized_box,
+};
+use crate::{ButtonId, Color, CustomPaint, View};
 
-pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
+const BARRIER_ID: ButtonId = ButtonId(1399);
+const DEMO_KEY: &str = "gallery-anim";
+
+#[derive(Clone, Debug, PartialEq)]
+enum DemoScreen {
+    Root,
+    Detail,
+    Settings,
+}
+
+#[derive(Clone, Debug)]
+enum DemoOverlay {
+    Dialog,
+    Sheet,
+}
+
+struct AnimDemoState {
+    color_alt: bool,
+    opacity_low: bool,
+    size_big: bool,
+    pad_big: bool,
+    moved: bool,
+    transition_cycle: u32,
+    nav: Navigator<DemoScreen>,
+    overlays: OverlayStack<DemoOverlay>,
+    manual: Mutex<Option<AnimationController>>,
+    curves: Mutex<Vec<AnimationController>>,
+    transform_ctl: Mutex<Option<AnimationController>>,
+}
+
+impl AnimDemoState {
+    fn new() -> Self {
+        Self {
+            color_alt: false,
+            opacity_low: false,
+            size_big: false,
+            pad_big: false,
+            moved: false,
+            transition_cycle: 0,
+            nav: Navigator::new(DemoScreen::Root),
+            overlays: OverlayStack::new(),
+            manual: Mutex::new(None),
+            curves: Mutex::new(Vec::new()),
+            transform_ctl: Mutex::new(None),
+        }
+    }
+}
+
+fn demo_key() -> WidgetKey {
+    WidgetKey::new(DEMO_KEY, "demo")
+}
+
+fn screen_id(screen: &DemoScreen) -> u64 {
+    match screen {
+        DemoScreen::Root => 0,
+        DemoScreen::Detail => 1,
+        DemoScreen::Settings => 2,
+    }
+}
+
+fn screen_label(screen: &DemoScreen) -> &'static str {
+    match screen {
+        DemoScreen::Root => "Root",
+        DemoScreen::Detail => "Detail",
+        DemoScreen::Settings => "Settings",
+    }
+}
+
+struct TransformPaint {
+    angle: f32,
+    scale: f32,
+}
+
+impl CustomPaint for TransformPaint {
+    fn measure(&self) -> (usize, usize) {
+        (300, 130)
+    }
+
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        canvas.draw_rounded_rect(
+            Rect::new(0.0, 0.0, 300.0, 130.0),
+            12.0,
+            &Paint::solid(Color(24, 32, 44)),
+        );
+        canvas.save();
+        canvas.translate(Vector::new(150.0, 65.0));
+        canvas.rotate(self.angle);
+        canvas.scale(self.scale, self.scale);
+        canvas.draw_rounded_rect(
+            Rect::new(-34.0, -24.0, 68.0, 48.0),
+            8.0,
+            &Paint::solid(Color(15, 213, 192)),
+        );
+        canvas.draw_circle(
+            Point::new(0.0, 0.0),
+            10.0,
+            &Paint::solid(Color(255, 95, 143)),
+        );
+        canvas.restore();
+    }
+}
+
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+    ctx.set_theme(theme.clone());
+    let viewport = ctx.viewport();
+    let key = demo_key();
+    let spec = AnimationSpec::new(Duration::from_millis(600), Curve::EaseInOut);
+    let overlay_spec = AnimationSpec::new(Duration::from_millis(350), Curve::EaseOut);
+
+    // Claim controllers first (the demo state is claimed once,
+    // further below; claiming it twice in one build would be a
+    // DuplicateKey).
+    let manual_spec = AnimationSpec::new(Duration::from_millis(1000), Curve::Linear);
+    let manual = ctx.animation(&WidgetKey::new(DEMO_KEY, "manual"), manual_spec);
+    let curve_defs: [(&str, Curve); 6] = [
+        ("Linear", Curve::Linear),
+        ("EaseIn", Curve::EaseIn),
+        ("EaseOut", Curve::EaseOut),
+        ("EaseInOut", Curve::EaseInOut),
+        (
+            "CubicBezier",
+            Curve::CubicBezier {
+                x1: 0.2,
+                y1: 0.9,
+                x2: 0.35,
+                y2: 1.2,
+            },
+        ),
+        ("Spring", Curve::spring(2.5, 0.45)),
+    ];
+    let mut curve_handles = Vec::new();
+    for (label, curve) in curve_defs {
+        let bar_spec = AnimationSpec::new(Duration::from_millis(1000), curve);
+        let controller = ctx.animation(
+            &WidgetKey::new(DEMO_KEY, format!("curve-{label}")),
+            bar_spec,
+        );
+        controller.play_if_new();
+        curve_handles.push(controller);
+    }
+    let transform_spec = AnimationSpec::new(Duration::from_millis(1200), Curve::EaseInOut);
+    let transform_ctl = ctx.animation(&WidgetKey::new(DEMO_KEY, "transform"), transform_spec);
+    // Overlay controllers, pre-claimed so finished closing
+    // entries can be pruned inside the single state claim.
+    let overlay_controllers: Vec<(OverlayId, AnimationController)> = [1u64, 2]
+        .into_iter()
+        .map(|raw| {
+            let id = OverlayId(raw);
+            let controller = ctx.animation(
+                &WidgetKey::new(DEMO_KEY, format!("overlay-{id:?}")),
+                overlay_spec,
+            );
+            (id, controller)
+        })
+        .collect();
+
+    // Single state claim: snapshot values and store handles
+    // for the button bindings.
+    let (
+        color_alt,
+        opacity_low,
+        size_big,
+        pad_big,
+        moved,
+        transition_cycle,
+        nav_current,
+        nav_history,
+        overlay_snapshot,
+    ) = {
+        let state = ctx.state::<AnimDemoState>(&key, AnimDemoState::new);
+        *state
+            .manual
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(manual.clone());
+        *state
+            .curves
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = curve_handles.clone();
+        *state
+            .transform_ctl
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(transform_ctl.clone());
+        // Prune closing overlays whose exit finished (the
+        // animated host already skips them; this releases
+        // them from the stack for good).
+        let done: Vec<OverlayId> = state
+            .overlays
+            .iter()
+            .filter(|entry| entry.closing)
+            .filter(|entry| {
+                overlay_controllers
+                    .iter()
+                    .any(|(id, controller)| *id == entry.id && controller.is_completed())
+            })
+            .map(|entry| entry.id)
+            .collect();
+        if !done.is_empty() {
+            state.overlays.retain(|entry| !done.contains(&entry.id));
+        }
+        let current = state.nav.current().clone();
+        let history = state
+            .nav
+            .history()
+            .iter()
+            .map(screen_label)
+            .collect::<Vec<_>>()
+            .join(" > ");
+        let snapshot: Vec<(OverlayId, DemoOverlay, bool)> = state
+            .overlays
+            .iter()
+            .map(|entry| (entry.id, entry.data.clone(), entry.closing))
+            .collect();
+        (
+            state.color_alt,
+            state.opacity_low,
+            state.size_big,
+            state.pad_big,
+            state.moved,
+            state.transition_cycle,
+            current,
+            history,
+            snapshot,
+        )
+    };
+
+    // Bindings (1300..=1399 belong to this screen).
+    let toggle = |ctx: &mut BuildContext, id: u64, f: fn(&mut AnimDemoState)| {
+        ctx.bind_button(
+            ButtonId(id),
+            key.clone(),
+            move |state: &mut AnimDemoState| {
+                f(state);
+                true
+            },
+        );
+    };
+    toggle(ctx, 1300, |s| s.color_alt = !s.color_alt);
+    toggle(ctx, 1301, |s| s.opacity_low = !s.opacity_low);
+    toggle(ctx, 1302, |s| s.size_big = !s.size_big);
+    toggle(ctx, 1303, |s| s.pad_big = !s.pad_big);
+    toggle(ctx, 1304, |s| s.moved = !s.moved);
+    toggle(ctx, 1317, |s| s.transition_cycle += 1);
+
+    let manual_op = |ctx: &mut BuildContext, id: u64, f: fn(&AnimationController)| {
+        ctx.bind_button(
+            ButtonId(id),
+            key.clone(),
+            move |state: &mut AnimDemoState| {
+                let guard = state
+                    .manual
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match guard.as_ref() {
+                    Some(controller) => {
+                        f(controller);
+                        true
+                    }
+                    None => false,
+                }
+            },
+        );
+    };
+    manual_op(ctx, 1305, |c| c.play());
+    manual_op(ctx, 1306, |c| c.pause());
+    manual_op(ctx, 1307, |c| c.reverse());
+    manual_op(ctx, 1308, |c| c.reset());
+    manual_op(ctx, 1318, |c| c.seek(0.5));
+    manual_op(ctx, 1319, |c| c.cancel());
+    ctx.bind_button(ButtonId(1309), key.clone(), |state: &mut AnimDemoState| {
+        let guard = state
+            .curves
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for controller in guard.iter() {
+            controller.restart();
+        }
+        true
+    });
+    ctx.bind_button(ButtonId(1310), key.clone(), |state: &mut AnimDemoState| {
+        let guard = state
+            .transform_ctl
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match guard.as_ref() {
+            Some(controller) => {
+                controller.restart();
+                true
+            }
+            None => false,
+        }
+    });
+    ctx.bind_button(ButtonId(1311), key.clone(), |state: &mut AnimDemoState| {
+        state.nav.push(DemoScreen::Detail);
+        true
+    });
+    ctx.bind_button(ButtonId(1312), key.clone(), |state: &mut AnimDemoState| {
+        state.nav.pop().is_some()
+    });
+    ctx.bind_button(ButtonId(1313), key.clone(), |state: &mut AnimDemoState| {
+        state.nav.replace(DemoScreen::Settings);
+        true
+    });
+    ctx.bind_button(ButtonId(1314), key.clone(), |state: &mut AnimDemoState| {
+        state.overlays.push(OverlayEntry::new(
+            OverlayId(1),
+            OverlayKind::Dialog,
+            DemoOverlay::Dialog,
+        ));
+        true
+    });
+    ctx.bind_button(ButtonId(1315), key.clone(), |state: &mut AnimDemoState| {
+        state.overlays.push(OverlayEntry::new(
+            OverlayId(2),
+            OverlayKind::BottomSheet,
+            DemoOverlay::Sheet,
+        ));
+        true
+    });
+    ctx.bind_button(
+        ButtonId(1316),
+        key.clone(),
+        |state: &mut AnimDemoState| match state.overlays.top() {
+            Some(top) => state.overlays.begin_close(top.id),
+            None => false,
+        },
+    );
+    ctx.bind_button(
+        BARRIER_ID,
+        key.clone(),
+        |state: &mut AnimDemoState| match state.overlays.top() {
+            Some(top) if !top.closing && top.dismiss_on_barrier => {
+                let id = top.id;
+                state.overlays.begin_close(id)
+            }
+            _ => false,
+        },
+    );
+    ctx.bind_back(key.clone(), |state: &mut AnimDemoState| {
+        match state.overlays.top() {
+            Some(top) if !top.closing => {
+                let id = top.id;
+                state.overlays.begin_close(id)
+            }
+            _ => state.nav.pop().is_some(),
+        }
+    });
+
+    let button = |id: u64, label: &str| Button::new(label).id(ButtonId(id)).build();
+
+    // Manual + curves visuals from the claimed controllers.
+    let manual_width = manual.value(&Tween::new(0.0f32, 200.0)).round().max(0.0) as usize;
+    let manual_label = format!(
+        "progreso {:.0}% · {:?}",
+        manual.progress() * 100.0,
+        manual.status()
+    );
+    let mut curve_bars = Column::new().spacing(4);
+    for ((label, _), controller) in curve_defs.iter().zip(curve_handles.iter()) {
+        let width = controller
+            .value(&Tween::new(0.0f32, 200.0))
+            .round()
+            .max(0.0) as usize;
+        curve_bars =
+            curve_bars.child(Row::new().spacing(8).child(theme.text(*label)).child(
+                sized_box(Some(width.max(1)), Some(16), None).background(theme.colors.primary),
+            ));
+    }
+    let angle = transform_ctl.value(&Tween::new(0.0f32, std::f32::consts::PI * 0.5));
+    let scale = transform_ctl.value(&Tween::new(0.6f32, 1.25f32));
+
+    // Animated overlay views.
+    let mut overlay_views = Vec::new();
+    for (id, data, closing) in overlay_snapshot {
+        let anim_key = WidgetKey::new(DEMO_KEY, format!("overlay-{id:?}"));
+        let (kind, content) = match data {
+            DemoOverlay::Dialog => {
+                let content = Column::new()
+                    .spacing(8)
+                    .padding(16)
+                    .child(theme.styled_text(
+                        "Diálogo animado",
+                        theme.typography.title,
+                        theme.colors.on_surface,
+                    ))
+                    .child(theme.text(
+                        "Al cerrar, la barrera queda sobre el panel: nada de atrás recibe el toque.",
+                    ))
+                    .child(Row::new().spacing(8).child(button(1316, "Cerrar")))
+                    .build();
+                let content = Container::new()
+                    .child(content)
+                    .background(theme.colors.elevated)
+                    .rounded(theme.tokens.shape.medium)
+                    .padding(8)
+                    .build();
+                (OverlayKind::Dialog, content)
+            }
+            DemoOverlay::Sheet => {
+                let content = Column::new()
+                    .spacing(8)
+                    .padding(16)
+                    .child(theme.text("BottomSheet animado"))
+                    .child(button(1316, "Cerrar"))
+                    .build();
+                let content = Container::new()
+                    .child(content)
+                    .background(theme.colors.elevated)
+                    .rounded(theme.tokens.shape.medium)
+                    .padding(8)
+                    .build();
+                (OverlayKind::BottomSheet, content)
+            }
+        };
+        overlay_views.push(
+            OverlayView::new(kind, content)
+                .animated(anim_key, overlay_spec, SwitchTransition::Fade)
+                .closing(closing),
+        );
+    }
+
+    // Navigation transition panel.
+    let transition_kind = match transition_cycle % 4 {
+        0 => SwitchTransition::Fade,
+        1 => SwitchTransition::Slide,
+        2 => SwitchTransition::Scale,
+        _ => SwitchTransition::None,
+    };
+    let nav_panel = match nav_current {
+        DemoScreen::Root => Container::new()
+            .child(theme.text("Pantalla Root"))
+            .background(theme.colors.primary_container)
+            .rounded(12)
+            .padding(16)
+            .build(),
+        DemoScreen::Detail => Container::new()
+            .child(theme.text("Pantalla Detail"))
+            .background(theme.colors.secondary_container)
+            .rounded(12)
+            .padding(16)
+            .build(),
+        DemoScreen::Settings => Container::new()
+            .child(theme.text("Pantalla Settings"))
+            .background(theme.colors.tertiary_container)
+            .rounded(12)
+            .padding(16)
+            .build(),
+    };
+    let switcher = AnimatedSwitcher::new(WidgetKey::new(DEMO_KEY, "switcher"))
+        .spec(AnimationSpec::new(
+            Duration::from_millis(450),
+            Curve::EaseInOut,
+        ))
+        .transition(transition_kind)
+        .switch_key(screen_id(&nav_current))
+        .child(nav_panel)
+        .build(ctx);
+
+    // Legacy Transition demo (pre-07F).
     let value = app.transition.value();
     let percent = value as u32 * 100 / u32::from(u16::MAX);
-    let state = if app.animating {
+    let legacy_state = if app.animating {
         "en curso"
     } else {
         "detenida (el scheduler reposa)"
     };
 
-    Column::new()
+    let base = Column::new()
         .spacing(16)
         .stretch()
         .child(section(
             theme,
-            "Reveal con Transition",
+            "Reveal con Transition (legacy)",
             "La barra se revela con el progreso de la transición (tick del scheduler).",
             Column::new()
                 .spacing(6)
@@ -31,8 +506,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         ))
         .child(section(
             theme,
-            "Controles",
-            format!("Estado: {state} · {percent} %"),
+            "Controles legacy",
+            format!("Estado: {legacy_state} · {percent} %"),
             Row::new()
                 .spacing(8)
                 .child(Button::new("Iniciar").id(ButtonId(81)))
@@ -41,14 +516,181 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         ))
         .child(section(
             theme,
-            "Duración",
-            format!("Duración actual: {} ms", app.anim_duration_ms),
-            Row::new()
-                .spacing(8)
-                .child(Button::new("400 ms").id(ButtonId(84)))
-                .child(Button::new("1000 ms").id(ButtonId(85)))
-                .child(Button::new("2000 ms").id(ButtonId(86))),
+            "Animación declarativa de propiedades",
+            "Cambiar el objetivo a mitad de vuelo continúa desde el valor actual, sin saltos.",
+            Column::new()
+                .spacing(10)
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(button(1300, "Color"))
+                        .child(button(1301, "Opacidad"))
+                        .child(button(1302, "Tamaño"))
+                        .child(button(1303, "Padding"))
+                        .child(button(1304, "Traslación")),
+                )
+                .child(
+                    AnimatedContainer::new(WidgetKey::new(DEMO_KEY, "container"))
+                        .spec(spec)
+                        .background(if color_alt {
+                            Color(230, 90, 70)
+                        } else {
+                            Color(70, 130, 230)
+                        })
+                        .padding(14)
+                        .rounded(12)
+                        .elevation(2)
+                        .child(theme.text("AnimatedContainer: color, padding, radio, elevación"))
+                        .build(ctx),
+                )
+                .child(
+                    AnimatedOpacity::new(WidgetKey::new(DEMO_KEY, "opacity"))
+                        .spec(spec)
+                        .opacity(if opacity_low { 70 } else { 255 })
+                        .child(
+                            Container::new()
+                                .child(theme.text("AnimatedOpacity (solo paint/capa)"))
+                                .background(theme.colors.primary)
+                                .rounded(10)
+                                .padding(12)
+                                .build(),
+                        )
+                        .build(ctx),
+                )
+                .child(
+                    AnimatedSize::new(WidgetKey::new(DEMO_KEY, "size"))
+                        .spec(spec)
+                        .size(
+                            if size_big { 260 } else { 140 },
+                            if size_big { 64 } else { 36 },
+                        )
+                        .child(
+                            Container::new()
+                                .child(theme.text("AnimatedSize"))
+                                .background(theme.colors.secondary_container)
+                                .rounded(8)
+                                .padding(8)
+                                .build(),
+                        )
+                        .build(ctx),
+                )
+                .child(
+                    AnimatedPadding::new(WidgetKey::new(DEMO_KEY, "padding"))
+                        .spec(spec)
+                        .padding(if pad_big { 30 } else { 8 })
+                        .child(
+                            Container::new()
+                                .child(theme.text("AnimatedPadding"))
+                                .background(theme.colors.tertiary_container)
+                                .rounded(8)
+                                .build(),
+                        )
+                        .build(ctx),
+                )
+                .child(
+                    AnimatedTranslation::new(WidgetKey::new(DEMO_KEY, "translation"))
+                        .spec(spec)
+                        .translation(crate::Point::new(if moved { 130.0 } else { 0.0 }, 0.0))
+                        .child(
+                            Container::new()
+                                .child(theme.text("AnimatedTranslation"))
+                                .background(theme.colors.primary_container)
+                                .rounded(8)
+                                .padding(10)
+                                .build(),
+                        )
+                        .build(ctx),
+                ),
         ))
-        .child(Text::new("Al terminar, tick deja de pedir frames: no hay bucle permanente.").color(theme.colors.on_surface_variant))
-        .build()
+        .child(section(
+            theme,
+            "Curvas simultáneas",
+            "Seis controladores a la vez; reproducir reinicia todos. Al terminar, el Runtime reposa.",
+            Column::new()
+                .spacing(8)
+                .child(button(1309, "Reproducir curvas"))
+                .child(curve_bars.build()),
+        ))
+        .child(section(
+            theme,
+            "Controlador manual",
+            format!("Play/Pause/Reverse/Reset/Seek/Cancel · {manual_label}"),
+            Column::new()
+                .spacing(8)
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(button(1305, "Play"))
+                        .child(button(1306, "Pause"))
+                        .child(button(1307, "Reverse"))
+                        .child(button(1308, "Reset")),
+                )
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(button(1318, "Seek 50%"))
+                        .child(button(1319, "Cancel")),
+                )
+                .child(
+                    sized_box(Some(manual_width.max(1)), Some(20), None)
+                        .background(Color(220, 60, 60)),
+                ),
+        ))
+        .child(section(
+            theme,
+            "Escala y rotación (Tween + custom paint)",
+            "Las vistas aún no tienen transform de render: escala/rotación se interpolan como valores y se aplican en el paint.",
+            Column::new()
+                .spacing(8)
+                .child(button(1310, "Reproducir escala/rotación"))
+                .child(Custom::from_paint(TransformPaint { angle, scale }).build()),
+        ))
+        .child(section(
+            theme,
+            "Transición de navegación",
+            format!(
+                "Actual: {} · Historial: {nav_history} · Tipo: {} (la pantalla entrante recibe eventos; la saliente es una foto hasta terminar)",
+                screen_label(&nav_current),
+                match transition_kind {
+                    SwitchTransition::Fade => "Fade",
+                    SwitchTransition::Slide => "Slide",
+                    SwitchTransition::Scale => "Scale (≈ Fade)",
+                    SwitchTransition::None => "None",
+                }
+            ),
+            Column::new()
+                .spacing(8)
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(button(1311, "Push Detail"))
+                        .child(button(1312, "Pop"))
+                        .child(button(1313, "Replace Settings")),
+                )
+                .child(button(1317, "Cambiar tipo de transición"))
+                .child(switcher),
+        ))
+        .child(section(
+            theme,
+            "Overlays animados",
+            "Dialog y BottomSheet con entrada/salida; al cerrar, la barrera tapa el panel moribundo.",
+            Column::new()
+                .spacing(8)
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(button(1314, "Diálogo"))
+                        .child(button(1315, "BottomSheet"))
+                        .child(button(1316, "Cerrar (animado)")),
+                ),
+        ))
+        .child(
+            Text::new(
+                "Al terminar la última animación, tick deja de pedir frames: no hay bucle permanente ni renders en reposo.",
+            )
+            .color(theme.colors.on_surface_variant),
+        )
+        .build();
+
+    overlay_host_animated(base, ctx, &viewport, overlay_views, BARRIER_ID)
 }
