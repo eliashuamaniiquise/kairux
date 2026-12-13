@@ -155,6 +155,7 @@ struct HubInner {
     sinks: Mutex<HashMap<u64, Sink>>,
     controls: Mutex<HashMap<u64, Arc<Control>>>,
     generations: Mutex<HashMap<usize, u64>>,
+    next_generation: AtomicU64,
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     next_id: AtomicU64,
     pool: Arc<PoolState>,
@@ -195,7 +196,9 @@ impl HubInner {
             .generations
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let next = generations.get(&key).copied().unwrap_or(0) + 1;
+        // A superseded worker may still finish after eviction and a new
+        // claim. Never restart a signal's sequence at one on that path.
+        let next = self.next_generation.fetch_add(1, Ordering::Relaxed);
         generations.insert(key, next);
         next
     }
@@ -247,6 +250,7 @@ impl TaskHub {
                 sinks: Mutex::new(HashMap::new()),
                 controls: Mutex::new(HashMap::new()),
                 generations: Mutex::new(HashMap::new()),
+                next_generation: AtomicU64::new(1),
                 wake: Mutex::new(None),
                 next_id: AtomicU64::new(1),
                 pool: Arc::new(PoolState {
@@ -774,6 +778,27 @@ mod tests {
             Some(Err("cancelled".to_string())),
             "RT-08: cancel before drain always ends Cancelled"
         );
+    }
+
+    #[test]
+    fn evicted_generation_cannot_accept_a_superseded_worker() {
+        let hub = TaskHub::new();
+        let signal = Signal::new(AsyncValue::<u32>::Idle);
+        let (first, hold_first) = std::sync::mpsc::channel();
+        let (last, hold_last) = std::sync::mpsc::channel();
+        hub.spawn_into(&signal, move |_| Ok(hold_first.recv().unwrap()));
+        hub.spawn_into(&signal, |_| Ok(2));
+        wait_pending(&hub, 1);
+        hub.deliver_all();
+        hub.spawn_into(&signal, move |_| Ok(hold_last.recv().unwrap()));
+        first.send(1).unwrap();
+        wait_pending(&hub, 1);
+        hub.deliver_all();
+        assert_eq!(signal.get(), AsyncValue::Loading);
+        last.send(3).unwrap();
+        wait_pending(&hub, 1);
+        hub.deliver_all();
+        assert_eq!(signal.get(), AsyncValue::Success(3));
     }
 
     #[test]
