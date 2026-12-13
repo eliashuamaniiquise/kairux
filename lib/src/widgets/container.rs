@@ -7,8 +7,8 @@ use crate::View;
 /// `container` (columna estirada con un hijo) más modificadores.
 pub struct Container {
     child: Option<View>,
-    width: Option<usize>,
-    height: Option<usize>,
+    width: Option<crate::Length>,
+    height: Option<crate::Length>,
     modifiers: ViewModifiers,
 }
 
@@ -28,24 +28,27 @@ impl Container {
         }
     }
 
-    /// Exact outer width in logical px (Phase 07H.2,
-    /// parity with `SizedBox::width`).
-    pub fn width(mut self, width: usize) -> Self {
-        self.width = Some(width);
+    /// Desired outer width (Phase M03 `Length`; integer
+    /// and float literals convert via `Into<Length>`).
+    pub fn width(mut self, width: impl Into<crate::Length>) -> Self {
+        self.width = Some(width.into());
         self
     }
 
-    /// Exact outer height in logical px (Phase 07H.2,
-    /// parity with `SizedBox::height`).
-    pub fn height(mut self, height: usize) -> Self {
-        self.height = Some(height);
+    /// Desired outer height (see [`Container::width`]).
+    pub fn height(mut self, height: impl Into<crate::Length>) -> Self {
+        self.height = Some(height.into());
         self
     }
 
-    /// Exact outer size in logical px.
-    pub fn size(mut self, width: usize, height: usize) -> Self {
-        self.width = Some(width);
-        self.height = Some(height);
+    /// Desired outer size (see [`Container::width`]).
+    pub fn size(
+        mut self,
+        width: impl Into<crate::Length>,
+        height: impl Into<crate::Length>,
+    ) -> Self {
+        self.width = Some(width.into());
+        self.height = Some(height.into());
         self
     }
 
@@ -66,17 +69,13 @@ impl Container {
 
     pub fn build(self) -> View {
         let child = self.child.unwrap_or_else(|| crate::column([]));
-        let view = container(child);
-        let view = if self.width.is_some() || self.height.is_some() {
-            view.constrained(crate::BoxConstraints::new(
-                self.width.unwrap_or(0),
-                self.width,
-                self.height.unwrap_or(0),
-                self.height,
-            ))
-        } else {
-            view
-        };
+        let mut view = container(child);
+        if let Some(width) = self.width {
+            view = view.width(width);
+        }
+        if let Some(height) = self.height {
+            view = view.height(height);
+        }
         self.modifiers.apply(view)
     }
 }

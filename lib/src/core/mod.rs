@@ -20,8 +20,8 @@ mod view;
 pub use color::{BlendMode, Color, ColorA, Premultiplied};
 pub use effects::{ImageFilter, LayerOptions, OpacityMask};
 pub use geometry::{
-    BoxConstraints, CrossAxisAlignment, EdgePadding, HorizontalAlignment, MainAxisAlignment,
-    OverflowPolicy, VerticalAlignment, WindowInsets,
+    BoxConstraints, CrossAxisAlignment, EdgePadding, HorizontalAlignment, Insets, Length,
+    MainAxisAlignment, OverflowPolicy, VerticalAlignment, WindowInsets,
 };
 pub use paint::{
     Brush, CustomPaint, FillRule, GradientStop, Paint, PaintSink, PaintStyle, StrokeCap, StrokeJoin,

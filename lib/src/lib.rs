@@ -33,8 +33,8 @@ pub use app::{App, AppError};
 pub use core::{
     BlendMode, BoxConstraints, Bounds, Brush, ButtonId, Color, ColorA, CrossAxisAlignment,
     CustomPaint, EdgePadding,
-    FillRule, GradientStop, HorizontalAlignment, ImageFilter, LayerOptions, MainAxisAlignment,
-    OpacityMask, OverflowPolicy, Paint, PaintSink, PaintStyle,
+    FillRule, GradientStop, HorizontalAlignment, ImageFilter, Insets, LayerOptions, Length,
+    MainAxisAlignment, OpacityMask, OverflowPolicy, Paint, PaintSink, PaintStyle,
     Path, Point, Premultiplied, Rect, ScrollId, Size, StrokeCap, StrokeJoin, Transform2D, Vector,
     VerticalAlignment, View, button, column, row, row_or_column, vertical_scroll,
 };

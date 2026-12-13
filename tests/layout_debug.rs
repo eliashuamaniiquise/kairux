@@ -587,6 +587,56 @@ fn nested_scroll_chains_the_unconsumed_remainder() {
 }
 
 #[test]
+fn length_percent_fill_and_minmax_resolve_in_layout() {
+    use kairux::Length;
+
+    // Percent of the bounded parent allotment (200px).
+    let root = SizedBox::new()
+        .size(200, 50)
+        .child(labeled(GREEN, 10, 10, "p50").width(Length::percent(0.5)))
+        .build();
+    let frame = render(&root, 200, 60);
+    let node = frame
+        .semantics_nodes()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("p50"))
+        .expect("percent child semantics");
+    assert_eq!(node.bounds.2, 100.0);
+
+    // Fill in a Row weighs as tight flex 1: fixed sibling
+    // keeps 20px, fill child takes the remaining 100px.
+    let root = Row::new()
+        .child(bx(RED, 20, 10).width(Length::Fill))
+        .child(bx(BLUE, 20, 10))
+        .build();
+    let frame = render(&root, 120, 20);
+    assert_eq!(px(&frame, 50, 5), RED);
+    assert_eq!(px(&frame, 110, 5), BLUE);
+
+    // Fractional fixed sizes round half away from zero.
+    let root = labeled(GREEN, 10, 10, "frac").width(Length::fixed(10.6));
+    let frame = render(&root, 40, 20);
+    let node = frame
+        .semantics_nodes()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("frac"))
+        .expect("frac semantics");
+    assert_eq!(node.bounds.2, 11.0);
+
+    // Min wins over max on conflict (BoxConstraints rule).
+    let root = labeled(GREEN, 10, 10, "clamp")
+        .min_width(Length::fixed(30.0))
+        .max_width(Length::fixed(20.0));
+    let frame = render(&root, 80, 20);
+    let node = frame
+        .semantics_nodes()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("clamp"))
+        .expect("clamp semantics");
+    assert_eq!(node.bounds.2, 30.0);
+}
+
+#[test]
 fn gallery_layout_screen_fits_viewport_widths() {
     // §8 matrix: the Layout screen (with its intentional
     // overflow demo at the left edge) never reports

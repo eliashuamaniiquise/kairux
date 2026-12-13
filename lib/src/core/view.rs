@@ -226,6 +226,17 @@ pub struct View {
     pub(crate) cross_alignment: CrossAxisAlignment,
     pub(crate) radius: usize,
     pub(crate) content_max_width: Option<usize>,
+    /// Desired outer sizes (Phase M03 `Length` contract):
+    /// resolved at measure time against the offered
+    /// constraints; `None` = intrinsic. Parent flex/stretch
+    /// allotment in arrange may still override the arranged
+    /// rect (documented precedence in layout-contract.md).
+    pub(crate) width_length: Option<super::Length>,
+    pub(crate) height_length: Option<super::Length>,
+    pub(crate) min_width_length: Option<super::Length>,
+    pub(crate) max_width_length: Option<super::Length>,
+    pub(crate) min_height_length: Option<super::Length>,
+    pub(crate) max_height_length: Option<super::Length>,
     /// Marca de scroll virtualizado (la pone `VirtualList`):
     /// al cambiar su offset, el Runtime reconstruye la raíz
     /// para repoblar la ventana de filas.
@@ -371,6 +382,12 @@ impl Clone for View {
             cross_alignment: self.cross_alignment,
             radius: self.radius,
             content_max_width: self.content_max_width,
+            width_length: self.width_length,
+            height_length: self.height_length,
+            min_width_length: self.min_width_length,
+            max_width_length: self.max_width_length,
+            min_height_length: self.min_height_length,
+            max_height_length: self.max_height_length,
             virtualized: self.virtualized,
             layer_options: self.layer_options,
             backdrop_blur: self.backdrop_blur,
@@ -437,6 +454,30 @@ impl View {
             mix(hasher, disc(&view.main_alignment));
             mix(hasher, disc(&view.cross_alignment));
             mix(hasher, view.content_max_width);
+            // Desired/min/max lengths affect measurement
+            // (Phase M03): part of the layout identity.
+            fn length_mix<H: Hasher>(hasher: &mut H, value: &Option<super::Length>) {
+                use super::Length;
+                match value {
+                    None => 0u8.hash(hasher),
+                    Some(Length::Auto) => 1u8.hash(hasher),
+                    Some(Length::Fixed(v)) => {
+                        2u8.hash(hasher);
+                        v.to_bits().hash(hasher);
+                    }
+                    Some(Length::Fill) => 3u8.hash(hasher),
+                    Some(Length::Percent(v)) => {
+                        4u8.hash(hasher);
+                        v.to_bits().hash(hasher);
+                    }
+                }
+            }
+            length_mix(hasher, &view.width_length);
+            length_mix(hasher, &view.height_length);
+            length_mix(hasher, &view.min_width_length);
+            length_mix(hasher, &view.max_width_length);
+            length_mix(hasher, &view.min_height_length);
+            length_mix(hasher, &view.max_height_length);
             match &view.content {
                 Content::Image(_, w, h, opacity) => {
                     mix(hasher, 1u8);
@@ -655,6 +696,12 @@ impl View {
             cross_alignment: CrossAxisAlignment::Start,
             radius: 0,
             content_max_width: None,
+            width_length: None,
+            height_length: None,
+            min_width_length: None,
+            max_width_length: None,
+            min_height_length: None,
+            max_height_length: None,
             virtualized: false,
             layer_options: None,
             backdrop_blur: None,
@@ -870,49 +917,60 @@ impl View {
         })
     }
 
-    /// Exact outer width in logical px (see `constrained`).
-    pub fn width(self, width: usize) -> Self {
-        self.constrained(BoxConstraints::new(width, Some(width), 0, None))
+    /// Desired outer width (Phase M03 `Length` contract;
+    /// previously a `constrained` wrapper — same outer-size
+    /// semantics, now resolved by the layout engine itself
+    /// so `Percent`/`Fill` can see the offered reference).
+    /// Integer/float literals convert via `Into<Length>`.
+    /// A parent flex/stretch allotment may still override
+    /// the arranged rect (see layout-contract.md).
+    pub fn width(mut self, width: impl Into<super::Length>) -> Self {
+        self.width_length = Some(width.into());
+        self
     }
 
-    /// Exact outer height in logical px (see `constrained`).
-    pub fn height(self, height: usize) -> Self {
-        self.constrained(BoxConstraints::new(0, None, height, Some(height)))
+    /// Desired outer height (see [`View::width`]).
+    pub fn height(mut self, height: impl Into<super::Length>) -> Self {
+        self.height_length = Some(height.into());
+        self
     }
 
-    /// Exact outer size in logical px (see `constrained`).
-    pub fn size(self, width: usize, height: usize) -> Self {
-        self.constrained(BoxConstraints::exact(width, height))
+    /// Desired outer size (see [`View::width`]).
+    pub fn size(
+        mut self,
+        width: impl Into<super::Length>,
+        height: impl Into<super::Length>,
+    ) -> Self {
+        self.width_length = Some(width.into());
+        self.height_length = Some(height.into());
+        self
     }
 
-    /// Minimum outer width in logical px.
-    pub fn min_width(self, width: usize) -> Self {
-        self.constrained(BoxConstraints::new(width, None, 0, None))
+    /// Minimum outer width. On conflict with the maximum,
+    /// the minimum wins (same normalization as
+    /// `BoxConstraints::new`).
+    pub fn min_width(mut self, width: impl Into<super::Length>) -> Self {
+        self.min_width_length = Some(width.into());
+        self
     }
 
-    /// Maximum outer width in logical px.
-    pub fn max_width(self, width: usize) -> Self {
-        self.constrained(BoxConstraints {
-            min_width: 0,
-            max_width: Some(width),
-            min_height: 0,
-            max_height: None,
-        })
+    /// Maximum outer width (see [`View::min_width`] for
+    /// conflict precedence).
+    pub fn max_width(mut self, width: impl Into<super::Length>) -> Self {
+        self.max_width_length = Some(width.into());
+        self
     }
 
-    /// Minimum outer height in logical px.
-    pub fn min_height(self, height: usize) -> Self {
-        self.constrained(BoxConstraints::new(0, None, height, None))
+    /// Minimum outer height (see [`View::min_width`]).
+    pub fn min_height(mut self, height: impl Into<super::Length>) -> Self {
+        self.min_height_length = Some(height.into());
+        self
     }
 
-    /// Maximum outer height in logical px.
-    pub fn max_height(self, height: usize) -> Self {
-        self.constrained(BoxConstraints {
-            min_width: 0,
-            max_width: None,
-            min_height: 0,
-            max_height: Some(height),
-        })
+    /// Maximum outer height (see [`View::min_width`]).
+    pub fn max_height(mut self, height: impl Into<super::Length>) -> Self {
+        self.max_height_length = Some(height.into());
+        self
     }
 
     /// Marks this view as loose-fitting flex content

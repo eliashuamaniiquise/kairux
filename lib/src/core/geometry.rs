@@ -287,6 +287,132 @@ impl WindowInsets {
     }
 }
 
+/// Per-side fractional insets alias (Phase M03, ADR-L3):
+/// named `Insets` in the public vocabulary; the canonical
+/// type remains [`WindowInsets`] (system-bar areas). Layout
+/// padding is a separate concept ([`EdgePadding`] minimums
+/// and uniform `View::padding`); keyboard occlusion is a
+/// distinct `ViewportInfo` metric, never folded into insets
+/// except at the SafeArea boundary (07H.2 contract).
+pub type Insets = WindowInsets;
+
+/// A dimension along one axis (Phase M03, ADR-L1).
+///
+/// - `Auto` — intrinsic size (the historical default when
+///   no dimension setter was called).
+/// - `Fixed(px)` — fractional logical pixels, resolved to
+///   whole logical px at measure time by rounding
+///   (half away from zero, `f32::round`).
+/// - `Fill` — take the reference size (the parent's offered
+///   max on that axis when bounded, intrinsic otherwise);
+///   inside a flex parent it also weighs as flex 1 tight.
+/// - `Percent(fraction)` — fraction of the reference size
+///   (`1.0` = 100%); with an unbounded reference it behaves
+///   as `Auto`.
+///
+/// Sanitization (documented, not silent): negative,
+/// `NaN` and infinite inputs clamp to `0.0` in the
+/// constructors and `From` conversions. Percentages above
+/// `1.0` are legal (overflow is reported, never clipped
+/// away silently).
+///
+/// `ui!` literal policy (M02 grammar, decided in M03): a
+/// bare numeric literal (`120.0` or `120`) means
+/// `Fixed`; the keywords `Fill`/`Auto` and `Percent(v)` map
+/// directly. The macro parser will *reject* negative/NaN
+/// literals at compile time; the clamping here is the
+/// programmatic-API defense.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Length {
+    Auto,
+    Fixed(f32),
+    Fill,
+    Percent(f32),
+}
+
+fn sanitize_length_value(value: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+impl Length {
+    pub const AUTO: Self = Self::Auto;
+    pub const FILL: Self = Self::Fill;
+
+    /// Fixed logical pixels (fractional allowed;
+    /// sanitized per the type docs).
+    pub fn fixed(value: f32) -> Self {
+        Self::Fixed(sanitize_length_value(value))
+    }
+
+    /// Fraction (`1.0` = 100%) of the reference size.
+    pub fn percent(fraction: f32) -> Self {
+        Self::Percent(sanitize_length_value(fraction))
+    }
+
+    /// Resolves against `reference` (the offered max on
+    /// this axis, `None` when unbounded), falling back to
+    /// `intrinsic` for `Auto` and for `Fill`/`Percent`
+    /// without a reference. Result is whole logical px.
+    pub fn resolve_px(self, reference: Option<usize>, intrinsic: usize) -> usize {
+        fn round_px(value: f32) -> usize {
+            if !value.is_finite() || value <= 0.0 {
+                0
+            } else {
+                value.round().min(usize::MAX as f32) as usize
+            }
+        }
+        match self {
+            Self::Auto => intrinsic,
+            Self::Fixed(value) => round_px(sanitize_length_value(value)),
+            Self::Fill => reference.unwrap_or(intrinsic),
+            Self::Percent(fraction) => match reference {
+                Some(reference) => round_px(reference as f32 * sanitize_length_value(fraction)),
+                None => intrinsic,
+            },
+        }
+    }
+}
+
+impl Default for Length {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl From<usize> for Length {
+    fn from(value: usize) -> Self {
+        Self::Fixed(value as f32)
+    }
+}
+
+impl From<u32> for Length {
+    fn from(value: u32) -> Self {
+        Self::Fixed(value as f32)
+    }
+}
+
+impl From<i32> for Length {
+    fn from(value: i32) -> Self {
+        Self::fixed(value as f32)
+    }
+}
+
+impl From<f32> for Length {
+    fn from(value: f32) -> Self {
+        Self::fixed(value)
+    }
+}
+
+impl From<f64> for Length {
+    fn from(value: f64) -> Self {
+        Self::fixed(value as f32)
+    }
+}
+
 /// What happens when a node's content exceeds the rect the
 /// layout allocated for it (Phase 07H.2 overflow policies).
 ///
@@ -335,5 +461,28 @@ mod tests {
     fn orient_maps_along_and_across() {
         assert_eq!(Axis::Horizontal.orient(10, 3), (10, 3));
         assert_eq!(Axis::Vertical.orient(10, 3), (3, 10));
+    }
+
+    #[test]
+    fn length_resolution_and_sanitization() {
+        // Bounded reference.
+        assert_eq!(Length::AUTO.resolve_px(Some(200), 33), 33);
+        assert_eq!(Length::fixed(10.4).resolve_px(Some(200), 33), 10);
+        assert_eq!(Length::fixed(10.5).resolve_px(Some(200), 33), 11);
+        assert_eq!(Length::FILL.resolve_px(Some(200), 33), 200);
+        assert_eq!(Length::percent(0.25).resolve_px(Some(200), 33), 50);
+        assert_eq!(Length::percent(1.5).resolve_px(Some(200), 33), 300);
+        // Unbounded reference: Fill/Percent fall back to intrinsic.
+        assert_eq!(Length::FILL.resolve_px(None, 33), 33);
+        assert_eq!(Length::percent(0.5).resolve_px(None, 33), 33);
+        // Sanitization: negative/NaN/infinite clamp to 0.
+        assert_eq!(Length::fixed(-4.0).resolve_px(Some(200), 33), 0);
+        assert_eq!(Length::fixed(f32::NAN).resolve_px(Some(200), 33), 0);
+        assert_eq!(Length::fixed(f32::INFINITY).resolve_px(Some(200), 33), 0);
+        assert_eq!(Length::percent(f32::NAN).resolve_px(Some(200), 33), 0);
+        // Conversions.
+        assert_eq!(Length::from(12usize), Length::Fixed(12.0));
+        assert_eq!(Length::from(12.5f32), Length::Fixed(12.5));
+        assert_eq!(Length::from(-3i32), Length::Fixed(0.0));
     }
 }

@@ -13,9 +13,23 @@ use crate::typography::{FontManager, FontManagerError, LayoutConfig, TextWrap};
 use super::layout_cache::{CachedLayout, LayoutCache};
 use crate::core::WindowInsets;
 use crate::{
-    Axis, BoxConstraints, ButtonId, Content, CrossAxisAlignment, Flow, HorizontalAlignment,
+    Axis, BoxConstraints, ButtonId, Content, CrossAxisAlignment, Flow, HorizontalAlignment, Length,
     MainAxisAlignment, ScrollId, VerticalAlignment, View,
 };
+
+/// Effective flex weight of a stack child along `axis`
+/// (Phase M03): explicit `flex(w)` wins; `Length::Fill`
+/// on the main axis weighs as tight flex 1.
+fn effective_flex(view: &View, axis: Axis) -> u32 {
+    if view.flex > 0 {
+        return view.flex;
+    }
+    let fill = match axis {
+        Axis::Horizontal => view.width_length == Some(Length::Fill),
+        Axis::Vertical => view.height_length == Some(Length::Fill),
+    };
+    if fill { 1 } else { 0 }
+}
 
 pub(super) struct Layout<'a> {
     pub(super) view: &'a View,
@@ -204,8 +218,7 @@ impl<'a> Layout<'a> {
         // any other node silently did nothing. Flag misuse
         // in debug builds instead of letting it pass.
         debug_assert!(
-            view.content_max_width.is_none()
-                || matches!(view.content, Content::Scroll(..)),
+            view.content_max_width.is_none() || matches!(view.content, Content::Scroll(..)),
             "content_max_width only applies to VerticalScroll"
         );
         let mut axis = None;
@@ -572,18 +585,23 @@ impl<'a> Layout<'a> {
                     // width and overflows by the fixed siblings'
                     // size (Phase 07B, MessageItem regression).
                     if matches!(direction, Axis::Horizontal) {
-                        let total_weight: u32 =
-                            children.iter().map(|(_, _, child)| child.view.flex).sum();
+                        let total_weight: u32 = children
+                            .iter()
+                            .map(|(_, _, child)| effective_flex(child.view, Axis::Horizontal))
+                            .sum();
                         if total_weight > 0 {
                             let fixed: usize = children
                                 .iter()
-                                .filter(|(_, _, child)| child.view.flex == 0)
+                                .filter(|(_, _, child)| {
+                                    effective_flex(child.view, Axis::Horizontal) == 0
+                                })
                                 .map(|(_, _, child)| child.width)
                                 .sum();
                             let mut pool = inner_width.saturating_sub(fixed.saturating_add(gaps));
                             let mut weight_left = u128::from(total_weight);
                             for index in 0..children.len() {
-                                let weight = children[index].2.view.flex;
+                                let weight =
+                                    effective_flex(children[index].2.view, Axis::Horizontal);
                                 if weight == 0 {
                                     continue;
                                 }
@@ -613,15 +631,41 @@ impl<'a> Layout<'a> {
                 }
             }
         };
+        // Desired/min/max lengths (Phase M03): resolved
+        // against the offered constraints (the reference),
+        // outer size (padding included). Max clamps first,
+        // min wins on conflict (BoxConstraints rule). The
+        // offered max itself never clamps here: exceeding
+        // it is overflow to report, not to hide (LAY-03).
+        let mut final_width = width.saturating_add(inset);
+        let mut final_height = height.saturating_add(inset);
+        if let Some(length) = view.width_length {
+            final_width = length.resolve_px(constraints.max_width, final_width);
+        }
+        if let Some(length) = view.height_length {
+            final_height = length.resolve_px(constraints.max_height, final_height);
+        }
+        if let Some(max) = view.max_width_length {
+            final_width = final_width.min(max.resolve_px(constraints.max_width, final_width));
+        }
+        if let Some(max) = view.max_height_length {
+            final_height = final_height.min(max.resolve_px(constraints.max_height, final_height));
+        }
+        if let Some(min) = view.min_width_length {
+            final_width = final_width.max(min.resolve_px(constraints.max_width, final_width));
+        }
+        if let Some(min) = view.min_height_length {
+            final_height = final_height.max(min.resolve_px(constraints.max_height, final_height));
+        }
         Ok(Self {
             view,
             axis,
-            width: width.saturating_add(inset),
-            height: height.saturating_add(inset),
+            width: final_width,
+            height: final_height,
             children,
             text_positions,
-            measured_width: width.saturating_add(inset),
-            measured_height: height.saturating_add(inset),
+            measured_width: final_width,
+            measured_height: final_height,
             safe_pad,
             baseline,
             local_constraints: constraints,
@@ -663,7 +707,7 @@ impl<'a> Layout<'a> {
             let main = if self
                 .children
                 .iter()
-                .any(|(_, _, child)| child.view.flex != 0)
+                .any(|(_, _, child)| effective_flex(child.view, axis) != 0)
                 || self.view.main_alignment != MainAxisAlignment::Start
             {
                 natural_main.max(main)
@@ -830,7 +874,7 @@ impl<'a> Layout<'a> {
         let has_flex = self
             .children
             .iter()
-            .any(|(_, _, child)| child.view.flex != 0);
+            .any(|(_, _, child)| effective_flex(child.view, axis) != 0);
         // Primera pasada: avances con flex. La distribución es la
         // histórica y determinista: cada hijo flex recibe
         // `extra_restante * peso / peso_restante` y el residuo
@@ -839,11 +883,11 @@ impl<'a> Layout<'a> {
         let mut weight_left: u128 = self
             .children
             .iter()
-            .map(|(_, _, child)| u128::from(child.view.flex))
+            .map(|(_, _, child)| u128::from(effective_flex(child.view, axis)))
             .sum();
         let mut spans: Vec<(usize, usize)> = Vec::with_capacity(self.children.len());
         for (_, _, child) in &self.children {
-            let weight = u128::from(child.view.flex);
+            let weight = u128::from(effective_flex(child.view, axis));
             let share = if weight == 0 {
                 0
             } else {
@@ -922,7 +966,8 @@ impl<'a> Layout<'a> {
             // Loose flex fit: the share stays reserved in
             // `advance`/`offset` for siblings, but the
             // child itself keeps its measured main size.
-            let (width, height) = if child.view.flex_loose && child.view.flex != 0 {
+            let (width, height) = if child.view.flex_loose && effective_flex(child.view, axis) != 0
+            {
                 let (measured_along, _) = axis.orient(child.measured_width, child.measured_height);
                 axis.orient(measured_along, breadth)
             } else {
