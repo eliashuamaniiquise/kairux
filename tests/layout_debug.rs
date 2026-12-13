@@ -6,8 +6,8 @@ use kairux::gallery::{GalleryApp, GalleryScreen};
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::widgets::{
-    AccessibilityRole, BuildContext, Button, Column, Flexible, LayoutBuilder, Positioned, Row,
-    SafeArea, SemanticsDesc, SizedBox, Stack, WidgetKey, WindowInsets, Wrap,
+    AccessibilityRole, BuildContext, Button, Column, Expanded, Flexible, LayoutBuilder, Positioned,
+    Row, SafeArea, SemanticsDesc, SizedBox, Stack, WidgetKey, WindowInsets, Wrap,
 };
 use kairux::{
     BoxConstraints, ButtonId, Color, EdgePadding, Frame, LayoutDebugConfig, OverflowAxis,
@@ -634,6 +634,99 @@ fn length_percent_fill_and_minmax_resolve_in_layout() {
         .find(|n| n.label.as_deref() == Some("clamp"))
         .expect("clamp semantics");
     assert_eq!(node.bounds.2, 30.0);
+}
+
+#[test]
+fn zero_bound_is_not_unbounded_in_flex_share() {
+    // LAY-02 (M03): an exhausted flex pool measures the
+    // share as real zero, not as the old unbounded probe.
+    static RGB: [u8; 3000] = [200u8; 3000];
+    let root = Row::new()
+        .child(bx(RED, 100, 10))
+        .child(Expanded::new(
+            kairux::widgets::RgbImage::new(&RGB, 100, 10)
+                .unwrap()
+                .cover(100, 10)
+                .semantics_label("img"),
+        ))
+        .build();
+    let frame = render(&root, 100, 20);
+    // A zero-width node intersects nothing, so the
+    // compositor collects no semantics for it. Before the
+    // LAY-02 fix the share measured unbounded (100px) and
+    // the node was collected with a nonzero width.
+    let node = frame
+        .semantics_nodes()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("img"));
+    assert!(
+        node.is_none(),
+        "pool-exhausted share must measure zero, got semantics node {node:?}"
+    );
+}
+
+#[test]
+fn flex_minimum_wins_over_share() {
+    // LAY-01/09 (M03): a flex child's minimum beats its
+    // computed share (overflow is reported, never hidden
+    // by shrinking the minimum).
+    let root = Column::new()
+        .child(bx(RED, 10, 60))
+        .child(Expanded::new(
+            labeled(GREEN, 10, 10, "minflex").min_height(50),
+        ))
+        .build();
+    let frame = render(&root, 40, 100);
+    let node = frame
+        .semantics_nodes()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("minflex"))
+        .expect("minflex semantics");
+    assert_eq!(node.bounds.3, 50.0);
+}
+
+struct MinCaptureApp {
+    captured: std::sync::Arc<std::sync::Mutex<Option<BoxConstraints>>>,
+}
+
+impl Application for MinCaptureApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let captured = self.captured.clone();
+        kairux::ConstrainedBox::new(BoxConstraints::new(0, None, 33, None))
+            .child(
+                LayoutBuilder::new(key("mincap"), move |c: BoxConstraints| {
+                    *captured.lock().unwrap() = Some(c);
+                    bx(GREEN, 10, 10)
+                })
+                .build_with_context(ctx),
+            )
+            .build()
+    }
+}
+
+#[test]
+fn minimums_propagate_into_layout_builder_constraints() {
+    // LAY-01 (M03): minimums are part of the local
+    // constraints a LayoutBuilder is measured with (they
+    // previously always arrived as 0).
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let cfg: AppConfig = "width = 200\nheight = 120\ntheme = light\nfont = roboto\nbackend = cpu"
+        .parse()
+        .unwrap();
+    let mut runtime = Runtime::new(
+        cfg,
+        MinCaptureApp {
+            captured: captured.clone(),
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    let constraints = captured.lock().unwrap().expect("builder closure ran");
+    assert_eq!(constraints.min_height, 33);
 }
 
 #[test]

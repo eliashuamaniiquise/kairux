@@ -31,6 +31,34 @@ fn effective_flex(view: &View, axis: Axis) -> u32 {
     if fill { 1 } else { 0 }
 }
 
+/// Minimum sizes a stack child imposes on its parent
+/// distribution (Phase M03, LAY-01): explicit Box
+/// min fields plus min-lengths resolved against the
+/// offered references. `Auto`/`Fill` mins contribute 0.
+fn child_minimums(
+    view: &View,
+    reference_w: Option<usize>,
+    reference_h: Option<usize>,
+) -> (usize, usize) {
+    let (mut min_w, mut min_h) = (0usize, 0usize);
+    if let Content::Box {
+        min_width,
+        min_height,
+        ..
+    } = &view.content
+    {
+        min_w = min_width.unwrap_or(0);
+        min_h = min_height.unwrap_or(0);
+    }
+    if let Some(min) = view.min_width_length {
+        min_w = min_w.max(min.resolve_px(reference_w, min_w));
+    }
+    if let Some(min) = view.min_height_length {
+        min_h = min_h.max(min.resolve_px(reference_h, min_h));
+    }
+    (min_w, min_h)
+}
+
 pub(super) struct Layout<'a> {
     pub(super) view: &'a View,
     pub(super) axis: Option<Axis>,
@@ -104,10 +132,22 @@ impl<'a> Layout<'a> {
         density: f32,
     ) -> Result<Self, FontManagerError> {
         // Intrinsic/compat entry: no height bound, no
-        // unconsumed insets (width 0 = unbounded probe).
+        // unconsumed insets. Historical width 0 meant
+        // "unbounded probe" at this boundary only; the
+        // engine core now distinguishes None (unbounded)
+        // from Some(0) (real zero) internally (LAY-02).
         Self::measure_entry(
             view,
-            BoxConstraints::new(0, Some(available_width), 0, None),
+            BoxConstraints::new(
+                0,
+                if available_width == 0 {
+                    None
+                } else {
+                    Some(available_width)
+                },
+                0,
+                None,
+            ),
             WindowInsets::ZERO,
             fonts,
             density,
@@ -159,26 +199,33 @@ impl<'a> Layout<'a> {
             // insets: both can change measured sizes
             // (LayoutBuilder subtrees are never cached;
             // SafeArea padding depends on the insets).
+            // Exact inset bits (LAY-11a): the previous
+            // quarter-pixel quantization collided (10.99
+            // and 11.01 both mapped to 44) while padding
+            // ceils them differently (11 vs 12).
             fn safe_key(safe: WindowInsets) -> u64 {
-                let q = |v: f32| -> u64 {
+                let clean = |v: f32| -> u32 {
                     if v.is_finite() && v > 0.0 {
-                        (v * 4.0).round() as u64
+                        v.to_bits()
                     } else {
                         0
                     }
                 };
-                let mut h = q(safe.top).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                h ^= q(safe.left).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-                h ^= q(safe.right).wrapping_mul(0x1656_67B1_9E37_79F9);
-                h ^= q(safe.bottom).wrapping_mul(0x85EB_CA77_C2B2_AE63);
+                let mut h = 0xcbf2_9ce4_8422_2325u64;
+                for value in [safe.top, safe.left, safe.right, safe.bottom] {
+                    h ^= u64::from(clean(value));
+                    h = h.wrapping_mul(0x100_0000_01b3);
+                }
                 h
             }
             let key = (
                 hash,
-                constraints.max_width.unwrap_or(0),
+                constraints.max_width.map_or(u64::MAX, |w| w as u64),
+                constraints.min_width as u64,
                 fonts.generation(),
                 density.to_bits(),
-                constraints.max_height.unwrap_or(usize::MAX) as u64,
+                constraints.max_height.map_or(u64::MAX, |h| h as u64),
+                constraints.min_height as u64,
                 safe_key(safe),
             );
             if !has_custom && let Some(cached) = cache.get(key) {
@@ -208,9 +255,10 @@ impl<'a> Layout<'a> {
         density: f32,
         cache: &mut Option<&mut LayoutCache>,
     ) -> Result<Self, FontManagerError> {
-        // Width 0 (or no maximum) is the historical
-        // unbounded/intrinsic probe for leaf measurement.
-        let available_width = constraints.max_width.unwrap_or(0);
+        // None = unbounded (intrinsic probe); Some(0) is a
+        // real zero bound and must not behave as unbounded
+        // (LAY-02).
+        let available_width = constraints.max_width;
         let height_bound = constraints.max_height;
         let inset = view.padding.saturating_mul(2);
         // LAY-19 (Phase M01): content_max_width is read only
@@ -228,10 +276,9 @@ impl<'a> Layout<'a> {
         let mut baseline = 0usize;
         let (width, height) = match &view.content {
             Content::Image(_, width, height, _) => (
-                if available_width == 0 {
-                    *width
-                } else {
-                    (*width).min(available_width.saturating_sub(inset))
+                match available_width {
+                    None => *width,
+                    Some(avail) => (*width).min(avail.saturating_sub(inset)),
                 },
                 *height,
             ),
@@ -240,10 +287,9 @@ impl<'a> Layout<'a> {
                 // reports, capped by available width like Image.
                 let (width, height) = paint.measure();
                 (
-                    if available_width == 0 {
-                        width
-                    } else {
-                        width.min(available_width.saturating_sub(inset))
+                    match available_width {
+                        None => width,
+                        Some(avail) => width.min(avail.saturating_sub(inset)),
                     },
                     height,
                 )
@@ -283,13 +329,12 @@ impl<'a> Layout<'a> {
                 // reporting the full text width and
                 // widening ancestor columns past the
                 // viewport (Phase 07G gallery audit).
-                // Available 0 (intrinsic probes) keeps the
-                // natural width.
+                // Unbounded (None) keeps the natural width;
+                // a real zero bound measures zero.
                 let natural = managed.layout.logical_width().ceil().max(0.0) as usize;
-                let width = if available_width > inset {
-                    natural.min(available_width - inset)
-                } else {
-                    natural
+                let width = match available_width {
+                    None => natural,
+                    Some(avail) => natural.min(avail.saturating_sub(inset)),
                 };
                 if managed.layout.ascender.is_finite() {
                     baseline =
@@ -316,21 +361,29 @@ impl<'a> Layout<'a> {
                 // painted wider than they measured and
                 // clipped at the screen edge on devices.
                 // Sizes are converted back to logical px.
-                let inner = available_width.saturating_sub(inset);
+                let inner = available_width.map(|avail| avail.saturating_sub(inset));
                 let mut config = LayoutConfig::new()
                     .density(density)
                     .wrap(*wrap)
                     .align(*align);
-                if *wrap != TextWrap::None && inner > 0 {
-                    config = config.max_width(inner as f32);
+                if *wrap != TextWrap::None && inner.is_some_and(|i| i > 0) {
+                    config = config.max_width(inner.unwrap() as f32);
                 }
                 let managed = fonts.layout(family, value, style, &config)?;
                 if managed.layout.ascender.is_finite() {
                     baseline =
                         view.padding + (managed.layout.ascender / density).max(0.0).ceil() as usize;
                 }
+                let measured_w = managed.layout.logical_width().ceil().max(0.0) as usize;
                 (
-                    managed.layout.logical_width().ceil().max(0.0) as usize,
+                    // A real zero bound measures zero width
+                    // (LAY-02); height still comes from the
+                    // composed layout.
+                    if available_width == Some(0) {
+                        0
+                    } else {
+                        measured_w
+                    },
                     managed.layout.logical_height().ceil().max(0.0) as usize,
                 )
             }
@@ -372,12 +425,18 @@ impl<'a> Layout<'a> {
                 safe_pad = (pad_l, pad_t, pad_r, pad_b);
                 let h_pad = pad_l.saturating_add(pad_r);
                 let v_pad = pad_t.saturating_add(pad_b);
-                let child_avail = available_width.saturating_sub(inset).saturating_sub(h_pad);
+                let child_avail =
+                    available_width.map(|avail| avail.saturating_sub(inset).saturating_sub(h_pad));
                 let child_max_h =
                     height_bound.map(|h| h.saturating_sub(inset).saturating_sub(v_pad));
                 let child = Self::measure_entry(
                     child,
-                    BoxConstraints::new(0, Some(child_avail), 0, child_max_h),
+                    BoxConstraints::new(
+                        constraints.min_width.saturating_sub(h_pad),
+                        child_avail,
+                        constraints.min_height.saturating_sub(v_pad),
+                        child_max_h,
+                    ),
                     WindowInsets {
                         left: rem_l,
                         top: rem_t,
@@ -408,16 +467,15 @@ impl<'a> Layout<'a> {
                 // Restricciones en saturación, sin infinitos
                 // aritméticos: cada límite explícito recorta el
                 // disponible del hijo y el tamaño resultante.
-                let available = available_width.saturating_sub(inset);
-                let mut child_avail = available;
+                let mut child_avail = available_width.map(|avail| avail.saturating_sub(inset));
                 if let Some(w) = width {
-                    child_avail = child_avail.min(*w);
+                    child_avail = Some(child_avail.map_or(*w, |a| a.min(*w)));
                 }
                 if let Some(m) = max_width {
-                    child_avail = child_avail.min(*m);
+                    child_avail = Some(child_avail.map_or(*m, |a| a.min(*m)));
                 }
                 if let Some(m) = min_width {
-                    child_avail = child_avail.max(*m);
+                    child_avail = Some(child_avail.map_or(*m, |a| a.max(*m)));
                 }
                 // Height bound for the child mirrors the
                 // width logic: incoming bound (deflated by
@@ -432,7 +490,12 @@ impl<'a> Layout<'a> {
                 }
                 let child = Self::measure_entry(
                     child,
-                    BoxConstraints::new(0, Some(child_avail), 0, child_max_h),
+                    BoxConstraints::new(
+                        (*min_width).unwrap_or(0),
+                        child_avail,
+                        (*min_height).unwrap_or(0),
+                        child_max_h,
+                    ),
                     safe,
                     fonts,
                     density,
@@ -460,7 +523,7 @@ impl<'a> Layout<'a> {
                     child,
                     BoxConstraints::new(
                         0,
-                        Some(available_width.saturating_sub(inset)),
+                        available_width.map(|avail| avail.saturating_sub(inset)),
                         0,
                         height_bound.map(|h| h.saturating_sub(inset)),
                     ),
@@ -477,25 +540,28 @@ impl<'a> Layout<'a> {
                 (width, height)
             }
             Content::Scroll(_, child) => {
-                let inner_width = available_width.saturating_sub(inset);
-                let width = inner_width.min(view.content_max_width.unwrap_or(usize::MAX));
+                let cap = view.content_max_width.unwrap_or(usize::MAX);
+                let width_bound = available_width.map(|avail| avail.saturating_sub(inset).min(cap));
                 // Scrollable axis is unbounded for the
                 // child: its natural height defines the
                 // scrollable extent.
                 let child = Self::measure_entry(
                     child,
-                    BoxConstraints::new(0, Some(width), 0, None),
+                    BoxConstraints::new(0, width_bound, 0, None),
                     safe,
                     fonts,
                     density,
                     cache,
                 )?;
-                let width = child.width;
+                // LAY-08: report the capped width, not the
+                // child's (ancestors measure the cap now;
+                // centering/clipping already used it).
+                let width = child.width.min(cap);
                 children.push((0, 0, child));
                 (width, 0)
             }
             Content::Stack(flow, views) => {
-                let inner_width = available_width.saturating_sub(inset);
+                let inner_width = available_width.map(|avail| avail.saturating_sub(inset));
                 let child_h = height_bound.map(|h| h.saturating_sub(inset));
                 for child in views {
                     children.push((
@@ -503,7 +569,7 @@ impl<'a> Layout<'a> {
                         0,
                         Self::measure_entry(
                             child,
-                            BoxConstraints::new(0, Some(inner_width), 0, child_h),
+                            BoxConstraints::new(0, inner_width, 0, child_h),
                             safe,
                             fonts,
                             density,
@@ -519,7 +585,7 @@ impl<'a> Layout<'a> {
                         let row_width = children.iter().fold(gaps, |width, (_, _, child)| {
                             width.saturating_add(child.width)
                         });
-                        if row_width <= inner_width {
+                        if inner_width.is_none_or(|i| row_width <= i) {
                             Axis::Horizontal
                         } else {
                             Axis::Vertical
@@ -552,7 +618,7 @@ impl<'a> Layout<'a> {
                         } else {
                             line_w.saturating_add(view.gap).saturating_add(child.width)
                         };
-                        if !first_in_line && needed > inner_width {
+                        if !first_in_line && needed > inner_width.unwrap_or(usize::MAX) {
                             total_h = total_h.saturating_add(line_h).saturating_add(view.gap);
                             line_w = child.width;
                             line_h = child.height;
@@ -569,11 +635,8 @@ impl<'a> Layout<'a> {
                     }
                     // Bounded contexts treat Wrap as a
                     // block: it takes the available width.
-                    let width = if inner_width > 0 {
-                        inner_width
-                    } else {
-                        max_line_w
-                    };
+                    // Unbounded packs one natural line.
+                    let width = inner_width.unwrap_or(max_line_w);
                     (width, total_h)
                 } else {
                     axis = Some(direction);
@@ -585,33 +648,96 @@ impl<'a> Layout<'a> {
                     // width and overflows by the fixed siblings'
                     // size (Phase 07B, MessageItem regression).
                     if matches!(direction, Axis::Horizontal) {
+                        // Unbounded width: no shares to compute;
+                        // first-pass intrinsic measures stand.
+                        if let Some(inner_width) = inner_width {
+                            let total_weight: u32 = children
+                                .iter()
+                                .map(|(_, _, child)| effective_flex(child.view, Axis::Horizontal))
+                                .sum();
+                            if total_weight > 0 {
+                                let fixed: usize = children
+                                    .iter()
+                                    .filter(|(_, _, child)| {
+                                        effective_flex(child.view, Axis::Horizontal) == 0
+                                    })
+                                    .map(|(_, _, child)| child.width)
+                                    .sum();
+                                let mut pool =
+                                    inner_width.saturating_sub(fixed.saturating_add(gaps));
+                                let mut weight_left = u128::from(total_weight);
+                                for index in 0..children.len() {
+                                    let weight =
+                                        effective_flex(children[index].2.view, Axis::Horizontal);
+                                    if weight == 0 {
+                                        continue;
+                                    }
+                                    let (min_w, min_h) = child_minimums(
+                                        children[index].2.view,
+                                        Some(inner_width),
+                                        child_h,
+                                    );
+                                    // Share respects the child's
+                                    // minimum (LAY-01/09): pool
+                                    // saturates; overflow beyond
+                                    // the bound is reported, not
+                                    // hidden by shrinking mins.
+                                    let share = ((pool as u128 * u128::from(weight) / weight_left)
+                                        as usize)
+                                        .max(min_w);
+                                    pool = pool.saturating_sub(share);
+                                    weight_left -= u128::from(weight);
+                                    children[index].2 = Self::measure_entry(
+                                        &views[index],
+                                        BoxConstraints::new(min_w, Some(share), min_h, child_h),
+                                        safe,
+                                        fonts,
+                                        density,
+                                        cache,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                    // Vertical mirror (LAY-09): flex children in
+                    // a bounded column re-measure at their
+                    // height share so wrapped content heights
+                    // match the distribution arrange applies.
+                    if matches!(direction, Axis::Vertical)
+                        && let Some(bound_h) = child_h
+                    {
                         let total_weight: u32 = children
                             .iter()
-                            .map(|(_, _, child)| effective_flex(child.view, Axis::Horizontal))
+                            .map(|(_, _, child)| effective_flex(child.view, Axis::Vertical))
                             .sum();
                         if total_weight > 0 {
                             let fixed: usize = children
                                 .iter()
                                 .filter(|(_, _, child)| {
-                                    effective_flex(child.view, Axis::Horizontal) == 0
+                                    effective_flex(child.view, Axis::Vertical) == 0
                                 })
-                                .map(|(_, _, child)| child.width)
+                                .map(|(_, _, child)| child.height)
                                 .sum();
-                            let mut pool = inner_width.saturating_sub(fixed.saturating_add(gaps));
+                            let mut pool = bound_h.saturating_sub(fixed.saturating_add(gaps));
                             let mut weight_left = u128::from(total_weight);
                             for index in 0..children.len() {
-                                let weight =
-                                    effective_flex(children[index].2.view, Axis::Horizontal);
+                                let weight = effective_flex(children[index].2.view, Axis::Vertical);
                                 if weight == 0 {
                                     continue;
                                 }
-                                let share =
-                                    (pool as u128 * u128::from(weight) / weight_left) as usize;
+                                let (min_w, min_h) = child_minimums(
+                                    children[index].2.view,
+                                    inner_width,
+                                    Some(bound_h),
+                                );
+                                let share = ((pool as u128 * u128::from(weight) / weight_left)
+                                    as usize)
+                                    .max(min_h);
                                 pool = pool.saturating_sub(share);
                                 weight_left -= u128::from(weight);
                                 children[index].2 = Self::measure_entry(
                                     &views[index],
-                                    BoxConstraints::new(0, Some(share), 0, child_h),
+                                    BoxConstraints::new(min_w, inner_width, min_h, Some(share)),
                                     safe,
                                     fonts,
                                     density,
@@ -657,6 +783,13 @@ impl<'a> Layout<'a> {
         if let Some(min) = view.min_height_length {
             final_height = final_height.max(min.resolve_px(constraints.max_height, final_height));
         }
+        // Offered minimums are a floor on the measured size
+        // (LAY-01): parents that demand a minimum (Box mins,
+        // flex shares) get it at measure time, not only at
+        // arrange. Offered maximums deliberately do NOT
+        // clamp here — exceeding them is overflow (LAY-03).
+        final_width = final_width.max(constraints.min_width);
+        final_height = final_height.max(constraints.min_height);
         Ok(Self {
             view,
             axis,
@@ -891,9 +1024,20 @@ impl<'a> Layout<'a> {
             let share = if weight == 0 {
                 0
             } else {
-                let share = (extra as u128 * weight / weight_left) as usize;
+                // The child's minimum applies to its total
+                // advance (measured + share), not to the
+                // share alone: measure already satisfies
+                // the minimum when it re-measures at the
+                // share, so adding it again would double
+                // count. Pool saturates; excess overflows
+                // (reported) instead of shrinking the min.
+                let (min_w, min_h) = child_minimums(child.view, Some(main), Some(cross));
+                let min_along = axis.orient(min_w, min_h).0;
+                let measured_along = axis.orient(child.width, child.height).0;
+                let raw = (extra as u128 * weight / weight_left) as usize;
+                let share = raw.max(min_along.saturating_sub(measured_along));
                 weight_left -= weight;
-                extra -= share;
+                extra = extra.saturating_sub(share);
                 share
             };
             let (advance, breadth) = axis.orient(child.width, child.height);

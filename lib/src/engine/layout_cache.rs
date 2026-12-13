@@ -38,7 +38,7 @@ pub(crate) struct CachedLayout {
 /// insets bits). The height bound and safe insets join
 /// the key in Phase 07H.2 because both can change
 /// measured sizes.
-pub(crate) type LayoutCacheKey = (u64, usize, u64, u32, u64, u64);
+pub(crate) type LayoutCacheKey = (u64, u64, u64, u64, u32, u64, u64, u64);
 
 impl CachedLayout {
     pub(crate) fn capture(layout: &Layout<'_>) -> Self {

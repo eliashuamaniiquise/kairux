@@ -254,6 +254,10 @@ impl FontManager {
         }
 
         self.default_family = family;
+        // LAY-11c (Phase M03): switching the default family
+        // changes fallback resolution, so cached layouts
+        // keyed by generation must not be reused.
+        self.generation.set(self.generation.get() + 1);
 
         Ok(())
     }
