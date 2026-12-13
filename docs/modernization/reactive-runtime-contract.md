@@ -74,6 +74,19 @@ executor. Superseded results are filtered by cell and generation, even
 after eviction. Serialize operation starts and completion drains on the
 runtime thread; cancellation does not interrupt blocking calls.
 
+Delivery is bounded independently (ADR-009): at most 1,024 completions
+await delivery; workers block on a full delivery queue until the
+runtime drains, while UI-thread producers (cancellations, rejections)
+deliver synchronously instead of blocking. Admission is atomic under
+the job-queue lock. `terminate`, runtime drop and hub drop cancel
+tokens and release blocked producers without joining threads;
+cancellation is cooperative at every layer — running closures are
+never forcibly terminated, and a completion that cannot be queued
+during shutdown is dropped. Verified at 100/1,000/10,000 submissions:
+every submission reaches a terminal state (success, explicit overload
+error, or cancelled), the delivery queue never exceeds its cap, and
+control/sink/generation registries return to empty after delivery.
+
 An application can supply a blocking HTTP client or database pool as a
 service and use its own timeouts and error mapping in a worker closure.
 For a thread-affine connection, provide a channel handle to its owner.

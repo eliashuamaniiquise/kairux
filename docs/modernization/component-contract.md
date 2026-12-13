@@ -1,8 +1,9 @@
 # Component Contract — Architecture Decision Records (M01 and M04.2)
 
 ADR-006 and ADR-007 extend ADR-002 and supersede the proposed closure
-synthesis in ADR-004. ADR-008 adds retained boundaries for M04.3. The
-earlier records describe the M01 decisions.
+synthesis in ADR-004. ADR-008 adds retained boundaries for M04.3.
+ADR-009 bounds TaskHub delivery for M04.4. The earlier records
+describe the M01 decisions.
 
 ## ADR-001: One composition contract via `CtxWidget` + `child_ctx` (API-13/UI-04)
 
@@ -297,3 +298,40 @@ one boundary per instance and keep factories repeatable with owned or
 shared (`Arc`/`Signal`) inputs. Everything else — including all existing
 applications without `retained(...)` calls — keeps the root path with
 unchanged counts.
+
+## ADR-009: Bounded completion delivery with worker backpressure (M04.4, accepted)
+
+**Context.** The submission side was bounded in M04.1 (4 workers, 1024
+queued jobs, atomic admission), but completions awaiting UI delivery
+accumulated in an unbounded queue: a burst of fast tasks could grow
+memory independently of both caps while the UI was busy, and admission
+checked the job queue length before pushing, so concurrent submitters
+could overshoot the bound.
+
+**Decision.** The delivery queue is capped at 1024 completions,
+independently of the submission queue:
+
+- Worker completions use a blocking enqueue: producers wait for
+  delivery space (backpressure) and `deliver_all` signals the space
+  condvar. Workers never grow the queue past the cap.
+- UI-thread producers never block: cancellations `try_enqueue` first
+  and deliver synchronously when the queue is full; admission
+  rejections (shutdown or full job queue) deliver their explicit
+  `Error` outcome synchronously on the submitting thread and the work
+  never runs. Admission check and push happen under one lock.
+- Shutdown (`terminate`, runtime drop, hub drop) cancels tokens and
+  wakes blocked producers; with a full queue at shutdown a completion
+  is dropped rather than stranding the worker. Completions already
+  queued still deliver. Cancellation remains cooperative: running
+  closures are never forcibly terminated and shutdown never joins.
+
+**Alternatives rejected.** Dropping overflow completions silently
+(stuck `Loading`); blocking the UI thread on a full delivery queue
+(deadlock against its own drain); unbounded delivery with monitoring
+(the growth is the defect, not a metric).
+
+**Consequences.** A rejected `spawn_into` reads `Error` immediately
+instead of at the next drain — the only visible timing change, and
+only on the rejection path. Accepted tasks always reach a terminal
+state under any submission burst, verified at 100/1,000/10,000
+submissions in `runtime::async_task::tests`.

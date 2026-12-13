@@ -48,7 +48,7 @@ register as audited; resolution status lives in the table's Status column.
 | ARQ-03 | Architecture | P3 | **Fixed in M01** (`12b4714`) | M01 | core↔widgets layering inversion |
 | RT-01 | Runtime | P2 | **Fixed in M00.1** (`2f0c72c`) | M04 | Pending slot has no epoch; mid-build invalidations erased |
 | RT-02 | Runtime | P1 | **Fixed in M00.1** (`2f0c72c`) | M04 | `Signal::set` from worker threads never wakes the host |
-| RT-03 | Runtime/Android | P2 | Suspicion | M10 | Android dropped-wake residual paths |
+| RT-03 | Runtime/Android | P2 | **Fixed in M04.4** (`646d768`, `with_state_mut` epilogue re-requests frames with pending completions; residual destroy-time lifecycle edges remain M10) | M04.4→M10 | Android dropped-wake residual paths |
 | RT-04 | Runtime | P2 | **Fixed in M04** (`aff2d15`) | M04 | `TaskHub.controls` entries never removed |
 | RT-05 | Runtime | P3 | **Fixed in M04** (`aff2d15`, monotonic ids + eviction) | M04 | `TaskHub.generations` keyed by raw address, never evicted |
 | RT-06 | Runtime | P3 | **Fixed in M04** (`aff2d15`) | M04 | Worker/sink panics lose tasks forever |
@@ -299,6 +299,11 @@ JNI entry (poll/IME snapshot/pause) drop the wake with no re-request.
 Proposal: epilogue in `with_state_mut` re-requests frame when
 `hub.has_pending()`. Acceptance: completion during a held-lock non-frame
 entry still produces a frame.
+Resolution (M04.4): epilogue implemented in `646d768` with
+window/active guards mirroring `HostState::request_frame`; physical
+device validation showed worker completions arriving without further
+input. Destroy-time lifecycle races beyond the dropped wake remain
+assigned to M10.
 
 **RT-04 — `TaskHub.controls` never cleaned (P2, confirmed, M04).**
 Location: `runtime/async_task.rs:257-261` insert; only `sinks` removed at
@@ -1833,5 +1838,51 @@ Validation at `1708d2b`: workspace tests **754 default / 797 Vulkan**
 (zero failed; four ignored — three pre-existing documentation examples
 plus the measurement harness). Workspace all-targets check and Clippy
 with `-D warnings` in default and Vulkan configurations passed; the
+dependency tree still contains only the framework and its internal
+macro crate.
+
+## M04.4 resolutions — Runtime Integration & Acceptance
+
+Consolidated report: `docs/modernization/m04-acceptance-report.md`.
+Corrections in `646d768`, acceptance coverage in `ed596cd`.
+
+- **Completion delivery bounded (ADR-009).** The delivery queue was
+  unbounded while submissions were capped. It is now capped at 1024
+  with worker backpressure; UI-thread producers deliver synchronously
+  instead of blocking; admission is atomic under the job lock;
+  shutdown/drop releases blocked producers cooperatively. Verified at
+  100/1,000/10,000 submissions and under occupied-pool overload: every
+  submission reaches a terminal state and control/sink/generation
+  registries drain to empty.
+- **RT-03 — Fixed (epilogue).** `with_state_mut` re-requests a frame
+  when completions are pending, guarded by window presence and active
+  lifecycle. Physical validation: background-task success and failure
+  both arrived with no further input; HOME/relaunch resumed the same
+  process with state intact; no logcat panics. Residual destroy-time
+  races remain M10.
+- **Regional transactions are per boundary** (documented in the
+  acceptance report): an earlier region stays applied when a later
+  one fails; the fallback root observes that coherent hybrid;
+  recovery proceeds regionally. Covered by
+  `partial_plan_commits_per_boundary_then_recovers_coherently`.
+- **Lifecycle/resource evidence.** Removed retained factories drop
+  their captures (nested included, drop-counter proof); 25
+  create/remove cycles and 100 task cycles return every structural
+  count to its bound; concurrent signal updates are deterministic
+  (8 threads × 250); self-advancing regions stop at the round limit
+  with `Rebuild` still pending and converge on later flushes; idle
+  runtimes report no frame wait and wake immediately on queued work.
+- **Interop.** Application-owned loopback service over real TCP
+  round-trips through ServiceRegistry → callback → TaskHub → signal →
+  regional rebuild with zero added dependencies.
+- **Known limitations carried forward** (classified in the acceptance
+  report): focus/LayoutBuilder/VirtualList boundaries and
+  live-patch intersections keep the root fallback; Android presents
+  via CPU mirror (M06); residual Android lifecycle edges (M10).
+
+Validation at `ed596cd`: workspace tests **767 default / 810 Vulkan**
+(zero failed; four ignored — three pre-existing documentation examples
+plus the measurement harness). `cargo check --workspace --all-targets`
+and Clippy `-D warnings` (default and `--features vulkan`) clean; the
 dependency tree still contains only the framework and its internal
 macro crate.

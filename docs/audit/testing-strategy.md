@@ -145,3 +145,21 @@ for new contract tests.
 Acceptance criteria per finding (in `findings.md`) name the exact suite
 that must pass; a phase is not done when only targeted tests pass if the
 change touched a strictness trigger above.
+
+## 8. M04 acceptance additions (M04.4)
+
+- `tests/acceptance.rs`: runtime-level acceptance contracts with
+  deterministic counters and channels (bounded rounds, partial-plan
+  coherence, factory drop evidence, structural stability over repeated
+  cycles, loopback service, viewport refresh, prompt shutdown).
+- `runtime::async_task` unit tests: delivery-queue bound under slow
+  drain, explicit overload rejection (never stuck `Loading`),
+  shutdown releasing blocked producers, and representative
+  100/1,000/10,000 submission workloads reaching terminal states.
+- Measurement harnesses stay ignored and are run explicitly:
+  `regional_build_measurements` (build timings only).
+- Phase-end gates for M04: workspace check + Clippy `-D warnings`
+  (default and `--features vulkan`), full default and Vulkan suites,
+  physical-device Gallery validation. Vulkan feature runs prove
+  compilation and CPU-fallback correctness; GPU execution is reported
+  separately and never inferred from the feature flag.

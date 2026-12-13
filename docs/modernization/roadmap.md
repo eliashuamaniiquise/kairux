@@ -155,6 +155,19 @@ app, debug, CPU config): regional median 0.106 ms vs root 1.281 ms;
 no FPS or rasterization claim follows. Layout and rasterization remain
 whole-tree operations.
 
+### M04.4 — Runtime Integration & Acceptance (completed)
+
+Baseline `57e3560` (754 default / 797 Vulkan). Final acceptance of the
+whole M04 runtime: bounded completion delivery with worker
+backpressure (ADR-009), atomic admission, prompt cooperative shutdown,
+the RT-03 dropped-wake epilogue on Android, and acceptance suites
+covering stress workloads, concurrent invalidation, partial-plan
+coherence, factory resource release and loopback service integration.
+Consolidated evidence: `docs/modernization/m04-acceptance-report.md`.
+**M04 is complete.** Remaining regional limitations (focus,
+LayoutBuilder and virtual-window boundaries stay on the root path) are
+recorded with their phases in that report.
+
 ## M05 — Gesture & Scroll Engine
 
 Goal: unified pointer envelope + arena on the existing dispatch (no

@@ -108,6 +108,9 @@ term as defined here and do not interchange paired concepts.
 - **Root fallback**: a recorded planner decision to rebuild the whole
   root instead of a regional plan. A fallback root execution is never
   reported as a regional rebuild.
+- **Backpressure**: bounded-queue producer waiting. TaskHub workers
+  block when the completion queue is full; the UI thread never blocks
+  on delivery — rejections and cancellations deliver synchronously.
 
 - **Build**: one execution of `build_with_context` producing a
   root `View` plus a `BuildOutcome` (registries, subscriptions,
