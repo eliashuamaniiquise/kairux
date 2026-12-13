@@ -12,6 +12,12 @@ const INK: Color = Color(40, 40, 40);
 #[derive(Debug, Clone, Copy)]
 pub struct SliderState {
     value: f32,
+    /// Committed value captured at the provisional `Down`
+    /// (M05.4 §6): a `Cancel` delivered when the arena takes the
+    /// gesture away (scroll claim, wheel takeover) restores it, so
+    /// a press that never owned the interaction leaves the value
+    /// untouched. Cleared on `Up` (commit point).
+    pre_press_value: Option<f32>,
 }
 
 impl SliderState {
@@ -142,24 +148,49 @@ impl Slider {
         let (min, max, step) = (self.min, self.max, self.step);
         let initial = normalize(self.initial, min, max, step);
         let value = ctx
-            .state::<SliderState>(&key, || SliderState { value: initial })
+            .state::<SliderState>(&key, || SliderState {
+                value: initial,
+                pre_press_value: None,
+            })
             .value;
         if self.enabled {
             ctx.bind_pointer(
                 self.button_id,
                 key.clone(),
                 move |state: &mut SliderState, sample| {
-                    if sample.phase == PointerPhase::Down
-                        || sample.phase == PointerPhase::Move
-                        || sample.phase == PointerPhase::Up
-                    {
-                        let next = value_at(sample, min, max, step);
-                        if next != state.value {
-                            state.value = next;
-                            return true;
+                    // M05.4 §6: `Down` is provisional delivery — it
+                    // records the pre-press value but commits
+                    // nothing, so a press that the arena awards to
+                    // scroll cannot jump the thumb. `Move` commits
+                    // (provisional moves stay within slop; claimed
+                    // drags commit fully), `Up` commits and clears
+                    // the restore point, and arena-loss `Cancel`
+                    // restores the pre-press value.
+                    match sample.phase {
+                        PointerPhase::Down => {
+                            state.pre_press_value = Some(state.value);
+                            false
                         }
+                        PointerPhase::Move | PointerPhase::Up => {
+                            if sample.phase == PointerPhase::Up {
+                                state.pre_press_value = None;
+                            }
+                            let next = value_at(sample, min, max, step);
+                            if next != state.value {
+                                state.value = next;
+                                return true;
+                            }
+                            false
+                        }
+                        PointerPhase::Cancel => match state.pre_press_value.take() {
+                            Some(previous) if state.value != previous => {
+                                state.value = previous;
+                                true
+                            }
+                            _ => false,
+                        },
+                        PointerPhase::Enter | PointerPhase::Leave => false,
                     }
-                    false
                 },
             );
         }
@@ -345,6 +376,7 @@ impl StatefulWidget for Slider {
     fn initial_state(&self) -> SliderState {
         SliderState {
             value: normalize(self.initial, self.min, self.max, self.step),
+            pre_press_value: None,
         }
     }
 

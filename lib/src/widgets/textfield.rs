@@ -22,6 +22,11 @@ pub struct TextFieldState {
     controller: TextEditingController,
     scroll_x: usize,
     drag_anchor: Option<usize>,
+    /// Selection (anchor, focus) captured at the provisional
+    /// `Down` (M05.4 §6): an arena-loss `Cancel` restores it, so a
+    /// press awarded to scroll leaves the committed selection
+    /// untouched. Cleared on `Up` (commit point).
+    drag_restore: Option<(usize, usize)>,
     /// Etiqueta de la última operación de edición aplicada
     /// (diagnóstico de galería; sin contenido del buffer).
     last_action: Option<&'static str>,
@@ -35,6 +40,7 @@ impl TextFieldState {
             controller: TextEditingController::with_text(initial),
             scroll_x: 0,
             drag_anchor: None,
+            drag_restore: None,
             last_action: None,
             enabled,
             readonly,
@@ -507,6 +513,10 @@ fn pointer_edit(
     let mut changed = false;
     match sample.phase {
         PointerPhase::Down => {
+            // Provisional delivery (M05.4 §6): remember the
+            // committed selection so an arena-loss Cancel below
+            // can restore it untouched.
+            state.drag_restore = Some(state.controller.selection_utf16());
             state.drag_anchor = Some(offset);
             changed |= state.controller.set_cursor(offset).unwrap_or(false);
         }
@@ -522,6 +532,13 @@ fn pointer_edit(
         }
         PointerPhase::Up => {
             state.drag_anchor = None;
+            state.drag_restore = None;
+        }
+        PointerPhase::Cancel => {
+            state.drag_anchor = None;
+            if let Some((anchor, focus)) = state.drag_restore.take() {
+                changed |= state.controller.set_selection(anchor, focus).unwrap_or(false);
+            }
         }
         // Hover transitions do not move cursor/selection.
         PointerPhase::Enter | PointerPhase::Leave => {}
@@ -530,7 +547,7 @@ fn pointer_edit(
         state.last_action = Some(match sample.phase {
             PointerPhase::Down => "cursor con puntero",
             PointerPhase::Move => "selección con puntero",
-            PointerPhase::Up => "cursor con puntero",
+            PointerPhase::Up | PointerPhase::Cancel => "cursor con puntero",
             PointerPhase::Enter | PointerPhase::Leave => "cursor con puntero",
         });
         adjust_scroll(state, sample, padding);

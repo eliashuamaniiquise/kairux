@@ -353,6 +353,12 @@ pub enum PointerPhase {
     Move,
     /// Release after capture, including outside the control.
     Up,
+    /// Capture lost without release (M05.4): the gesture arena
+    /// awarded the interaction elsewhere (scroll claim, wheel
+    /// takeover, total rejection, collective formation). The
+    /// control should restore any provisional Down/Move state.
+    /// Host cancellation does not deliver this phase.
+    Cancel,
     /// Pointer entered the control's hit area (Phase 07G,
     /// hover-capable devices only).
     Enter,

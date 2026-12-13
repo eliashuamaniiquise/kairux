@@ -680,6 +680,31 @@ impl<A: Application> Runtime<A> {
         }
     }
 
+    /// Delivers `PointerPhase::Cancel` to the captured pointer
+    /// binding when the arena takes the gesture away (scroll
+    /// claim, total rejection, collective formation, wheel
+    /// takeover): provisional Down/Move delivery stops and the
+    /// control can restore its pre-press state. Returns whether
+    /// the binding reported a state change. The binding is
+    /// matched by captured button **and** key, so a replacement
+    /// binding is never notified. Host cancellation
+    /// (`pointer_cancel_envelope`) deliberately does not deliver
+    /// Cancel: the last provisionally committed value stands
+    /// (pinned by the slider cancel test).
+    pub(super) fn cancel_capture_binding(&mut self, x: usize, y: usize) -> bool {
+        let Some((id, key)) = self.capture_session.clone() else {
+            return false;
+        };
+        self.capture_session = None;
+        let Some(position) = self.pointer_bindings.iter().position(|b| b.id() == id) else {
+            return false;
+        };
+        if *self.pointer_bindings[position].key() != key {
+            return false;
+        }
+        self.invoke_pointer(position, PointerPhase::Cancel, x, y)
+    }
+
     /// Registers the press; returns whether the pressed
     /// button changed or a captured control changed value.
     /// Legacy entry point (primary pointer, mouse, no timestamp):
@@ -873,9 +898,10 @@ impl<A: Application> Runtime<A> {
                 }
             }
             self.rejected_gestures += newly_rejected as u64;
-            self.capture_session = None;
+            let cancelled = self.cancel_capture_binding(x, y);
             let cleared = self.frame.pointer_cancel();
-            return (cleared, false);
+            let rebuilt = cancelled && self.rebuild_after_click();
+            return (cleared || cancelled, rebuilt);
         }
         if !is_primary {
             return (false, false);
@@ -977,7 +1003,7 @@ impl<A: Application> Runtime<A> {
             return self.handle_collective_move(x, y, pointer, device, host_now);
         }
         enum Action {
-            ScrollFirst,
+            ScrollFirst(crate::core::ScrollDirection),
             ScrollDelta((i64, i64)),
             Drag,
             ProvisionalDrag,
@@ -1022,10 +1048,14 @@ impl<A: Application> Runtime<A> {
                         self.accepted_gestures += 1;
                     }
                     match sequence.arena.kind_at(index) {
-                        gesture::RecognizerKind::VerticalScroll
-                        | gesture::RecognizerKind::HorizontalScroll => {
+                        kind @ (gesture::RecognizerKind::VerticalScroll
+                        | gesture::RecognizerKind::HorizontalScroll) => {
                             if first {
-                                Action::ScrollFirst
+                                Action::ScrollFirst(if kind == gesture::RecognizerKind::HorizontalScroll {
+                                    crate::core::ScrollDirection::Horizontal
+                                } else {
+                                    crate::core::ScrollDirection::Vertical
+                                })
                             } else {
                                 Action::ScrollDelta((dx, dy))
                             }
@@ -1058,11 +1088,11 @@ impl<A: Application> Runtime<A> {
         };
         let (is_primary, start, last_before, velocity) = copied;
         match action {
-            Action::ScrollFirst => {
+            Action::ScrollFirst(direction) => {
                 if !is_primary {
                     return (false, false);
                 }
-                self.capture_session = None;
+                let cancelled = self.cancel_capture_binding(start.0, start.1);
                 if let Some(sequence) = self.sequences.get_mut(&pointer)
                     && sequence.scroll_target.is_none()
                 {
@@ -1070,12 +1100,12 @@ impl<A: Application> Runtime<A> {
                         .frame
                         .scroll_areas_at_full(start.0, start.1)
                         .into_iter()
-                        .find(|area| {
-                            area.direction == crate::core::ScrollDirection::Vertical
-                        })
+                        .find(|area| area.direction == direction)
                         .map(|area| area.id);
                 }
-                (self.frame.pointer_cancel(), false)
+                let cleared = self.frame.pointer_cancel();
+                let rebuilt = cancelled && self.rebuild_after_click();
+                (cleared || cancelled, rebuilt)
             }
             Action::ScrollDelta((dx, dy)) => {
                 if !is_primary || (dx == 0 && dy == 0) {
@@ -1144,18 +1174,22 @@ impl<A: Application> Runtime<A> {
                     .map(|sequence| sequence.detectors.clone())
                     .unwrap_or_default();
                 let mut render = false;
+                let mut rebuilt = false;
                 if is_primary {
-                    self.capture_session = None;
+                    let cancelled = self.cancel_capture_binding(last_before.0, last_before.1);
                     render = self.frame.pointer_cancel();
+                    if cancelled {
+                        rebuilt = self.rebuild_after_click();
+                    }
                 }
                 // A failed second tap releases the deferred single tap.
                 if is_primary
                     && self.fire_deferred_single_tap_if_matches(&detectors)
                 {
-                    let (callback_render, rebuilt) = self.after_gesture_callbacks();
-                    return (render || callback_render, rebuilt);
+                    let (callback_render, tap_rebuilt) = self.after_gesture_callbacks();
+                    return (render || callback_render, rebuilt || tap_rebuilt);
                 }
-                (render, false)
+                (render, rebuilt)
             }
             Action::Ignore => (false, false),
         }
@@ -1343,10 +1377,18 @@ impl<A: Application> Runtime<A> {
                 (was_pressed || render, rebuilt)
             }
             _ => {
-                self.capture_session = None;
-                let was_pressed = self.frame.pressed_button().is_some();
-                self.frame.pointer_up(x, y);
-                (was_pressed, false)
+                // No recognizer won (e.g. a tap on a pointer-binding
+                // control): the captured binding still receives its
+                // `Up` so tap-to-commit controls (slider) observe
+                // the release (M05.4 §6). Without a capture session
+                // this is the plain press-clearing path.
+                if self.capture_session.is_some() {
+                    self.pointer_up_captured(x, y)
+                } else {
+                    let was_pressed = self.frame.pressed_button().is_some();
+                    self.frame.pointer_up(x, y);
+                    (was_pressed, false)
+                }
             }
         }
     }
@@ -1577,6 +1619,11 @@ impl<A: Application> Runtime<A> {
         for (id, position_before, overscroll_before) in chain_before {
             let state = self.frame.scroll_state(id);
             if state.position != position_before || state.overscroll != overscroll_before {
+                // A directly applied delta (wheel or drag takeover)
+                // interrupts autonomous motion on the containers it
+                // actually moved; otherwise a fling would keep
+                // applying movement after the user took over.
+                self.scroll_activities.remove(&id);
                 self.publish_scroll_metrics(id);
             }
         }

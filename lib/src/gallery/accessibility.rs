@@ -83,6 +83,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 PointerPhase::Down => "down",
                 PointerPhase::Move => "move",
                 PointerPhase::Up => "up",
+                PointerPhase::Cancel => "cancel",
             };
             if state.last_phase == label {
                 false
