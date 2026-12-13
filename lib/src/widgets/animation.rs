@@ -20,7 +20,7 @@ use crate::material::MaterialTheme;
 use crate::{Color, Point, Size, Transform2D, Vector};
 
 use super::state::BuildContext;
-use super::{Column, Container, Padding, Row, SizedBox, Widget, WidgetKey};
+use super::{Container, Padding, Row, SizedBox, Widget, WidgetKey};
 use crate::View;
 use crate::core::{Content, Flow};
 
@@ -1014,12 +1014,11 @@ impl AnimatedPadding {
     }
 }
 
-/// Animates layout translation toward its target via
-/// leading spacers (positive offsets only; negative
-/// values clamp to zero). Scale/rotation have no
-/// view-level render transform yet — `Transform2D`
-/// interpolation exists at the `Tween` level for custom
-/// paint users (see limitations in the phase docs).
+/// Animates a render translation toward its target via the
+/// M06.2 subtree transform: layout size and sibling positions
+/// are unaffected, and negative offsets are supported
+/// (previously approximated with leading spacers, positive
+/// offsets only).
 pub struct AnimatedTranslation {
     key: WidgetKey,
     spec: AnimationSpec,
@@ -1059,10 +1058,7 @@ impl AnimatedTranslation {
 
     pub fn build(self, ctx: &mut BuildContext) -> View {
         let controller = ctx.animation(&anim_key(&self.key), self.spec);
-        let target = Point {
-            x: self.translation.x.max(0.0),
-            y: self.translation.y.max(0.0),
-        };
+        let target = self.translation;
         let state = ctx.state::<AnimatedTranslationState>(&self.key, || AnimatedTranslationState {
             from: target,
             target,
@@ -1075,23 +1071,22 @@ impl AnimatedTranslation {
             t = 0.0;
         }
         let current = Point::lerp(state.from, state.target, t);
-        Column::new()
-            .spacing(0)
-            .child(SizedBox::new().height(current.y.round().max(0.0) as usize))
-            .child(
-                Row::new()
-                    .spacing(0)
-                    .child(SizedBox::new().width(current.x.round().max(0.0) as usize))
-                    .child(self.child.unwrap_or_else(|| crate::column([]))),
-            )
-            .build()
+        let child = self.child.unwrap_or_else(|| crate::column([]));
+        if current.x == 0.0 && current.y == 0.0 {
+            child
+        } else {
+            super::Transform::new()
+                .translation(current.x, current.y)
+                .child_view(child)
+                .build()
+        }
     }
 }
 
 /// Transition style for [`AnimatedSwitcher`] and
-/// [`transition_pair`]. `Scale` currently falls back to
-/// `Fade`: views have no render transform yet (see
-/// `AnimatedTranslation` docs).
+/// [`transition_pair`]. `Scale` applies a real subtree scale
+/// (0.85 → 1.0 toward the incoming view) via the M06.2 render
+/// transform; `Fade` remains opacity-only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchTransition {
     Fade,
@@ -1102,7 +1097,19 @@ pub enum SwitchTransition {
 
 fn transition_wrap(view: View, kind: SwitchTransition, alpha: f32, slide_in: bool) -> View {
     match kind {
-        SwitchTransition::Fade | SwitchTransition::Scale => {
+        SwitchTransition::Scale => {
+            let a = alpha.clamp(0.0, 1.0);
+            let factor = 0.85 + 0.15 * a;
+            if (factor - 1.0).abs() < f32::EPSILON {
+                view
+            } else {
+                super::Transform::new()
+                    .scale(factor)
+                    .child_view(view)
+                    .build()
+            }
+        }
+        SwitchTransition::Fade => {
             view.opacity((alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
         }
         SwitchTransition::Slide => {

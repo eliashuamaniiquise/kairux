@@ -102,6 +102,12 @@ impl Transform {
         self
     }
 
+    /// Wraps an already-built view (no widget build step).
+    pub fn child_view(mut self, child: View) -> Self {
+        self.child = Some(child);
+        self
+    }
+
     pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
         self.child = Some(child.build_with_context(ctx));
         self

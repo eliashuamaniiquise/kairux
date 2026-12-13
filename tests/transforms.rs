@@ -547,3 +547,30 @@ fn transformed_scene_cpu_gpu_parity() {
     );
 }
 
+
+#[test]
+fn animated_translation_supports_negative_offsets_without_layout_growth() {
+    struct App;
+    impl Application for App {
+        fn build(&self, _: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+        fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+            Row::new()
+                .child(SizedBox::new().width(100))
+                .child(
+                    kairux::widgets::AnimatedTranslation::new(WidgetKey::new("t", "anim"))
+                        .translation(kairux::Point::new(-60.0, 10.0))
+                        .child(SizedBox::new().size(40, 40).background(RED))
+                        .build(ctx),
+                )
+                .build()
+        }
+    }
+    let mut rt = Runtime::new(config(), App).unwrap();
+    rt.render().unwrap();
+    // Layout spot is (100,0)-(140,40); render shift (-60,+10)
+    // paints at (40,10)-(80,50) while layout stays put.
+    assert_eq!(pixel(&rt, 60, 30), RED, "negative animated translation paints shifted");
+    assert_eq!(pixel(&rt, 120, 20), BG, "layout spot not painted");
+}

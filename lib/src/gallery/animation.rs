@@ -668,7 +668,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 match transition_kind {
                     SwitchTransition::Fade => "Fade",
                     SwitchTransition::Slide => "Slide",
-                    SwitchTransition::Scale => "Scale (≈ Fade)",
+                    SwitchTransition::Scale => "Scale",
                     SwitchTransition::None => "None",
                 }
             ),
