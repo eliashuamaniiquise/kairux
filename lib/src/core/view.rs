@@ -835,6 +835,15 @@ impl View {
         self
     }
 
+    /// Alias of [`View::gap`] (Phase M01/API-06): builders
+    /// expose both `spacing()` and `gap()` for stack
+    /// spacing; the functional `View` surface keeps both
+    /// names for the same setter.
+    pub fn spacing(mut self, pixels: usize) -> Self {
+        self.gap = pixels;
+        self
+    }
+
     /// Overflow policy (Phase 07H.2): how this node's
     /// content behaves when it exceeds its allocated rect.
     /// Default `Visible` preserves the historical paint.

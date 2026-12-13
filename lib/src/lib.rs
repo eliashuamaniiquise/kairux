@@ -29,6 +29,7 @@ pub mod macos;
 pub mod windows;
 
 pub use app::launch as run_app;
+pub use app::{App, AppError};
 pub use core::{
     BlendMode, BoxConstraints, Bounds, Brush, ButtonId, Color, ColorA, CrossAxisAlignment,
     CustomPaint, EdgePadding,
@@ -40,18 +41,25 @@ pub use core::{
 pub(crate) use core::{Axis, Content, Flow};
 pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{
-    BackendPreference, Frame, GpuInfo, LayoutDebugConfig, NativeSurface, OverflowAxis,
+    BackendPreference, Frame, FrameStats, GpuInfo, LayoutDebugConfig, NativeSurface, OverflowAxis,
     OverflowReport, PresentMode, VectorRasterMode,
 };
+pub use material::MaterialTheme;
+/// The design-system theme type. Today this is
+/// `MaterialTheme` (the only implemented system); the
+/// generic `Theme` trait/system split is M07 work — see
+/// `docs/modernization/public-api-spec.md` §Themes.
+pub use material::MaterialTheme as Theme;
 pub use runtime::{
-    AsyncValue, CancellationToken, CursorKind, KeyChord, KeyCode, KeyModifiers, PointerDevice,
-    Runtime, ServiceRegistry, TaskHandle, TaskHub,
+    AppConfig, Application, AsyncValue, CancellationToken, CursorKind, KeyChord, KeyCode,
+    KeyModifiers, PointerDevice, Runtime, ServiceRegistry, TaskHandle, TaskHub,
 };
 pub use widgets::{
     Align, AnimStatus, AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
     AnimatedSwitcher, AnimatedTranslation, AnimationController, AnimationSpec, AppBar, Avatar,
     Badge, Breakpoints, BuildContext, Button, ButtonParts, ButtonTemplate,
-    Card, CardTemplate, Checkbox, CheckboxTemplate, Chip, Column, ComponentStyle, ComponentVariant,
+    Card, CardTemplate, Center, Checkbox, CheckboxTemplate, Chip, Column, ComponentStyle,
+    ComponentVariant,
     Computed, ConstrainedBox, Container, ControlState, CounterState, CounterWidget, CtxWidget,
     Curve,
     DANGER_BACKGROUND,
@@ -68,12 +76,12 @@ pub use widgets::{
     SizedBox, Slider, SliderState, Spacer,
     StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Subscription, Switch,
     SwitchTemplate, SwitchTransition,
-    TextField, TextFieldParts, TextFieldState, TextFieldTemplate,
-    StateStore,
+    Text, TextField, TextFieldParts, TextFieldState, TextFieldTemplate,
+    DiagnosticsInfo, StateStore,
     ToggleParts,
     VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget, WidgetKey, Wrap,
     Tween, Interpolate, WindowInsets, component_gallery, overlay_host, overlay_host_animated,
-    pick_size_class, resolve_control_style, state_style, token_style, transition_pair,
+    pick, pick_size_class, resolve_control_style, state_style, token_style, transition_pair,
     variant_style,
 };
 pub use motion::Transition;
@@ -81,6 +89,118 @@ pub use state::State;
 pub use typography::{
     FontFamily, FontStyle, FontWeight, FontWidth, TextAlign, TextStyle, TextWrap,
 };
+
+/// Curated application surface (Phase M01, §3): everything
+/// needed to write a conventional app with one import.
+/// Advanced/extensibility APIs stay in their `kairux::*`
+/// modules; diagnostics stay in [`debug`].
+pub mod prelude {
+    pub use crate::app::{App, AppError};
+    pub use crate::core::{BoxConstraints, EdgePadding, OverflowPolicy};
+    pub use crate::material::{MaterialApp, MaterialTheme, Scaffold};
+    pub use crate::Theme;
+    pub use crate::runtime::{
+        AppConfig, Application, CursorKind, KeyChord, KeyCode, KeyModifiers, PointerDevice,
+        Runtime,
+    };
+    pub use crate::BackendPreference;
+    pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
+    pub use crate::widgets::{
+        Align, Breakpoints, BuildContext, Button, Card, Center, Column, Computed, Container,
+        ConstrainedBox, CtxWidget, Expanded, Flexible, LayoutBuilder, Orientation, Padding,
+        Positioned, Row, SafeArea, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription,
+        Text, VerticalScroll, ViewportInfo, Widget, WindowInsets, Wrap,
+    };
+    pub use crate::{ButtonId, Color, ColorA, ScrollId, SizeClass, View, WidgetKey};
+}
+
+/// Component/layout vocabulary (Phase M01 facade): the
+/// builders a declarative tree is composed from. Pure
+/// re-exports — implementations stay in `widgets`/`core`.
+pub mod ui {
+    pub use crate::widgets::{
+        Align, Button, Card, Center, Column, Container, ConstrainedBox, CtxWidget, Expanded,
+        Flexible, LayoutBuilder, Padding, Positioned, Row, SafeArea, SizedBox, Spacer, Stack,
+        Text, VerticalScroll, Widget, Wrap,
+    };
+    pub use crate::{ButtonId, Color, ColorA, ScrollId, View, WidgetKey};
+}
+
+/// Layout contracts and containers (Phase M01 facade).
+pub mod layout {
+    pub use crate::core::{
+        BoxConstraints, CrossAxisAlignment, EdgePadding, HorizontalAlignment, MainAxisAlignment,
+        OverflowPolicy, VerticalAlignment, WindowInsets,
+    };
+    pub use crate::widgets::{
+        Align, Center, Column, ConstrainedBox, Container, Expanded, Flexible, FlexibleFit,
+        LayoutBuilder, Padding, Positioned, Row, SafeArea, SizedBox, Spacer, Stack, VerticalScroll,
+        VirtualList, Wrap,
+    };
+}
+
+/// Theme system (Phase M01 facade). Today there is one
+/// system, Material; `Theme` is its alias. Generic theme
+/// traits and additional systems are M07 work.
+pub mod theme {
+    pub use crate::material::{
+        ColorScheme, ComponentTokens, DesignTokens, ElevationTokens, MaterialApp, MaterialTheme,
+        MotionTokens, OpacityTokens, Scaffold, ShapeTokens, SpacingScale, Typography,
+    };
+    pub use crate::Theme;
+}
+
+/// Reactive state and build context (Phase M01 facade).
+pub mod reactive {
+    pub use crate::widgets::{
+        BuildContext, Computed, CtxWidget, Signal, SignalSource, StatefulWidget, StateStore,
+        Subscription, Widget, WidgetKey,
+    };
+}
+
+/// Text widget, styles and editing (Phase M01 facade).
+pub mod text {
+    pub use crate::editing::{EditError, TextEditingController, TextSelection};
+    pub use crate::typography::{
+        FontFamily, FontStyle, FontWeight, FontWidth, TextAlign, TextStyle, TextWrap,
+    };
+    pub use crate::widgets::{Text, TextField, TextFieldState};
+}
+
+/// Animation controllers and declarative widgets (Phase M01 facade).
+pub mod animation {
+    pub use crate::widgets::{
+        AnimStatus, AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
+        AnimatedSwitcher, AnimatedTranslation, AnimationController, AnimationSpec, Curve,
+        Interpolate, Repeat, SwitchTransition, Tween, transition_pair,
+    };
+}
+
+/// Typed navigation and overlays (Phase M01 facade).
+pub mod navigation {
+    pub use crate::widgets::{
+        NavKind, NavTransition, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack,
+        OverlayView, overlay_host, overlay_host_animated,
+    };
+}
+
+/// Accessibility semantics vocabulary (Phase M01 facade).
+pub mod accessibility {
+    pub use crate::widgets::{
+        AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
+        SemanticsNode, SemanticsValue,
+    };
+}
+
+/// Debug/diagnostics surface (Phase M01 facade): layout
+/// inspector types and frame diagnostics. Compiled-in
+/// types only; the inspector itself draws nothing in
+/// release builds (Phase 07H.2).
+pub mod debug {
+    pub use crate::engine::{FrameStats, GpuInfo};
+    pub use crate::widgets::DiagnosticsInfo;
+    pub use crate::{LayoutDebugConfig, OverflowAxis, OverflowReport};
+}
 
 // Los constructores de texto permanecen en la fachada, no en
 // `core`: dependen del widget concreto `widgets::Text`, y el

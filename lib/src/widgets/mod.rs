@@ -217,7 +217,8 @@ pub use progress::LinearProgressIndicator;
 pub use radio::{RadioGroup, RadioState};
 pub use reactive::{Computed, Signal, SignalSource, Subscription};
 pub use responsive::{
-    Breakpoints, Orientation, SizeClass, ViewportInfo, WindowInsets, pick as pick_size_class,
+    Breakpoints, Orientation, SizeClass, ViewportInfo, WindowInsets, pick,
+    pick as pick_size_class,
 };
 pub use slider::{Slider, SliderState};
 pub use switch::Switch;

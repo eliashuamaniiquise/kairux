@@ -90,6 +90,34 @@ impl AppConfig {
         self
     }
 
+    /// Replaces the window title (builder style, Phase
+    /// M01/API-12). Titles containing an interior NUL are
+    /// ignored (the previous title is kept) because the
+    /// title is stored as a `CString` for the hosts.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        if let Ok(title) = CString::new(title.into()) {
+            self.title = title;
+        }
+        self
+    }
+
+    /// Replaces the logical window size (builder style,
+    /// Phase M01/API-12). Zero dimensions, or sizes whose
+    /// scaled product exceeds the parser's `i16` bound,
+    /// are ignored (previous size kept), matching the
+    /// `FromStr` validation rules.
+    pub fn with_dimensions(mut self, width: usize, height: usize) -> Self {
+        let valid = width > 0
+            && height > 0
+            && width.checked_mul(self.scale).is_some_and(|v| v <= i16::MAX as usize)
+            && height.checked_mul(self.scale).is_some_and(|v| v <= i16::MAX as usize);
+        if valid {
+            self.width = width;
+            self.height = height;
+        }
+        self
+    }
+
     pub fn backend_preference(&self) -> crate::BackendPreference {
         self.backend_preference
     }
