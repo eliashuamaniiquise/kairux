@@ -65,6 +65,20 @@ obligations** for M11 (and the reason M01 kept every old path working):
 | `kairux-ejemplos/widget-gallery` | `kairux::run_app(kairux::gallery::GalleryApp::new())` | Must keep compiling while `gallery` stays in-lib (API-33 decision in M11) |
 | `kairux-ejemplos/discord-client` | 07A–07D APIs (tokens/templates/responsive/navigation) | No M01 breakage (all conserved); header-doc lag is ECO-10 |
 
+## 3b. M03 changes (2026, layout contract)
+
+| Path / item | Class | Notes |
+|---|---|---|
+| `Length`, `Insets` types | New | `kairux::Length`, `kairux::layout::*`, prelude (API-22) |
+| `View::{width,height,size,min_width,max_width,min_height,max_height}` | **Signature widened** `usize` → `impl Into<Length>` | Source-compatible for integer literals and `usize` variables; `f32` variables now also compile. Mechanism changed from `constrained()` wrapper to engine-resolved fields (same outer-size semantics) |
+| `Container::{width,height,size}` | Signature widened likewise | Stores `Length`, applies as `View` lengths |
+| `SizedBox::{width,height,size}` | Conserved (`usize`) | Exact pixel box; documented exception |
+| `Frame::intrinsic_size` for `RowOrColumn`/`Wrap` | Semantics changed (documented) | Unbounded probe now yields the row/single-line size instead of the sentinel-stacked size (LAY-02/10); composition test updated with rationale |
+| `content_max_width` on non-Scroll nodes | Debug-asserted misuse | Runtime behavior unchanged (LAY-19) |
+| `VirtualList` without explicit height | Semantics extended | Flex-weighted lists take their allotment; non-flex keep the 320 default; explicit `.height()` unchanged (LAY-16) |
+| Minimum clamping at measure | Behavior change (fix) | Measured sizes now respect offered minimums (LAY-01); layouts relying on sub-minimum shrinkage will measure larger — intended contract fix |
+| ECO-06 codemod | **Not required by M03 signatures** | `From<usize>` keeps all existing call sites compiling; a future strict-`Length` tightening would be the codemod (M11 budgets it) |
+
 ## 4. Compatibility verification performed in M01
 
 - Full framework suites green after each commit (targeted during work;

@@ -82,9 +82,13 @@ conditionals/iterations covered by tests; Gallery demo added in the
 existing Layout category (permanent rule); compile-time cost measured on
 the Gallery screens.
 
-## M03 — UI Construction & Layout Engine
+## M03 — UI Construction & Layout Engine (completed)
 
-Goal: one length/constraint model. `Length`/`Insets`/`Constraints` types
+Goal: one length/constraint model. **Done** in `e034c05` (Length),
+`f616144` (constraints/cache/flex), `dcae87e` (coherence/inspector/
+LayoutBuilder), `56c2b93` (VirtualList). Contract:
+`layout-contract.md` (ADR-L1…L7). Next phase is **M02** (its `Length`
+entry criterion is now met). `Length`/`Insets`/`Constraints` types
 with decided `From` ergonomics (API-22/27, ECO-06 budget), minimums
 propagated or removed (LAY-01), honest `Option` bounds eliminating the
 width-0 sentinel (LAY-02), height-bound policy (LAY-03), flex contract
@@ -217,7 +221,7 @@ blocks the preview; P2s carry explicit waivers).
 | M00.1 (done) | REN-01, REN-02, REN-03, REN-04, SEC-01, SEC-02, GST-04, RT-01, RT-02, RT-09, REN-16, TYP-01 (partial) |
 | M01 (done) | API-01…06, API-08…18, API-21, API-25, API-26, API-28, API-29, API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05, LAY-19; UI-04/UI-05 decisions (macro in M02) |
 | M02 | UI-01…06, ECO-07 |
-| M03 | LAY-01, LAY-02, LAY-03, LAY-06, LAY-08, LAY-09, LAY-10, LAY-11, LAY-15, LAY-16, LAY-17, LAY-18, LAY-20, LAY-21, LAY-22, API-22, API-27, RT-12, RT-13 |
+| M03 (done) | LAY-01, LAY-02, LAY-03, LAY-06, LAY-08, LAY-09, LAY-10, LAY-11, LAY-15, LAY-16, LAY-20 (partial), LAY-21, LAY-22 (decision), API-22, API-27, RT-12, RT-13. LAY-17/18 remain open (perf, M09-gated) |
 | M04 | RT-01, RT-02, RT-04…11, RT-15, RT-17…22, ARQ-02, SEC-12 |
 | M05 | GST-01…13, RT-14, SEC-10 |
 | M06 | REN-01…16, ARQ-01, TYP-01, TYP-02, TYP-03, TYP-05, TYP-06, TYP-13, TYP-16, TYP-17 |

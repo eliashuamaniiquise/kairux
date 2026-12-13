@@ -146,10 +146,11 @@ Contracts the expansion must satisfy (decided in M01):
   widget's `new(...)` (labelled by the macro's per-component table in M02).
 - **Typed properties**: property names map to builder setters; kinds are
   length / text-size / bool / enum-ident / color / widget-slot / event.
-  Literal policy is an M03 dependency: lengths are `usize` logical px
-  today, so `12.0` must either coerce by a documented rule (truncation is
-  **not** silent in the grammar design) or wait for `Length` (M03).
-  Decision recorded as an M02 entry criterion, not here.
+  Literal policy **decided in M03** (layout-contract ADR-L1): bare
+  numeric literals mean `Length::Fixed`; `Fill`/`Auto`/`Percent(v)` map
+  directly; negative/NaN/infinite literals are macro compile errors.
+  Padding/spacing literals resolve to whole logical px (macro-defined
+  coercion in M02).
 - **Composition**: children blocks expand to ordered `child()` /
   `child_ctx(ctx, …)` calls with the ambient `BuildContext` threaded
   explicitly (ADR-001). Heterogeneous children are pre-built `View`s.
@@ -186,6 +187,9 @@ so M07 does not break imports again.
   unification in M01 — see API-21 note in migration doc).
 - `enabled(bool)`/`selected(bool)`/`readonly(bool)` value setters;
   argless opt-ins (`stretch()`, `heading()`, `loose()`) mean "turn on".
+- Dimensions are `Length` (M03): `View::width/height/size/min_*/max_*`
+  and `Container::width/height/size` take `impl Into<Length>`;
+  `SizedBox` keeps exact `usize` pixel semantics (documented exception).
 - Identity setters: `.id(ButtonId)` (`.on_click(id)` alias for events).
 - Modifiers are uniform via `ViewModifiers` (box/stack macros) except the
   documented hand-written subsets (Text, Animated*, — API-19 → M07).

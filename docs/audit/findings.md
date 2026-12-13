@@ -57,8 +57,8 @@ register as audited; resolution status lives in the table's Status column.
 | RT-09 | Runtime | P2 | **Fixed in M00.1** (`38dcf2d`) | M04 | `Repeat::Times(n)` never completes under per-build claim |
 | RT-10 | Runtime | P3 | Confirmed | M04 | One PointerDown can rebuild root twice (semantics ×3) |
 | RT-11 | Runtime | P2 | Confirmed | M04 | Reconciliation is O(n·m·subtree) and misclassifies paint-only changes |
-| RT-12 | Runtime/Layout | P3 | Confirmed | M03 | LayoutBuilder measures every rebuild; one-shot correction |
-| RT-13 | Runtime/Layout | P3 | Confirmed/risk | M03 | LayoutBuilder measure errors swallowed; dup keys silent |
+| RT-12 | Runtime/Layout | P3 | **Fixed in M03** (`dcae87e`) | M03 | LayoutBuilder measures every rebuild; one-shot correction |
+| RT-13 | Runtime/Layout | P3 | **Fixed in M03** (`dcae87e`) | M03 | LayoutBuilder measure errors swallowed; dup keys silent |
 | RT-14 | Runtime/Gestures | P3 | Risk | M05 | Hover snapshot staleness across suspend/flush |
 | RT-15 | Runtime | P3 | Confirmed (narrow) | M04 | `observe_computed` uses handle address as identity |
 | RT-16 | Runtime/Tools | P3 | Confirmed | M09 | Live-patch registries grow unbounded, re-applied O(n·tree) |
@@ -68,27 +68,27 @@ register as audited; resolution status lives in the table's Status column.
 | RT-20 | Runtime | P4 | Risk | M04 | Focus restore consumed when target absent; dup button destinations |
 | RT-21 | Runtime | P4 | Risk | M04 | User closures run under Signal/Computed locks |
 | RT-22 | Runtime | P3 | By-design pending | M04 | No granular rebuild (07E deferred) |
-| LAY-01 | Layout | P2 | Confirmed | M03 | Minimum constraints never propagated |
-| LAY-02 | Layout | P2 | Confirmed | M03 | Width-0 sentinel conflates unbounded with zero |
-| LAY-03 | Layout | P2 | Confirmed/by-design | M03 | Height effectively unbounded outside Box/SafeArea |
-| LAY-04 | Layout/Debug | P2 | Confirmed | M09 | Inspector compares allocated (grown) rect, not constraints |
-| LAY-05 | Layout/Debug | P3 | Confirmed | M09 | Left/Top attribution narrow, mostly dead |
-| LAY-06 | Layout | P3 | Suspicion | M03 | Positioned/overlay exemption inconsistent at Stack level |
-| LAY-07 | Layout | P3 | Confirmed | M09 | Zero-height Scroll renders nothing silently |
-| LAY-08 | Layout | P3 | Confirmed | M03 | Scroll measure discards `content_max_width` cap |
-| LAY-09 | Layout | P2 | By-design | M03 | Flex is grow-only; vertical has no re-measure |
-| LAY-10 | Layout | P3 | Confirmed | M03 | Intrinsic probe diverges structurally from bounded measure |
-| LAY-11 | Layout | P2 | Confirmed | M03 | Layout-cache key defects (safe quantization, mins, font generation) |
-| LAY-13 | Layout | P3 | Confirmed | M09 | Reveal probe bypasses sized measure |
+| LAY-01 | Layout | P2 | **Fixed in M03** (`f616144`) | M03 | Minimum constraints never propagated |
+| LAY-02 | Layout | P2 | **Fixed in M03** (`f616144`) | M03 | Width-0 sentinel conflates unbounded with zero |
+| LAY-03 | Layout | P2 | **Fixed in M03** (`f616144` + `dcae87e` inspector-vs-constraints) | M03 | Height effectively unbounded outside Box/SafeArea |
+| LAY-04 | Layout/Debug | P2 | **Fixed in M03** (`dcae87e`) | M09 | Inspector compares allocated (grown) rect, not constraints |
+| LAY-05 | Layout/Debug | P3 | Documented limitation in M03 (inspector left/top narrow; M09 may refine) | M09 | Left/Top attribution narrow, mostly dead |
+| LAY-06 | Layout | P3 | **Fixed in M03** (`dcae87e`) | M03 | Positioned/overlay exemption inconsistent at Stack level |
+| LAY-07 | Layout | P3 | **Fixed in M03** (`dcae87e`) | M09 | Zero-height Scroll renders nothing silently |
+| LAY-08 | Layout | P3 | **Fixed in M03** (`f616144`) | M03 | Scroll measure discards `content_max_width` cap |
+| LAY-09 | Layout | P2 | **Fixed in M03** (`f616144`: vertical re-measure + min-respecting shares; grow-only documented) | M03 | Flex is grow-only; vertical has no re-measure |
+| LAY-10 | Layout | P3 | Documented/pinned in M03 (layout-contract intrinsic matrix) | M03 | Intrinsic probe diverges structurally from bounded measure |
+| LAY-11 | Layout | P2 | **Fixed in M03** (`f616144`) | M03 | Layout-cache key defects (safe quantization, mins, font generation) |
+| LAY-13 | Layout | P3 | **Fixed in M03** (`dcae87e`) | M09 | Reveal probe bypasses sized measure |
 | LAY-14 | Layout | P1 | Confirmed | M06 | = REN-01 (image opacity); duplicate report merged there |
-| LAY-15 | Layout | P2 | Confirmed | M03 | Paint re-derives sizes invisible to inspector |
-| LAY-16 | Layout | P3 | By-design | M03 | VirtualList height is build-time field, not constraint-driven |
+| LAY-15 | Layout | P2 | **Fixed in M03** (`dcae87e`; CustomPaint rect parameter remains M06) | M03 | Paint re-derives sizes invisible to inspector |
+| LAY-16 | Layout | P3 | **Fixed in M03** (`56c2b93`) | M03 | VirtualList height is build-time field, not constraint-driven |
 | LAY-17 | Layout | P4 | Confirmed | M03 | Quadratic subtree hashing per measure |
 | LAY-18 | Layout | P4 | Confirmed | M03 | Per-node/per-frame layout allocations |
-| LAY-19 | Layout/API | P3 | **Fixed in M01** (debug assert) | M01 | `content_max_width` no-op off Scroll |
-| LAY-20 | Layout | P3 | Suspicion | M03 | SafeArea host-default footguns (Scaffold/AppBar/overlay) |
-| LAY-21 | Layout | P3 | Confirmed | M03 | Box min wins over explicit; explicit size is content-box |
-| LAY-22 | Layout | P4 | Confirmed | M03 | No Grid; dead/duplicate constraint helpers and size APIs |
+| LAY-19 | Layout/API | P3 | **Fixed in M01** (debug assert, `efb08eb`) | M01 | `content_max_width` no-op off Scroll |
+| LAY-20 | Layout | P3 | Partially addressed in M03 (engine contract verified; Scaffold/AppBar options M07) | M03 | SafeArea host-default footguns (Scaffold/AppBar/overlay) |
+| LAY-21 | Layout | P3 | Documented in M03 (constrained.rs + layout-contract ADR-L7) | M03 | Box min wins over explicit; explicit size is content-box |
+| LAY-22 | Layout | P4 | Decided in M03: Grid not implemented (documented non-goal + sketch) | M03 | No Grid; dead/duplicate constraint helpers and size APIs |
 | REN-01 | Rendering | P1 | **Fixed in M00.1** (`a770d23`) | M06 | Image opacity in no fingerprint → stale reused frame |
 | REN-02 | Rendering | P1 | **Fixed in M00.1** (`a770d23`) | M06 | `hash_commands` omits Paint fields → retained-layer false hits |
 | REN-03 | Rendering | P1 | **Fixed in M00.1** (`1a55cf3`, propagation; recovery partial) | M06 | GPU execute/finish swallow all errors; no device-lost path |
@@ -161,12 +161,12 @@ register as audited; resolution status lives in the table's Status column.
 | API-19 | Controls | P3 | Confirmed | M07 | Animated widgets hand-duplicate a modifier subset |
 | API-20 | Controls | P3 | Confirmed | M07 | `themed()` same name, incompatible signatures |
 | API-21 | Public API | P3 | Documented in M01 (ADR-002); constructors unchanged by design | M01 | Identity args positional vs optional `.id()` inconsistent |
-| API-22 | Types | P3 | Confirmed | M03 | Length split: `usize` px vs `f32` metrics |
+| API-22 | Types | P3 | **Fixed in M03** (`e034c05` Length + conversions; padding stays whole-px by design ADR-L3) | M03 | Length split: `usize` px vs `f32` metrics |
 | API-23 | Design tokens | P4 | Confirmed | M07 | Token structs mix `f32`/`usize` units |
 | API-24 | Design system | P3 | Confirmed | M07 | `Color` vs `ColorA` split in widget APIs |
 | API-25 | Public API | P3 | Partially fixed in M01 (`12b4714` Hash derive; allocator deferred) | M01 | `ButtonId` lacks `Hash`; all ids hand-allocated |
 | API-26 | Public API | P4 | Documented intentional in M01 (spec §9) | M01 | Hand-rolled bitflags pattern |
-| API-27 | Types | P3 | Confirmed | M03 | "None = intrinsic" expressed three ways |
+| API-27 | Types | P3 | **Fixed in M03** (`e034c05` Length-based setters; SizedBox exact documented exception) | M03 | "None = intrinsic" expressed three ways |
 | API-28 | Public API | P4 | Documented in M01 (spec §9) | M01 | Bool setters vs argless opt-ins mixed |
 | API-29 | Public API | P3 | **Fixed in M01** (`fb485d0` root completed + `debug` tier) | M01 | Diagnostics half in/half out of root facade |
 | API-30 | Legacy | P3 | Confirmed | M08 | `motion::Transition` superseded, still exported/used |
@@ -1538,4 +1538,66 @@ matrix). Commits: `12b4714` (ARQ-03 type moves + `ButtonId: Hash`),
 - **ECO-04 — Partially fixed**: every old path still compiles (shims);
   template/mirror migration is M11 work, inventoried in api-migration.md.
   **ECO-05 — Preserved**: `live_layout` contract untouched by M01.
+
+---
+
+## M03 resolutions (UI Construction & Layout Engine)
+
+Contract home: `docs/modernization/layout-contract.md` (ADR-L1…L7).
+Commits: `e034c05` (Length), `f616144` (constraints/cache/flex),
+`dcae87e` (coherence/inspector/LayoutBuilder), `56c2b93` (VirtualList).
+
+- **LAY-02 — Fixed.** Bounds are `Option` end-to-end; `Some(0)` is a real
+  zero (flex pool exhaustion measures 0 for Image/Custom and wraps
+  per-character for Word text); only the compat `measure()` wrapper maps
+  its historical `0` to unbounded. Cache key distinguishes the sentinel.
+  Note: `RowOrColumn`/`Wrap` intrinsic sizes changed accordingly
+  (unbounded probe = row/single-line); composition test updated with
+  rationale, not weakened.
+- **LAY-01 — Fixed.** Minimums propagate (Box fields, SafeArea deflated
+  pads), measured sizes clamp to offered minimums, flex shares respect
+  per-child minimums in measure and arrange (total-advance semantics),
+  LayoutBuilder receives real local minimums (test captures 33).
+- **LAY-03 — Fixed** via offered-maximum non-clamping (documented) +
+  inspector-vs-constraints (LAY-04). **LAY-04 — Fixed**: inspector
+  compares extents against both allocated rect and offered constraints
+  (test: 500px content in 100px frame reports 400px spill).
+- **LAY-11 — Fixed**: exact safe-inset bits in cache key (no
+  quantization collision), mins in key, `set_default_family` bumps font
+  generation. LAY-17/18 (hash/allocation cost) remain open perf items
+  for M09-gated measurement; no speculative optimization landed.
+- **LAY-09 — Fixed**: bounded Column flex children re-measure at their
+  height share (mirroring horizontal); grow-only contract and loose-fit
+  semantics documented (ADR-L4). **LAY-10 — Documented/pinned**
+  (intrinsic matrix in layout-contract; no `intrinsic_size_at` yet).
+- **LAY-15 — Fixed** for text (paint wraps at measured width; test
+  proves second-line ink inside the measured column after a wider
+  flex allotment). `CustomPaint::paint` still receives no rect — trait
+  change deferred to M06 (documented in ADR-L1/L7 notes via contract).
+- **LAY-04/05/07/13 — Fixed/documented**: zero-height Scroll reported
+  (degenerate subtrees visited in debug); left/top attribution narrowness
+  documented (M09 may refine). Reveal probe uses sized measure.
+- **LAY-06 — Fixed**: overlay layers excluded from Stack extent;
+  `stack_position` outside `Stack` debug-asserts.
+- **LAY-08 — Fixed** (in `f616144`): Scroll measure returns capped width.
+- **LAY-16 — Fixed**: flex VirtualList sizes its window from the
+  measured allotment (LayoutBuilder probe key), explicit height and
+  non-flex 320 default preserved; test asserts List bounds height 180
+  in a 180px frame with bounded row builds.
+- **LAY-20 — Partially addressed**: engine contract verified by existing
+  SafeArea suite (nested/density/keyboard/no-double-count); Scaffold/
+  AppBar options and overlay-barrier band behavior remain M07.
+- **LAY-21 — Documented** (constrained.rs + ADR-L7): min-wins,
+  content-box vs outer `View::width`.
+- **LAY-22 — Decided**: no Grid in M03 (documented non-goal + contract
+  sketch in layout-contract); sizing APIs consolidated via `Length`
+  (SizedBox exact documented exception). Dead `BoxConstraints` helpers
+  retained as tested public API (removal would be M11-coordinated).
+- **API-22/27 — Fixed** by `Length` + `From` conversions (ADR-L1);
+  padding/gap stay whole-px by design (ADR-L3).
+- **RT-12 — Fixed**: ≤2 correction convergence loop in both startup and
+  rebuild paths, warn-once on non-convergence (debug), stable-allotment
+  fast path unchanged. **RT-13 — Fixed**: measure errors surface (warn
+  once, keep previous constraints — never silent empty), duplicate
+  builder keys fail the build, stale constraints pruned.
 
