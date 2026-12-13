@@ -89,6 +89,7 @@ impl Application for HoverApp {
                     PointerPhase::Down => "down",
                     PointerPhase::Move => "move",
                     PointerPhase::Up => "up",
+                    PointerPhase::Cancel => "cancel",
                 };
                 phases.lock().unwrap().push(label.to_string());
                 true
