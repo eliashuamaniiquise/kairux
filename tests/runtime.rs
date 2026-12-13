@@ -1116,7 +1116,6 @@ fn config_errors_propagate_from_application() {
 fn frame_interval_setter_governs_pacing() {
     use std::time::{Duration, Instant};
 
-    let base = Instant::now();
     let mut runtime = animated_runtime();
     // 120 Hz target interval.
     runtime.set_frame_interval(Duration::from_secs(1) / 120);
@@ -1125,6 +1124,10 @@ fn frame_interval_setter_governs_pacing() {
     runtime.dispatch(primary_down(20, 40)).unwrap();
     runtime.dispatch(primary_up(20, 40)).unwrap();
     runtime.render().unwrap();
+    // TST-F1: anchor the synthetic grid after the real
+    // render above, so creation/render time under load can
+    // never skew the tick offsets below.
+    let base = Instant::now();
     let first = runtime.tick(base).unwrap();
     assert!(first.needs_next_frame);
     // A rendered tick re-anchors the grid: the next wait

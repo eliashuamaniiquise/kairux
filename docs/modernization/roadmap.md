@@ -128,6 +128,14 @@ snapshot/restore at element position → live-region replacement with
 root-rebuild fallback. One runtime, one store throughout.
 Exit: RT acceptance tests; build-count benchmarks on Gallery screens
 show subtree rebuilds skip unrelated subtrees; no second runtime exists.
+Status: **Step 1 completed** (RT-01/02/09 in M00.1; RT-04…08/10/11/
+15/17…21 + SEC-12 + ARQ-02 in M04, commits `aff2d15`…`eea463d`;
+final verification CPU 734 / Vulkan 777, zero warnings).
+**RT-22 partially implemented**: stage 1 (dirty-key capture)
+landed; retained subtree factories and registry slices are
+pending, so the exit criterion above is not yet met for
+subtree skipping. One runtime, one store throughout; no second
+runtime was introduced.
 
 ## M05 — Gesture & Scroll Engine
 

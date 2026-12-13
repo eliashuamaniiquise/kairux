@@ -191,12 +191,12 @@ impl FrameScheduler {
 /// Runtime scheduling entry points (ARQ-02 extraction):
 /// flush, frame pacing, tick and app update.
 impl<A: Application> Runtime<A> {
-    /// Aplica la invalidación pendiente, como mucho una vez:
-    /// `None` no hace nada, `Paint` renderiza, `Rebuild`
-    /// reconstruye y renderiza. Si el render falla, la
-    /// invalidación se conserva para un `flush` posterior
-    /// (en el caso `Rebuild` la raíz ya reconstruida se
-    /// reconstruirá de nuevo al reintentar).
+    /// Applies the pending invalidation, at most once:
+    /// `None` does nothing, `Paint` renders, `Rebuild`
+    /// rebuilds and renders. If rendering fails, the
+    /// invalidation is kept for a later `flush` (in the
+    /// `Rebuild` case the already-rebuilt root is rebuilt
+    /// again on retry).
     pub fn flush(&mut self) -> io::Result<()> {
         if self.lifecycle == LifecycleState::Suspended {
             // Suspendido: nunca renderiza ni pierde lo pendiente.
@@ -299,12 +299,12 @@ impl<A: Application> Runtime<A> {
         Some(wait)
     }
 
-    /// Avanza el trabajo temporal en `now` (reloj monotónico
-    /// del host): deja avanzar a la aplicación, invalida si
-    /// cambió, y ejecuta como máximo un `flush` si el
-    /// intervalo objetivo ya venció. Nunca renderiza en
-    /// suspensión (resetea la referencia temporal para no
-    /// acumular deuda) y devuelve error si terminó.
+    /// Advances temporal work at `now` (host monotonic
+    /// clock): lets the application step, invalidates if it
+    /// changed, and runs at most one `flush` if the target
+    /// interval elapsed. Never renders while suspended
+    /// (resets the time reference to avoid accumulating debt)
+    /// and errors if terminated.
     pub fn tick(&mut self, now: Instant) -> io::Result<FrameOutcome> {
         self.ensure_not_terminated("ejecutar un tick")?;
         if now > self.now_hint {

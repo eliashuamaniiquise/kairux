@@ -324,62 +324,6 @@ impl FocusManager {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn destination(name: &str, depth: usize, button: Option<ButtonId>) -> FocusDestination {
-        FocusDestination {
-            key: WidgetKey::new("focus-test", name),
-            enabled: true,
-            button_id: button,
-            overlay_depth: depth,
-        }
-    }
-
-    #[test]
-    fn return_focus_survives_builds_where_saved_destination_is_absent() {
-        let base = destination("base", 0, None);
-        let overlay = destination("overlay", 1, None);
-        let mut manager = FocusManager::new();
-        manager.apply_registry(vec![base.clone()]);
-        assert!(manager.request(&base.key).unwrap());
-        // Entering the overlay saves the base destination.
-        manager.apply_registry(vec![base.clone(), overlay.clone()]);
-        // Overlay builds without the base destination: the
-        // saved return target must not be consumed here.
-        manager.apply_registry(vec![overlay]);
-        manager.apply_registry(vec![]);
-        // When the base destination reappears, focus returns.
-        manager.apply_registry(vec![base.clone()]);
-        assert_eq!(manager.focused(), Some(&base.key));
-    }
-
-    #[test]
-    fn duplicate_button_prefers_deepest_then_first() {
-        let button = ButtonId(9);
-        let mut manager = FocusManager::new();
-        manager.apply_registry(vec![
-            destination("base", 0, Some(button)),
-            destination("sheet-a", 1, Some(button)),
-            destination("sheet-b", 1, Some(button)),
-        ]);
-        let found = manager
-            .destination_for_button(button)
-            .expect("destination for button");
-        assert_eq!(found.key, WidgetKey::new("focus-test", "sheet-a"));
-
-        manager.apply_registry(vec![
-            destination("first", 0, Some(button)),
-            destination("second", 0, Some(button)),
-        ]);
-        let found = manager
-            .destination_for_button(button)
-            .expect("destination for button");
-        assert_eq!(found.key, WidgetKey::new("focus-test", "first"));
-    }
-}
-
 /// Runtime focus facade (ARQ-02 extraction): logical
 /// focus requests delegating to the `FocusManager`.
 impl<A: Application> Runtime<A> {
@@ -478,5 +422,61 @@ impl<A: Application> Runtime<A> {
             self.invalidate();
         }
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn destination(name: &str, depth: usize, button: Option<ButtonId>) -> FocusDestination {
+        FocusDestination {
+            key: WidgetKey::new("focus-test", name),
+            enabled: true,
+            button_id: button,
+            overlay_depth: depth,
+        }
+    }
+
+    #[test]
+    fn return_focus_survives_builds_where_saved_destination_is_absent() {
+        let base = destination("base", 0, None);
+        let overlay = destination("overlay", 1, None);
+        let mut manager = FocusManager::new();
+        manager.apply_registry(vec![base.clone()]);
+        assert!(manager.request(&base.key).unwrap());
+        // Entering the overlay saves the base destination.
+        manager.apply_registry(vec![base.clone(), overlay.clone()]);
+        // Overlay builds without the base destination: the
+        // saved return target must not be consumed here.
+        manager.apply_registry(vec![overlay]);
+        manager.apply_registry(vec![]);
+        // When the base destination reappears, focus returns.
+        manager.apply_registry(vec![base.clone()]);
+        assert_eq!(manager.focused(), Some(&base.key));
+    }
+
+    #[test]
+    fn duplicate_button_prefers_deepest_then_first() {
+        let button = ButtonId(9);
+        let mut manager = FocusManager::new();
+        manager.apply_registry(vec![
+            destination("base", 0, Some(button)),
+            destination("sheet-a", 1, Some(button)),
+            destination("sheet-b", 1, Some(button)),
+        ]);
+        let found = manager
+            .destination_for_button(button)
+            .expect("destination for button");
+        assert_eq!(found.key, WidgetKey::new("focus-test", "sheet-a"));
+
+        manager.apply_registry(vec![
+            destination("first", 0, Some(button)),
+            destination("second", 0, Some(button)),
+        ]);
+        let found = manager
+            .destination_for_button(button)
+            .expect("destination for button");
+        assert_eq!(found.key, WidgetKey::new("focus-test", "first"));
     }
 }

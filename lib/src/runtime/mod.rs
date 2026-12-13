@@ -781,10 +781,9 @@ impl<A: Application> Runtime<A> {
         }
     }
 
-    /// Reanuda tras una suspensión, conservando los mismos
-    /// recursos e invalidaciones pendientes (no las aplica:
-    /// eso es trabajo de `flush`). Idempotente en activo;
-    /// error si el runtime ya terminó.
+    /// Resumes after suspension, keeping the same resources
+    /// and pending invalidations (applying them is `flush`'s
+    /// work). Idempotent while active; error if terminated.
     pub fn resume(&mut self) -> io::Result<()> {
         match self.lifecycle {
             LifecycleState::Suspended => {
@@ -800,9 +799,9 @@ impl<A: Application> Runtime<A> {
         }
     }
 
-    /// Termina la aplicación: estado final, sin renders ni
-    /// interacción posteriores. Los recursos siguen en
-    /// propiedad del runtime hasta su `Drop`. Idempotente.
+    /// Terminates the application: final state, no further
+    /// renders or interaction. Resources stay owned by the
+    /// runtime until its `Drop`. Idempotent.
     pub fn terminate(&mut self) -> io::Result<()> {
         match self.lifecycle {
             LifecycleState::Active | LifecycleState::Suspended => {

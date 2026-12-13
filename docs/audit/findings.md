@@ -44,30 +44,30 @@ register as audited; resolution status lives in the table's Status column.
 | ID | Subsystem | Sev | Status | Phase | Title |
 |---|---|---|---|---|---|
 | ARQ-01 | Architecture | P3 | Confirmed | M06 | `gpu/mod.rs` 8541-line monolith |
-| ARQ-02 | Architecture | P3 | Confirmed | M04 | `runtime/mod.rs` 3241-line monolith |
+| ARQ-02 | Architecture | P3 | **Fixed in M04** (`4b512b3`, 3416→1583 lines) | M04 | `runtime/mod.rs` 3241-line monolith |
 | ARQ-03 | Architecture | P3 | **Fixed in M01** (`12b4714`) | M01 | core↔widgets layering inversion |
 | RT-01 | Runtime | P2 | **Fixed in M00.1** (`2f0c72c`) | M04 | Pending slot has no epoch; mid-build invalidations erased |
 | RT-02 | Runtime | P1 | **Fixed in M00.1** (`2f0c72c`) | M04 | `Signal::set` from worker threads never wakes the host |
 | RT-03 | Runtime/Android | P2 | Suspicion | M10 | Android dropped-wake residual paths |
-| RT-04 | Runtime | P2 | Confirmed | M04 | `TaskHub.controls` entries never removed |
-| RT-05 | Runtime | P3 | Confirmed | M04 | `TaskHub.generations` keyed by raw address, never evicted |
-| RT-06 | Runtime | P3 | Confirmed | M04 | Worker/sink panics lose tasks forever |
-| RT-07 | Runtime | P3 | By-design risk | M04 | Unbounded thread-per-task, queue and no shutdown |
-| RT-08 | Runtime | P3 | Suspicion | M04 | Cancel race: last-wins, cancel-after-delivery no-op |
+| RT-04 | Runtime | P2 | **Fixed in M04** (`aff2d15`) | M04 | `TaskHub.controls` entries never removed |
+| RT-05 | Runtime | P3 | **Fixed in M04** (`aff2d15`, monotonic ids + eviction) | M04 | `TaskHub.generations` keyed by raw address, never evicted |
+| RT-06 | Runtime | P3 | **Fixed in M04** (`aff2d15`) | M04 | Worker/sink panics lose tasks forever |
+| RT-07 | Runtime | P3 | **Fixed in M04** (`aff2d15`, bounded pool + shutdown) | M04 | Unbounded thread-per-task, queue and no shutdown |
+| RT-08 | Runtime | P3 | **Fixed in M04** (`aff2d15`, delivery coercion) | M04 | Cancel race: last-wins, cancel-after-delivery no-op |
 | RT-09 | Runtime | P2 | **Fixed in M00.1** (`38dcf2d`) | M04 | `Repeat::Times(n)` never completes under per-build claim |
-| RT-10 | Runtime | P3 | Confirmed | M04 | One PointerDown can rebuild root twice (semantics ×3) |
-| RT-11 | Runtime | P2 | Confirmed | M04 | Reconciliation is O(n·m·subtree) and misclassifies paint-only changes |
+| RT-10 | Runtime | P3 | **Fixed in M04** (`1b9ca1e`, coalesced rebuild) | M04 | One PointerDown can rebuild root twice (semantics ×3) |
+| RT-11 | Runtime | P2 | **Fixed in M04** (`6c6940e`, per-level hash memoization; paint semantics documented) | M04 | Reconciliation is O(n·m·subtree) and misclassifies paint-only changes |
 | RT-12 | Runtime/Layout | P3 | **Fixed in M03** (`dcae87e`) | M03 | LayoutBuilder measures every rebuild; one-shot correction |
 | RT-13 | Runtime/Layout | P3 | **Fixed in M03** (`dcae87e`) | M03 | LayoutBuilder measure errors swallowed; dup keys silent |
 | RT-14 | Runtime/Gestures | P3 | Risk | M05 | Hover snapshot staleness across suspend/flush |
-| RT-15 | Runtime | P3 | Confirmed (narrow) | M04 | `observe_computed` uses handle address as identity |
+| RT-15 | Runtime | P3 | **Fixed in M04** (`aff2d15`, monotonic cell id) | M04 | `observe_computed` uses handle address as identity |
 | RT-16 | Runtime/Tools | P3 | Confirmed | M09 | Live-patch registries grow unbounded, re-applied O(n·tree) |
-| RT-17 | Runtime | P4 | Confirmed | M04 | Multi-pass rebuild commits pass 1 on later failure; `retained_states` always 0 |
-| RT-18 | Runtime | P4 | Risk | M04 | Resume/coalescing outcome inaccuracies |
-| RT-19 | Runtime | P4 | Risk | M04 | Poisoned pending mutex silently drops invalidations |
-| RT-20 | Runtime | P4 | Risk | M04 | Focus restore consumed when target absent; dup button destinations |
-| RT-21 | Runtime | P4 | Risk | M04 | User closures run under Signal/Computed locks |
-| RT-22 | Runtime | P3 | By-design pending | M04 | No granular rebuild (07E deferred) |
+| RT-17 | Runtime | P4 | **Fixed in M04** (`1b9ca1e`, staged commits) | M04 | Multi-pass rebuild commits pass 1 on later failure; `retained_states` always 0 |
+| RT-18 | Runtime | P4 | **Fixed in M04** (`6c6940e`) | M04 | Resume/coalescing outcome inaccuracies |
+| RT-19 | Runtime | P4 | **Fixed in M04** (`aff2d15`) | M04 | Poisoned pending mutex silently drops invalidations |
+| RT-20 | Runtime | P4 | **Fixed in M04** (`6c6940e`) | M04 | Focus restore consumed when target absent; dup button destinations |
+| RT-21 | Runtime | P4 | **Fixed in M04** (`aff2d15`, documented + debug reentrancy guards) | M04 | User closures run under Signal/Computed locks |
+| RT-22 | Runtime | P3 | Partially implemented (stage 1 dirty capture in M04, `eea463d`; retained factories pending) | M04+ | No granular rebuild (07E deferred) |
 | LAY-01 | Layout | P2 | **Fixed in M03** (`f616144`) | M03 | Minimum constraints never propagated |
 | LAY-02 | Layout | P2 | **Fixed in M03** (`f616144`) | M03 | Width-0 sentinel conflates unbounded with zero |
 | LAY-03 | Layout | P2 | **Fixed in M03** (`f616144` + `dcae87e` inspector-vs-constraints) | M03 | Height effectively unbounded outside Box/SafeArea |
@@ -136,7 +136,7 @@ register as audited; resolution status lives in the table's Status column.
 | SEC-09 | X11 | P3 | Potential | M10 | No X error handlers / no XInitThreads |
 | SEC-10 | Android input | P3 | Potential | M05 | Secondary POINTER_UP can end primary tap early |
 | SEC-11 | Vulkan WSI | P4 | Potential | M10 | Unchecked enumeration results (panic-class only) |
-| SEC-12 | Runtime | P4 | Potential leak | M04 | `spawn_into` sink forms Arc self-cycle |
+| SEC-12 | Runtime | P4 | **Fixed in M04** (`aff2d15`, Weak sink capture) | M04 | `spawn_into` sink forms Arc self-cycle |
 | PLA-01 | Platforms | P3 | Confirmed gap | M10 | Windows/macOS: no tick/wake/keyboard/wheel/resize |
 | PLA-02 | Windows | P4 | Potential | M10 | Bitmap-in-window-property lifetime by ordering |
 | PLA-03 | macOS | P4 | Confirmed minor leak | M10 | `Object::own` leaks alloc ref on init failure |
@@ -194,7 +194,7 @@ register as audited; resolution status lives in the table's Status column.
 | GST-12 | Gestures | P3 | Confirmed | M05 | Wheel units host-defined; no smooth scrolling |
 | GST-13 | Gestures | P3 | Confirmed behaviour | M05 | Scroll offset clamping on shrink is lossy |
 | GST-14 | Gestures | P3 | Confirmed | M05 | Public event/gesture enums break downstream exhaustive matches when variants are added (registered at M04 baseline) |
-| TST-F1 | Tests | P3 | Confirmed fragile | M09 | Pacing test anchors synthetic grid to real render |
+| TST-F1 | Tests | P3 | **Fixed in M04** (grid anchored after real render) | M09 | Pacing test anchors synthetic grid to real render |
 | TST-F2 | Tests | P3 | Confirmed fragile | M09 | Reactive async tests sleep-poll real threads |
 | TST-F3 | Tests | P4 | Confirmed fragility (low) | M09 | Synthetic ticks anchored at real `Instant::now()` |
 | TST-F4 | Tests | P4 | Confirmed fragility (low) | M09 | Gallery perf-lab real-clock tick loop |
@@ -1668,3 +1668,89 @@ Commits: `e034c05` (Length), `f616144` (constraints/cache/flex),
   once, keep previous constraints — never silent empty), duplicate
   builder keys fail the build, stale constraints pruned.
 
+
+## M04 resolutions (Reactive Component Runtime)
+
+Contract home: `docs/modernization/public-api-spec.md` §§3–6 and
+`docs/architecture/glossary.md` (rebuild vs recalculation,
+invalidation vs damage). Baseline at entry: `ce005c0`.
+Commits: `aff2d15` (TaskHub + reactive identities), `1b9ca1e`
+(staged rebuilds + coalescing), `6c6940e` (outcomes/focus/
+reconcile), `4b512b3` (ARQ-02 split), `eea463d` (RT-22 stage 1).
+Final verification: `cargo check --workspace --all-targets`,
+clippy `-D warnings` all-targets (default and `--features
+vulkan`) all clean; full regressions **734 passed** (CPU) /
+**777 passed** (Vulkan), zero external crate dependencies.
+
+- **RT-04 — Fixed**: `TaskHub.controls` entries are removed at
+  first delivery processing; sinks were already removed.
+- **RT-05 — Fixed**: signal/computed identities are monotonic
+  cell ids (never addresses), and generation entries are evicted
+  when a sink applies its completion (`evict_generation`).
+- **RT-06 — Fixed**: worker panics are caught and delivered as
+  `Error("task panicked")` completions (current Rust panic
+  payloads are opaque to downcast; the default hook still logs
+  the panic message); a panicking sink is isolated per
+  completion so following completions still deliver.
+- **RT-07 — Fixed**: bounded pool (4 worker threads, 1024 queued
+  jobs) replaces thread-per-task; `Runtime::terminate` and hub
+  drop shut the pool down and cancel tokens; spawns after
+  shutdown or over the queue cap fail with an Error completion.
+- **RT-08 — Fixed**: delivery coerces any outcome to `Cancelled`
+  when the control flag is set before drain, regardless of
+  queue order; cancel-before-drain always ends `Cancelled`.
+- **SEC-12 — Fixed**: pool jobs and `spawn_into` sinks capture
+  `Weak<HubInner>`; an in-flight task no longer keeps the hub
+  alive (weak-pointer test).
+- **RT-10 — Fixed**: `pointer_down_inner` runs the pointer
+  binding and focus association, then rebuilds at most once
+  (counting-build test).
+- **RT-11 — Fixed**: reconcile computes child layout hashes
+  once per stack level and reuses paired hashes in recursion;
+  `SafeArea` children are recursed and counted. "Unchanged"
+  remains layout-hash equality by design (paint-only changes
+  count unchanged; counters are statistics only, documented).
+- **RT-15 — Fixed**: `Computed::identity()` from the cell's
+  monotonic id; `observe_computed` no longer uses the handle
+  address, so temporaries at reused stack slots cannot collide.
+- **RT-17 — Fixed**: multi-pass rebuilds stage root, registries
+  and a focus shadow and commit atomically after the final
+  pass; a failing later pass leaves the applied root untouched
+  (acceptance test). The diagnostics snapshot now runs before
+  the store is taken, so `retained_states` is real.
+- **RT-18 — Fixed**: `flush_inner` returns `(rendered, rebuilt)`
+  sampled after its drain; `tick` uses it; `Resumed` drains
+  queued completions before sampling its outcome;
+  `drain_async` is a no-op after termination.
+- **RT-19 — Fixed**: the invalidation notifier recovers a
+  poisoned pending mutex uniformly (`into_inner`) instead of
+  silently dropping merges. Runtime-side sites already used
+  uniform recovery.
+- **RT-20 — Fixed**: `return_focus` is consumed only when the
+  restore actually happens (temporarily absent/disabled saved
+  destinations survive to later builds); duplicate `button_id`
+  destinations resolve deepest-overlay-first, then registration
+  order (unit tests).
+- **RT-21 — Fixed**: `Signal::with/update` and `Computed::with`
+  closures run under documented lock rules with debug-build
+  reentrancy guards (thread-local access tracking); clone-out
+  via `get()` is the documented escape hatch.
+- **ARQ-02 — Fixed**: `runtime/mod.rs` 3416 → 1583 lines;
+  diagnostics snapshot, pointer/keyboard/IME dispatch, focus
+  facade, scheduler/tick, resize/viewport and construction
+  extracted to sibling modules behind the same `Runtime` impl
+  (`diagnostics`, `pointer`, `focus`, `scheduler`, `viewport`,
+  `constructor`). No public API change; suites green.
+- **RT-22 — Partially implemented (stage 1 only)**: dirty-key
+  capture from `observe()`/`signal()` landed (shared dirty set,
+  per-rebuild snapshot, `ctx.dirty_signal_count()`, observed
+  identities in `BuildOutcome`/`last_observed`). Retained
+  subtree factories, per-key registry slices and context
+  snapshot/restore at element position are **not** implemented;
+  every rebuild still runs the whole application build. The
+  M04 exit criterion "subtree rebuilds skip unrelated
+  subtrees" is therefore not met and RT-22 remains open for a
+  dedicated staging phase. No second runtime was introduced.
+- **TST-F1 — Fixed in passing**: the pacing test now anchors
+  its synthetic grid after the real render; the runtime suite
+  passes repeatedly (3 consecutive runs) and standalone.

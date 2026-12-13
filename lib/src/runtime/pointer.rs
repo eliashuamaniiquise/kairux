@@ -676,8 +676,8 @@ impl<A: Application> Runtime<A> {
         }
     }
 
-    /// Registra la pulsación; devuelve si cambió el botón
-    /// presionado o si un control con captura cambió de valor.
+    /// Registers the press; returns whether the pressed
+    /// button changed or a captured control changed value.
     pub fn pointer_down(&mut self, x: usize, y: usize) -> bool {
         self.pointer_down_inner(x, y).0
     }
@@ -783,14 +783,14 @@ impl<A: Application> Runtime<A> {
         }
     }
 
-    /// Completa la pulsación en `(x, y)`. Si el botón coincide
-    /// con una asociación de estado local, muta ese estado (sin
-    /// pasar por `Application::on_click`); en caso contrario
-    /// aplica `Application::on_click`. Si hubo cambio efectivo,
-    /// reconstruye la raíz sin renderizarla. Devuelve si había
-    /// una pulsación activa, es decir, si el host debe repintar.
-    /// Un error de construcción se conserva para
-    /// `take_build_error` (esta API devuelve solo `bool`).
+    /// Completes the press at `(x, y)`. If the button matches
+    /// a local-state binding, mutates that state (without going
+    /// through `Application::on_click`); otherwise applies
+    /// `Application::on_click`. On an effective change it
+    /// rebuilds the root without rendering it. Returns whether
+    /// a press was active (the host must repaint). A build
+    /// error is kept for `take_build_error` (this API returns
+    /// only `bool`).
     pub fn pointer_up(&mut self, x: usize, y: usize) -> bool {
         self.pointer_up_inner(x, y).0
     }
