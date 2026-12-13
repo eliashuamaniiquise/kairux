@@ -10,11 +10,63 @@ use std::time::{Duration, Instant};
 
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
-use kairux::runtime::{AsyncValue, Runtime, ServiceRegistry};
+use kairux::runtime::{AsyncValue, Invalidation, Runtime, ServiceRegistry};
 use kairux::widgets::{
     BuildContext, Button, Column, Computed, Navigator, Signal, StateStore, Text, WidgetKey,
 };
 use kairux::{ButtonId, View};
+
+struct SignalWakeapp {
+    handle: Arc<Mutex<Option<Signal<i32>>>>,
+}
+
+impl Application for SignalWakeapp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let signal = ctx.signal(&key("wake"), || 0);
+        let value = ctx.observe(&signal);
+        *self.handle.lock().unwrap() = Some(signal);
+        Text::new(format!("value={value}"))
+            .color(theme.colors.on_surface)
+            .build()
+    }
+}
+
+#[test]
+fn worker_signal_set_wakes_the_host() {
+    // RT-02 (M00.1): the invalidation notifier merged the
+    // pending slot but never woke an idle host, so a
+    // worker-thread set stalled until unrelated input.
+    let app = SignalWakeapp {
+        handle: Arc::new(Mutex::new(None)),
+    };
+    let mut runtime = Runtime::new(config(200, 120), app).unwrap();
+    runtime.render().unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    runtime.set_wake_callback(move || {
+        let _ = tx.send(());
+    });
+
+    let handle = runtime
+        .application()
+        .handle
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("build claimed the signal");
+    std::thread::spawn(move || {
+        handle.set(42);
+    });
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("worker Signal::set must wake the host");
+    assert_eq!(runtime.pending_invalidation(), Invalidation::Rebuild);
+}
 
 fn config(width: usize, height: usize) -> AppConfig {
     format!("width = {width}\nheight = {height}\ntheme = light\nfont = roboto")

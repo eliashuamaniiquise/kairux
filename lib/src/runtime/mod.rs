@@ -17,23 +17,23 @@
 mod async_task;
 mod event;
 pub mod focus;
-mod services;
 mod history;
 mod invalidation;
 mod keyboard_scroll;
 mod lifecycle;
 mod scheduler;
+mod services;
 
 pub use async_task::{AsyncValue, CancellationToken, TaskHandle, TaskHub};
 pub use event::{
-    CursorKind, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers, PointerButton,
-    PointerDevice,
+    CursorKind, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers, PointerButton, PointerDevice,
 };
-pub use services::ServiceRegistry;
 pub use focus::{FocusCommand, FocusDestination, FocusError, FocusTransition};
 pub use invalidation::Invalidation;
+pub(crate) use invalidation::PendingSlot;
 pub use lifecycle::LifecycleState;
 pub use scheduler::{FrameOutcome, FrameScheduler, TickOutcome};
+pub use services::ServiceRegistry;
 
 use std::{
     ffi::{CStr, CString},
@@ -319,7 +319,9 @@ pub struct Runtime<A: Application> {
     /// Shared invalidation slot (Phase 07E): signals and
     /// async completions merge rebuild requests from any
     /// thread; consumed at frame boundaries on the UI thread.
-    pending: std::sync::Arc<std::sync::Mutex<Invalidation>>,
+    /// The epoch in `PendingSlot` guards clears against
+    /// invalidations raised mid-build/mid-render (RT-01).
+    pending: std::sync::Arc<std::sync::Mutex<PendingSlot>>,
     /// Background task hub (Phase 07E).
     hub: std::sync::Arc<crate::runtime::async_task::TaskHub>,
     /// App-scoped services (Phase 07E).
@@ -379,9 +381,8 @@ pub struct Runtime<A: Application> {
     layout_debug_config: crate::LayoutDebugConfig,
     /// LayoutBuilder local constraints from the last
     /// measure pass (Phase 07H.2), shared into builds.
-    builder_constraints: std::sync::Arc<
-        std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
-    >,
+    builder_constraints:
+        std::sync::Arc<std::collections::HashMap<WidgetKey, crate::BoxConstraints>>,
     /// Virtual keyboard open on a resized host (Phase 07C;
     /// set by `rebuild_for_keyboard`).
     keyboard_visible: bool,
@@ -436,7 +437,7 @@ pub struct Runtime<A: Application> {
 /// context (Phase 07E): invalidation slot, task hub and
 /// app-scoped services.
 struct BuildShared {
-    pending: std::sync::Arc<std::sync::Mutex<Invalidation>>,
+    pending: std::sync::Arc<std::sync::Mutex<PendingSlot>>,
     hub: std::sync::Arc<TaskHub>,
     services: ServiceRegistry,
     /// Pointer snapshot for this build (Phase 07G).
@@ -446,9 +447,8 @@ struct BuildShared {
     hover_age: Duration,
     /// LayoutBuilder local constraints from the previous
     /// measure pass (Phase 07H.2).
-    builder_constraints: std::sync::Arc<
-        std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
-    >,
+    builder_constraints:
+        std::sync::Arc<std::collections::HashMap<WidgetKey, crate::BoxConstraints>>,
 }
 
 fn build_with_store<A: Application>(
@@ -491,9 +491,7 @@ fn state_io(error: StateError) -> io::Error {
 fn chord_matches(registered: KeyChord, pressed: KeyChord) -> bool {
     let codes_match = match (registered.code, pressed.code) {
         (KeyCode::Char(a), KeyCode::Char(b)) => {
-            a == b
-                || (pressed.modifiers.has_command_modifier()
-                    && a.eq_ignore_ascii_case(&b))
+            a == b || (pressed.modifiers.has_command_modifier() && a.eq_ignore_ascii_case(&b))
         }
         (a, b) => a == b,
     };
@@ -693,7 +691,7 @@ impl<A: Application> Runtime<A> {
             }
         };
         let scroll_offsets = frame.scroll_offsets_snapshot();
-        let pending = std::sync::Arc::new(std::sync::Mutex::new(Invalidation::None));
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(PendingSlot::default()));
         let hub = std::sync::Arc::new(TaskHub::new());
         let mut services = ServiceRegistry::new();
         services.provide(hub.clone());
@@ -915,6 +913,7 @@ impl<A: Application> Runtime<A> {
         target: Option<ButtonId>,
     ) -> io::Result<()> {
         self.ensure_active("renderizar")?;
+        let epoch = self.pending_epoch();
         self.sync_frame_layout_inputs();
         if let Some(mode) = self.application.vector_raster_mode() {
             self.frame.set_vector_raster_mode(mode);
@@ -929,7 +928,7 @@ impl<A: Application> Runtime<A> {
         self.frames_presented += 1;
         self.frame_history.push(self.frame.frame_stats().into());
         if self.pending_now() == Invalidation::Paint {
-            self.clear_pending();
+            self.clear_pending(epoch);
         }
         self.scheduler.note_frame(at.unwrap_or_else(Instant::now));
         Ok(())
@@ -945,10 +944,11 @@ impl<A: Application> Runtime<A> {
     /// los contenedores de scroll que lo envuelven, antes de presentar.
     pub fn rebuild_after_viewport_change(&mut self, reveal_editor: bool) -> io::Result<()> {
         self.ensure_active("reconstruir")?;
+        let epoch = self.pending_epoch();
         self.rebuild_root().map_err(state_io)?;
         let target = reveal_editor.then(|| self.active_editor_button()).flatten();
         self.render_revealing(None, target)?;
-        self.clear_pending();
+        self.clear_pending(epoch);
         Ok(())
     }
 
@@ -976,6 +976,7 @@ impl<A: Application> Runtime<A> {
         if !open {
             self.keyboard_height = 0.0;
         }
+        let epoch = self.pending_epoch();
         self.rebuild_root().map_err(state_io)?;
         if open {
             self.keyboard_scroll.begin_reveal();
@@ -994,7 +995,7 @@ impl<A: Application> Runtime<A> {
                 .restore(|id| self.frame.scroll_offset(id), now);
         }
         self.render_at(Some(now))?;
-        self.clear_pending();
+        self.clear_pending(epoch);
         Ok(())
     }
 
@@ -1080,22 +1081,35 @@ impl<A: Application> Runtime<A> {
     }
 
     fn pending_now(&self) -> Invalidation {
-        *self
-            .pending
+        self.pending
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .rank()
+    }
+
+    fn pending_epoch(&self) -> u64 {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .epoch()
     }
 
     fn merge_pending(&self, invalidation: Invalidation) {
-        if let Ok(mut slot) = self.pending.lock() {
-            *slot = slot.merge(invalidation);
-        }
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .merge(invalidation);
     }
 
-    fn clear_pending(&self) {
-        if let Ok(mut slot) = self.pending.lock() {
-            *slot = Invalidation::None;
-        }
+    /// Clears only if no merge happened since `epoch` was
+    /// captured (RT-01): invalidations raised during the
+    /// build/render this clear follows survive to the next
+    /// flush instead of being erased.
+    fn clear_pending(&self, epoch: u64) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_if_epoch(epoch);
     }
 
     /// Task hub for background work (Phase 07E).
@@ -1389,17 +1403,22 @@ impl<A: Application> Runtime<A> {
     /// Devuelve si realmente renderizó.
     fn flush_inner(&mut self, at: Option<Instant>) -> io::Result<bool> {
         self.drain_async();
+        // Snapshot after draining: merges from completions
+        // are part of this flush's work; merges during the
+        // rebuild/render below bump the epoch and survive
+        // (RT-01) instead of being erased by the clear.
+        let epoch = self.pending_epoch();
         match self.pending_now() {
             Invalidation::None => Ok(false),
             Invalidation::Paint => {
                 self.render_at(at)?;
-                self.clear_pending();
+                self.clear_pending(epoch);
                 Ok(true)
             }
             Invalidation::Rebuild => {
                 self.rebuild_root().map_err(state_io)?;
                 self.render_at(at)?;
-                self.clear_pending();
+                self.clear_pending(epoch);
                 Ok(true)
             }
         }
@@ -1791,7 +1810,14 @@ impl<A: Application> Runtime<A> {
     /// context (Phase 07G): hover/press targets, the
     /// focused destination's button, and hover age
     /// against the last known clock.
-    fn pointer_snapshot(&self) -> (Option<ButtonId>, Option<ButtonId>, Option<ButtonId>, Duration) {
+    fn pointer_snapshot(
+        &self,
+    ) -> (
+        Option<ButtonId>,
+        Option<ButtonId>,
+        Option<ButtonId>,
+        Duration,
+    ) {
         let focused_button = self.focus.focused().and_then(|key| {
             self.focus
                 .destinations()
@@ -2146,9 +2172,9 @@ impl<A: Application> Runtime<A> {
     fn dispatch_key(&mut self, chord: KeyChord) -> io::Result<EventOutcome> {
         use crate::editing::EditCommand;
         let focused_key = self.focus.focused().cloned();
-        let text_focused = focused_key.as_ref().is_some_and(|key| {
-            self.text_bindings.iter().any(|b| b.key() == key)
-        });
+        let text_focused = focused_key
+            .as_ref()
+            .is_some_and(|key| self.text_bindings.iter().any(|b| b.key() == key));
 
         if let Some(focused) = &focused_key {
             let position = self.key_bindings.iter().position(|binding| {
@@ -2237,7 +2263,10 @@ impl<A: Application> Runtime<A> {
                     if chord.modifiers.control
                         && !chord.modifiers.alt
                         && !chord.modifiers.meta
-                        && !chord.modifiers.alt_gr => Some(EditCommand::SelectAll),
+                        && !chord.modifiers.alt_gr =>
+                {
+                    Some(EditCommand::SelectAll)
+                }
                 _ => None,
             };
             if let Some(command) = command {
@@ -2248,8 +2277,7 @@ impl<A: Application> Runtime<A> {
                 // not commands, even when the host state
                 // also carries Ctrl/Alt bits (X11 Mod5).
                 KeyCode::Char(ch)
-                    if chord.modifiers.alt_gr
-                        || !chord.modifiers.has_command_modifier() =>
+                    if chord.modifiers.alt_gr || !chord.modifiers.has_command_modifier() =>
                 {
                     self.dispatch_edit(crate::editing::EditEvent::Text(ch.to_string()))
                 }
@@ -2277,7 +2305,6 @@ impl<A: Application> Runtime<A> {
         }
         Ok(EventOutcome::default())
     }
-
 
     /// Ejecuta un comando de foco desde `dispatch`: si cambió,
     /// reconstruye en el acto (mismo criterio que un click).
@@ -2359,10 +2386,8 @@ impl<A: Application> Runtime<A> {
                     _ => false,
                 }
             }
-            SemanticsAction::SetValue(value) => self.perform_value_action(
-                &node,
-                crate::widgets::SemanticsActionCall::SetValue(value),
-            ),
+            SemanticsAction::SetValue(value) => self
+                .perform_value_action(&node, crate::widgets::SemanticsActionCall::SetValue(value)),
             SemanticsAction::Increment => {
                 self.perform_value_action(&node, crate::widgets::SemanticsActionCall::Increment)
             }
@@ -2597,21 +2622,21 @@ impl<A: Application> Runtime<A> {
     /// (Merging `Paint` would keep `Rebuild` — merge takes
     /// the higher rank — which is how the 07E shared-slot
     /// refactor silently turned this into a no-op.)
-    fn downgrade_rebuild_to_paint(&self) {
-        if let Ok(mut slot) = self.pending.lock()
-            && *slot == Invalidation::Rebuild
-        {
-            *slot = Invalidation::Paint;
-        }
+    fn downgrade_rebuild_to_paint(&self, epoch: u64) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .downgrade_if_epoch(epoch);
     }
 
     /// Rebuild after an accepted click (app or widget): on
     /// a state error it keeps the previous root, records it
     /// in `last_build_error` and returns `false`.
     fn rebuild_after_click(&mut self) -> bool {
+        let epoch = self.pending_epoch();
         match self.rebuild_root() {
             Ok(()) => {
-                self.downgrade_rebuild_to_paint();
+                self.downgrade_rebuild_to_paint(epoch);
                 true
             }
             Err(error) => {

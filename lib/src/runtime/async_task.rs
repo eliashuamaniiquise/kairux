@@ -150,7 +150,7 @@ impl TaskHub {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(callback));
     }
 
-    fn wake(&self) {
+    pub(crate) fn wake(&self) {
         let callback = self
             .inner
             .wake

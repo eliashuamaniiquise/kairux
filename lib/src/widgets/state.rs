@@ -756,7 +756,7 @@ pub struct BuildContext<'store> {
     /// Shared Runtime invalidation slot (Phase 07E) used as
     /// the notifier for claimed/observed signals. Installed
     /// by the Runtime per build; `None` in manual previews.
-    pending_arc: Option<Arc<std::sync::Mutex<Invalidation>>>,
+    pending_arc: Option<Arc<std::sync::Mutex<crate::runtime::PendingSlot>>>,
     /// Task hub for this build (Phase 07E).
     task_hub: Arc<TaskHub>,
     /// App-scoped services snapshot (Phase 07E).
@@ -1479,7 +1479,10 @@ impl<'store> BuildContext<'store> {
 
     // --- Reactive state, async tasks and services (07E) ---
 
-    pub(crate) fn set_pending_arc(&mut self, pending: Arc<std::sync::Mutex<Invalidation>>) {
+    pub(crate) fn set_pending_arc(
+        &mut self,
+        pending: Arc<std::sync::Mutex<crate::runtime::PendingSlot>>,
+    ) {
         self.pending_arc = Some(pending);
     }
 
@@ -1493,10 +1496,18 @@ impl<'store> BuildContext<'store> {
 
     fn invalidation_notifier(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         let pending = self.pending_arc.clone()?;
+        // RT-02 (Phase M00.1): merging the pending slot is
+        // not enough — an idle host blocked in `select` /
+        // waiting for a frame request never wakes to drain
+        // it. The notifier also wakes the host through the
+        // task hub (same callback worker completions use);
+        // hosts coalesce redundant wakes.
+        let hub = self.task_hub.clone();
         Some(Arc::new(move || {
             if let Ok(mut slot) = pending.lock() {
-                *slot = slot.merge(Invalidation::Rebuild);
+                slot.merge(Invalidation::Rebuild);
             }
+            hub.wake();
         }))
     }
 

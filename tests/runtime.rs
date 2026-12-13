@@ -8,7 +8,7 @@ use kairux::{
         TickOutcome,
     },
     text, typography, vertical_scroll,
-    widgets::{reveal, sized_box},
+    widgets::{BuildContext, Column, Signal, Text, WidgetKey, reveal, sized_box},
 };
 
 const INCREMENT: ButtonId = ButtonId(1);
@@ -617,12 +617,21 @@ struct ToggleApp {
 
 impl Application for ToggleApp {
     fn build(&self, theme: &MaterialTheme) -> View {
+        theme.text("Hola")
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
         self.builds.set(self.builds.get() + 1);
         if self.broken {
-            typography("😀", TextStyle::new(16.0), Color(0, 0, 0))
-        } else {
-            theme.text("Hola")
+            // Real build failure (duplicate state claim):
+            // the pre-M00.1 version of this fixture broke
+            // via the emoji MissingGlyph hard error that
+            // TYP-01 removed.
+            let key = WidgetKey::new("toggle", "dup");
+            let _ = ctx.state::<u32>(&key, || 0);
+            let _ = ctx.state::<u32>(&key, || 0);
         }
+        theme.text("Hola")
     }
 }
 
@@ -1175,5 +1184,88 @@ fn periodic_ticks_opt_in_wakes_the_host() {
         idle.frame_wait(base),
         None,
         "static app (no opt-in) must not wake the host"
+    );
+}
+
+struct EpochApp {
+    poked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: std::sync::Arc<std::sync::Mutex<Option<Signal<i32>>>>,
+}
+
+impl Application for EpochApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let signal = ctx.signal(&WidgetKey::new("epoch", "sig"), || 0);
+        let value = ctx.observe(&signal);
+        *self.handle.lock().unwrap() = Some(signal.clone());
+        if self.poked.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            // Mid-build set, after this build already read
+            // the signal: the new value is NOT satisfied by
+            // the in-flight build (RT-01).
+            signal.set(1);
+        }
+        Text::new(format!("v={value}"))
+            .color(theme.colors.on_surface)
+            .build()
+    }
+}
+
+#[test]
+fn mid_build_signal_set_survives_the_flush_clear() {
+    // RT-01 (M00.1): the pending slot had no epoch, so
+    // flush cleared the invalidation merged during its own
+    // rebuild and the mid-build set never re-rendered.
+    let config: AppConfig =
+        "width = 200\nheight = 120\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse()
+            .unwrap();
+    let mut runtime = Runtime::new(
+        config,
+        EpochApp {
+            poked: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            handle: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    let label = |runtime: &Runtime<EpochApp>| {
+        runtime
+            .semantics_tree()
+            .iter()
+            .find_map(|n| n.label.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(label(&runtime), "v=0");
+
+    // Arm the mid-build set, then invalidate from outside.
+    runtime
+        .application()
+        .poked
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    runtime
+        .application()
+        .handle
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("signal claimed at startup")
+        .set(5);
+    runtime.flush().unwrap();
+    assert_eq!(
+        label(&runtime),
+        "v=5",
+        "first flush shows the observed value"
+    );
+
+    // The mid-build set(1) must have survived the flush
+    // clear: one more flush rebuilds and shows it.
+    runtime.flush().unwrap();
+    assert_eq!(
+        label(&runtime),
+        "v=1",
+        "mid-build invalidation must not be erased by the consuming flush"
     );
 }
