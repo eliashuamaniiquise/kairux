@@ -285,6 +285,37 @@ impl<'a> Layout<'a> {
                     }
                 };
                 axis = Some(direction);
+                // Flex children in a row must be measured
+                // with the width that actually remains after
+                // their fixed siblings and the gaps, not the
+                // full inner width. Otherwise wrappable text
+                // inside a flex column wraps at the full row
+                // width and overflows by the fixed siblings'
+                // size (Phase 07B, MessageItem regression).
+                if matches!(direction, Axis::Horizontal) {
+                    let total_weight: u32 =
+                        children.iter().map(|(_, _, child)| child.view.flex).sum();
+                    if total_weight > 0 {
+                        let fixed: usize = children
+                            .iter()
+                            .filter(|(_, _, child)| child.view.flex == 0)
+                            .map(|(_, _, child)| child.width)
+                            .sum();
+                        let mut pool = inner_width.saturating_sub(fixed.saturating_add(gaps));
+                        let mut weight_left = u128::from(total_weight);
+                        for index in 0..children.len() {
+                            let weight = children[index].2.view.flex;
+                            if weight == 0 {
+                                continue;
+                            }
+                            let share = (pool as u128 * u128::from(weight) / weight_left) as usize;
+                            pool = pool.saturating_sub(share);
+                            weight_left -= u128::from(weight);
+                            children[index].2 =
+                                Self::measure_entry(&views[index], share, fonts, cache)?;
+                        }
+                    }
+                }
                 let mut along = gaps;
                 let mut across = 0;
                 for (_, _, child) in &children {

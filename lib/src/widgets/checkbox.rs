@@ -1,6 +1,10 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, StatefulWidget};
-use super::{Align, Button, Row, SizedBox, Text, WidgetKey};
+use super::style::{
+    CheckboxTemplate, ComponentStyle, ControlState, DefaultToggleTemplate, ResolvedStyle,
+    ToggleParts, state_style,
+};
+use super::{Align, Button, SizedBox, Text, WidgetKey};
 use crate::{ButtonId, Color, View};
 
 const PRIMARY: Color = Color(30, 100, 220);
@@ -20,6 +24,10 @@ pub struct Checkbox {
     initial: bool,
     enabled: bool,
     size: usize,
+    themed: bool,
+    control_style: ComponentStyle,
+    state: ControlState,
+    template: Option<Box<dyn CheckboxTemplate>>,
     modifiers: ViewModifiers,
 }
 
@@ -32,6 +40,10 @@ impl Checkbox {
             initial: false,
             enabled: true,
             size: 22,
+            themed: false,
+            control_style: ComponentStyle::new(),
+            state: ControlState::default(),
+            template: None,
             modifiers: ViewModifiers::default(),
         }
     }
@@ -58,6 +70,36 @@ impl Checkbox {
         self
     }
 
+    /// Resolves visual values from the theme in scope in
+    /// the `BuildContext` (`ctx.theme()`), including
+    /// subtree overrides. Without it, legacy fixed colors
+    /// are kept.
+    pub fn themed(mut self) -> Self {
+        self.themed = true;
+        self
+    }
+
+    /// Component style layer (checked fill = background,
+    /// mark/label color = content color, unchecked border
+    /// = outline).
+    pub fn control_style(mut self, style: ComponentStyle) -> Self {
+        self.control_style = style;
+        self
+    }
+
+    /// Caller-supplied visual state (focused/hovered/...).
+    pub fn state(mut self, state: ControlState) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Visual structure template around indicator and label.
+    /// The toggle binding stays in this widget.
+    pub fn template(mut self, template: impl CheckboxTemplate + 'static) -> Self {
+        self.template = Some(Box::new(template));
+        self
+    }
+
     box_modifiers!();
 
     pub fn build(self, ctx: &mut BuildContext) -> View {
@@ -69,12 +111,58 @@ impl Checkbox {
                 true
             });
         }
-        let (fill, outline) = if !self.enabled {
-            (DISABLED, DISABLED)
-        } else if checked {
-            (PRIMARY, PRIMARY)
+        // Style resolution (Phase 07B). Unstyled checkboxes
+        // keep the legacy fixed palette pixel for pixel.
+        let styled = self.themed || !self.control_style.is_empty();
+        let theme = ctx.theme().clone();
+        let mut state = self.state;
+        state.enabled = self.enabled;
+        let legacy = ComponentStyle::new()
+            .background(PRIMARY)
+            .content_color(Color(255, 255, 255))
+            .outline(OUTLINE);
+        let token_layer = if styled {
+            ComponentStyle::new()
+                .background(theme.colors.primary)
+                .typography(theme.typography.body)
+                .outline(theme.colors.on_surface_variant)
         } else {
-            (Color(0, 0, 0), OUTLINE)
+            ComponentStyle::new()
+        };
+        let state_layer = if styled {
+            state_style(&theme, &state)
+        } else {
+            ComponentStyle::new()
+        };
+        // The box modifiers keep applying to the whole row
+        // at the end (legacy behavior); they intentionally
+        // do not recolor the indicator itself.
+        let resolved: ResolvedStyle =
+            ResolvedStyle::resolve(&[legacy, token_layer, self.control_style, state_layer]);
+        let checked_fill = resolved.background_color().unwrap_or(PRIMARY);
+        let mark_color = if styled {
+            resolved.foreground_color().unwrap_or(Color(255, 255, 255))
+        } else {
+            Color(255, 255, 255)
+        };
+        let (fill, outline) = if !self.enabled {
+            let disabled = if styled {
+                resolved.outline_color().unwrap_or(DISABLED)
+            } else {
+                DISABLED
+            };
+            (disabled, disabled)
+        } else if checked {
+            (checked_fill, checked_fill)
+        } else {
+            (
+                Color(0, 0, 0),
+                if styled {
+                    resolved.outline_color().unwrap_or(OUTLINE)
+                } else {
+                    OUTLINE
+                },
+            )
         };
         let mut indicator = SizedBox::new()
             .size(self.size, self.size)
@@ -82,31 +170,55 @@ impl Checkbox {
             .outline(outline);
         if checked {
             let inner = self.size / 2;
-            indicator = indicator.child(
-                Align::center(
-                    SizedBox::new()
-                        .size(inner, inner)
-                        .rounded(2)
-                        .background(Color(255, 255, 255)),
-                ),
-            );
+            indicator = indicator.child(Align::center(
+                SizedBox::new()
+                    .size(inner, inner)
+                    .rounded(2)
+                    .background(mark_color),
+            ));
         }
         if checked {
             indicator = indicator.background(fill);
         }
 
-        let mut row = Row::new()
-            .spacing(8)
-            .cross_alignment(crate::CrossAxisAlignment::Center)
-            .child(indicator);
-        if !self.label.is_empty() {
-            row = row.child(
-                Text::new(self.label).color(if self.enabled { INK } else { DISABLED }),
-            );
-        }
-        let row = row.build();
+        let label_view = if self.label.is_empty() {
+            None
+        } else {
+            let color = if !self.enabled {
+                if styled {
+                    resolved
+                        .foreground_color()
+                        .unwrap_or(theme.colors.on_surface_variant)
+                } else {
+                    DISABLED
+                }
+            } else if styled {
+                theme.colors.on_surface
+            } else {
+                INK
+            };
+            let mut text = Text::new(self.label)
+                .style(resolved.text_style().unwrap_or_default())
+                .color(color);
+            if styled {
+                text = text.font_family(theme.typography.family.clone());
+            }
+            Some(text.build())
+        };
+        let parts = ToggleParts {
+            indicator: indicator.build(),
+            label: label_view,
+        };
+        let row = match self.template {
+            Some(template) => template.render(parts, &resolved),
+            None => DefaultToggleTemplate.render(parts, &resolved),
+        };
         let view = if self.enabled {
-            Button::new("").id(self.button_id).child(row).build()
+            let mut button = Button::new("").id(self.button_id).child(row);
+            if styled {
+                button = button.clear_default_background();
+            }
+            button.build()
         } else {
             row
         };

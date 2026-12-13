@@ -1,15 +1,27 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
-use super::{Button, Column, Expanded, Row, Widget};
-use crate::{ButtonId, CrossAxisAlignment, View};
+use super::style::{
+    ComponentStyle, ControlState, DefaultListTileTemplate, ListTileParts, ListTileTemplate,
+    ResolvedStyle, state_style,
+};
+use super::{Button, Widget};
+use crate::material::MaterialTheme;
+use crate::{ButtonId, View};
 
-/// Fila de lista reutilizable: `leading` opcional, columna
-/// `title`/`subtitle` (cualquiera puede faltar) y `trailing`
-/// opcional. Sin dimensiones fijas: se dimensiona al contenido
-/// y al ancho disponible (el título se expande con flex).
+/// Reusable list row: optional `leading`, a `title`/`subtitle`
+/// column (either may be absent) and optional `trailing`.
+/// No fixed dimensions: it sizes to its content and the
+/// available width (the title expands with flex).
 ///
-/// Con `.id(ButtonId)` la fila completa es un botón del sistema
-/// existente (click → `Application::on_click`); sin id, es una
-/// fila inerte. Padding por defecto: 8 lógicos.
+/// With `.id(ButtonId)` the whole row is a button of the
+/// existing system (click -> `Application::on_click`); without
+/// an id it is inert. Default padding: 8 logical.
+///
+/// Phase 07B: `themed(theme)` adds the token layer (small
+/// radius, standard padding from the spacing scale),
+/// `control_style(..)`/`state(..)` add their layers, direct
+/// modifiers stay explicit, `enabled(false)` renders the
+/// same structure inert with the disabled state style, and
+/// `template(..)` swaps the slot arrangement.
 pub struct ListTile {
     leading: Option<View>,
     title: Option<View>,
@@ -17,6 +29,10 @@ pub struct ListTile {
     trailing: Option<View>,
     id: Option<ButtonId>,
     spacing: usize,
+    theme: Option<MaterialTheme>,
+    control_style: ComponentStyle,
+    state: ControlState,
+    template: Option<Box<dyn ListTileTemplate>>,
     modifiers: ViewModifiers,
 }
 
@@ -35,6 +51,10 @@ impl ListTile {
             trailing: None,
             id: None,
             spacing: 12,
+            theme: None,
+            control_style: ComponentStyle::new(),
+            state: ControlState::default(),
+            template: None,
             modifiers: ViewModifiers::with_surface(None, 8, 0),
         }
     }
@@ -59,54 +79,101 @@ impl ListTile {
         self
     }
 
-    /// Separación entre ranuras (leading/columna/trailing).
+    /// Gap between slots (leading/text column/trailing).
     pub fn spacing(mut self, spacing: usize) -> Self {
         self.spacing = spacing;
         self
     }
 
-    /// Identidad interactiva: toda la fila actúa como botón.
+    /// Interactive identity: the whole row acts as a button.
     pub fn id(mut self, id: ButtonId) -> Self {
         self.id = Some(id);
+        self
+    }
+
+    /// Resolves the token layer from `theme`.
+    pub fn themed(mut self, theme: &MaterialTheme) -> Self {
+        self.theme = Some(theme.clone());
+        self
+    }
+
+    /// Component style layer.
+    pub fn control_style(mut self, style: ComponentStyle) -> Self {
+        self.control_style = style;
+        self
+    }
+
+    /// Visual state snapshot.
+    pub fn state(mut self, state: ControlState) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Convenience for `state.enabled`: a disabled tile is
+    /// inert even when it has an `id`.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.state.enabled = enabled;
+        self
+    }
+
+    /// Visual structure template over the four slots.
+    pub fn template(mut self, template: impl ListTileTemplate + 'static) -> Self {
+        self.template = Some(Box::new(template));
         self
     }
 
     box_modifiers!();
 
     pub fn build(self) -> View {
-        let mut texts = Column::new().gap(2);
-        let mut has_text = false;
-        if let Some(title) = self.title {
-            texts = texts.child(title);
-            has_text = true;
-        }
-        if let Some(subtitle) = self.subtitle {
-            texts = texts.child(subtitle);
-            has_text = true;
-        }
-
-        let mut row = Row::new()
-            .spacing(self.spacing)
-            .cross_alignment(CrossAxisAlignment::Center);
-        if let Some(leading) = self.leading {
-            row = row.child(leading);
-        }
-        if has_text {
-            row = row.child(Expanded::new(texts));
-        }
-        if let Some(trailing) = self.trailing {
-            row = row.child(trailing);
-        }
-        let inner = row.build();
-
-        match self.id {
-            Some(id) => {
-                let button = Button::new("").id(id).child(inner);
-                self.modifiers.apply(button.build())
+        let explicit = self.modifiers.explicit_style();
+        let resolved: ResolvedStyle = match &self.theme {
+            Some(theme) => {
+                let token_layer = ComponentStyle::new()
+                    .padding(theme.tokens.spacing.sm.round() as usize)
+                    .radius(theme.tokens.shape.small);
+                ResolvedStyle::resolve(&[
+                    ComponentStyle::new(),
+                    token_layer,
+                    self.control_style,
+                    state_style(theme, &self.state),
+                    explicit,
+                ])
             }
-            None => {
+            None => ResolvedStyle::resolve(&[ComponentStyle::new(), self.control_style, explicit]),
+        };
+        let parts = ListTileParts {
+            leading: self.leading,
+            title: self.title,
+            subtitle: self.subtitle,
+            trailing: self.trailing,
+            spacing: self.spacing,
+        };
+        let inner = match self.template {
+            Some(template) => template.render(parts, &resolved),
+            None => DefaultListTileTemplate.render(parts, &resolved),
+        };
+        let mut modifiers = self.modifiers;
+        modifiers.apply_style(&resolved);
+        match (self.id, self.state.enabled) {
+            (Some(id), true) => {
+                // The inner button must not leak the legacy
+                // mint default when this tile is styled: it
+                // either paints the resolved background or
+                // stays transparent.
+                let mut button = Button::new("").id(id).child(inner);
+                if let Some(color) = resolved.background_color() {
+                    button = button.background(color);
+                } else if self.theme.is_some()
+                    || !self.control_style.is_empty()
+                    || self.state != ControlState::default()
+                {
+                    button = button.clear_default_background();
+                }
+                modifiers.apply(button.build())
+            }
+            _ => {
                 let surface = super::container(inner);
-                self.modifiers.apply(surface)
+                modifiers.apply(surface)
             }
         }
     }

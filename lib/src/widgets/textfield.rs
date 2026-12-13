@@ -1,6 +1,10 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, PointerPhase, PointerSample, StatefulWidget};
-use super::WidgetKey;
+use super::style::{
+    ComponentStyle, ControlState, DefaultTextFieldTemplate, ResolvedStyle, TextFieldParts,
+    TextFieldTemplate, state_style,
+};
+use super::{Widget, WidgetKey};
 use crate::editing::{EditCommand, EditEvent, TextEditingController};
 use crate::{ButtonId, Color, Content, FontFamily, TextStyle, View};
 
@@ -60,9 +64,16 @@ impl TextFieldState {
         self.last_action = Some(label);
     }
 
-    pub fn is_enabled(&self) -> bool { self.enabled }
-    pub fn is_readonly(&self) -> bool { self.readonly }
-    pub fn sync_flags(&mut self, enabled: bool, readonly: bool) { self.enabled = enabled; self.readonly = readonly; }
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn is_readonly(&self) -> bool {
+        self.readonly
+    }
+    pub fn sync_flags(&mut self, enabled: bool, readonly: bool) {
+        self.enabled = enabled;
+        self.readonly = readonly;
+    }
 }
 
 /// Campo de edición de una sola línea.
@@ -96,6 +107,14 @@ pub struct TextField {
     placeholder_color: Color,
     selection_color: Color,
     cursor_color: Color,
+    themed: bool,
+    control_style: ComponentStyle,
+    state: ControlState,
+    label_view: Option<View>,
+    helper_view: Option<View>,
+    prefix_view: Option<View>,
+    suffix_view: Option<View>,
+    template: Option<Box<dyn TextFieldTemplate>>,
     modifiers: ViewModifiers,
 }
 
@@ -114,6 +133,14 @@ impl TextField {
             placeholder_color: PLACEHOLDER,
             selection_color: SELECTION,
             cursor_color: CURSOR,
+            themed: false,
+            control_style: ComponentStyle::new(),
+            state: ControlState::default(),
+            label_view: None,
+            helper_view: None,
+            prefix_view: None,
+            suffix_view: None,
+            template: None,
             modifiers: ViewModifiers::with_surface(None, 8, 6),
         }
     }
@@ -168,6 +195,61 @@ impl TextField {
         self
     }
 
+    /// Resolves visual values from the theme in scope in
+    /// the `BuildContext`. Without it (and without a
+    /// control style), the legacy fixed palette is kept.
+    pub fn themed(mut self) -> Self {
+        self.themed = true;
+        self
+    }
+
+    /// Component style layer (background/typography/
+    /// padding/radius/outline/motion of the field box).
+    pub fn control_style(mut self, style: ComponentStyle) -> Self {
+        self.control_style = style;
+        self
+    }
+
+    /// Caller-supplied visual state (hovered/selected...).
+    /// Enabled/focused always come from this widget.
+    pub fn state(mut self, state: ControlState) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Label slot rendered above the field by the default
+    /// template (or wherever a custom template places it).
+    pub fn label(mut self, label: impl Widget) -> Self {
+        self.label_view = Some(label.build());
+        self
+    }
+
+    /// Helper-text slot rendered below the field.
+    pub fn helper(mut self, helper: impl Widget) -> Self {
+        self.helper_view = Some(helper.build());
+        self
+    }
+
+    /// Prefix slot before the field (icon/text).
+    pub fn prefix(mut self, prefix: impl Widget) -> Self {
+        self.prefix_view = Some(prefix.build());
+        self
+    }
+
+    /// Suffix slot after the field (icon/text/badge).
+    pub fn suffix(mut self, suffix: impl Widget) -> Self {
+        self.suffix_view = Some(suffix.build());
+        self
+    }
+
+    /// Visual structure template around the field. Focus
+    /// registration, pointer capture, text bindings and the
+    /// IME snapshot stay in this widget untouched.
+    pub fn template(mut self, template: impl TextFieldTemplate + 'static) -> Self {
+        self.template = Some(Box::new(template));
+        self
+    }
+
     box_modifiers!();
 
     pub fn build(self, ctx: &mut BuildContext) -> View {
@@ -175,22 +257,65 @@ impl TextField {
         let initial = self.initial.clone();
         let init_enabled = self.enabled;
         let init_readonly = self.readonly;
-        let state = ctx.state::<TextFieldState>(&key, || TextFieldState::new_enabled(initial, init_enabled, init_readonly));
+        let state = ctx.state::<TextFieldState>(&key, || {
+            TextFieldState::new_enabled(initial, init_enabled, init_readonly)
+        });
         let (text, selection, cursor_offset, scroll_x) = {
             let controller = &state.controller;
             (
                 controller.text().to_string(),
-                (
-                    controller.selection().start(),
-                    controller.selection().end(),
-                ),
+                (controller.selection().start(), controller.selection().end()),
                 controller.cursor(),
                 state.scroll_x,
             )
         };
         ctx.register_focus(&key, self.enabled, Some(self.button_id));
 
-        let padding = self.modifiers.padding_value();
+        // Style resolution (Phase 07B). Unstyled fields keep
+        // the legacy palette and preset metrics pixel for
+        // pixel; direct color/style setters are the
+        // explicit layer on top of the themed layers.
+        let styled = self.themed || !self.control_style.is_empty();
+        let theme = ctx.theme().clone();
+        let mut visual_state = self.state;
+        visual_state.enabled = self.enabled;
+        visual_state.focused = self.enabled && ctx.is_focused(&key);
+        let defaults = ComponentStyle::new()
+            .content_color(self.text_color)
+            .typography(self.style);
+        let token_layer = if styled {
+            ComponentStyle::new()
+                .background(theme.colors.elevated)
+                .content_color(theme.colors.on_surface)
+                .typography(theme.typography.body)
+                .padding(theme.tokens.component.input_padding)
+                .radius(theme.tokens.shape.small)
+        } else {
+            ComponentStyle::new()
+        };
+        let state_layer = if styled {
+            state_style(&theme, &visual_state)
+        } else {
+            ComponentStyle::new()
+        };
+        let mut explicit = self.modifiers.explicit_style();
+        if self.text_color != TEXT_INK {
+            explicit = explicit.content_color(self.text_color);
+        }
+        if self.style != TextStyle::default() {
+            explicit = explicit.typography(self.style);
+        }
+        let resolved: ResolvedStyle = ResolvedStyle::resolve(&[
+            defaults,
+            token_layer,
+            self.control_style,
+            state_layer,
+            explicit,
+        ]);
+        let mut modifiers = self.modifiers;
+        modifiers.apply_style(&resolved);
+
+        let padding = modifiers.padding_value();
         let readonly = self.readonly;
         let enabled = self.enabled;
         if enabled {
@@ -203,10 +328,13 @@ impl TextField {
                 },
             );
             let text_key = key.clone();
-            ctx.bind_text(text_key, move |state: &mut TextFieldState, event: &EditEvent| {
-                state.sync_flags(enabled, readonly);
-                apply_edit_event(state, event, readonly)
-            });
+            ctx.bind_text(
+                text_key,
+                move |state: &mut TextFieldState, event: &EditEvent| {
+                    state.sync_flags(enabled, readonly);
+                    apply_edit_event(state, event, readonly)
+                },
+            );
             ctx.bind_text_snapshot(key.clone(), |state: &TextFieldState| {
                 let c = state.controller();
                 let (a, f) = c.selection_utf16();
@@ -226,35 +354,78 @@ impl TextField {
 
         let focused = self.enabled && ctx.is_focused(&key);
         let display = sanitize(&text);
+        let placeholder_color = if !self.enabled {
+            if styled {
+                theme.colors.on_surface_variant
+            } else {
+                DISABLED
+            }
+        } else if self.placeholder_color != PLACEHOLDER {
+            self.placeholder_color
+        } else if styled {
+            theme.colors.on_surface_variant
+        } else {
+            self.placeholder_color
+        };
+        let selection_color = if !self.enabled {
+            Color(220, 220, 225)
+        } else if self.selection_color != SELECTION {
+            self.selection_color
+        } else if styled {
+            theme.colors.primary_container
+        } else {
+            self.selection_color
+        };
+        let cursor_color = if self.cursor_color != CURSOR {
+            self.cursor_color
+        } else if styled {
+            theme.colors.primary
+        } else {
+            self.cursor_color
+        };
+        let family = if self.family != FontFamily::default() {
+            self.family.clone()
+        } else if styled {
+            theme.typography.family.clone()
+        } else {
+            self.family.clone()
+        };
         let content = Content::TextField {
             text: display,
             placeholder: self.placeholder.clone(),
-            style: self.style,
-            family: self.family,
+            style: resolved.text_style().unwrap_or(self.style),
+            family,
             selection,
             cursor: if focused { Some(cursor_offset) } else { None },
             scroll_x,
-            placeholder_color: if self.enabled {
-                self.placeholder_color
-            } else {
-                DISABLED
-            },
-            selection_color: if self.enabled {
-                self.selection_color
-            } else {
-                Color(220, 220, 225)
-            },
-            cursor_color: self.cursor_color,
+            placeholder_color,
+            selection_color,
+            cursor_color,
             color: if self.enabled {
-                self.text_color
+                resolved.foreground_color().unwrap_or(self.text_color)
+            } else if styled {
+                theme.colors.on_surface_variant
             } else {
                 DISABLED
             },
         };
         let mut view = View::new(content);
         view.button = Some(self.button_id);
-        // El padding preset (8) entra por modifiers en apply().
-        self.modifiers.apply(view)
+        // The preset padding (8) enters through modifiers in
+        // apply(); a resolved style has already overwritten
+        // it when a themed/control layer set one.
+        let field = modifiers.apply(view);
+        let parts = TextFieldParts {
+            label: self.label_view,
+            prefix: self.prefix_view,
+            field,
+            suffix: self.suffix_view,
+            helper: self.helper_view,
+        };
+        match self.template {
+            Some(template) => template.render(parts, &resolved),
+            None => DefaultTextFieldTemplate.render(parts, &resolved),
+        }
     }
 }
 
@@ -338,21 +509,14 @@ fn adjust_scroll(state: &mut TextFieldState, sample: &PointerSample, padding: us
     }
 }
 
-fn apply_edit_event(
-    state: &mut TextFieldState,
-    event: &EditEvent,
-    readonly: bool,
-) -> bool {
+fn apply_edit_event(state: &mut TextFieldState, event: &EditEvent, readonly: bool) -> bool {
     let (changed, label) = match event {
         EditEvent::Text(inserted) => {
             if readonly {
                 return false;
             }
             let cleaned: String = sanitize(inserted);
-            (
-                state.controller.insert_text(&cleaned),
-                "texto insertado",
-            )
+            (state.controller.insert_text(&cleaned), "texto insertado")
         }
         EditEvent::Command(command) => match command {
             EditCommand::Backspace => (
@@ -371,21 +535,26 @@ fn apply_edit_event(
             EditCommand::MoveUp => (state.controller.move_up(), "arriba"),
             EditCommand::MoveDown => (state.controller.move_down(), "abajo"),
             EditCommand::SelectAll => (state.controller.select_all(), "seleccionar todo"),
-            EditCommand::ExtendSelectionLeft => {
-                (state.controller.extend_selection_left(), "extender selección ←")
-            }
-            EditCommand::ExtendSelectionRight => {
-                (state.controller.extend_selection_right(), "extender selección →")
-            }
-            EditCommand::ExtendSelectionStart => {
-                (state.controller.extend_selection_start(), "extender al inicio")
-            }
-            EditCommand::ExtendSelectionUp => {
-                (state.controller.extend_selection_up(), "extender selección ↑")
-            }
-            EditCommand::ExtendSelectionDown => {
-                (state.controller.extend_selection_down(), "extender selección ↓")
-            }
+            EditCommand::ExtendSelectionLeft => (
+                state.controller.extend_selection_left(),
+                "extender selección ←",
+            ),
+            EditCommand::ExtendSelectionRight => (
+                state.controller.extend_selection_right(),
+                "extender selección →",
+            ),
+            EditCommand::ExtendSelectionStart => (
+                state.controller.extend_selection_start(),
+                "extender al inicio",
+            ),
+            EditCommand::ExtendSelectionUp => (
+                state.controller.extend_selection_up(),
+                "extender selección ↑",
+            ),
+            EditCommand::ExtendSelectionDown => (
+                state.controller.extend_selection_down(),
+                "extender selección ↓",
+            ),
             EditCommand::ExtendSelectionEnd => {
                 (state.controller.extend_selection_end(), "extender al final")
             }
@@ -401,7 +570,10 @@ fn apply_edit_event(
             text,
             new_cursor_position,
         } => (
-            !readonly && state.controller.set_composing_text(text, *new_cursor_position),
+            !readonly
+                && state
+                    .controller
+                    .set_composing_text(text, *new_cursor_position),
             "ime composing",
         ),
         EditEvent::ImeSetComposingRegion {

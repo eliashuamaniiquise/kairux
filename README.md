@@ -712,6 +712,26 @@ highlighted authors, member list, composer and appearance
 settings (Discord dark/light and Kairux presets, accent,
 font scale, spacing and radius) over the same widgets —
 validated on desktop and on a physical Adreno 619.
+Phase 07B adds a typed declarative style system on top of
+the same tokens (no second theme system): `ComponentStyle`
+partial values resolved field by field (defaults, theme
+tokens, component style, variant — Primary/Secondary/
+Ghost/Danger — visual state, explicit modifiers) for
+`Button`, `Card`, `Checkbox`, `Switch`, `ListTile` and
+`TextField`, plus control templates (slot-based visual
+structures that never own identity, focus or bindings) and
+an inheritable build-time theme context
+(`BuildContext::theme/with_theme/with_derived_theme`,
+`Runtime::set_theme`) with no global state. The
+`discord-client` reference app was refactored onto these
+primitives (ServerItem, ChannelItem, MessageItem,
+MemberItem, MessageComposer, appearance settings with a
+fourth minimalist preset, Canvas-drawn icons) and
+re-validated on desktop and on a physical Adreno 619,
+including local message sending and theme switching with
+draft/channel state preservation. A layout fix measures
+flex row children with their remaining width, so wrapped
+text next to fixed siblings no longer overflows.
 
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/

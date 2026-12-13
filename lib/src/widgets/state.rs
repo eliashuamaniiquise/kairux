@@ -41,6 +41,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::ButtonId;
+use crate::material::MaterialTheme;
 
 use super::key::WidgetKey;
 
@@ -187,8 +188,7 @@ pub struct TextSnapshot {
     pub composing_utf16: Option<(usize, usize)>,
 }
 
-pub(crate) type TextSnapshotHandler =
-    Box<dyn FnMut(&dyn Any) -> Option<TextSnapshot> + Send>;
+pub(crate) type TextSnapshotHandler = Box<dyn FnMut(&dyn Any) -> Option<TextSnapshot> + Send>;
 
 pub(crate) struct TextBinding {
     pub(crate) key: WidgetKey,
@@ -585,6 +585,13 @@ pub trait StatefulWidget: Sized {
 pub struct BuildContext<'store> {
     store: &'store mut StateStore,
     diagnostics: DiagnosticsInfo,
+    /// Root theme of this build (installed by the Runtime
+    /// from `AppConfig`, or by `set_theme` in manual
+    /// previews). Default for ephemeral contexts: light.
+    root_theme: MaterialTheme,
+    /// Subtree theme overrides (`with_theme`); the top of the
+    /// stack is the theme `theme()` resolves to.
+    theme_stack: Vec<MaterialTheme>,
     /// Offsets de scroll vigentes al construir (snapshot que
     /// fija el `Runtime` desde el `Frame`); las listas virtuales
     /// derivan su ventana de filas de aquí.
@@ -615,6 +622,8 @@ impl<'store> BuildContext<'store> {
     pub fn new(store: &'store mut StateStore) -> Self {
         Self {
             store,
+            root_theme: MaterialTheme::light(),
+            theme_stack: Vec::new(),
             scroll_offsets: std::collections::HashMap::new(),
             diagnostics: DiagnosticsInfo::default(),
             staged: HashMap::new(),
@@ -753,6 +762,48 @@ impl<'store> BuildContext<'store> {
     /// Instantánea del Runtime para esta construcción.
     pub fn diagnostics(&self) -> &DiagnosticsInfo {
         &self.diagnostics
+    }
+
+    /// Theme currently in scope for this construction: the
+    /// innermost `with_theme` override, or the root theme
+    /// installed by the Runtime. This is build-local state,
+    /// never a global: sibling subtrees cannot observe each
+    /// other's overrides, and the next build starts again
+    /// from the root theme.
+    pub fn theme(&self) -> &MaterialTheme {
+        self.theme_stack.last().unwrap_or(&self.root_theme)
+    }
+
+    /// Installs the root theme of this context (the Runtime
+    /// does it before every build from `AppConfig`; manual
+    /// previews can do it explicitly). Also clears any
+    /// subtree override stack.
+    pub fn set_theme(&mut self, theme: MaterialTheme) {
+        self.root_theme = theme;
+        self.theme_stack.clear();
+    }
+
+    /// Builds a subtree under `theme`; the previous theme is
+    /// restored when `build` returns, whatever it built.
+    pub fn with_theme<R>(&mut self, theme: MaterialTheme, build: impl FnOnce(&mut Self) -> R) -> R {
+        self.theme_stack.push(theme);
+        let result = build(self);
+        self.theme_stack.pop();
+        result
+    }
+
+    /// Builds a subtree under a clone of the current theme
+    /// mutated by `update` (the same derivation rule as
+    /// `MaterialTheme::derived`): the enclosing theme is
+    /// never modified.
+    pub fn with_derived_theme<R>(
+        &mut self,
+        update: impl FnOnce(&mut MaterialTheme),
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let mut derived = self.theme().clone();
+        update(&mut derived);
+        self.with_theme(derived, build)
     }
 
     fn record(&mut self, error: StateError) {

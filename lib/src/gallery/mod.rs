@@ -21,6 +21,7 @@ mod performance_lab;
 mod registry;
 mod scrolling;
 mod state_screen;
+mod styles;
 mod typography;
 mod vector;
 
@@ -54,10 +55,11 @@ pub enum GalleryScreen {
     VectorGraphics,
     LayersEffects,
     PerformanceLab,
+    StylesTemplates,
 }
 
 impl GalleryScreen {
-    pub const ALL: [GalleryScreen; 15] = [
+    pub const ALL: [GalleryScreen; 16] = [
         GalleryScreen::Overview,
         GalleryScreen::Typography,
         GalleryScreen::Layout,
@@ -73,10 +75,11 @@ impl GalleryScreen {
         GalleryScreen::VectorGraphics,
         GalleryScreen::LayersEffects,
         GalleryScreen::PerformanceLab,
+        GalleryScreen::StylesTemplates,
     ];
 
     /// Categorías navegables desde Overview (sin Overview misma).
-    pub const NAVIGABLE: [GalleryScreen; 14] = [
+    pub const NAVIGABLE: [GalleryScreen; 15] = [
         GalleryScreen::Typography,
         GalleryScreen::Layout,
         GalleryScreen::BasicComponents,
@@ -91,6 +94,7 @@ impl GalleryScreen {
         GalleryScreen::VectorGraphics,
         GalleryScreen::LayersEffects,
         GalleryScreen::PerformanceLab,
+        GalleryScreen::StylesTemplates,
     ];
 
     pub fn title(self) -> &'static str {
@@ -110,6 +114,7 @@ impl GalleryScreen {
             Self::VectorGraphics => "Vector Graphics",
             Self::LayersEffects => "Layers & Effects",
             Self::PerformanceLab => "Performance Lab",
+            Self::StylesTemplates => "Styles & Templates",
         }
     }
 
@@ -297,6 +302,11 @@ impl GalleryApp {
                 theme,
                 GalleryScreen::PerformanceLab,
                 performance_lab::build(self, theme, ctx),
+            ),
+            GalleryScreen::StylesTemplates => self.with_header(
+                theme,
+                GalleryScreen::StylesTemplates,
+                styles::build(self, theme, ctx),
             ),
         }
     }
@@ -575,6 +585,10 @@ impl Application for GalleryApp {
                 } else {
                     "Tema claro"
                 });
+            }
+            ButtonId(700..=739) => {
+                self.app_clicks.update(|v| v + 1);
+                self.note("Styles & Templates");
             }
             other => {
                 self.note(&format!("botón {other:?}"));

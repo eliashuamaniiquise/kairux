@@ -14,8 +14,10 @@
 //! campos de `View` son independientes salvo fondo/degradado,
 //! así que el orden solo es observable ahí.
 
+use super::constrained::ConstrainedBox;
+use super::style::{ComponentStyle, ResolvedStyle};
 use crate::core::{BlendMode, ColorA, ImageFilter, LayerOptions, Vector};
-use crate::{Color, CrossAxisAlignment, MainAxisAlignment, View};
+use crate::{BoxConstraints, Color, CrossAxisAlignment, MainAxisAlignment, View};
 
 #[derive(Clone, Copy)]
 enum Background {
@@ -40,6 +42,15 @@ pub(crate) struct ViewModifiers {
     stretch: bool,
     layer_options: Option<LayerOptions>,
     backdrop_blur: Option<f32>,
+    min_width: Option<usize>,
+    min_height: Option<usize>,
+    // Whether the field was set through a public setter (as
+    // opposed to a component preset from `with_surface`).
+    // Presets belong to the defaults layer; only explicit
+    // setters join the explicit style layer (Phase 07B).
+    background_explicit: bool,
+    padding_explicit: bool,
+    radius_explicit: bool,
 }
 
 impl ViewModifiers {
@@ -68,10 +79,105 @@ impl ViewModifiers {
 
     pub(crate) fn set_background(&mut self, color: Color) {
         self.background = Some(Background::Solid(color));
+        self.background_explicit = true;
     }
 
     pub(crate) fn set_gradient(&mut self, top: Color, bottom: Color) {
         self.background = Some(Background::Gradient(top, bottom));
+        self.background_explicit = true;
+    }
+
+    pub(crate) fn set_min_width(&mut self, pixels: usize) {
+        self.min_width = Some(pixels);
+    }
+
+    pub(crate) fn set_min_height(&mut self, pixels: usize) {
+        self.min_height = Some(pixels);
+    }
+
+    fn has_gradient(&self) -> bool {
+        matches!(self.background, Some(Background::Gradient(..)))
+    }
+
+    /// The explicit-customization layer formed by the public
+    /// setters called on this builder (precedence layer 6 of
+    /// Phase 07B). Component presets (`with_surface`) are not
+    /// included: they belong to the defaults layer. A gradient
+    /// cannot be represented in a `ComponentStyle`; it stays
+    /// untouched because `apply_style` never overwrites it.
+    pub(crate) fn explicit_style(&self) -> ComponentStyle {
+        let mut style = ComponentStyle::new();
+        if self.background_explicit
+            && let Some(Background::Solid(color)) = self.background
+        {
+            style = style.background(color);
+        }
+        if self.padding_explicit
+            && let Some(padding) = self.padding
+        {
+            style = style.padding(padding);
+        }
+        if self.radius_explicit && self.radius > 0 {
+            style = style.radius(self.radius);
+        }
+        if self.elevation > 0 {
+            style = style.elevation(self.elevation);
+        }
+        if let Some(color) = self.outline {
+            style = style.outline(color);
+        }
+        if let Some((color, coverage)) = self.pressed_overlay {
+            style = style.pressed_overlay(color, coverage);
+        }
+        if self
+            .layer_options
+            .is_some_and(|options| options.opacity != 255)
+        {
+            style = style.opacity(self.layer_options.unwrap().opacity);
+        }
+        if let Some(width) = self.min_width {
+            style = style.min_width(width);
+        }
+        if let Some(height) = self.min_height {
+            style = style.min_height(height);
+        }
+        style
+    }
+
+    /// Writes a resolved style over these modifiers. Fields
+    /// the resolution left unset keep their current values
+    /// (including component presets); a gradient background
+    /// is never overwritten by a solid color.
+    pub(crate) fn apply_style(&mut self, style: &ResolvedStyle) {
+        if !self.has_gradient()
+            && let Some(color) = style.background_color()
+        {
+            self.set_background(color);
+        }
+        if let Some(padding) = style.padding_value() {
+            self.set_padding(padding);
+        }
+        if let Some(color) = style.outline_color() {
+            self.set_outline(color);
+        }
+        if let Some(radius) = style.radius_value() {
+            self.set_rounded(radius);
+        }
+        if let Some(elevation) = style.elevation_value() {
+            self.elevation = elevation;
+        }
+        if let Some((color, coverage)) = style.pressed_overlay_value() {
+            self.set_pressed_overlay(color, coverage);
+        }
+        if let Some(opacity) = style.opacity_value() {
+            self.set_opacity(opacity);
+        }
+        if let Some(width) = style.min_width_value() {
+            self.min_width = Some(width);
+        }
+        if let Some(height) = style.min_height_value() {
+            self.min_height = Some(height);
+        }
     }
 
     pub(crate) fn set_outline(&mut self, color: Color) {
@@ -88,6 +194,7 @@ impl ViewModifiers {
 
     pub(crate) fn set_rounded(&mut self, radius: usize) {
         self.radius = radius;
+        self.radius_explicit = true;
     }
 
     pub(crate) fn set_content_max_width(&mut self, width: usize) {
@@ -96,6 +203,7 @@ impl ViewModifiers {
 
     pub(crate) fn set_padding(&mut self, pixels: usize) {
         self.padding = Some(pixels);
+        self.padding_explicit = true;
     }
 
     pub(crate) fn set_gap(&mut self, pixels: usize) {
@@ -224,9 +332,37 @@ impl ViewModifiers {
             }) => view.drop_shadow(color, offset, blur_sigma, spread),
             None => view,
         };
-        match self.backdrop_blur {
+        let view = match self.backdrop_blur {
             Some(sigma) => view.backdrop_blur(sigma),
             None => view,
+        };
+        // Minimum dimensions wrap the finished node last,
+        // so inner defaults (e.g. the functional button's
+        // own background/padding) are overwritten by these
+        // modifiers first. The wrapper repaints only the
+        // background and radius so the minimum area itself
+        // is covered; padding and effects stay on the node.
+        if self.min_width.is_some() || self.min_height.is_some() {
+            let wrapped = ConstrainedBox::new(BoxConstraints {
+                min_width: self.min_width.unwrap_or(0),
+                max_width: None,
+                min_height: self.min_height.unwrap_or(0),
+                max_height: None,
+            })
+            .child(view)
+            .build();
+            let wrapped = match self.background {
+                Some(Background::Solid(color)) => wrapped.background(color),
+                Some(Background::Gradient(top, bottom)) => wrapped.gradient(top, bottom),
+                None => wrapped,
+            };
+            if self.radius > 0 {
+                wrapped.rounded(self.radius)
+            } else {
+                wrapped
+            }
+        } else {
+            view
         }
     }
 }
@@ -248,6 +384,18 @@ macro_rules! box_modifiers {
 
         pub fn outline(mut self, color: $crate::Color) -> Self {
             self.modifiers.set_outline(color);
+            self
+        }
+
+        /// Minimum outer width (logical px).
+        pub fn min_width(mut self, pixels: usize) -> Self {
+            self.modifiers.set_min_width(pixels);
+            self
+        }
+
+        /// Minimum outer height (logical px).
+        pub fn min_height(mut self, pixels: usize) -> Self {
+            self.modifiers.set_min_height(pixels);
             self
         }
 
@@ -340,6 +488,18 @@ macro_rules! stack_modifiers {
 
         pub fn outline(mut self, color: $crate::Color) -> Self {
             self.modifiers.set_outline(color);
+            self
+        }
+
+        /// Minimum outer width (logical px).
+        pub fn min_width(mut self, pixels: usize) -> Self {
+            self.modifiers.set_min_width(pixels);
+            self
+        }
+
+        /// Minimum outer height (logical px).
+        pub fn min_height(mut self, pixels: usize) -> Self {
+            self.modifiers.set_min_height(pixels);
             self
         }
 

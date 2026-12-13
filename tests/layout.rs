@@ -612,6 +612,42 @@ fn wrap_word_breaks_long_text_to_available_width() {
 }
 
 #[test]
+fn wrap_inside_flex_row_child_uses_remaining_width() {
+    // Phase 07B regression (Discord MessageItem): a wrapped
+    // text inside a flex column next to a fixed avatar must
+    // wrap within the width left by the avatar and the gap,
+    // not within the full row width.
+    use kairux::TextWrap;
+    let scene = Row::new()
+        .spacing(16)
+        .child(colored_box(RED, 40, 40))
+        .child(
+            Expanded::new(
+                Column::new()
+                    .spacing(2)
+                    .child(Text::new("Autor").color(INK))
+                    .child(
+                        Text::new(
+                            "un mensaje bastante largo que debe envolverse en varias lineas sin salirse",
+                        )
+                        .color(INK)
+                        .wrap(TextWrap::Word),
+                    ),
+            )
+            .flex(1),
+        )
+        .build();
+    let frame = render(&scene, 160, 140, 1.0);
+    let (_, min_y, max_x, max_y) = ink_span(&frame, 160, 140, INK).expect("visible ink");
+    assert!(max_x < 160, "wrapped text stays inside the row: x={max_x}");
+    assert!(
+        max_y - min_y > 30,
+        "several wrapped lines below the author row: {}px",
+        max_y - min_y
+    );
+}
+
+#[test]
 fn wrap_character_breaks_long_words_and_explicit_newlines() {
     use kairux::TextWrap;
     let by_char = Text::new("Supercalifragilisticoespialidoso")

@@ -1,21 +1,46 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
-use super::{Text, Widget};
+use super::style::{
+    ButtonParts, ButtonTemplate, ComponentStyle, ComponentVariant, ControlState, ResolvedStyle,
+    resolve_control_style, state_style,
+};
+use super::{DefaultButtonTemplate, Text, Widget};
+use crate::material::MaterialTheme;
 use crate::{ButtonId, Color, TextStyle, View};
 
-/// Botón declarativo.
+/// Legacy default label color (kept for unstyled buttons).
+const LEGACY_LABEL_COLOR: Color = Color(22, 47, 43);
+
+/// Declarative button.
 ///
-/// La identidad es siempre explícita (`id`): no se generan IDs
-/// automáticos. Sin `id`, el resultado es un contenedor con el
-/// mismo contenido pero sin zona de click (la aplicación no
-/// recibirá `on_click`). El texto por defecto es el de
-/// `Text::new` (Roboto regular 14), estilizables con
-/// `text_style`/`text_color`; `child` sustituye el contenido.
+/// Identity is always explicit (`id`): no automatic IDs are
+/// generated. Without `id` (or with `enabled(false)`) the
+/// result is a non-clickable container with the same visual
+/// structure; the application receives no `on_click`. The
+/// default label is the `Text::new` one, stylable with
+/// `text_style`/`text_color` (explicit layer) or with a
+/// component style; `child` replaces the label entirely.
+///
+/// Phase 07B styling: `themed(theme)`/`variant_with_theme`
+/// resolve metrics from design tokens, `control_style(..)`
+/// is the component layer, `state(..)` the visual-state
+/// layer, and the direct box modifiers are the explicit
+/// layer (highest precedence). `template(..)` swaps the
+/// visual structure (leading/label/trailing slots) without
+/// touching the button identity or click routing.
 pub struct Button {
     id: Option<ButtonId>,
     label: String,
-    label_style: TextStyle,
-    label_color: Color,
+    label_style: Option<TextStyle>,
+    label_color: Option<Color>,
     custom: Option<View>,
+    leading: Option<View>,
+    trailing: Option<View>,
+    theme: Option<MaterialTheme>,
+    variant: Option<ComponentVariant>,
+    control_style: ComponentStyle,
+    state: ControlState,
+    template: Option<Box<dyn ButtonTemplate>>,
+    transparent_default: bool,
     modifiers: ViewModifiers,
 }
 
@@ -24,52 +49,203 @@ impl Button {
         Self {
             id: None,
             label: label.into(),
-            label_style: TextStyle::default(),
-            label_color: Color(22, 47, 43),
+            label_style: None,
+            label_color: None,
             custom: None,
+            leading: None,
+            trailing: None,
+            theme: None,
+            variant: None,
+            control_style: ComponentStyle::new(),
+            state: ControlState::default(),
+            template: None,
+            transparent_default: false,
             modifiers: ViewModifiers::default(),
         }
     }
 
-    /// Identidad estable del botón (destino de `Application::on_click`).
+    /// Stable button identity (destination of `Application::on_click`).
     pub fn id(mut self, id: ButtonId) -> Self {
         self.id = Some(id);
         self
     }
 
-    /// Contenido personalizado; sustituye a la etiqueta de texto.
+    /// Custom content; replaces the text label.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.custom = Some(child.build());
         self
     }
 
-    /// Estilo tipográfico de la etiqueta (ignorado si hay `child`).
-    pub fn text_style(mut self, style: TextStyle) -> Self {
-        self.label_style = style;
+    /// Leading slot (icon/avatar), before the label.
+    pub fn leading(mut self, leading: impl Widget) -> Self {
+        self.leading = Some(leading.build());
         self
     }
 
-    /// Color de la etiqueta (ignorado si hay `child`).
+    /// Trailing slot (icon/badge), after the label.
+    pub fn trailing(mut self, trailing: impl Widget) -> Self {
+        self.trailing = Some(trailing.build());
+        self
+    }
+
+    /// Typography of the label (ignored with `child`).
+    /// Explicit layer: wins over variant/state/component styles.
+    pub fn text_style(mut self, style: TextStyle) -> Self {
+        self.label_style = Some(style);
+        self
+    }
+
+    /// Color of the label (ignored with `child`).
+    /// Explicit layer: wins over variant/state/component styles.
     pub fn text_color(mut self, color: Color) -> Self {
-        self.label_color = color;
+        self.label_color = Some(color);
+        self
+    }
+
+    /// Resolves token/variant metrics from `theme` (cloned
+    /// into the builder; no global state is involved).
+    pub fn themed(mut self, theme: &MaterialTheme) -> Self {
+        self.theme = Some(theme.clone());
+        self
+    }
+
+    /// Sets the variant and the theme it resolves from.
+    pub fn variant_with_theme(mut self, theme: &MaterialTheme, variant: ComponentVariant) -> Self {
+        self.theme = Some(theme.clone());
+        self.variant = Some(variant);
+        self
+    }
+
+    /// Sets the variant, keeping any theme set with `themed`
+    /// (or the light defaults when none was set).
+    pub fn variant(mut self, variant: ComponentVariant) -> Self {
+        self.variant = Some(variant);
+        self
+    }
+
+    /// Component style layer (precedence below variant,
+    /// state and explicit modifiers).
+    pub fn control_style(mut self, style: ComponentStyle) -> Self {
+        self.control_style = style;
+        self
+    }
+
+    /// Visual state snapshot (enabled/selected/...).
+    pub fn state(mut self, state: ControlState) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Convenience for `state.enabled`: a disabled button
+    /// renders the same structure but is not clickable.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.state.enabled = enabled;
+        self
+    }
+
+    /// Convenience for `state.selected`.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.state.selected = selected;
+        self
+    }
+
+    /// Visual structure template. Identity, hit-testing and
+    /// click routing are unaffected.
+    pub fn template(mut self, template: impl ButtonTemplate + 'static) -> Self {
+        self.template = Some(Box::new(template));
+        self
+    }
+
+    /// Suppresses the legacy mint default background when
+    /// the resolved style carries no background. Used by
+    /// composite controls (ListTile, toggles) that wrap
+    /// this button internally on behalf of a styled host.
+    pub(crate) fn clear_default_background(mut self) -> Self {
+        self.transparent_default = true;
         self
     }
 
     box_modifiers!();
 
     pub fn build(self) -> View {
+        // Explicit layer: direct modifiers plus the label
+        // setters, which are the highest-precedence layer.
+        let mut explicit = self.modifiers.explicit_style();
+        if let Some(color) = self.label_color {
+            explicit = explicit.content_color(color);
+        }
+        if let Some(style) = self.label_style {
+            explicit = explicit.typography(style);
+        }
+        let defaults = ComponentStyle::new().content_color(LEGACY_LABEL_COLOR);
+        let resolved: ResolvedStyle = match &self.theme {
+            Some(theme) => resolve_control_style(
+                theme,
+                &defaults,
+                &self.control_style,
+                self.variant,
+                &self.state,
+                &explicit,
+            ),
+            None if self.variant.is_some() => resolve_control_style(
+                &MaterialTheme::light(),
+                &defaults,
+                &self.control_style,
+                self.variant,
+                &self.state,
+                &explicit,
+            ),
+            None => {
+                // No theme: legacy behavior, plus the
+                // caller-supplied state resolved against the
+                // light defaults only when it deviates.
+                let mut layers = vec![defaults, ComponentStyle::new(), self.control_style];
+                if self.state != ControlState::default() {
+                    layers.push(state_style(&MaterialTheme::light(), &self.state));
+                }
+                layers.push(explicit);
+                ResolvedStyle::resolve(&layers)
+            }
+        };
+
         let content = match self.custom {
             Some(view) => view,
             None => Text::new(self.label)
-                .style(self.label_style)
-                .color(self.label_color)
+                .style(resolved.text_style().unwrap_or_default())
+                .color(resolved.foreground_color().unwrap_or(LEGACY_LABEL_COLOR))
                 .build(),
         };
-        let base = match self.id {
-            Some(id) => crate::button(id, content),
-            None => crate::column([content]),
+        let parts = ButtonParts {
+            leading: self.leading,
+            trailing: self.trailing,
+            label: content,
         };
-        self.modifiers.apply(base)
+        let inner = match self.template {
+            Some(template) => template.render(parts, &resolved),
+            None => DefaultButtonTemplate.render(parts, &resolved),
+        };
+        let clickable = self.state.enabled;
+        let mut base = match (self.id, clickable) {
+            (Some(id), true) => crate::button(id, inner),
+            _ => crate::column([inner]),
+        };
+        // The functional button's mint default is a legacy
+        // unstyled look. Once a button is styled (theme,
+        // variant, component style or state), a resolution
+        // without background (e.g. Ghost) must be truly
+        // transparent instead of leaking that default.
+        let styled = self.theme.is_some()
+            || self.variant.is_some()
+            || !self.control_style.is_empty()
+            || self.state != ControlState::default()
+            || self.transparent_default;
+        if styled && resolved.background_color().is_none() {
+            base.background = None;
+            base.gradient_end = None;
+        }
+        let mut modifiers = self.modifiers;
+        modifiers.apply_style(&resolved);
+        modifiers.apply(base)
     }
 }
 

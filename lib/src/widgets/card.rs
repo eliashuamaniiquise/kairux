@@ -1,14 +1,28 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
+use super::style::{CardTemplate, ComponentStyle, ControlState, ResolvedStyle};
 use super::{ConstrainedBox, Widget, container};
+use crate::material::MaterialTheme;
 use crate::{BoxConstraints, View};
 
-/// Tarjeta no interactiva: superficie con fondo/radius/elevación
-/// opcionales alrededor de un único hijo. No asigna identidad de
-/// botón: para tarjetas clicables compón `Button` fuera o usa
-/// `ListTile::id` en filas. Sin fondo por defecto (transparente).
+/// Non-interactive card: a surface with optional
+/// background/radius/elevation around a single child. It
+/// never assigns button identity: for clickable cards
+/// compose `Button` outside or use `ListTile::id` in rows.
+/// No background by default (transparent).
+///
+/// Phase 07B: `themed(theme)` fills the token layer
+/// (elevated background, large radius, card padding and
+/// elevation from `DesignTokens`), `control_style(..)` and
+/// `state(..)` add their layers, direct modifiers stay the
+/// explicit layer, and `template(..)` swaps the visual
+/// structure around the child without touching behavior.
 pub struct Card {
     child: Option<View>,
     constraints: Option<BoxConstraints>,
+    theme: Option<MaterialTheme>,
+    control_style: ComponentStyle,
+    state: ControlState,
+    template: Option<Box<dyn CardTemplate>>,
     modifiers: ViewModifiers,
 }
 
@@ -23,31 +37,86 @@ impl Card {
         Self {
             child: None,
             constraints: None,
+            theme: None,
+            control_style: ComponentStyle::new(),
+            state: ControlState::default(),
+            template: None,
             modifiers: ViewModifiers::default(),
         }
     }
 
-    /// Fija el hijo; un segundo `child` lo sustituye.
+    /// Sets the child; a second `child` replaces the first.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.child = Some(child.build());
         self
     }
 
-    /// Acota el tamaño total de la tarjeta (tras su contenido).
+    /// Bounds the total card size (after its content).
     pub fn constraints(mut self, constraints: BoxConstraints) -> Self {
         self.constraints = Some(constraints);
+        self
+    }
+
+    /// Resolves the token layer from `theme`.
+    pub fn themed(mut self, theme: &MaterialTheme) -> Self {
+        self.theme = Some(theme.clone());
+        self
+    }
+
+    /// Component style layer.
+    pub fn control_style(mut self, style: ComponentStyle) -> Self {
+        self.control_style = style;
+        self
+    }
+
+    /// Visual state snapshot.
+    pub fn state(mut self, state: ControlState) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Visual structure template around the child.
+    pub fn template(mut self, template: impl CardTemplate + 'static) -> Self {
+        self.template = Some(Box::new(template));
         self
     }
 
     box_modifiers!();
 
     pub fn build(self) -> View {
+        let explicit = self.modifiers.explicit_style();
+        let resolved: ResolvedStyle = match &self.theme {
+            Some(theme) => {
+                let token_layer = ComponentStyle::new()
+                    .background(theme.colors.elevated)
+                    .radius(theme.tokens.shape.large)
+                    .padding(theme.tokens.component.card_padding)
+                    .elevation(theme.tokens.elevation.card);
+                // Card token layer between defaults and the
+                // component style; state/explicit on top
+                // (cards have no built-in variant).
+                ResolvedStyle::resolve(&[
+                    ComponentStyle::new(),
+                    token_layer,
+                    self.control_style,
+                    super::style::state_style(theme, &self.state),
+                    explicit,
+                ])
+            }
+            None => ResolvedStyle::resolve(&[ComponentStyle::new(), self.control_style, explicit]),
+        };
         let inner = self.child.unwrap_or_else(|| crate::column([]));
         let inner = match self.constraints {
             Some(constraints) => ConstrainedBox::new(constraints).child(inner).build(),
             None => inner,
         };
-        self.modifiers.apply(container(inner))
+        let composed = match self.template {
+            Some(template) => template.render(inner, &resolved),
+            None => container(inner),
+        };
+        let mut modifiers = self.modifiers;
+        modifiers.apply_style(&resolved);
+        modifiers.apply(composed)
     }
 }
 

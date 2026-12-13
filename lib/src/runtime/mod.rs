@@ -69,6 +69,12 @@ impl AppConfig {
         &self.theme
     }
 
+    /// Replaces the root theme (builder style).
+    pub fn with_theme(mut self, theme: MaterialTheme) -> Self {
+        self.theme = theme;
+        self
+    }
+
     /// Backend preference for the app's `Frame` (builder
     /// style; keeps `Auto` unless changed).
     pub fn with_backend_preference(mut self, preference: crate::BackendPreference) -> Self {
@@ -356,6 +362,7 @@ fn build_with_store<A: Application>(
     focused: Option<WidgetKey>,
 ) -> Result<(View, BuildOutcome), StateError> {
     let mut ctx = BuildContext::new(store);
+    ctx.set_theme(theme.clone());
     ctx.set_diagnostics(diagnostics);
     ctx.set_scroll_offsets(scroll_offsets);
     ctx.set_focused_snapshot(focused);
@@ -861,6 +868,14 @@ impl<A: Application> Runtime<A> {
     /// sola reconstrucción y un solo render.
     pub fn invalidate(&mut self) {
         self.pending = self.pending.merge(Invalidation::Rebuild);
+    }
+
+    /// Replaces the root theme and schedules a rebuild, so
+    /// every themed property (and the layout values derived
+    /// from tokens) is re-resolved on the next frame.
+    pub fn set_theme(&mut self, theme: MaterialTheme) {
+        self.config.theme = theme;
+        self.invalidate();
     }
 
     /// Solicita repintar la raíz vigente sin reconstruirla.

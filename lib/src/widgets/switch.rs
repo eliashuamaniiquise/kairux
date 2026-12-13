@@ -1,6 +1,10 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, StatefulWidget};
-use super::{Align, Button, Row, SizedBox, Text, WidgetKey};
+use super::style::{
+    ComponentStyle, ControlState, DefaultToggleTemplate, ResolvedStyle, SwitchTemplate,
+    ToggleParts, state_style,
+};
+use super::{Align, Button, SizedBox, Text, WidgetKey};
 use crate::{ButtonId, Color, HorizontalAlignment, VerticalAlignment, View};
 
 const PRIMARY: Color = Color(30, 100, 220);
@@ -18,6 +22,10 @@ pub struct Switch {
     label: String,
     initial: bool,
     enabled: bool,
+    themed: bool,
+    control_style: ComponentStyle,
+    state: ControlState,
+    template: Option<Box<dyn SwitchTemplate>>,
     modifiers: ViewModifiers,
 }
 
@@ -29,6 +37,10 @@ impl Switch {
             label: String::new(),
             initial: false,
             enabled: true,
+            themed: false,
+            control_style: ComponentStyle::new(),
+            state: ControlState::default(),
+            template: None,
             modifiers: ViewModifiers::default(),
         }
     }
@@ -48,6 +60,34 @@ impl Switch {
         self
     }
 
+    /// Resolves visual values from the theme in scope in
+    /// the `BuildContext`. Without it, legacy fixed colors
+    /// are kept.
+    pub fn themed(mut self) -> Self {
+        self.themed = true;
+        self
+    }
+
+    /// Component style layer (on track = background,
+    /// thumb/label color = content color).
+    pub fn control_style(mut self, style: ComponentStyle) -> Self {
+        self.control_style = style;
+        self
+    }
+
+    /// Caller-supplied visual state.
+    pub fn state(mut self, state: ControlState) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Visual structure template around track and label.
+    /// The toggle binding stays in this widget.
+    pub fn template(mut self, template: impl SwitchTemplate + 'static) -> Self {
+        self.template = Some(Box::new(template));
+        self
+    }
+
     box_modifiers!();
 
     pub fn build(self, ctx: &mut BuildContext) -> View {
@@ -59,10 +99,39 @@ impl Switch {
                 true
             });
         }
+        // Style resolution (Phase 07B); unstyled switches
+        // keep the legacy fixed palette pixel for pixel.
+        let styled = self.themed || !self.control_style.is_empty();
+        let theme = ctx.theme().clone();
+        let mut state = self.state;
+        state.enabled = self.enabled;
+        let legacy = ComponentStyle::new()
+            .background(PRIMARY)
+            .content_color(Color(255, 255, 255));
+        let token_layer = if styled {
+            ComponentStyle::new()
+                .background(theme.colors.primary)
+                .typography(theme.typography.body)
+        } else {
+            ComponentStyle::new()
+        };
+        let state_layer = if styled {
+            state_style(&theme, &state)
+        } else {
+            ComponentStyle::new()
+        };
+        let resolved: ResolvedStyle =
+            ResolvedStyle::resolve(&[legacy, token_layer, self.control_style, state_layer]);
+        let on_track = resolved.background_color().unwrap_or(PRIMARY);
+        let on_thumb = if styled {
+            resolved.foreground_color().unwrap_or(Color(255, 255, 255))
+        } else {
+            Color(255, 255, 255)
+        };
         let (track, thumb_color) = if !self.enabled {
             (DISABLED, Color(230, 230, 235))
         } else if on {
-            (PRIMARY, Color(255, 255, 255))
+            (on_track, on_thumb)
         } else {
             (TRACK_OFF, Color(255, 255, 255))
         };
@@ -85,18 +154,44 @@ impl Switch {
             )
             .build();
 
-        let mut row = Row::new()
-            .spacing(8)
-            .cross_alignment(crate::CrossAxisAlignment::Center)
-            .child(track_view);
-        if !self.label.is_empty() {
-            row = row.child(
-                Text::new(self.label).color(if self.enabled { INK } else { DISABLED }),
-            );
-        }
-        let row = row.build();
+        let label_view = if self.label.is_empty() {
+            None
+        } else {
+            let color = if !self.enabled {
+                if styled {
+                    resolved
+                        .foreground_color()
+                        .unwrap_or(theme.colors.on_surface_variant)
+                } else {
+                    DISABLED
+                }
+            } else if styled {
+                theme.colors.on_surface
+            } else {
+                INK
+            };
+            let mut text = Text::new(self.label)
+                .style(resolved.text_style().unwrap_or_default())
+                .color(color);
+            if styled {
+                text = text.font_family(theme.typography.family.clone());
+            }
+            Some(text.build())
+        };
+        let parts = ToggleParts {
+            indicator: track_view,
+            label: label_view,
+        };
+        let row = match self.template {
+            Some(template) => template.render(parts, &resolved),
+            None => DefaultToggleTemplate.render(parts, &resolved),
+        };
         let view = if self.enabled {
-            Button::new("").id(self.button_id).child(row).build()
+            let mut button = Button::new("").id(self.button_id).child(row);
+            if styled {
+                button = button.clear_default_background();
+            }
+            button.build()
         } else {
             row
         };

@@ -133,6 +133,22 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("MaterialTheme::primary_progress", "Material"),
     entry!("MaterialTheme::filled_tonal_button", "Material"),
     entry!("surface (MaterialTheme)", "Material"),
+    // Styles & Templates (Phase 07B)
+    entry!("ComponentStyle", "Styles & Templates"),
+    entry!("ComponentVariant", "Styles & Templates"),
+    entry!("ControlState", "Styles & Templates"),
+    entry!("ResolvedStyle", "Styles & Templates"),
+    entry!("variant_style", "Styles & Templates"),
+    entry!("state_style", "Styles & Templates"),
+    entry!("resolve_control_style", "Styles & Templates"),
+    entry!("ButtonTemplate", "Styles & Templates"),
+    entry!("CardTemplate", "Styles & Templates"),
+    entry!("ListTileTemplate", "Styles & Templates"),
+    entry!("CheckboxTemplate", "Styles & Templates"),
+    entry!("SwitchTemplate", "Styles & Templates"),
+    entry!("TextFieldTemplate", "Styles & Templates"),
+    entry!("BuildContext.theme", "Styles & Templates"),
+    entry!("BuildContext.with_theme", "Styles & Templates"),
 ];
 
 /// Número de demostraciones registradas.

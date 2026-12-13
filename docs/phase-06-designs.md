@@ -1,8 +1,10 @@
 # Phase 06 technical designs (06B–06F)
 
 Status: 06B–06F implemented (see the "Implemented"
-notes in their sections). Phase 07 design notes live in
-the 07A token work in `material.rs`. Each
+notes in their sections). Phase 07A tokens live in
+`material.rs`; Phase 07B declarative styles, control
+templates and the build-time theme context are implemented
+(see the closing note). Each
 design is grounded in 06A measurements (bench `pipeline_bench`
 at commit `8f70c0e`/06E baseline and 06A re-runs, plus
 on-device Diagnostics on a physical Adreno 619).
@@ -260,3 +262,36 @@ Original design notes:
   Performance Lab measure frame times over minutes;
   thermal state from the OS is reported when exposed,
   never inferred as exact power.
+
+## Phase 07B implemented note
+
+Declarative styles resolve field by field in this order:
+widget defaults, theme tokens (`DesignTokens` + color
+roles of the same `MaterialTheme`, no second theme
+system), component style, variant (Primary/Secondary/
+Ghost/Danger), visual state (selected, focused, hovered,
+pressed, disabled — in that order), and explicit builder
+modifiers. `Button`, `Card`, `Checkbox`, `Switch`,
+`ListTile` and `TextField` accept the layers through
+typed builders (`themed`, `variant_with_theme`,
+`control_style`, `state`, `enabled`); unstyled controls
+keep their legacy rendering exactly. Control templates
+are slot-based traits (button/card/list-tile/toggle/text
+field parts plus the resolved style) that only compose
+visual structure: identity, hit-testing, focus, bindings
+and IME remain in the owning widget, and templates hold
+no callbacks. The theme context is build-local state on
+`BuildContext` (root installed by the Runtime,
+`with_theme`/`with_derived_theme` subtree overrides,
+restored on return) — no globals; `Runtime::set_theme`
+replaces the root theme and schedules a rebuild.
+Related fixes: flex row children are measured with their
+remaining width so wrapped text no longer overflows next
+to fixed siblings, and styled composite controls no
+longer leak the functional-button mint default. Deferred
+to independent phases: runtime hover tracking (hover is a
+caller-supplied snapshot; pressed feedback already comes
+from the compositor), long-word breaking beyond
+`TextWrap::Word`/`Character` semantics, and any official
+Discord network integration (the reference app stays
+behind its local gateway trait).

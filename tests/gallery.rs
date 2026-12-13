@@ -115,6 +115,21 @@ fn registry_matches_expected_inventory_exactly() {
         "MaterialTheme::primary_progress",
         "MaterialTheme::filled_tonal_button",
         "surface (MaterialTheme)",
+        "ComponentStyle",
+        "ComponentVariant",
+        "ControlState",
+        "ResolvedStyle",
+        "variant_style",
+        "state_style",
+        "resolve_control_style",
+        "ButtonTemplate",
+        "CardTemplate",
+        "ListTileTemplate",
+        "CheckboxTemplate",
+        "SwitchTemplate",
+        "TextFieldTemplate",
+        "BuildContext.theme",
+        "BuildContext.with_theme",
     ]
     .into_iter()
     .collect();
