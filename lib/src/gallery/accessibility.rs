@@ -148,11 +148,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .spacing(6)
             .child(Text::new("Inspector de semantica").heading())
             .child(Button::new("Boton de ejemplo").id(ButtonId(1490)))
-            .child(
+            .child_ctx(
+                ctx,
                 Checkbox::new(WidgetKey::new(DEMO_KEY, "sample-check"), ButtonId(1491))
                     .label("Casilla de ejemplo")
-                    .initial(true)
-                    .build(ctx),
+                    .initial(true),
             )
             .child(Text::new("Texto plano de ejemplo"))
             .build();
@@ -212,13 +212,13 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             ),
             Column::new()
                 .spacing(8)
-                .child(
+                .child_ctx(
+                    ctx,
                     Slider::new(WidgetKey::new(DEMO_KEY, "slider"), ButtonId(1402))
                         .range(0.0, 100.0)
                         .initial(50.0)
                         .step(5.0)
-                        .semantics_label("Volumen")
-                        .build(ctx),
+                        .semantics_label("Volumen"),
                 )
                 .child(wrapped_text(theme, "Con el slider enfocado: flechas ajustan, Home/End van a min/max.")),
         ))
@@ -226,11 +226,13 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             theme,
             "Campo de texto (los atajos no roban caracteres)",
             "Escribe aqui: la x suelta debe llegar al texto mientras este campo tenga el foco.",
-            TextField::new(WidgetKey::new(DEMO_KEY, "field"), ButtonId(1410))
-                .initial("Hola")
-                .themed()
-                .semantics_label("Campo de texto")
-                .build(ctx),
+            Column::new().child_ctx(
+                ctx,
+                TextField::new(WidgetKey::new(DEMO_KEY, "field"), ButtonId(1410))
+                    .initial("Hola")
+                    .themed()
+                    .semantics_label("Campo de texto"),
+            ),
         ))
         .child(section(
             theme,
@@ -238,17 +240,17 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "Ambos registran foco (Tab), se activan con Enter/Espacio y exponen checked en su nodo semantico.",
             Column::new()
                 .spacing(8)
-                .child(
+                .child_ctx(
+                    ctx,
                     Checkbox::new(WidgetKey::new(DEMO_KEY, "check"), ButtonId(1404))
                         .label("Acepto los terminos")
-                        .themed()
-                        .build(ctx),
+                        .themed(),
                 )
-                .child(
+                .child_ctx(
+                    ctx,
                     Switch::new(WidgetKey::new(DEMO_KEY, "switch"), ButtonId(1405))
                         .label("Modo oscuro")
-                        .themed()
-                        .build(ctx),
+                        .themed(),
                 ),
         ))
         .child(section(
@@ -273,7 +275,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             Column::new()
                 .spacing(8)
                 .child(button(1406, "Alternar reduced motion"))
-                .child(
+                .child_ctx(
+                    ctx,
                     AnimatedContainer::new(WidgetKey::new(DEMO_KEY, "motion-box"))
                         .spec(AnimationSpec::medium(&demo_theme))
                         .background(if color_alt {
@@ -283,8 +286,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         })
                         .padding(12)
                         .rounded(10)
-                        .child(wrapped_text(theme, "Caja animada (o instantanea)"))
-                        .build(ctx),
+                        .child(wrapped_text(theme, "Caja animada (o instantanea)")),
                 ),
         ))
         .child(
