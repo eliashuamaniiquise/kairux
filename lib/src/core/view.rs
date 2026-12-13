@@ -357,10 +357,15 @@ impl View {
             mix(hasher, disc(&view.cross_alignment));
             mix(hasher, view.content_max_width);
             match &view.content {
-                Content::Image(_, w, h, _) => {
+                Content::Image(_, w, h, opacity) => {
                     mix(hasher, 1u8);
                     mix(hasher, *w);
                     mix(hasher, *h);
+                    // Opacity changes paint only, but the
+                    // layout cache skeleton is shared with
+                    // paint-keyed reuse: excluding it made
+                    // opacity-only changes invisible (REN-01).
+                    mix(hasher, *opacity);
                 }
                 Content::Stack(flow, children) => {
                     mix(hasher, 2u8);
@@ -1014,12 +1019,13 @@ impl View {
             }
         }
         match &self.content {
-            Content::Image(image, w, h, _) => {
+            Content::Image(image, w, h, opacity) => {
                 mix(&mut hasher, 1u8);
                 mix(&mut hasher, image.pixels.as_ptr() as usize);
                 mix(&mut hasher, image.pixels.len());
                 mix(&mut hasher, w);
                 mix(&mut hasher, h);
+                mix(&mut hasher, opacity);
             }
             Content::Stack(_, _) => mix(&mut hasher, 2u8),
             Content::Scroll(_, _) => mix(&mut hasher, 3u8),
@@ -1149,12 +1155,13 @@ impl View {
             }
             mix(hasher, std::mem::discriminant(&view.overflow_policy));
             match &view.content {
-                Content::Image(image, w, h, _) => {
+                Content::Image(image, w, h, opacity) => {
                     mix(hasher, 1u8);
                     mix(hasher, image.pixels.as_ptr() as usize);
                     mix(hasher, image.pixels.len());
                     mix(hasher, *w);
                     mix(hasher, *h);
+                    mix(hasher, *opacity);
                 }
                 Content::Stack(flow, children) => {
                     mix(hasher, 2u8);

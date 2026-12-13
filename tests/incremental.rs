@@ -7,7 +7,7 @@ use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::typography::{FontManager, LayoutConfig, TextStyle, TextWrap};
 use kairux::widgets::{BuildContext, Column, Row, Text, WidgetKey};
-use kairux::{ButtonId, Color, View};
+use kairux::{ButtonId, Color, Frame, View};
 
 fn config() -> AppConfig {
     "width = 320\nheight = 300\ntheme = light\nfont = roboto"
@@ -188,6 +188,32 @@ fn reuse_previous_skips_execution_on_static_frame() {
 }
 
 #[test]
+fn image_opacity_change_invalidates_reuse() {
+    // REN-01 (M00.1): opacity was wildcarded in every
+    // fingerprint, so an opacity-only change reused the
+    // previous frame's pixels indefinitely.
+    static RGB: [u8; 3] = [240, 48, 32];
+    let img = kairux::RgbImage::new(&RGB, 1, 1).unwrap();
+    let mut frame = Frame::new(20, 20, Color(0, 0, 0)).unwrap();
+    frame
+        .render(&img.cover(10, 10).opacity(255).build())
+        .unwrap();
+    let opaque = frame.pixels().to_vec();
+    frame
+        .render(&img.cover(10, 10).opacity(128).build())
+        .unwrap();
+    assert!(
+        !frame.frame_stats().reused_frame,
+        "opacity-only change must not reuse the previous frame"
+    );
+    assert_ne!(
+        frame.pixels(),
+        opaque.as_slice(),
+        "opacity 128 must blend differently from opacity 255"
+    );
+}
+
+#[test]
 fn cpu_partial_matches_full_render_after_mutations() {
     // CPU partial raster is the feature under test: force
     // the CPU backend (Auto may now resolve to GPU, 06F).
@@ -252,8 +278,8 @@ impl kairux::CustomPaint for SolidCustom {
 fn custom_paint_change_is_never_reused() {
     // Custom closures are unfingerprintable: two scenes with
     // the same size but different painting must both execute.
-    use kairux::widgets::{Custom, Widget};
     use kairux::Frame;
+    use kairux::widgets::{Custom, Widget};
     let mut frame = Frame::new(60, 50, Color(9, 9, 12)).unwrap();
     let red = Custom::from_paint(SolidCustom(Color(220, 20, 20))).build();
     let blue = Custom::from_paint(SolidCustom(Color(20, 20, 220))).build();

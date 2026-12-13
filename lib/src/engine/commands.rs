@@ -564,6 +564,16 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
         }
         mix(h, std::mem::discriminant(&paint.style));
         mix(h, paint.stroke_width.to_bits());
+        // Every field that changes rasterization must be
+        // hashed (Phase M00.1, REN-02): this hash is the
+        // GPU retained-layer identity, so omissions were
+        // silent false hits with stale pixels.
+        mix(h, paint.opacity);
+        mix(h, std::mem::discriminant(&paint.blend_mode));
+        mix(h, std::mem::discriminant(&paint.fill_rule));
+        mix(h, std::mem::discriminant(&paint.cap));
+        mix(h, std::mem::discriminant(&paint.join));
+        mix(h, paint.miter_limit.to_bits());
     }
     fn rect_mix<H: Hasher>(h: &mut H, r: &RoundedRect) {
         mix(h, r.x);
@@ -715,6 +725,13 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
                     crate::core::OpacityMask::Path(p, t) => {
                         mix(&mut hasher, 1u8);
                         path(&mut hasher, p);
+                        // Full linear transform (REN-02):
+                        // a–d scale/shear the mask path just
+                        // as e/f translate it.
+                        mix(&mut hasher, t.a.to_bits());
+                        mix(&mut hasher, t.b.to_bits());
+                        mix(&mut hasher, t.c.to_bits());
+                        mix(&mut hasher, t.d.to_bits());
                         mix(&mut hasher, t.e.to_bits());
                         mix(&mut hasher, t.f.to_bits());
                     }
@@ -724,4 +741,104 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
         }
     }
     (hasher.finish(), eligible)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{BlendMode, StrokeCap, StrokeJoin, Transform2D};
+    use crate::{Color, FillRule, Paint, Path, Point};
+
+    fn triangle_path() -> Path {
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(10.0, 0.0));
+        path.line_to(Point::new(5.0, 8.0));
+        path.close();
+        path
+    }
+
+    fn draw_with(paint: Paint) -> Vec<DrawCommand> {
+        vec![DrawCommand::DrawPath {
+            path: triangle_path(),
+            transform: Transform2D::IDENTITY,
+            paint,
+        }]
+    }
+
+    /// REN-02 (M00.1): every raster-relevant Paint field
+    /// must change the retained-command hash; previously
+    /// opacity/blend/fill/cap/join/miter collided.
+    #[test]
+    fn hash_commands_distinguishes_paint_fields() {
+        let base = Paint {
+            brush: crate::core::Brush::Solid(Color(200, 30, 30)),
+            ..Paint::default()
+        };
+        let (base_hash, _) = hash_commands(&draw_with(base.clone()));
+        let variants: Vec<Paint> = vec![
+            Paint {
+                opacity: 128,
+                ..base.clone()
+            },
+            Paint {
+                blend_mode: BlendMode::Multiply,
+                ..base.clone()
+            },
+            Paint {
+                fill_rule: FillRule::EvenOdd,
+                ..base.clone()
+            },
+            Paint {
+                cap: StrokeCap::Round,
+                ..base.clone()
+            },
+            Paint {
+                join: StrokeJoin::Round,
+                ..base.clone()
+            },
+            Paint {
+                miter_limit: 9.0,
+                ..base.clone()
+            },
+        ];
+        for variant in variants {
+            let (hash, _) = hash_commands(&draw_with(variant));
+            assert_ne!(hash, base_hash);
+        }
+        // Identical commands still hash identically.
+        let (again, _) = hash_commands(&draw_with(base));
+        assert_eq!(again, base_hash);
+    }
+
+    #[test]
+    fn hash_commands_distinguishes_mask_linear_transform() {
+        let mut paint = Paint::default();
+        paint.brush = crate::core::Brush::Solid(Color(0, 0, 0));
+        let path = triangle_path();
+        let scaled = Transform2D {
+            a: 2.0,
+            ..Transform2D::IDENTITY
+        };
+        let (h1, _) = hash_commands(&[
+            DrawCommand::PushOpacityMask(crate::core::OpacityMask::Path(
+                path.clone(),
+                Transform2D::IDENTITY,
+            )),
+            DrawCommand::DrawPath {
+                path,
+                transform: Transform2D::IDENTITY,
+                paint,
+            },
+        ]);
+        let (h2, _) = hash_commands(&[
+            DrawCommand::PushOpacityMask(crate::core::OpacityMask::Path(triangle_path(), scaled)),
+            DrawCommand::DrawPath {
+                path: triangle_path(),
+                transform: Transform2D::IDENTITY,
+                paint: Paint::default(),
+            },
+        ]);
+        assert_ne!(h1, h2);
+    }
 }
