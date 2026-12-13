@@ -1,7 +1,8 @@
 # Component Contract — Architecture Decision Records (M01 and M04.2)
 
 ADR-006 and ADR-007 extend ADR-002 and supersede the proposed closure
-synthesis in ADR-004. The earlier records describe the M01 decisions.
+synthesis in ADR-004. ADR-008 adds retained boundaries for M04.3. The
+earlier records describe the M01 decisions.
 
 ## ADR-001: One composition contract via `CtxWidget` + `child_ctx` (API-13/UI-04)
 
@@ -213,3 +214,86 @@ owned closure. A view carries routing metadata only. No dummy state
 claim, second dispatcher, global counter or retained component tree.
 Numeric recycling without generations and compiler-owned registries
 were rejected because neither can safely reject stale input.
+
+## ADR-008: Explicit retained boundaries replace regions in place (M04.3, accepted)
+
+**Context.** M04.2 scoped keys, owned callbacks and transactional claim
+retention, but every applied rebuild still executes the application root.
+The registries are global vectors without owners, `observe()` deduplicates
+by cell identity alone, subscriptions are replaced as one list, and the
+builder-produced `View` tree has no component-position metadata. Live
+regions (`find_live_region`) locate named developer-tooling patches, but
+they carry no state claims, subscriptions or binding ownership, so they
+cannot safely stand in for stateful reconstruction.
+
+**Decision.**
+
+- `BuildContext::retained(name, factory)` declares an explicit boundary.
+  Its key is `local_key(name)`; the factory is
+  `Fn(&mut BuildContext) -> View + Send + Sync + 'static`, stored as an
+  `Arc` in the runtime's retained registry. The registry is lifecycle
+  metadata only — the applied `View` tree remains the single visual tree.
+- Registering a boundary stamps the returned subtree root with the
+  boundary key. Nested boundaries sharing one root node carry several
+  markers. After each commit the runtime records each marker's child-index
+  path in the existing tree; a regional rebuild replaces the node at that
+  path and recomputes paths. A registered boundary that is not mounted
+  exactly once rejects the build.
+- Ownership is the innermost active retained boundary at registration
+  time (`None` outside any boundary). State claims and retention-only
+  keys, observed cell identities, subscription guards, click/pointer/
+  text/key/back/value bindings, animation handles, cursors and tooltip
+  anchors record that owner in the staged `BuildOutcome`. The runtime
+  keeps a cell-to-owners index; a dirty identity owned only by retained
+  boundaries plans those boundaries, any root (`None`) owner plans a root
+  rebuild, and ancestor targets absorb descendant targets.
+- Each registration captures the resolved theme, app service snapshot,
+  scoped-service stack and overlay depth at declaration. A regional
+  execution reinstalls that inheritance over fresh runtime snapshots
+  (viewport, scroll, focus, pointer, diagnostics, builder constraints).
+  Ancestor-local changes re-register boundaries during the ancestor's own
+  root or regional execution, so replacements never execute with obsolete
+  captured input. Factories reread `local_key` state on every execution;
+  they must not retain borrowed build inputs.
+- Regional execution stages a subtree and a regional `BuildOutcome`
+  against the shared store. Commit removes registry entries and direct
+  state claims of the target and its registered descendants, merges the
+  allocator map (surviving sites ∪ staged sites), installs staged entries
+  and reclaims only keys absent from the recomputed global retained set.
+  Failure discards staged registrations, rolls back journaled insertions,
+  keeps the applied region and restores the dirty snapshot — the same
+  retention scope, and the same no-rollback of pre-existing mutations,
+  as M04.2 root builds.
+- Boundaries that register focus destinations, LayoutBuilders or virtual
+  windows are not regionally rebuildable in M04.3: the planner falls back
+  to a recorded root rebuild instead of executing them regionally.
+  Live-layout/live-text patches intersecting a target also fall back.
+  Fallback reasons and actual root/regional execution counts are runtime
+  diagnostics; a root execution is never reported as regional.
+
+**Alternatives considered and rejected.**
+
+1. *Reusing `live_region` names*: string names have no owner, claims or
+   subscription contract, and developer live patches already replace
+   subtrees outside builds. Keyed markers keep one replacement mechanism
+   with explicit ownership instead of overloading the tooling path.
+2. *Retaining builders (`Box<dyn FnOnce>`) or deferred child thunks*:
+   one-shot builders cannot rerun and would force `Arc` nodes through
+   `View: Clone`; repeatable `Arc` factories keep composition a plain
+   synchronous call at registration time.
+3. *Implicit boundaries at every `with_component` scope*: not every scope
+   owns repeatable inputs, and auto-retaining them would execute user
+   closures later with captured borrows. Retention stays opt-in.
+4. *Per-region stores or registries*: a second state owner would split
+   garbage collection, focus and dispatch. Owner tags over the existing
+   single registries preserve one store and one dispatcher.
+5. *`#[component]` attribute*: the function/closure factory already
+   carries identity, properties and context explicitly. The attribute
+   would only shorten syntax and hide where retention begins, so it is
+   not implemented in M04.3.
+
+**Consequences.** Components that need independent rebuilding declare
+one boundary per instance and keep factories repeatable with owned or
+shared (`Arc`/`Signal`) inputs. Everything else — including all existing
+applications without `retained(...)` calls — keeps the root path with
+unchanged counts.
