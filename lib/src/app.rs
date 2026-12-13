@@ -67,7 +67,7 @@ pub fn render_app(config: &AppConfig, application: &impl Application) -> io::Res
     let mut ctx = crate::widgets::BuildContext::new(&mut store);
     ctx.set_theme(config.theme().clone());
     let root = application.build_with_context(config.theme(), &mut ctx);
-    ctx.finish()
+    ctx.finish(&root)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     frame.render(&root).map_err(io::Error::other)?;
     Ok(frame)

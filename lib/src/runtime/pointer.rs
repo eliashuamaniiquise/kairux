@@ -96,21 +96,25 @@ impl<A: Application> Runtime<A> {
             .map(|since| (since + crate::widgets::TOOLTIP_DELAY).saturating_duration_since(now))
     }
 
+    fn invoke_click(&mut self, id: ButtonId) -> (bool, bool) {
+        if let Some(binding) = self.bindings.iter_mut().find(|b| b.id() == id) {
+            return (binding.invoke(&mut self.store), false);
+        }
+        if self.store.retired_event(id) {
+            return (false, false);
+        }
+        self.application.on_click(id);
+        (true, true)
+    }
+
     /// Activates a button through the exact click path
     /// (Phase 07G keyboard/semantics entry): widget binding
     /// when present, else `Application::on_click`, plus the
     /// app focus-command follow-up — identical restrictions
     /// and rebuild semantics to a pointer click.
     fn activate_button(&mut self, id: ButtonId) -> io::Result<EventOutcome> {
-        let position = self.bindings.iter().position(|binding| binding.id() == id);
-        let changed = match position {
-            Some(index) => self.bindings[index].invoke(&mut self.store),
-            None => {
-                self.application.on_click(id);
-                true
-            }
-        };
-        if position.is_none()
+        let (changed, routed_to_app) = self.invoke_click(id);
+        if routed_to_app
             && let Some(command) = self.application.take_focus_command()
         {
             match self.execute_focus_command(command) {
@@ -836,15 +840,8 @@ impl<A: Application> Runtime<A> {
         }
         let mut rebuilt = false;
         if let Some(id) = clicked {
-            let position = self.bindings.iter().position(|binding| binding.id() == id);
-            let widget_changed = match position {
-                Some(index) => self.bindings[index].invoke(&mut self.store),
-                None => {
-                    self.application.on_click(id);
-                    true
-                }
-            };
-            if position.is_none()
+            let (widget_changed, routed_to_app) = self.invoke_click(id);
+            if routed_to_app
                 && let Some(command) = self.application.take_focus_command()
             {
                 match self.execute_focus_command(command) {

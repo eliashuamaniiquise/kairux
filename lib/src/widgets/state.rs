@@ -50,6 +50,8 @@ use super::animation::{AnimationController, AnimationSpec};
 use super::key::WidgetKey;
 use super::reactive::{Computed, Signal, SignalSource};
 
+mod component;
+
 /// Error de construcción de estado local. El primer error de
 /// una construcción aborta su aplicación (raíz y asociaciones
 /// anteriores se conservan; ningún estado se libera).
@@ -65,6 +67,8 @@ pub enum StateError {
     },
     /// Dos componentes registraron el mismo botón.
     DuplicateBinding(ButtonId),
+    /// The callback budget or incarnation space was exhausted.
+    EventCapacity,
     /// Se registró un botón para una clave sin estado reclamado
     /// en esta construcción (o con tipo incompatible).
     BindingWithoutState { id: ButtonId, key: WidgetKey },
@@ -75,6 +79,7 @@ pub enum StateError {
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::EventCapacity => f.write_str("callback identity capacity exhausted"),
             Self::DuplicateKey(key) => {
                 write!(
                     f,
@@ -127,6 +132,7 @@ impl std::error::Error for StateError {}
 #[derive(Default)]
 pub struct StateStore {
     entries: HashMap<WidgetKey, Box<dyn Any>>,
+    events: component::EventAllocator,
 }
 
 impl StateStore {
@@ -153,8 +159,14 @@ impl StateStore {
     }
 
     /// Libera todo estado cuya clave no esté en `presentes`.
-    fn retain_present(&mut self, presentes: &HashSet<WidgetKey>) {
-        self.entries.retain(|key, _| presentes.contains(key));
+    pub(crate) fn retain_present(&mut self, present: &HashSet<WidgetKey>) {
+        self.entries.retain(|key, _| present.contains(key));
+    }
+
+    pub(crate) fn rollback_insertions(&mut self, keys: Vec<WidgetKey>) {
+        for key in keys {
+            self.entries.remove(&key);
+        }
     }
 
     /// Aplica un handler de botón: localiza el estado por clave
@@ -172,6 +184,9 @@ impl StateStore {
 /// bindings de puntero y ventanas virtuales construidas.
 /// Resultado de aplicar una construcción (bindings y registros).
 pub(crate) struct BuildOutcome {
+    pub(crate) events: component::EventAllocator,
+    pub(crate) retained: HashSet<WidgetKey>,
+    pub(crate) inserted: Vec<WidgetKey>,
     pub(crate) bindings: Vec<ButtonBinding>,
     pub(crate) pointer_bindings: Vec<PointerBinding>,
     pub(crate) windows: std::collections::HashMap<crate::ScrollId, super::VirtualWindow>,
@@ -303,8 +318,12 @@ pub(crate) type PointerHandler = Box<dyn FnMut(&mut dyn Any, &PointerSample) -> 
 /// Vive en el `Runtime`, nunca dentro de un `View`.
 pub(crate) struct ButtonBinding {
     pub(crate) id: ButtonId,
-    pub(crate) key: WidgetKey,
-    handler: Option<StateHandler>,
+    handler: ClickHandler,
+}
+
+enum ClickHandler {
+    State(WidgetKey, StateHandler),
+    Callback(Box<dyn FnMut() + Send>),
 }
 
 impl ButtonBinding {
@@ -313,12 +332,13 @@ impl ButtonBinding {
     }
 
     pub(crate) fn invoke(&mut self, store: &mut StateStore) -> bool {
-        let Some(mut handler) = self.handler.take() else {
-            return false;
-        };
-        let changed = store.apply(&self.key, &mut handler);
-        self.handler = Some(handler);
-        changed
+        match &mut self.handler {
+            ClickHandler::State(key, handler) => store.apply(key, handler),
+            ClickHandler::Callback(callback) => {
+                callback();
+                true
+            }
+        }
     }
 }
 
@@ -723,6 +743,10 @@ pub trait StatefulWidget: Sized {
 /// no necesitan conocerlo.
 pub struct BuildContext<'store> {
     store: &'store mut StateStore,
+    component: Option<WidgetKey>,
+    components: HashSet<WidgetKey>,
+    callbacks: HashMap<WidgetKey, ButtonId>,
+    issued: u64,
     diagnostics: DiagnosticsInfo,
     /// Root theme of this build (installed by the Runtime
     /// from `AppConfig`, or by `set_theme` in manual
@@ -809,7 +833,11 @@ impl<'store> BuildContext<'store> {
     /// el `Runtime`; público para contextos efímeros de preview.
     pub fn new(store: &'store mut StateStore) -> Self {
         Self {
+            issued: store.events.issued,
             store,
+            component: None,
+            components: HashSet::new(),
+            callbacks: HashMap::new(),
             root_theme: MaterialTheme::light(),
             theme_stack: Vec::new(),
             scroll_offsets: std::collections::HashMap::new(),
@@ -1430,8 +1458,7 @@ impl<'store> BuildContext<'store> {
         }
         self.bindings.push(ButtonBinding {
             id,
-            key,
-            handler: Some(Box::new(move |raw: &mut dyn Any| {
+            handler: ClickHandler::State(key, Box::new(move |raw: &mut dyn Any| {
                 match raw.downcast_mut::<S>() {
                     Some(state) => handler(state),
                     None => false,
@@ -1535,7 +1562,7 @@ impl<'store> BuildContext<'store> {
         // it. The notifier also wakes the host through the
         // task hub (same callback worker completions use);
         // hosts coalesce redundant wakes.
-        let hub = self.task_hub.clone();
+        let hub = Arc::downgrade(&self.task_hub);
         Some(Arc::new(move || {
             // RT-19: a poisoned pending mutex must not silently
             // drop the invalidation — recover uniformly.
@@ -1543,7 +1570,9 @@ impl<'store> BuildContext<'store> {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .merge(Invalidation::Rebuild);
-            hub.wake();
+            if let Some(hub) = hub.upgrade() {
+                hub.wake();
+            }
         }))
     }
 
@@ -1565,7 +1594,7 @@ impl<'store> BuildContext<'store> {
         if let Some(notifier) = self.invalidation_notifier() {
             let identity = signal.identity();
             let wrapped = self.dirty_wrapped(identity, notifier);
-            signal.install_notifier(wrapped);
+            self.signal_subscriptions.push(Box::new(signal.install_notifier(wrapped)));
         }
         signal
     }
@@ -1727,28 +1756,30 @@ impl<'store> BuildContext<'store> {
     /// devuelve las asociaciones registradas. Si hubo error,
     /// el staging se descarta con esta llamada (sus estados se
     /// destruyen) y el almacén persistente queda intacto.
-    pub(crate) fn finish(mut self) -> Result<BuildOutcome, StateError> {
+    pub(crate) fn finish(mut self, root: &crate::View) -> Result<BuildOutcome, StateError> {
         if let Some(error) = self.error.take() {
             return Err(error);
         }
-        // ButtonId no implementa Hash; las listas son cortas.
-        // Un id solo puede tener un binding (click o puntero).
-        let all_ids: Vec<ButtonId> = self
+        let events = self.validate_callbacks(root)?;
+        let all_ids = self
             .bindings
             .iter()
             .map(|b| b.id)
-            .chain(self.pointer_bindings.iter().map(|b| b.id))
-            .collect();
-        for (index, id) in all_ids.iter().enumerate() {
-            if all_ids[..index].contains(id) {
-                return Err(StateError::DuplicateBinding(*id));
+            .chain(self.pointer_bindings.iter().map(|b| b.id));
+        let mut unique = HashSet::new();
+        for id in all_ids {
+            if !unique.insert(id) {
+                return Err(StateError::DuplicateBinding(id));
             }
         }
+        let inserted = self.staged.keys().cloned().collect();
         self.store.entries.extend(self.staged.drain());
         let retained_all: HashSet<WidgetKey> =
             self.present.union(&self.retained).cloned().collect();
-        self.store.retain_present(&retained_all);
         Ok(BuildOutcome {
+            events,
+            retained: retained_all,
+            inserted,
             bindings: std::mem::take(&mut self.bindings),
             pointer_bindings: std::mem::take(&mut self.pointer_bindings),
             back_bindings: std::mem::take(&mut self.back_bindings),

@@ -68,6 +68,12 @@ impl WidgetKey {
         Self::new("", name)
     }
 
+    /// Length-prefix the parent scope to preserve the ordinary two-string
+    /// contract even for names containing separators or Unicode.
+    pub fn child(&self, name: impl Into<String>) -> Self {
+        Self::new(format!("@{}:{}{}", self.scope.len(), self.scope, self.name), name)
+    }
+
     pub fn scope(&self) -> &str {
         &self.scope
     }
@@ -218,6 +224,7 @@ pub struct View {
     pub(crate) elevation: u8,
     pub(crate) pressed_overlay: Option<(Color, u8)>,
     pub(crate) button: Option<ButtonId>,
+    pub(crate) callback_button: Option<ButtonId>,
     pub(crate) padding: usize,
     pub(crate) gap: usize,
     pub(crate) flex: u32,
@@ -374,6 +381,7 @@ impl Clone for View {
             elevation: self.elevation,
             pressed_overlay: self.pressed_overlay,
             button: self.button,
+            callback_button: self.callback_button,
             padding: self.padding,
             gap: self.gap,
             flex: self.flex,
@@ -686,6 +694,7 @@ impl View {
             elevation: 0,
             pressed_overlay: None,
             button: None,
+            callback_button: None,
             padding: 0,
             gap: 0,
             flex: 0,

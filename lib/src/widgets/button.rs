@@ -30,6 +30,7 @@ const LEGACY_LABEL_COLOR: Color = Color(22, 47, 43);
 /// touching the button identity or click routing.
 pub struct Button {
     id: Option<ButtonId>,
+    callback: bool,
     label: String,
     label_style: Option<TextStyle>,
     label_color: Option<Color>,
@@ -50,6 +51,7 @@ impl Button {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             id: None,
+            callback: false,
             label: label.into(),
             label_style: None,
             label_color: None,
@@ -69,6 +71,7 @@ impl Button {
 
     /// Stable button identity (destination of `Application::on_click`).
     pub fn id(mut self, id: ButtonId) -> Self {
+        self.callback = false;
         self.id = Some(id);
         self
     }
@@ -79,8 +82,15 @@ impl Button {
     /// expands to. State-bound closures go through
     /// `BuildContext::bind_button` instead; there is one
     /// dispatch architecture, not two.
-    pub fn on_click(mut self, id: ButtonId) -> Self {
-        self.id = Some(id);
+    pub fn on_click(self, id: ButtonId) -> Self {
+        self.id(id)
+    }
+
+    /// Binds an owned callback at this source site in the current
+    /// component. Repeated sites require distinct component scopes.
+    pub fn callback(mut self, ctx: &mut BuildContext, site: &str, handler: impl FnMut() + Send + 'static) -> Self {
+        self.id = Some(ctx.register_callback(site, handler));
+        self.callback = true;
         self
     }
 
@@ -273,6 +283,9 @@ impl Button {
             (Some(id), true) => crate::button(id, inner),
             _ => crate::column([inner]),
         };
+        if self.callback {
+            base.callback_button = self.id;
+        }
         // The functional button's mint default is a legacy
         // unstyled look. Once a button is styled (theme,
         // variant, component style or state), a resolution
@@ -306,6 +319,9 @@ impl Button {
                         } else {
                             crate::widgets::SemanticsActions::none()
                         });
+                if self.callback && let Some(id) = self.id {
+                    desc = desc.widget_key(crate::WidgetKey::new("@callback", id.0.to_string()));
+                }
                 if self.state.selected {
                     desc = desc.selected(true);
                 }

@@ -261,6 +261,8 @@ impl<A: Application> Runtime<A> {
             }
         }
         let (root, outcome) = built;
+        store.retain_present(&outcome.retained);
+        store.commit_events(outcome.events);
         let layout_debug_config = outcome.layout_debug.unwrap_or_default();
         if outcome.layout_debug.is_some() {
             frame.set_layout_debug(layout_debug_config);

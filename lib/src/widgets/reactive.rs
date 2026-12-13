@@ -111,7 +111,7 @@ struct Inner<T> {
     // `get`/`with` themselves.
     listeners: Mutex<Vec<(u64, Listener)>>,
     next_listener: AtomicU64,
-    notifier: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    notifier: Mutex<Option<std::sync::Weak<dyn Fn() + Send + Sync>>>,
 }
 
 /// A cloneable handle to an observable value.
@@ -186,16 +186,15 @@ impl<T> Signal<T> {
             .len()
     }
 
-    /// Installs (or replaces) the change notifier: called
-    /// after listeners on every effective change. The
-    /// Runtime installs its invalidation merge here when a
-    /// signal is claimed through `BuildContext::signal`.
-    pub(crate) fn install_notifier(&self, notifier: Arc<dyn Fn() + Send + Sync>) {
-        *self
-            .inner
-            .notifier
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(notifier);
+    /// Applied and staged claims share a lease. The cell alone must
+    /// never keep an unmounted component's runtime or hub alive.
+    pub(crate) fn install_notifier(&self, notifier: Listener) -> Listener {
+        let mut slot = self.inner.notifier.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = slot.as_ref().and_then(std::sync::Weak::upgrade) {
+            return active;
+        }
+        *slot = Some(Arc::downgrade(&notifier));
+        notifier
     }
 
     fn notify(&self) {
@@ -215,7 +214,8 @@ impl<T> Signal<T> {
             .notifier
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
         if let Some(notifier) = notifier {
             notifier();
         }

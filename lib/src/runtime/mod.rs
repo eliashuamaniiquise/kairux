@@ -524,7 +524,7 @@ fn build_with_store<A: Application>(
     );
     ctx.set_builder_constraints(shared.builder_constraints.clone());
     let root = application.build_with_context(theme, &mut ctx);
-    let outcome = ctx.finish()?;
+    let outcome = ctx.finish(&root)?;
     Ok((root, outcome))
 }
 
@@ -1182,11 +1182,8 @@ impl<A: Application> Runtime<A> {
         // builder constraints); nothing is committed to `self`
         // until a pass completes without triggering another,
         // so a failing later pass leaves the previously
-        // applied root and registries untouched. The store is
-        // the exception: it is taken once and restored on both
-        // success and failure (claims made by a failed build
-        // stay claimed, as before — only the applied root and
-        // registries are transactional).
+        // applied root and registries untouched. Journal new
+        // entries and defer reclamation until the final pass.
         //
         // The diagnostics snapshot is taken before the store
         // is taken out, so `retained_states` reports the real
@@ -1201,6 +1198,7 @@ impl<A: Application> Runtime<A> {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()),
             ));
         let mut store = std::mem::take(&mut self.store);
+        let mut inserted = Vec::new();
         let mut staged_focus = self.focus.clone();
         let mut staged_constraints = self.builder_constraints.clone();
         let mut staged_unconverged_warned = self.builder_unconverged_warned;
@@ -1242,9 +1240,9 @@ impl<A: Application> Runtime<A> {
             let (mut root, outcome) = match built {
                 Ok(pair) => pair,
                 Err(error) => {
-                    // Discard every staged pass result; restore
-                    // the (mutated) store and keep the applied
-                    // root/registries/focus as they were.
+                    store.rollback_insertions(inserted);
+                    self.dirty_signals.lock().unwrap_or_else(|e| e.into_inner())
+                        .extend(dirty_snapshot.iter().copied());
                     self.store = store;
                     return Err(error);
                 }
@@ -1312,6 +1310,8 @@ impl<A: Application> Runtime<A> {
                     }
                 }
             }
+            let mut outcome = outcome;
+            inserted.append(&mut outcome.inserted);
             staged_root = Some(root);
             staged_outcome = Some(outcome);
             if builder_continue {
@@ -1327,6 +1327,8 @@ impl<A: Application> Runtime<A> {
             staged_outcome.expect("rebuild loop runs at least one pass"),
         );
         self.root = root;
+        store.retain_present(&outcome.retained);
+        store.commit_events(outcome.events);
         self.bindings = outcome.bindings;
         self.pointer_bindings = outcome.pointer_bindings;
         self.back_bindings = outcome.back_bindings;
