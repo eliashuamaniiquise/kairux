@@ -521,6 +521,7 @@ macro_rules! lifecycle_callback {
 }
 
 lifecycle_callback!(cb_on_resume, |state: &mut HostState<A>| {
+    log_info("host resumed");
     if let Err(error) = state.runtime.resume() {
         log_info(&format!("resume failed: {error}"));
     }
@@ -529,6 +530,7 @@ lifecycle_callback!(cb_on_resume, |state: &mut HostState<A>| {
 });
 
 lifecycle_callback!(cb_on_pause, |state: &mut HostState<A>| {
+    log_info("host paused");
     // The touch translator must not drag a gesture across
     // suspension: the runtime already cancelled its press.
     state.touch.reset();
@@ -602,6 +604,7 @@ window_callback!(cb_window_destroyed, |state: &mut HostState<A>| {
     // submission can touch a dead ANativeWindow. Then the
     // guard drops our reference; afterwards the pointer
     // must never be touched again.
+    log_info("window destroyed; clearing native surface");
     state.runtime.frame_mut().clear_native_surface();
     state.touch.reset();
     state.window = None;
