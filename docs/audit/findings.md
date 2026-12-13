@@ -185,15 +185,15 @@ register as audited; resolution status lives in the table's Status column.
 | GST-03 | Gestures | P2 | **Fixed in M05.1/M05.3** (runtime arena; Android/Linux translate only; horizontal wheel normalized in M05.3 — Linux buttons 6/7 + Shift swap, Android `ACTION_SCROLL`; per-notch magnitude host-defined, GST-12) | M05.1→M05.3 | Drag-scroll/wheel parity is single-host |
 | GST-04 | Gestures | P2 | **Fixed in M00.1** (`6282d01`) | M05 | Nested scroll: remainder discarded; doc contradicted code |
 | GST-05 | Gestures | P3 | **Fixed in M05.1** (wheel takeover clears capture session and rejects tap/drag participants) | M05.1 | Scroll/resize clear press bypassing session cleanup |
-| GST-06 | Gestures | P3 | Confirmed — **still open after M05.3 by design** (gesture deadlines use the anchored host clock, ADR-016; `hover_age` still rides `now_hint`) | M05 | `hover_age` two-clocks staleness |
+| GST-06 | Gestures | P3 | **Resolved in M05.4** (ADR-022: one runtime clock advanced by dispatch/tick/flush; hover age, tooltip waits and snapshots read only it; gesture deadlines keep the separate ADR-016 anchor domain; tooltip announces once and rests with `frame_wait == None`, tested) | M05.4 | `hover_age` two-clocks staleness |
 | GST-07 | Gestures | P4 | By-design | M05 | Slider press does not focus (opposite of TextField) |
-| GST-08 | Gestures | P3 | **Decided in M05.1**: vertical-dominant drags are losable to scroll (arena policy ADR-012/014, tested) | M05.1 | Capture monopolizes vertical drag; no scroll escape |
+| GST-08 | Gestures | P3 | **Decided in M05.1, strengthened in M05.4**: vertical-dominant drags losable to scroll (ADR-012/014); provisional Down no longer commits in Slider/TextField, arena loss delivers `PointerPhase::Cancel` and restores pre-press state (ADR-023, tested) | M05.1→M05.4 | Capture monopolizes vertical drag; no scroll escape |
 | GST-09 | Gestures | P4 | Confirmed | M05 | Hover device fidelity (hard-coded Mouse leave; eraser merged) |
 | GST-10 | Gestures | P3 | **Fixed in M05.1** (Linux sends PointerMove while pressed; runtime ignores hover during any active contact) | M05.1 | Linux held-drag emits Hover while pressed |
 | GST-11 | Gestures | P3 | Confirmed | M05 | Hit shape is rectangle-only |
 | GST-12 | Gestures | P3 | **Partially addressed in M05.3** (wheel deltas are logical px in the runtime envelope with `horizontal_delta`; Linux buttons 6/7 and Shift axis-swap, Android `ACTION_SCROLL`; per-notch magnitude remains host-defined) | M05 | Wheel units host-defined; no smooth scrolling |
 | GST-13 | Gestures | P3 | Confirmed behaviour — **retained as documented policy in M05.3** (compositor write-back clamp unchanged; logical position never exceeds the current range) | M05 | Scroll offset clamping on shrink is lossy |
-| GST-14 | Gestures | P3 | **Policy defined in M05.1** (ADR-013: explicit documented migration, no `non_exhaustive`; editor-codigo migration recorded for M11) | M05.1→M11 | Public event/gesture enums break downstream exhaustive matches when variants are added (registered at M04 baseline) |
+| GST-14 | Gestures | P3 | **Policy defined in M05.1** (ADR-013: explicit documented migration, no `non_exhaustive`; editor-codigo migration recorded for M11); applied again in M05.4 for `PointerPhase::Cancel` (ADR-023, `api-migration.md`) | M05.1→M11 | Public event/gesture enums break downstream exhaustive matches when variants are added (registered at M04 baseline) |
 | TST-F1 | Tests | P3 | **Fixed in M04** (grid anchored after real render) | M09 | Pacing test anchors synthetic grid to real render |
 | TST-F2 | Tests | P3 | Confirmed fragile | M09 | Reactive async tests sleep-poll real threads |
 | TST-F3 | Tests | P4 | Confirmed fragility (low) | M09 | Synthetic ticks anchored at real `Instant::now()` |
@@ -1198,6 +1198,13 @@ Fix: thread explicit now through snapshot or document tick-only semantics.
 *Status after M05.3: still open by design. New gesture/scroll
 deadlines use the anchored host clock (ADR-016, ADR-019) and do not
 depend on `hover_age`; unifying the hover clock remains future work.*
+*Resolution (M05.4, ADR-022): one runtime clock — the monotonic
+maximum of dispatch/tick/flush observation instants — now backs
+hover age, tooltip waits and build snapshots (flush advances it too,
+so idle rebuilds no longer freeze the age). Host timestamps stay
+exclusively in the ADR-016 deadline domain. Verified: tooltip waits
+via `frame_wait`, announces once after the delay, and rests
+(`frame_wait == None`) with no polling. GST-06 is closed.*
 
 **GST-07 — Slider press does not focus (P4, by-design, M05).**
 Opposite policies slider vs TextField (pinned by test). Arena design
@@ -1989,9 +1996,10 @@ collective-start accumulation fix found by the pinch test.
   300 ms window (each deferred tap expired into a click) — an ADB
   latency artifact, reported as such; double-tap recognition itself
   is proven deterministically by synthetic timestamps.
-- **GST-06 remains open**: `hover_age` still rides `now_hint`
-  (dispatch/tick only). Gesture deadlines use the anchored host
-  clock (ADR-016) and do not depend on it.
+- **GST-06 remains open at M05.3 close**: `hover_age` still rides
+  `now_hint` (dispatch/tick only). Gesture deadlines use the
+  anchored host clock (ADR-016) and do not depend on it.
+  (Resolved in M05.4; see the M05.4 resolutions section below.)
 
 Validation at `f56aee4`: workspace tests **789 default / 820 Vulkan**
 (zero failed; four ignored — three pre-existing documentation examples
@@ -2061,3 +2069,93 @@ Validation at `95a2c75`: workspace tests **801 default / 844 Vulkan**
 (zero failed; four ignored). `cargo check --workspace --all-targets`
 and Clippy `-D warnings` (default and `--features vulkan`) clean;
 zero external crate dependencies in the framework core.
+
+## M05.4 resolutions — Interaction Integration & Acceptance
+
+Consolidated report: `docs/modernization/m05-acceptance-report.md`.
+Probes: `tests/interaction_acceptance.rs` (16 deterministic
+sequence tests). Confirmed defects corrected in this phase (none
+existed in the completion claims of M05.1–M05.3 at contract level;
+all were below the granularity of the earlier suites):
+
+- **Ballistic flings died after their first step** (`a0e56f1`).
+  `Frame::scroll_area_by` returned a float residual of about
+  `-3.8e-6` (cancellation noise) for a fully consumed step, and
+  `step_ballistic` branches on an exactly-zero remainder to detect
+  a bound hit — so every fling applied one step (≈40 px at 60 Hz
+  for a 2500 px/s release) and then settled. The M05.3 suite only
+  asserted displacement > 20 px, masking it. Residuals below
+  0.001 px now snap to zero at the source; the same release now
+  travels the analytic 618.75 px (τ=250 ms decay to the 25 px/s
+  settle threshold).
+- **Provisional `Down` committed control state with no undo path**
+  (`f0e0e6e`, ADR-023). `PointerPhase::Cancel` did not exist and
+  was never delivered: a press on a slider inside scroll jumped
+  the value at `Down`, and a press on a text field moved the
+  cursor/selection before the arena awarded the gesture to
+  scroll. Arena-loss `Cancel` delivery (scroll claim, total
+  rejection, collective formation, wheel takeover; never to a
+  replacement binding), Slider/TextField commit deferral with
+  pre-press restore, and `Up` delivery on the no-winner release
+  path fix this while preserving tap-to-commit and the pinned
+  host-cancel semantics (last provisional value stands).
+- **Wheel input fought residual momentum** (`e760838`). A wheel
+  delta during a fling applied on top of a still-running
+  ballistic activity. Direct delta application now interrupts
+  activities on exactly the containers it moves.
+- **Hover clock staleness (GST-06)** (`e760838`, ADR-022): flush
+  now advances the single runtime clock, so idle rebuilds
+  snapshot a live hover age; tooltip scheduling verified to
+  announce once and rest.
+- **`ScrollFirst` fling target matched only vertical areas**
+  (`f0e0e6e`): the claimed axis is now carried through, so a
+  first-claim horizontal release resolves its fling target
+  correctly.
+
+Measurements (details in the acceptance report): plain drag+fling
+executes **zero** root builds (paint-only geometry updates);
+virtual-list construction is 12 items initially and +14 per jump
+at 1,000 / 10,000 / 100,000 items alike (one root build per jump);
+ballistic displacement is sampling-rate independent within
+tolerances at simulated 60/90/120 Hz; nested fling residual
+transfers once to the outer container and settles to idle.
+
+Native validation (POCO `e552b01b422a`): vertical/horizontal
+drag, page fling settling to identical frames, contact
+interruption of a fling, deferred tap (`Arena clicks: 1`),
+stationary long press (`long 1`), controller Jump (offset 1087,
+tail painted) and Animate (back to 0), and virtualized Lists
+scrolling all exercised. The removal-during-interaction Gallery
+sequence could not be completed inside the 300 ms double-tap
+window through sequential ADB taps (round-trip latency exceeds
+the window; the deferred tap expired legitimately on the
+original incarnation first) — incarnation isolation is proven
+deterministically by synthetic timestamps instead. Simultaneous
+physical multi-touch remains unverified (ADB limitation,
+unchanged).
+
+## M06 handoff findings (recorded, not implemented in M05)
+
+- **Android HOME + hot relaunch leaves a blank surface**
+  (reproduced in M05.4). After HOME and `am start` (HOT), the
+  presentation queue wedges: logcat shows repeated
+  `BufferQueueProducer` dequeue waits with `deqCount=18,
+  acqCount=0` at ~78 ms cadence and the surface stays at the
+  window background; taps do not restore it. Force-stop + cold
+  start works. This is the CPU-mirror presentation path (M06
+  territory), not interaction dispatch: runtime
+  suspend/resume itself is verified deterministically. M06
+  acceptance should include: HOME → hot relaunch repaints the
+  current frame without process restart.
+- **Scroll clipping/composition**: the M05.3 horizontal-tail
+  culling defect (compositor intersecting with the visible width
+  instead of the content extent) is fixed with a regression
+  test; M06 should keep paint/hit/clip geometry agreement under
+  fractional offsets and density changes as a standing check.
+- **Subtree transforms**: collective scale/rotation recognizers
+  report values, but the compositor does not transform subtree
+  rendering (documented since M05.2); visual pinch/rotation
+  rendering belongs to M06.
+- **Damage**: scroll translation repaints the viewport clip;
+  partial-damage limits for scrolled content remain recorded
+  under REN-14 and are unchanged by M05.

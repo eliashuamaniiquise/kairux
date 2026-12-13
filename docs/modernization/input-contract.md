@@ -19,8 +19,8 @@ partial capabilities (primary-button only, no synthetic measurements).
 - **Pointer capture**: exclusive delivery of a contact's movement to
   one pointer-binding control until release, rejection or cancel.
 - **Gesture/arena**: see `gesture-contract.md`.
-- **Scroll offset/physics**: existing `ScrollId` offsets now; physics
-  and fling belong to M05.3.
+- **Scroll offset/physics**: canonical axis-aware state with
+  runtime-owned physics (M05.3, `scroll-contract.md` ADR-019).
 
 ## ADR-010: Stable pointer identity during a contact sequence
 
@@ -114,3 +114,21 @@ deadlines compare consistently across hosts and synthetic tests.
 Events with `time_us = 0` (legacy constructors) carry no timing
 information and never move the anchor. Event order within a contact
 is host order; timestamps are never reordered internally.
+
+## ADR-022: One runtime clock for hover and tooltip timing (GST-06, M05.4)
+
+The runtime keeps a single monotonic clock, `now_hint`: the maximum
+instant observed through `dispatch` (real `Instant::now()` at entry),
+`tick(now)` (host-supplied), and `flush` (the flush instant or real
+now). Hover age, tooltip waits and build-context snapshots read only
+this clock, so ages never freeze at an unrelated rebuild and never
+compare across domains. `frame_wait(now)` tooltip waits are computed
+against the same domain; hosts pass instants from the same monotonic
+source they pass to `tick` (all in-tree hosts use std `Instant`).
+Host event timestamps (`time_us`) remain the separate ADR-016 domain
+used solely for gesture deadlines (double-tap windows, long press)
+and velocity estimation; they are anchored to runtime instants only
+through the pair recorded at observation time and are never compared
+with `hover_age`. No timer threads exist: a pending tooltip schedules
+exactly one wake via `frame_wait`, announces once at its deadline in
+`tick`, and then rests with `frame_wait == None`.

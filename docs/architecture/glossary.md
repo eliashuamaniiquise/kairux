@@ -95,6 +95,18 @@ term as defined here and do not interchange paired concepts.
   winner per contact; dispatch delivers the outcome through the
   existing callback/binding paths. The arena arbitrates; it does not
   hit-test or dispatch by itself.
+- **Provisional delivery.** Pointer-binding controls receive
+  `Down` (and pending `Move`s) before the arena arbitrates. That
+  delivery is provisional visual feedback, not a committed
+  mutation: framework controls defer commit to claim/`Up` and
+  restore pre-press state on arena-loss `Cancel` (ADR-023).
+  Host cancellation does not deliver `Cancel` and keeps the last
+  provisional value.
+- **Runtime clock.** The single monotonic clock (`now_hint`,
+  ADR-022) read by hover age and tooltip timing: the maximum
+  instant observed via dispatch, tick and flush. Distinct from
+  host event timestamps, which feed gesture deadlines through the
+  ADR-016 anchor only.
 - **Scroll offset vs scroll physics.** The offset is the current
   clamped logical position (one canonical state per container,
   ADR-019). Physics is runtime-owned motion applied to that state:

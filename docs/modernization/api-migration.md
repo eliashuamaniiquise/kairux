@@ -147,3 +147,16 @@ obligations** for M11 (and the reason M01 kept every old path working):
   Android and Linux hosts now translate raw contacts and no longer
   synthesize slop/cancel/scroll decisions. Applications observe no
   API change beyond the envelope fields.
+
+## M05.4: `PointerPhase::Cancel` (additive variant)
+
+`PointerPhase` gains a `Cancel` variant (ADR-023 in
+`gesture-contract.md`), delivered to captured `bind_pointer`
+controls when the gesture arena awards the interaction elsewhere.
+This follows the ADR-013/GST-14 policy: a documented source break
+recorded here, no `#[non_exhaustive]` (it would break the same
+matches while hiding the variant). Exhaustive matches on
+`PointerPhase` must add a `Cancel` arm. In-repository matches
+(Gallery accessibility demo, interaction test app, slider,
+text field) were migrated in the same phase; downstream
+`editor-codigo` migration remains recorded for M11.

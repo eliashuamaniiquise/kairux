@@ -108,7 +108,7 @@ for new contract tests.
 | GPU pipeline internals (`pipeline.rs` 2356 ln, loader, memory) | 0 unit tests; indirect via `tests/gpu.rs` | TST-09 context |
 | Runtime internals (`async_task`, `focus`, `keyboard_scroll`, `services`) | 0 in-file units; async only via sleeps | RT-04…08, TST-F2 |
 | Compositor/layout cache internals | 0 in-file tests; integration only | — |
-| Gesture recognizers | Absent (GST-01) | GST-01 |
+| Gesture recognizers | Covered since M05.2 (`gesture_recognizers.rs`); lifecycle/incarnation/physics acceptance in `interaction_acceptance.rs` (M05.4) | GST-01 (closed) |
 | Malformed fonts / fuzzing | No fuzz/property harness; parser has 0 tests | TYP-15 |
 | TalkBack / AT-SPI | Absent by design/deferred | A11Y-01/02 |
 | Performance thresholds | Bench prints only | TST-07 |

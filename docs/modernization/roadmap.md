@@ -184,6 +184,26 @@ Exit: synthetic pointer-sequence tests (ids+timestamps) for
 tap/long-press/double-tap/pinch/drag-scroll; parity across
 host-neutral tests; device spot-check on Android.
 
+#### M05.4 — Interaction Integration & Acceptance (completed)
+
+Consolidated audit of M05.1–M05.3 against the actual code.
+Corrected: ballistic flings dying after one step on a float
+residual; provisional `Down` commits leaking from Slider/TextField
+(no `Cancel` delivery existed — now ADR-023 with commit deferral
+and pre-press restore); wheel input fighting residual momentum;
+hover-clock staleness (GST-06 closed by ADR-022's single runtime
+clock). Measured: zero root builds for plain drag+fling;
+virtual-list construction bounded by the window at 1k/10k/100k
+items; ballistic displacement sampling-rate independent.
+Consolidated evidence: `docs/modernization/m05-acceptance-report.md`.
+**M05 is complete.** Remaining by design: GST-07 (slider focus
+policy), GST-09 (hover device fidelity), GST-11 (rectangular hit
+shapes), GST-12 per-notch wheel magnitude (host-defined), GST-13
+lossy shrink clamp (documented policy); variable-extent
+virtualization deferred. M06 handoff findings (Android hot-resume
+blank surface in the presentation path, subtree transforms,
+scroll damage limits) are recorded in `docs/audit/findings.md`.
+
 #### M05.3 — Scroll Engine, Physics & Virtualization (completed)
 
 Axis-aware canonical scroll state with per-axis remainder chaining,

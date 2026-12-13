@@ -72,7 +72,10 @@ to the next outer container of the same axis containing the anchor,
 with the decayed velocity — energy never ping-pongs indefinitely,
 and every transfer is counted in diagnostics. A new contact on the
 area, a programmatic command, suspension or termination interrupts
-the activity. Activities request frames only via `frame_wait`
+the activity; a wheel delta applied through the shared application
+path interrupts activities on exactly the containers it moves
+(M05.4), so user wheel input never fights residual momentum.
+Activities request frames only via `frame_wait`
 deadlines derived from their own progress; settled activities
 return the runtime to idle.
 

@@ -18,6 +18,20 @@ list constructs only the window (viewport rows + overscan) at any
 offset, including programmatic jumps to the middle/end, and the
 last item is reachable exactly at `max_offset`.
 
+M05.4 acceptance measurements (400 px viewport, 40 px rows,
+overscan 2, debug profile on the development machine): initial
+construction is 12 items and a jump to the middle constructs
+exactly 14 more (window `[first, first+14)`) at 1,000, 10,000 and
+100,000 items alike — construction is proportional to the window,
+never to the collection — with one root build per jump
+(~0.4–0.6 ms build duration in that debug configuration; layout,
+composition and presentation costs are separate and not claimed
+here). A 40 px in-window wheel step that crosses a row boundary
+rebuilds the shifted window (also 14 constructions); steps that
+keep the same window rebuild nothing. `removed_above` anchoring
+shifts the stored offset by exactly the removed rows (tested
+symmetric to `inserted_above`).
+
 Item lifecycle (existing M04 transactional ownership):
 
 - Row state is claimed by explicit item keys chosen by the builder

@@ -187,3 +187,32 @@ Applications must therefore treat binding `Down` as provisional,
 not committed. Rejected drag/pan/tap recognizers emit no
 update/end callbacks; a committed drag/pan cancelled mid-flight
 fires `on_cancel` instead of its end callback.
+
+### ADR-023: Arena-loss cancellation and deferred provisional commits (M05.4)
+
+When a competing recognizer takes the interaction from a captured
+pointer-binding control — scroll claim, total rejection, collective
+formation, or wheel takeover — the runtime delivers the new
+`PointerPhase::Cancel` to that binding (matched by captured button
+and key; a replacement binding is never notified) before clearing
+capture. Host cancellation (`Event::PointerCancel`, suspension,
+termination) does **not** deliver `Cancel`: the last provisionally
+committed value stands (pinned by the slider cancel test).
+
+Framework controls defer committed mutations accordingly: `Slider`
+records the pre-press value on `Down` without committing, commits on
+`Move`/`Up`, clears the restore point on `Up`, and restores the
+pre-press value on `Cancel`; `TextField` captures the pre-press
+selection on `Down` and restores it on `Cancel` (focus, applied
+separately at press, is retained). Provisional `Move` delivery
+inside slop can therefore nudge a control by at most the slop extent
+before a claim, and arena loss undoes exactly that nudge. A release
+with no arena winner now delivers `Up` to a captured binding, so
+tap-to-commit controls keep working without committing on `Down`;
+this was previously masked because the slider committed at `Down`.
+
+`PointerPhase::Cancel` is an additive public variant (documented
+source break in the GST-14/ADR-013 migration policy; see
+`api-migration.md`). Custom `bind_pointer` handlers that match
+`PointerPhase` exhaustively must add a `Cancel` arm; handlers may
+treat arena-loss `Cancel` as "restore pre-press provisional state".
