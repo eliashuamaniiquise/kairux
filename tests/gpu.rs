@@ -1030,3 +1030,40 @@ fn auto_backend_transitions_to_cpu_on_unsupported_scene() {
         );
     }
 }
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_same_size_resize_keeps_mirror_after_reused_frame() {
+    // Regression (M06.1 Android HOT-resume blank surface):
+    // a same-geometry resize must not destroy the render
+    // target. Previously it reset the CPU mirror to the
+    // background while the Frame reused the previous frame
+    // without re-executing, presenting a blank frame.
+    // Built-in widgets only: custom paint would bypass the
+    // frame-reuse plan and mask the defect.
+    let view = Column::new()
+        .child(Text::new("hello world hello world"))
+        .child(Text::new("second line of text"))
+        .build();
+    let mut gpu =
+        match Frame::with_backend_preference(200, 120, Color(10, 10, 10), BackendPreference::Gpu) {
+            Ok(frame) => frame,
+            Err(_) => return, // documented outcome on Vulkan-less machines
+        };
+    gpu.render(&view).expect("GPU render");
+    let rendered = gpu.pixels().to_vec();
+    assert!(
+        rendered.iter().any(|p| *p != Color(10, 10, 10)),
+        "scene rendered before resize"
+    );
+    gpu.resize_physical_with_density(200, 120, 1.0)
+        .expect("same-size physical resize");
+    gpu.resize_with_density_f32(200, 120, 1.0)
+        .expect("same-size logical resize");
+    gpu.render(&view).expect("GPU render after same-size resize");
+    assert_eq!(
+        gpu.pixels(),
+        rendered.as_slice(),
+        "mirror survives a same-geometry resize + reused frame"
+    );
+}

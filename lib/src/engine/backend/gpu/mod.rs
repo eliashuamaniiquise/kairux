@@ -1293,13 +1293,24 @@ impl RenderBackend for GpuBackend {
     }
 
     fn resize_with_density(&mut self, width: usize, height: usize, density: f32) -> io::Result<()> {
-        self.idle();
-        self.logical = (width, height);
-        self.density = density;
         let physical = (
             crate::engine::surface::physical_dimension(width, density).unwrap_or(width),
             crate::engine::surface::physical_dimension(height, density).unwrap_or(height),
         );
+        // Same-geometry resize is a no-op (mirrors the CPU
+        // surface contract): recreating the target here would
+        // reset the mirror to the background while the Frame
+        // correctly reuses the previous frame without
+        // re-executing, publishing a blank frame. This is the
+        // Android HOME → HOT-resume defect (M06.1): lifecycle
+        // callbacks replay same-size resizes after resume.
+        if self.physical == physical && self.density == density && self.color_image.is_some() {
+            self.logical = (width, height);
+            return Ok(());
+        }
+        self.idle();
+        self.logical = (width, height);
+        self.density = density;
         self.create_target(physical).map_err(io::Error::from)?;
         if self.swapchain.is_some() {
             self.swapchain_dirty = true;
@@ -1313,6 +1324,13 @@ impl RenderBackend for GpuBackend {
         physical_height: usize,
         density: f32,
     ) -> io::Result<()> {
+        // Same-geometry no-op, as in `resize_with_density` above.
+        if self.physical == (physical_width, physical_height)
+            && self.density == density
+            && self.color_image.is_some()
+        {
+            return Ok(());
+        }
         self.idle();
         self.density = density;
         self.logical = (
