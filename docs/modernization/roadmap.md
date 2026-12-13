@@ -184,6 +184,26 @@ Exit: synthetic pointer-sequence tests (ids+timestamps) for
 tap/long-press/double-tap/pinch/drag-scroll; parity across
 host-neutral tests; device spot-check on Android.
 
+#### M05.3 — Scroll Engine, Physics & Virtualization (completed)
+
+Axis-aware canonical scroll state with per-axis remainder chaining,
+elapsed-time physics (ballistic fling, bouncing overscroll/spring,
+programmatic animation) owned by the runtime scheduler, a queued
+`ScrollController` with change-only metrics observers, a
+metrics-driven `ScrollBar`, fixed-extent virtualization with
+structural anchoring, and detector incarnation enforcement.
+Contracts: `docs/modernization/scroll-contract.md` (ADR-019/020) and
+`docs/modernization/virtualization-contract.md` (ADR-021).
+Validation: 801 default / 844 Vulkan executed (baseline at
+`855df6f` reconciled by clean-worktree rerun to 789/832); horizontal
+drag, observer labels and controller Jump/Animate verified on the
+physical Android device, including a compositor culling fix for
+content past one viewport width. Still open by design: GST-06
+(`hover_age` two clocks), GST-12 per-notch wheel magnitude
+(host-defined), and variable-extent virtualization (deferred plan,
+not implemented). Physical simultaneous multi-touch remains
+synthetic-sequence evidence only (ADB limitation).
+
 #### M05.2 — Gesture Recognizers & Declarative API (completed)
 
 Public recognizers through the existing arena: double tap with

@@ -180,19 +180,19 @@ register as audited; resolution status lives in the table's Status column.
 | UI-04 | ui! | P2 | **Fixed in M01** (`2c2ddbb`, ADR-001); `ui!(ctx; …)` form in M02 | M01→M02 | `Widget` has no ctx; stateful widgets not composable |
 | UI-05 | ui! | P2 | **Enforced** (ADR-002, ADR-006/007); explicit component scopes and bounded event sites in M04.2 | M01→M04.2 | Identity policy forbids auto-derived hierarchy keys |
 | UI-06 | ui! | P3 | **Decided in M02**: std-only `proc_macro` parser in `kairux-macros` (zero deps) | M02 | Zero-dep std-only proc-macro limits diagnostics |
-| GST-01 | Gestures | P2 | **Fixed in M05.2 except fling** (tap/double-tap timing, long-press, pinch/rotation, multitouch tracking implemented; fling belongs to M05.3) | M05.2→M05.3 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
+| GST-01 | Gestures | P2 | **Fixed** (M05.2 recognizers + M05.3 fling/ballistic physics under ADR-019; device-validated drag/fling on Android) | M05.3 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
 | GST-02 | Gestures | P2 | **Fixed in M05.1** (`3a0547e`, normalized envelope: PointerId/device/time_us/modifiers on every pointer event) | M05.1 | Pointer envelope lacks id/device/time |
-| GST-03 | Gestures | P2 | **Fixed for drag-scroll in M05.1** (runtime arena; Android/Linux translate only; wheel deltas remain host-defined, GST-12/M05.3) | M05.1 | Drag-scroll/wheel parity is single-host |
+| GST-03 | Gestures | P2 | **Fixed in M05.1/M05.3** (runtime arena; Android/Linux translate only; horizontal wheel normalized in M05.3 — Linux buttons 6/7 + Shift swap, Android `ACTION_SCROLL`; per-notch magnitude host-defined, GST-12) | M05.1→M05.3 | Drag-scroll/wheel parity is single-host |
 | GST-04 | Gestures | P2 | **Fixed in M00.1** (`6282d01`) | M05 | Nested scroll: remainder discarded; doc contradicted code |
 | GST-05 | Gestures | P3 | **Fixed in M05.1** (wheel takeover clears capture session and rejects tap/drag participants) | M05.1 | Scroll/resize clear press bypassing session cleanup |
-| GST-06 | Gestures | P3 | Confirmed | M05 | `hover_age` two-clocks staleness |
+| GST-06 | Gestures | P3 | Confirmed — **still open after M05.3 by design** (gesture deadlines use the anchored host clock, ADR-016; `hover_age` still rides `now_hint`) | M05 | `hover_age` two-clocks staleness |
 | GST-07 | Gestures | P4 | By-design | M05 | Slider press does not focus (opposite of TextField) |
 | GST-08 | Gestures | P3 | **Decided in M05.1**: vertical-dominant drags are losable to scroll (arena policy ADR-012/014, tested) | M05.1 | Capture monopolizes vertical drag; no scroll escape |
 | GST-09 | Gestures | P4 | Confirmed | M05 | Hover device fidelity (hard-coded Mouse leave; eraser merged) |
 | GST-10 | Gestures | P3 | **Fixed in M05.1** (Linux sends PointerMove while pressed; runtime ignores hover during any active contact) | M05.1 | Linux held-drag emits Hover while pressed |
 | GST-11 | Gestures | P3 | Confirmed | M05 | Hit shape is rectangle-only |
-| GST-12 | Gestures | P3 | Confirmed | M05 | Wheel units host-defined; no smooth scrolling |
-| GST-13 | Gestures | P3 | Confirmed behaviour | M05 | Scroll offset clamping on shrink is lossy |
+| GST-12 | Gestures | P3 | **Partially addressed in M05.3** (wheel deltas are logical px in the runtime envelope with `horizontal_delta`; Linux buttons 6/7 and Shift axis-swap, Android `ACTION_SCROLL`; per-notch magnitude remains host-defined) | M05 | Wheel units host-defined; no smooth scrolling |
+| GST-13 | Gestures | P3 | Confirmed behaviour — **retained as documented policy in M05.3** (compositor write-back clamp unchanged; logical position never exceeds the current range) | M05 | Scroll offset clamping on shrink is lossy |
 | GST-14 | Gestures | P3 | **Policy defined in M05.1** (ADR-013: explicit documented migration, no `non_exhaustive`; editor-codigo migration recorded for M11) | M05.1→M11 | Public event/gesture enums break downstream exhaustive matches when variants are added (registered at M04 baseline) |
 | TST-F1 | Tests | P3 | **Fixed in M04** (grid anchored after real render) | M09 | Pacing test anchors synthetic grid to real render |
 | TST-F2 | Tests | P3 | Confirmed fragile | M09 | Reactive async tests sleep-poll real threads |
@@ -1160,6 +1160,10 @@ double-tap/pinch/multitouch/fling. Events carry no timestamps so timing
 recognizers aren't expressible. Fix: arena per framework-audit §8 (extend
 envelope with id/device/time, arbitrate in dispatch, timers via
 tick/frame_wait like tooltip). Acceptance: synthetic id+timestamp tests.
+*Resolution: recognizers in M05.2; the last missing piece — fling —
+landed in M05.3 as elapsed-time ballistic physics (ADR-019) driven
+from the arena velocity estimate, interruptible by a new contact and
+bounded across nested containers. GST-01 is closed.*
 
 **GST-02 — Pointer envelope lacks id/device/time (P2, confirmed structural, M05).**
 `runtime/event.rs:156-177` (Down/Move/Up: no id/device/timestamp);
@@ -1191,6 +1195,9 @@ wheel during slider capture ends session cleanly; subsequent Up inert.
 Clock from `now_hint` (dispatch/tick only) vs tick announcement path
 (`runtime/mod.rs:1530-1539,1802-1805`); flush/rebuild at idle freeze age.
 Fix: thread explicit now through snapshot or document tick-only semantics.
+*Status after M05.3: still open by design. New gesture/scroll
+deadlines use the anchored host clock (ADR-016, ADR-019) and do not
+depend on `hover_age`; unifying the hover clock remains future work.*
 
 **GST-07 — Slider press does not focus (P4, by-design, M05).**
 Opposite policies slider vs TextField (pinned by test). Arena design
@@ -1990,3 +1997,67 @@ Validation at `f56aee4`: workspace tests **789 default / 820 Vulkan**
 (zero failed; four ignored — three pre-existing documentation examples
 plus the measurement harness). `cargo check --workspace --all-targets`
 and Clippy `-D warnings` (default and `--features vulkan`) clean.
+
+## M05.3 resolutions — Scroll Engine, Physics & Virtualization
+
+Contracts: `docs/modernization/scroll-contract.md` (ADR-019/020) and
+`docs/modernization/virtualization-contract.md` (ADR-021), committed
+in `89e6262`. Implementation: `d60245e` (axis-aware canonical state,
+physics activities, `ScrollView`/`ScrollController`/`ScrollBar`,
+virtual-list anchoring, detector incarnations), `9e9f03b` (horizontal
+wheel in Linux/Android hosts), `e6803ce` (engine tests + Gallery),
+plus three device/suite-found fixes: `250b02a` (drag/wheel now
+publish metrics to observers), `d75045f` (enqueued controller
+commands wake the host through the shared wake callback), and
+`39f6545` (compositor intersects the full content extent, so the
+horizontal tail past one viewport width paints).
+
+- **One canonical scroll state (ADR-019).** Logical position plus
+  visual-only overscroll per container in the frame;
+  `Content::Scroll { id, direction, physics, child }` with per-axis
+  innermost-first consumption and remainder chaining (vertical,
+  horizontal, and cross-axis nesting). Bouncing converts unconsumed
+  remainder to overscroll (0.5 resistance, 120 px cap) and springs
+  back on elapsed time; `Never` blocks user scroll but not
+  programmatic commands. Fractional state with rounded effective
+  paint offsets and the GST-13 lossy write-back clamp are retained
+  and documented.
+- **Physics by elapsed time.** Exponential fling decay (τ=250 ms,
+  50 px/s minimum, 8000 px/s maximum, settle below 25 px/s), spring
+  and programmatic activities integrated in `tick`/`frame_wait`;
+  a new primary contact interrupts activities on the areas it lands
+  on. Settlement is sampling-rate independent by construction and
+  tested at multiple tick steps; the runtime returns to idle
+  (`frame_wait` none) after settling.
+- **Controller + metrics (ADR-020).** Clonable `ScrollController`
+  queues bounded commands drained at tick/flush; absent or replaced
+  containers drop commands by identity. Metrics observers fire only
+  on actual change, on every application path (drag, wheel,
+  commands, activities). `ScrollBar` is metrics-driven presentation
+  whose thumb drags through the controller.
+- **Virtualization (ADR-021).** Fixed-extent `VirtualList` keeps
+  O(1) window math and window-only construction (proven at 100,000
+  items, including at the far end), plus structural anchoring:
+  rows inserted/removed above the window shift the effective
+  offset and adjust the stored offset at commit. Variable extents
+  remain a documented deferred plan (estimated extents, measured
+  cache, prefix index, anchoring channel), not implemented.
+  Detector incarnations (§20) are enforced at fire time: a
+  removed-and-reinserted detector never inherits an in-flight
+  gesture by key alone.
+- **Device evidence** (POCO `e552b01b422a`, Gallery Scrolling
+  screen): vertical page drags, horizontal drag (boxes advance,
+  observer label follows), `Jump to end` (offset 1087 with the tail
+  window H13–H16 painted after `39f6545`), and `Animate to start`
+  all validated on the physical device across the three host
+  builds. Simultaneous multi-touch remains synthetic-sequence
+  evidence only (ADB limitation, unchanged).
+- **Baseline reconciliation.** A clean-worktree rerun at the M05.2
+  close (`855df6f`) measured **789 default / 832 Vulkan** executed,
+  superseding the 820 figure recorded above for `f56aee4`; the
+  M05.3 delta is therefore exactly the 12 new engine tests.
+
+Validation at `95a2c75`: workspace tests **801 default / 844 Vulkan**
+(zero failed; four ignored). `cargo check --workspace --all-targets`
+and Clippy `-D warnings` (default and `--features vulkan`) clean;
+zero external crate dependencies in the framework core.

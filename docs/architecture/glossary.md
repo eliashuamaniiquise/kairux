@@ -96,7 +96,27 @@ term as defined here and do not interchange paired concepts.
   existing callback/binding paths. The arena arbitrates; it does not
   hit-test or dispatch by itself.
 - **Scroll offset vs scroll physics.** The offset is the current
-  clamped position; physics (fling, spring, momentum) is M05.3.
+  clamped logical position (one canonical state per container,
+  ADR-019). Physics is runtime-owned motion applied to that state:
+  a **ballistic activity** (fling decay after release), a
+  **spring-back** (overscroll return), or a **programmatic
+  animation** (controller-driven). **Overscroll** is visual-only
+  displacement past either edge under bouncing physics; it never
+  enters the logical position. The write-back clamp on shrink
+  stays lossy by policy (GST-13).
+- **Scroll controller vs scroll container.** The container
+  (`ScrollView`) owns geometry and state in the frame; the
+  **controller** is a clonable programmatic handle whose queued
+  commands the runtime drains at tick/flush boundaries (ADR-020).
+  **Scroll metrics** are the published snapshot (offset, extents,
+  max offset, overscroll, activity) observers receive only on
+  change. A scrollbar is presentation over metrics plus
+  controller drags; it owns no scroll state.
+- **Anchoring (virtualization).** When items are inserted or
+  removed above the visible window, the stored offset is adjusted
+  by the same rows so the anchor item keeps its screen position
+  (ADR-021). Supported for fixed-extent lists; variable extents
+  remain a planned extension, not implemented.
 - **Plugin vs internal module.** Plugins are external, separately
   compiled extensions loaded by an application (none exist in
   core today). Internal modules are private source organization
