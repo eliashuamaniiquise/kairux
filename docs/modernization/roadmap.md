@@ -130,11 +130,12 @@ show subtree rebuilds skip unrelated subtrees; no second runtime exists.
 Status: **Step 1 completed** (RT-01/02/09 in M00.1; RT-04…08/10/11/
 15/17…21 + SEC-12 + ARQ-02 in M04, commits `aff2d15`…`eea463d`;
 final verification CPU 734 / Vulkan 777, zero warnings).
-**RT-22 partially implemented**: stage 1 (dirty-key capture)
-landed; retained subtree factories and registry slices are
-pending, so the exit criterion above is not yet met for
-subtree skipping. One runtime, one store throughout; no second
-runtime was introduced.
+**RT-22 completed for explicit retained boundaries in M04.3**:
+dirty-key capture (stage 1) plus retained factories, owner-tagged
+registries and the regional planner now skip unrelated subtrees with
+measured execution counts. One runtime, one store throughout; no
+second runtime was introduced. Boundaries using focus, LayoutBuilder
+or virtual windows keep the recorded root fallback.
 
 ### M04.2 — Component Identity & Declarative Events
 
@@ -143,12 +144,16 @@ mounted callback sites, typed functions and multi-pass retention rollback
 are implemented. See ADR-006/007, `reactive-runtime-contract.md` and the
 Reactive State & Services Gallery counters.
 
-### M04.3 — Entry requirements only
+### M04.3 — Granular Component Rebuilding (completed)
 
-Not started. Require repeatable owned inputs, position and inherited
-context, regional dependency mapping, transactional registry replacement
-and safe root fallback as specified in `reactive-runtime-contract.md`.
-RT-22 remains open until build counts demonstrate unrelated subtree skipping.
+Baseline `39c2ae1` (743 default / 786 Vulkan). ADR-008 retained
+boundaries, owner-tagged registries, the regional planner with recorded
+root fallback, and execution-count diagnostics are implemented and
+verified in `tests/regional.rs` and the Gallery keyed counters
+(converted to retained boundaries). Build-only measurement (40-counter
+app, debug, CPU config): regional median 0.106 ms vs root 1.281 ms;
+no FPS or rasterization claim follows. Layout and rasterization remain
+whole-tree operations.
 
 ## M05 — Gesture & Scroll Engine
 

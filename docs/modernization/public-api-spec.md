@@ -96,6 +96,10 @@ One trait, one runtime, three entries onto the same path:
 - Stateful constructors require identity positionally
   (`new(key, button_id)`); `Button` identity is optional via
   `.id()`/`.on_click()` or `.callback()` — without a route it is inert.
+- Retained boundaries (M04.3, ADR-008): `ctx.retained(name, factory)`
+  stamps an explicit boundary key on the subtree root. It is distinct
+  from widget/state keys and from event identities; duplicates in one
+  pass reject the build, and an unmounted boundary is an error.
 
 ## 6. Events contract (spec §8)
 
@@ -115,6 +119,9 @@ One dispatch architecture (unchanged): `Runtime` dispatch → bindings or
    event is distinct from local widget state. `with_component` establishes
    an explicit instance; `local_key` and `WidgetKey::child` derive absolute
    keys. Duplicate sites reject the pass; replacement is transactional.
+   Inside a retained boundary, replacement is regional: only entries
+   owned by the rebuilt subtree are swapped, unrelated bindings and
+   identities survive untouched (reactive-runtime-contract.md).
 
 ## 7. `ui!` specification (implemented in M02)
 
@@ -209,7 +216,8 @@ so M07 does not break imports again.
   (done; entry criterion for M02 was met).
 - `ui!` parser/expansion → **M02**; contextual callbacks and
   identity allocator/scope limits → **M04.2** (implemented).
-- Granular rebuild → **M04** (RT-22 staging in roadmap).
+- Granular rebuild → **M04.3** (implemented for explicit retained
+  boundaries, ADR-008; root fallback remains the general path).
 - Control/theme completion (`themed()` unification API-20, animated
   modifier dedup API-19, `ColorA` acceptance API-24, token units API-23)
   → **M07**.

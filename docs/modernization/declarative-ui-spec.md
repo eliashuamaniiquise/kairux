@@ -183,7 +183,8 @@ diagnose control-flow children — wrap them in a `Column`.
 `Expanded`, `Flexible`, `Positioned`) take exactly one child from
 braces or one positional arg and do not accept `if`/`for` there.
 `VirtualList` is not registered and keeps its visible-window
-contract untouched (no granular rebuild; that is M04).
+contract untouched. Granular rebuilding is a runtime contract
+(`ctx.retained`, §9), not macro state.
 
 ## 9. Custom components
 
@@ -198,8 +199,27 @@ names expand generically and rustc validates the contract:
   it must return a builder/`View` (`View` itself satisfies both
   build paths).
 
-A `#[component]` attribute is deferred (not needed for M02
-acceptance; adding it later must not change these conventions).
+A `#[component]` attribute was evaluated in M04.3 and is **not**
+implemented: it would only shorten syntax (ADR-008). Independently
+rebuildable components use the runtime API instead — `ctx.retained`
+with a repeatable factory, which may itself use `ui!(ctx; …)`:
+
+```rust
+use kairux::prelude::*;
+pub fn counter(ctx: &mut BuildContext, name: &str) -> View {
+    ctx.retained(name, |ctx| {
+        let count = ctx.signal(&ctx.local_key("count"), || 0u32);
+        let label = format!("Count: {}", ctx.observe(&count));
+        ui!(ctx; Button(label) {
+            on_click: move || count.update(|n| *n += 1)
+        })
+    })
+}
+```
+
+This is the `BuildContext::retained` doctest. Ordinary components
+keep rebuilding with their parent; only boundaries declared with
+`retained` rebuild independently. The macro grammar is unchanged.
 
 ## 10. Diagnostics
 

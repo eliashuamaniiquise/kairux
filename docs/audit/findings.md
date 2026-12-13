@@ -67,7 +67,7 @@ register as audited; resolution status lives in the table's Status column.
 | RT-19 | Runtime | P4 | **Fixed in M04** (`aff2d15`) | M04 | Poisoned pending mutex silently drops invalidations |
 | RT-20 | Runtime | P4 | **Fixed in M04** (`6c6940e`) | M04 | Focus restore consumed when target absent; dup button destinations |
 | RT-21 | Runtime | P4 | **Fixed in M04** (`aff2d15`, documented + debug reentrancy guards) | M04 | User closures run under Signal/Computed locks |
-| RT-22 | Runtime | P3 | Partially implemented (stage 1 dirty capture in M04, `eea463d`; retained factories pending) | M04+ | No granular rebuild (07E deferred) |
+| RT-22 | Runtime | P3 | **Fixed in M04.3** (ADR-008, `40aa23d`; explicit retained boundaries, recorded root fallback for focus/LayoutBuilder/virtual-window boundaries) | M04.3 | No granular rebuild (07E deferred) |
 | LAY-01 | Layout | P2 | **Fixed in M03** (`f616144`) | M03 | Minimum constraints never propagated |
 | LAY-02 | Layout | P2 | **Fixed in M03** (`f616144`) | M03 | Width-0 sentinel conflates unbounded with zero |
 | LAY-03 | Layout | P2 | **Fixed in M03** (`f616144` + `dcae87e` inspector-vs-constraints) | M03 | Height effectively unbounded outside Box/SafeArea |
@@ -1790,3 +1790,48 @@ Workspace all-targets check and Clippy with `-D warnings` in default and
 Vulkan configurations passed. The dependency tree contains only the
 framework and its internal macro crate. The scoped counter and contextual
 actions examples also compiled against the local library with stable Rust.
+
+## M04.3 resolutions — Granular Component Rebuilding
+
+Baseline `39c2ae1`. ADR-008 in `docs/modernization/component-contract.md`;
+contract in `docs/modernization/reactive-runtime-contract.md`.
+
+- **RT-22 — Fixed for explicit retained boundaries.** Owner-tagged
+  registries, cell-to-owner planner index, marked subtree replacement in
+  the existing tree, per-boundary transactional commit (registries,
+  allocator merge, recomputed global retention) and recorded root
+  fallback. `tests/regional.rs` proves with execution counters: single
+  counter updates skip root and sibling; shared signals rebuild exactly
+  their subscribers; nested ancestor/descendant requests deduplicate;
+  failed regional builds preserve the applied region and binding;
+  invalidation during execution is consumed in bounded rounds; worker
+  completion rebuilds only the async region; parent properties, local
+  theme and scoped services stay correct across regional rebuilds.
+- **Explicit limits, not hidden**: boundaries registering focus
+  destinations, LayoutBuilders or virtual windows, targets intersecting
+  live-layout/live-text patches, focused keys claimed by a target, any
+  root-owned dependency, unowned identities and duplicate explicit
+  bindings fall back to the root rebuild with a recorded reason.
+  Layout recalculation and rasterization remain whole-tree; no FPS or
+  percentage claim is made from build-only timings.
+- **Measurements** (build timer only, debug profile, CPU backend
+  config, 40 retained counters, 15 samples each after warmup):
+  regional median 0.106 ms / p95 0.168 ms versus forced root median
+  1.281 ms / p95 1.847 ms; root executions unchanged during the regional
+  loop, sibling factory executions unchanged, 0 fallbacks, 40 retained
+  factories. Harness: `regional_build_measurements` (ignored test).
+- **Physical Android evidence** (POCO `e552b01b422a`, arm64, Adreno 619;
+  Gallery reports Vulkan, host resize logs report CPU mirror — no direct
+  presentation claim): tapping Amber advanced only Amber's factory
+  counter and the shared-total region while the displayed root-build
+  count stayed unchanged; Reverse and Restore took the root path,
+  preserving Amber's count, resetting restored Blue to 0 and keeping
+  the shared total. Screenshots: `/tmp/opencode/m43-reactive.png`,
+  `m43-amber3.png`, `m43-restored2.png`.
+
+Validation at `1708d2b`: workspace tests **754 default / 797 Vulkan**
+(zero failed; four ignored — three pre-existing documentation examples
+plus the measurement harness). Workspace all-targets check and Clippy
+with `-D warnings` in default and Vulkan configurations passed; the
+dependency tree still contains only the framework and its internal
+macro crate.

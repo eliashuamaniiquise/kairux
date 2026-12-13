@@ -99,6 +99,22 @@ obligations** for M11 (and the reason M01 kept every old path working):
   `StateError` must handle `EventCapacity`. See ADR-007.
 - Diagnostics are English. Match structured errors instead of strings.
   No application dependency or external executor is required.
+
+## 3e. M04.3 changes
+
+- Additive only: `BuildContext::retained(name, factory)` plus runtime
+  metric getters and `DiagnosticsInfo` counter fields. Existing
+  components, `ui!` declarations, keys and bindings need no migration;
+  applications without `retained` keep exact root-rebuild behavior.
+- To opt in, wrap one component instance per boundary in a repeatable
+  factory capturing owned/shared inputs (`Signal`, `Arc` services,
+  copied properties). Parent property changes flow by re-registering
+  the factory during the parent's own rebuild; never capture borrowed
+  build inputs. Focus destinations, LayoutBuilders and virtual windows
+  inside a boundary keep that boundary on the root path (recorded
+  fallback), so no behavior changes silently.
+- Exhaustive matches on `StateError` must handle the additive
+  `RetainedNotMounted` variant.
 | `extern crate self as kairux;` (lib.rs) | Internal | Lets generated `::kairux::…` paths resolve inside the crate; renamed-dependency use is a documented limitation |
 
 ## 4. Compatibility verification performed in M01

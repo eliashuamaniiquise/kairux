@@ -98,6 +98,16 @@ term as defined here and do not interchange paired concepts.
 - **Event identity**: a `ButtonId` routed by the dispatcher. A managed
   callback site has a mounted incarnation; removal retires its number.
   A binding is the current handler, not the identity itself.
+- **Retained boundary**: an explicit `ctx.retained` declaration whose
+  repeatable factory the runtime may rerun without rebuilding the root.
+  Its key is a boundary identity, distinct from widget, cell and event
+  identities above.
+- **Regional rebuild**: replacing one boundary's subtree and its owned
+  registry entries in the existing tree. It is composition work only —
+  not localized layout, damage or rasterization.
+- **Root fallback**: a recorded planner decision to rebuild the whole
+  root instead of a regional plan. A fallback root execution is never
+  reported as a regional rebuild.
 
 - **Build**: one execution of `build_with_context` producing a
   root `View` plus a `BuildOutcome` (registries, subscriptions,

@@ -163,8 +163,10 @@ above (measured sizes, constraints), which layout itself needs.
   store an empty map silently. Duplicate builder keys are a build error
   (`DuplicateKey`), like duplicate state claims. Keys whose builders
   disappear are pruned from the recorded map on the next applied build.
-- Identity/state preservation is the existing transactional claim system;
-  no granular rebuild is implied (M04).
+- Identity/state preservation is the existing transactional claim system.
+  M04.3 retained boundaries exist, but any tree containing LayoutBuilders
+  keeps the root rebuild path (recorded fallback), so this convergence
+  loop is unchanged.
 
 ## ADR-L7 — Unit compatibility (LAY-21)
 
