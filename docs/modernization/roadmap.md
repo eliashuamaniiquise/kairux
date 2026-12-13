@@ -168,7 +168,7 @@ Consolidated evidence: `docs/modernization/m04-acceptance-report.md`.
 LayoutBuilder and virtual-window boundaries stay on the root path) are
 recorded with their phases in that report.
 
-## M05 — Gesture & Scroll Engine
+### M05 — Gesture & Scroll Engine
 
 Goal: unified pointer envelope + arena on the existing dispatch (no
 parallel event system). Envelope gains id/device/time (GST-02); arena
@@ -183,6 +183,19 @@ policy revisited with arena data (GST-07).
 Exit: synthetic pointer-sequence tests (ids+timestamps) for
 tap/long-press/double-tap/pinch/drag-scroll; parity across
 host-neutral tests; device spot-check on Android.
+
+#### M05.1 — Pointer Input & Gesture Arena (completed)
+
+Baseline `6b9e400` (767 default / 810 Vulkan). Normalized envelope
+(`PointerId`/device/`time_us`/modifiers on every pointer event),
+per-contact arena arbitrating tap vs axis-drag vs vertical scroll
+with deterministic rules, host translation-only Android/Linux paths,
+GST-08 capture policy decided, GST-10 fixed, GST-14 compatibility
+policy applied (ADR-013). Contracts:
+`docs/modernization/input-contract.md` and `gesture-contract.md`.
+Physical multi-touch remains synthetic-sequence evidence only;
+pinch/rotation/long-press/double-tap recognizers and public gesture
+APIs belong to M05.2, scroll physics to M05.3.
 
 ## M06 — Rendering & Composition
 

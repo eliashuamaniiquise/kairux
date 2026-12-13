@@ -181,19 +181,19 @@ register as audited; resolution status lives in the table's Status column.
 | UI-05 | ui! | P2 | **Enforced** (ADR-002, ADR-006/007); explicit component scopes and bounded event sites in M04.2 | M01→M04.2 | Identity policy forbids auto-derived hierarchy keys |
 | UI-06 | ui! | P3 | **Decided in M02**: std-only `proc_macro` parser in `kairux-macros` (zero deps) | M02 | Zero-dep std-only proc-macro limits diagnostics |
 | GST-01 | Gestures | P2 | By-design absent | M05 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
-| GST-02 | Gestures | P2 | Confirmed structural | M05 | Pointer envelope lacks id/device/time |
-| GST-03 | Gestures | P2 | Confirmed | M05 | Drag-scroll/wheel parity is single-host |
+| GST-02 | Gestures | P2 | **Fixed in M05.1** (`3a0547e`, normalized envelope: PointerId/device/time_us/modifiers on every pointer event) | M05.1 | Pointer envelope lacks id/device/time |
+| GST-03 | Gestures | P2 | **Fixed for drag-scroll in M05.1** (runtime arena; Android/Linux translate only; wheel deltas remain host-defined, GST-12/M05.3) | M05.1 | Drag-scroll/wheel parity is single-host |
 | GST-04 | Gestures | P2 | **Fixed in M00.1** (`6282d01`) | M05 | Nested scroll: remainder discarded; doc contradicted code |
-| GST-05 | Gestures | P3 | Confirmed | M05 | Scroll/resize clear press bypassing session cleanup |
+| GST-05 | Gestures | P3 | **Fixed in M05.1** (wheel takeover clears capture session and rejects tap/drag participants) | M05.1 | Scroll/resize clear press bypassing session cleanup |
 | GST-06 | Gestures | P3 | Confirmed | M05 | `hover_age` two-clocks staleness |
 | GST-07 | Gestures | P4 | By-design | M05 | Slider press does not focus (opposite of TextField) |
-| GST-08 | Gestures | P3 | Confirmed behaviour | M05 | Capture monopolizes vertical drag; no scroll escape |
+| GST-08 | Gestures | P3 | **Decided in M05.1**: vertical-dominant drags are losable to scroll (arena policy ADR-012/014, tested) | M05.1 | Capture monopolizes vertical drag; no scroll escape |
 | GST-09 | Gestures | P4 | Confirmed | M05 | Hover device fidelity (hard-coded Mouse leave; eraser merged) |
-| GST-10 | Gestures | P3 | Confirmed | M05 | Linux held-drag emits Hover while pressed |
+| GST-10 | Gestures | P3 | **Fixed in M05.1** (Linux sends PointerMove while pressed; runtime ignores hover during any active contact) | M05.1 | Linux held-drag emits Hover while pressed |
 | GST-11 | Gestures | P3 | Confirmed | M05 | Hit shape is rectangle-only |
 | GST-12 | Gestures | P3 | Confirmed | M05 | Wheel units host-defined; no smooth scrolling |
 | GST-13 | Gestures | P3 | Confirmed behaviour | M05 | Scroll offset clamping on shrink is lossy |
-| GST-14 | Gestures | P3 | Confirmed | M05 | Public event/gesture enums break downstream exhaustive matches when variants are added (registered at M04 baseline) |
+| GST-14 | Gestures | P3 | **Policy defined in M05.1** (ADR-013: explicit documented migration, no `non_exhaustive`; editor-codigo migration recorded for M11) | M05.1→M11 | Public event/gesture enums break downstream exhaustive matches when variants are added (registered at M04 baseline) |
 | TST-F1 | Tests | P3 | **Fixed in M04** (grid anchored after real render) | M09 | Pacing test anchors synthetic grid to real render |
 | TST-F2 | Tests | P3 | Confirmed fragile | M09 | Reactive async tests sleep-poll real threads |
 | TST-F3 | Tests | P4 | Confirmed fragility (low) | M09 | Synthetic ticks anchored at real `Instant::now()` |
@@ -1881,6 +1881,55 @@ Corrections in `646d768`, acceptance coverage in `ed596cd`.
   via CPU mirror (M06); residual Android lifecycle edges (M10).
 
 Validation at `ed596cd`: workspace tests **767 default / 810 Vulkan**
+(zero failed; four ignored — three pre-existing documentation examples
+plus the measurement harness). `cargo check --workspace --all-targets`
+and Clippy `-D warnings` (default and `--features vulkan`) clean; the
+dependency tree still contains only the framework and its internal
+macro crate.
+
+## M05.1 resolutions — Pointer Input & Gesture Arena
+
+Contracts: `docs/modernization/input-contract.md` (ADR-010…013) and
+`docs/modernization/gesture-contract.md` (ADR-014). Implementation:
+`3a0547e` (envelope + arena), `30f7523` (hosts), `9a6ed78` (tests +
+Gallery), `5b13822` (finger-follow sign + Android action-index bits).
+
+- **GST-02 — Fixed.** Every pointer event now carries stable
+  `PointerId`, `PointerDevice`, monotonic `time_us` and modifiers.
+  Android supplies its stable per-contact ids (never array indices),
+  tool types, event time and meta state; Linux supplies X11 time and
+  modifier masks. No platform measurement is fabricated (pressure is
+  not represented).
+- **Gesture Arena — implemented and arbitrating.** Per-contact
+  arenas register tap / axis-drag / vertical-scroll participants
+  from the initial hit path; first claim wins deterministically
+  (registration order, dominant axis, vertical tie-break), losers are
+  rejected permanently, and rejected taps never click.
+  `tests/gesture_arena.rs` proves tap preservation, tap cancellation
+  by scroll, slider capture continuity/horizontal win, vertical
+  takeover revoking capture (GST-08 policy), excursion rejection,
+  independent simultaneous sequences, cancel cleanup, hover-under-
+  press suppression (GST-10), nested remainder chaining through the
+  drag path (GST-04), and configurable slop.
+- **GST-03/05/08/10 — Fixed/decided** as recorded in the register.
+- **GST-14 — Policy applied (ADR-013).** The envelope extension is a
+  documented source break with constructor migration helpers; all
+  in-repo sites migrated mechanically. `editor-codigo` migration is
+  recorded for M11; secondary repositories untouched.
+- **Physical Android evidence** (POCO `e552b01b422a`, arm64, Adreno
+  619; Gallery identifies Vulkan, presentation is CPU mirror per
+  M06): cold start renders; finger-follow vertical drags scroll the
+  overview and inner regions; the Gallery arena demo counts a tap
+  (`Arena clicks: 1`) and scrolls its box on a button-start drag
+  without a second count. Simultaneous-contact independence is
+  proven at the contract level with synthetic sequences —
+  **not** claimed as physical multi-touch validation (ADB `input`
+  generates only sequential single-pointer events).
+- One real defect was caught by device validation: the first arena
+  build inverted the scroll delta sign (dragging up did not scroll);
+  fixed finger-follow in `5b13822` and re-verified on device.
+
+Validation at `42e2bcd`: workspace tests **777 default / 820 Vulkan**
 (zero failed; four ignored — three pre-existing documentation examples
 plus the measurement harness). `cargo check --workspace --all-targets`
 and Clippy `-D warnings` (default and `--features vulkan`) clean; the

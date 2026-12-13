@@ -123,6 +123,16 @@ One dispatch architecture (unchanged): `Runtime` dispatch → bindings or
    owned by the rebuilt subtree are swapped, unrelated bindings and
    identities survive untouched (reactive-runtime-contract.md).
 
+**Pointer envelope (M05.1)**: every pointer event carries a stable
+`PointerId`, `PointerDevice`, monotonic `time_us` and `KeyModifiers`
+(ADR-010/011 in `input-contract.md`). Contacts are arbitrated by the
+runtime gesture arena — tap vs axis-drag vs vertical scroll, first
+claim wins, rejected taps never click (`gesture-contract.md`,
+ADR-014). This extension is a documented source break with
+constructor migration helpers; see ADR-013 and `api-migration.md` §3f
+(GST-14). Movement thresholds are logical pixels
+(`Runtime::set_touch_slop`, default 14).
+
 ## 7. `ui!` specification (implemented in M02)
 
 Normative document: `declarative-ui-spec.md`. The M01 contracts
