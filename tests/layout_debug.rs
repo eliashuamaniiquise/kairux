@@ -906,6 +906,90 @@ fn oscillating_builder_terminates_within_correction_bound() {
     );
 }
 
+struct VirtualHeightApp {
+    flex: bool,
+    built: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Application for VirtualHeightApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let built = self.built.clone();
+        let mut list = kairux::VirtualList::new(key("vl"), ScrollId(88))
+            .item_count(100)
+            .item_height(20)
+            .item_builder(move |index, _ctx| {
+                built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                bx(GREEN, 40, 20).semantics(
+                    kairux::SemanticsDesc::new(kairux::AccessibilityRole::ListItem)
+                        .label(index.to_string()),
+                )
+            });
+        if self.flex {
+            list = list.flex(1);
+        }
+        Column::new().child_ctx(ctx, list).build()
+    }
+}
+
+#[test]
+fn virtual_list_height_follows_flex_allotment() {
+    // LAY-16 (M03): a flex VirtualList takes its measured
+    // allotment (180px frame) instead of the 320 default;
+    // a non-flex one keeps 320.
+    use kairux::AccessibilityRole;
+    let cfg = || -> AppConfig {
+        "width = 200\nheight = 180\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse()
+            .unwrap()
+    };
+
+    let built = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut runtime = Runtime::new(
+        cfg(),
+        VirtualHeightApp {
+            flex: true,
+            built: built.clone(),
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    let list_node = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| n.role == AccessibilityRole::List)
+        .expect("list semantics");
+    assert_eq!(list_node.bounds.3, 180.0, "flex list takes the allotment");
+    let calls = built.load(std::sync::atomic::Ordering::SeqCst);
+    // Two build passes (initial + LayoutBuilder correction)
+    // each build ~11 window rows (180/20 + overscan); the
+    // 320 default would build ~18 per pass.
+    assert!(calls <= 24, "window must stay bounded, built {calls} rows");
+
+    let built_static = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut runtime = Runtime::new(
+        cfg(),
+        VirtualHeightApp {
+            flex: false,
+            built: built_static,
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    let list_node = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| n.role == AccessibilityRole::List)
+        .expect("list semantics");
+    assert_eq!(
+        list_node.bounds.3, 320.0,
+        "non-flex list keeps the 320 default"
+    );
+}
+
 #[test]
 fn gallery_layout_screen_fits_viewport_widths() {
     // §8 matrix: the Layout screen (with its intentional

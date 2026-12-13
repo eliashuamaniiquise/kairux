@@ -215,6 +215,10 @@ impl ViewModifiers {
         self.flex = Some(weight);
     }
 
+    pub(crate) fn flex_value(&self) -> u32 {
+        self.flex.unwrap_or(0)
+    }
+
     pub(crate) fn set_main_alignment(&mut self, alignment: MainAxisAlignment) {
         self.main_alignment = Some(alignment);
     }

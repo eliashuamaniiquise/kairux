@@ -45,9 +45,12 @@
 //! misma pasada. Sin `item_key`, la limpieza es por política
 //! (LRU acotada o al desmontar la lista).
 //!
-//! Limitación del motor actual: no propaga restricciones de
-//! alto, así que el alto del viewport se declara con
-//! `.height(..)` (píxeles lógicos). Sin `.height`, 320.
+//! Viewport height (Phase M03, LAY-16): an explicit
+//! `.height(..)` wins. Without it, a flex-weighted list
+//! (`flex(1)` or more) takes its measured allotment via
+//! the LayoutBuilder constraint pass (fallback: available
+//! viewport height on the first build, 320 when unbounded);
+//! a non-flex list keeps the historical 320 default.
 
 use std::collections::HashSet;
 
@@ -119,7 +122,7 @@ pub struct VirtualList {
     scroll_id: ScrollId,
     item_count: usize,
     item_height: usize,
-    height: usize,
+    height: Option<usize>,
     overscan: usize,
     retention: StateRetention,
     removed_item_keys: Vec<String>,
@@ -135,7 +138,7 @@ impl VirtualList {
             scroll_id,
             item_count: 0,
             item_height: 40,
-            height: 320,
+            height: None,
             overscan: 2,
             retention: StateRetention::KeepVisited,
             removed_item_keys: Vec::new(),
@@ -156,9 +159,11 @@ impl VirtualList {
         self
     }
 
-    /// Alto del viewport en píxeles lógicos.
+    /// Explicit viewport height in logical px. Without
+    /// it, flex-weighted lists take their measured
+    /// allotment (LAY-16) and others default to 320.
     pub fn height(mut self, height: usize) -> Self {
-        self.height = height;
+        self.height = Some(height);
         self
     }
 
@@ -209,20 +214,44 @@ impl VirtualList {
         visible_range(
             offset,
             self.item_height.max(1),
-            self.height,
+            self.height.unwrap_or(320),
             self.overscan,
             self.item_count,
         )
     }
 
     pub fn build(mut self, ctx: &mut BuildContext) -> View {
+        // LAY-16 (Phase M03): explicit height wins; flex
+        // lists take their measured allotment through the
+        // LayoutBuilder constraint pass (probe key derives
+        // deterministically from the list key); everything
+        // else keeps the historical 320 default.
+        if let Some(height) = self.height {
+            return self.build_with_height(ctx, height);
+        }
+        if self.modifiers.flex_value() == 0 {
+            return self.build_with_height(ctx, 320);
+        }
+        let probe_key = WidgetKey::new(self.key.scope(), format!("{}#viewport", self.key.name()));
+        let viewport_h = match ctx.layout_constraints(&probe_key) {
+            Some(recorded) => recorded.max_height.unwrap_or(320),
+            None => ctx.viewport_constraints().max_height.unwrap_or(320),
+        }
+        .max(1);
+        let probe =
+            super::LayoutBuilder::new(probe_key, |_c| crate::column([])).build_with_context(ctx);
+        let view = self.build_with_height(ctx, viewport_h);
+        Column::new().child(probe).child(view).build()
+    }
+
+    fn build_with_height(mut self, ctx: &mut BuildContext, viewport_h: usize) -> View {
         let row_height = self.item_height.max(1);
         let total_height = self.item_count.saturating_mul(row_height);
         // Offset efectivo: clampeado al rango válido para el
         // contenido actual (si item_count encogió, el snapshot
         // puede traer un offset mayor: la ventana se calcula
         // sobre el offset válido, sin pantalla vacía).
-        let max_offset = total_height.saturating_sub(self.height);
+        let max_offset = total_height.saturating_sub(viewport_h);
         let offset = ctx.scroll_offset(self.scroll_id).min(max_offset);
 
         let _ = ctx.state::<VirtualListState>(&self.key, VirtualListState::default);
@@ -234,7 +263,13 @@ impl VirtualList {
             .map(|s| s.tick)
             .unwrap_or(1);
 
-        let (first, end) = self.visible_range(offset);
+        let (first, end) = visible_range(
+            offset,
+            row_height,
+            viewport_h,
+            self.overscan,
+            self.item_count,
+        );
 
         // Construir solo la ventana, absorbiendo las claves
         // nuevas reclamadas por cada fila.
@@ -305,7 +340,7 @@ impl VirtualList {
                 first,
                 end,
                 row_height,
-                viewport_height: self.height,
+                viewport_height: viewport_h,
                 overscan: self.overscan,
                 item_count: self.item_count,
             },
@@ -333,7 +368,7 @@ impl VirtualList {
         }
         let scrolled = vertical_scroll(self.scroll_id, content.build()).mark_virtualized();
         let view = SizedBox::new()
-            .height(self.height)
+            .height(viewport_h)
             .child(scrolled)
             .build()
             .semantics(crate::widgets::SemanticsDesc::new(
