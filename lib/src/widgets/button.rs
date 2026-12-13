@@ -13,8 +13,8 @@ const LEGACY_LABEL_COLOR: Color = Color(22, 47, 43);
 
 /// Declarative button.
 ///
-/// Identity is always explicit (`id`): no automatic IDs are
-/// generated. Without `id` (or with `enabled(false)`) the
+/// Use an explicit `id` or register an owned `callback`.
+/// Without either (or with `enabled(false)`) the
 /// result is a non-clickable container with the same visual
 /// structure; the application receives no `on_click`. The
 /// default label is the `Text::new` one, stylable with
@@ -78,7 +78,7 @@ impl Button {
 
     /// Alias of [`Button::id`] named for event syntax
     /// (Phase M01, §8 of the spec): `Button::new("Start").on_click(START)`
-    /// is the const-id routing form the future `ui!` macro
+    /// is the const-id routing form the `ui!` macro
     /// expands to. State-bound closures go through
     /// `BuildContext::bind_button` instead; there is one
     /// dispatch architecture, not two.
@@ -86,9 +86,28 @@ impl Button {
         self.id(id)
     }
 
-    /// Binds an owned callback at this source site in the current
+    /// Binds an owned callback at a stable local event site in the current
     /// component. Repeated sites require distinct component scopes.
-    pub fn callback(mut self, ctx: &mut BuildContext, site: &str, handler: impl FnMut() + Send + 'static) -> Self {
+    /// The `ui!` macro supplies the site's source location.
+    ///
+    /// ```
+    /// use kairux::prelude::*;
+    /// fn counter(ctx: &mut BuildContext, name: &str) -> View {
+    ///     ctx.with_component(name, |ctx| {
+    ///         let count = ctx.signal(&ctx.local_key("count"), || 0u32);
+    ///         let label = format!("Count: {}", ctx.observe(&count));
+    ///         ui!(ctx; Button(label) {
+    ///             on_click: move || count.update(|n| *n += 1)
+    ///         })
+    ///     })
+    /// }
+    /// ```
+    pub fn callback(
+        mut self,
+        ctx: &mut BuildContext,
+        site: &str,
+        handler: impl FnMut() + Send + 'static,
+    ) -> Self {
         self.id = Some(ctx.register_callback(site, handler));
         self.callback = true;
         self

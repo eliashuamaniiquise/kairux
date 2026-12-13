@@ -100,7 +100,7 @@ impl<A: Application> Runtime<A> {
         if let Some(binding) = self.bindings.iter_mut().find(|b| b.id() == id) {
             return (binding.invoke(&mut self.store), false);
         }
-        if self.store.retired_event(id) {
+        if self.store.managed_event(id) {
             return (false, false);
         }
         self.application.on_click(id);
@@ -324,6 +324,11 @@ impl<A: Application> Runtime<A> {
                 let Some(button_id) = node.button_id else {
                     return false;
                 };
+                if self.store.managed_event(button_id)
+                    && !self.bindings.iter().any(|binding| binding.id() == button_id)
+                {
+                    return false;
+                }
                 let (x, y, w, h) = node.bounds;
                 let cx = (x + w / 2.0).max(0.0) as usize;
                 let cy = (y + h / 2.0).max(0.0) as usize;

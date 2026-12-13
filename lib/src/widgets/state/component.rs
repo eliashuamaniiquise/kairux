@@ -20,11 +20,26 @@ pub(crate) struct EventAllocator {
 }
 
 impl StateStore {
+    /// Live-layout patches run outside component binding registration.
+    /// They cannot install managed IDs or remove their owning regions.
+    pub(crate) fn validate_live_patch(old: &View, new: &View) -> Result<(), StateError> {
+        let mut mounted = HashSet::new();
+        let mut enabled = HashSet::new();
+        let mut legacy = None;
+        collect(old, &mut mounted, &mut enabled, &mut legacy)?;
+        legacy = None;
+        collect(new, &mut mounted, &mut enabled, &mut legacy)?;
+        if let Some(id) = legacy.or_else(|| mounted.into_iter().next()) {
+            return Err(StateError::DuplicateBinding(id));
+        }
+        Ok(())
+    }
+
     pub(crate) fn commit_events(&mut self, events: EventAllocator) {
         self.events = events;
     }
 
-    pub(crate) fn retired_event(&self, id: ButtonId) -> bool {
+    pub(crate) fn managed_event(&self, id: ButtonId) -> bool {
         self.events.issued != 0 && reserved(id)
     }
 }

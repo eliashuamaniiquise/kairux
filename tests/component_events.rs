@@ -91,6 +91,7 @@ impl Application for Actions {
                     on_click: move || { hits.fetch_add(step, Ordering::SeqCst); }
                 }
                 Button("Panic") { callback: typed_handler }
+                Button("Remove") { on_click: ButtonId(17) }
             })
         });
         match mode {
@@ -108,19 +109,63 @@ impl Application for Actions {
                 )],
                 ButtonId(39),
             ),
-            _ => view,
+            _ => view.live_region("actions"),
         }
     }
 
-    fn on_click(&mut self, _: ButtonId) {
-        panic!("stale callback fell through to application");
+    fn on_click(&mut self, id: ButtonId) {
+        assert_eq!(
+            id,
+            ButtonId(17),
+            "stale callback fell through to application"
+        );
+        self.mode.set("removed");
     }
+}
+
+#[test]
+fn stale_frame_cannot_route_removed_events_before_the_next_paint() {
+    let mut rt = runtime(Actions::default());
+    let original = node(&rt, "Save");
+    let remove = node(&rt, "Remove");
+    assert!(rt.perform_semantics_action(remove.id, SemanticsAction::Activate));
+    assert!(!rt.perform_semantics_action(original.id, SemanticsAction::Activate));
+    let (x, y, width, height) = original.bounds;
+    let point = ((x + width / 2.0) as usize, (y + height / 2.0) as usize);
+    rt.pointer_down(point.0, point.1);
+    rt.pointer_up(point.0, point.1);
+    assert_eq!(Arc::strong_count(&rt.application().hits), 1);
+}
+
+#[test]
+fn callback_budget_rejects_overflow_and_repeated_sites_require_scopes() {
+    let mut store = kairux::widgets::StateStore::default();
+    let mut ctx = BuildContext::new(&mut store);
+    for i in 0..4096 {
+        let _ = Button::new("item").callback(&mut ctx, &i.to_string(), || {});
+    }
+    assert!(ctx.error().is_none());
+    let _ = Button::new("extra").callback(&mut ctx, "extra", || {});
+    assert_eq!(
+        ctx.error(),
+        Some(&kairux::widgets::StateError::EventCapacity)
+    );
+    drop(ctx);
+    let mut ctx = BuildContext::new(&mut store);
+    for _ in 0..2 {
+        let _ = Button::new("duplicate").callback(&mut ctx, "same", || {});
+    }
+    assert!(matches!(
+        ctx.error(),
+        Some(kairux::widgets::StateError::DuplicateBinding(_))
+    ));
 }
 
 #[test]
 fn replacement_rollback_disabled_modal_and_cleanup() {
     let mut rt = runtime(Actions::default());
     let original = node(&rt, "Save");
+    assert!(rt.patch_live_layout("actions", "text - Replaced").is_err());
     rt.application().step.set(4);
     rt.rebuild().unwrap();
     assert_eq!(node(&rt, "Save").button_id, original.button_id);

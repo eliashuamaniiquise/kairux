@@ -144,7 +144,7 @@ fn keyed_counters(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
         let sum = ctx.observe(&total);
         let toggle = if show { "Remove Blue" } else { "Restore Blue" };
         let content = crate::ui!(ctx; Column {
-            spacing: 6,
+            spacing: 6.0,
             Text(format!("Shared total: {sum}"))
             for (name, step) in items {
                 if show || name != "Blue" {

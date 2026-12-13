@@ -1074,9 +1074,11 @@ impl<A: Application> Runtime<A> {
             .root
             .find_live_region(name)
             .ok_or_else(|| format!("region {name} is missing from the active view"))?;
-        *region = layout
+        let replacement = layout
             .build(self.config.theme(), |key| self.application.live_value(key))
             .live_region(name);
+        StateStore::validate_live_patch(region, &replacement).map_err(|e| e.to_string())?;
+        *region = replacement;
         self.frame.pointer_cancel();
         self.capture_session = None;
         self.live_layouts.insert(name.to_owned(), layout);
@@ -1188,29 +1190,35 @@ impl<A: Application> Runtime<A> {
                 },
             );
             self.last_build_duration = build_started.elapsed();
-            let (mut root, outcome) = match built {
+            let patched = built.and_then(|(mut root, mut outcome)| {
+                inserted.append(&mut outcome.inserted);
+                let mut stats = history::ReconStats::default();
+                let previous = staged_root.as_ref().unwrap_or(&self.root);
+                history::reconcile(previous, &root, &mut stats);
+                self.recon_last = stats;
+                for (name, layout) in &self.live_layouts {
+                    if let Some(region) = root.find_live_region(name) {
+                        let replacement = layout
+                            .build(self.config.theme(), |key| self.application.live_value(key))
+                            .live_region(name);
+                        StateStore::validate_live_patch(region, &replacement)?;
+                        *region = replacement;
+                    }
+                }
+                Ok((root, outcome))
+            });
+            let (mut root, outcome) = match patched {
                 Ok(pair) => pair,
                 Err(error) => {
                     store.rollback_insertions(inserted);
-                    self.dirty_signals.lock().unwrap_or_else(|e| e.into_inner())
+                    self.dirty_signals
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
                         .extend(dirty_snapshot.iter().copied());
                     self.store = store;
                     return Err(error);
                 }
             };
-            {
-                let mut stats = history::ReconStats::default();
-                let previous = staged_root.as_ref().unwrap_or(&self.root);
-                history::reconcile(previous, &root, &mut stats);
-                self.recon_last = stats;
-            }
-            for (name, layout) in &self.live_layouts {
-                if let Some(region) = root.find_live_region(name) {
-                    *region = layout
-                        .build(self.config.theme(), |key| self.application.live_value(key))
-                        .live_region(name);
-                }
-            }
             for (before, after) in &self.live_text {
                 root.replace_live_text(before, after);
             }
@@ -1261,8 +1269,6 @@ impl<A: Application> Runtime<A> {
                     }
                 }
             }
-            let mut outcome = outcome;
-            inserted.append(&mut outcome.inserted);
             staged_root = Some(root);
             staged_outcome = Some(outcome);
             if builder_continue {

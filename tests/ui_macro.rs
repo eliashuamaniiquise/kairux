@@ -349,6 +349,16 @@ fn invalid_declarations_fail_with_targeted_diagnostics() {
             "closure handlers require ui!(ctx; ...)",
         ),
         (
+            "ambiguous callback identity",
+            "fn f(ctx: &mut BuildContext) -> View { ui!(ctx; Button(\"x\") { id: ButtonId(5), on_click: move || {} }) }",
+            "choose exactly one of id, on_click or callback",
+        ),
+        (
+            "borrowed callback",
+            "fn f(ctx: &mut BuildContext, s: &str) -> View { ui!(ctx; Button(\"x\") { on_click: move || { println!(\"{s}\"); } }) }",
+            "escapes",
+        ),
+        (
             "prop inside if block",
             "fn f() -> kairux::View { ui! { Column { if true { spacing: 1.0 } } } }",
             "is not allowed inside a `if` block",
