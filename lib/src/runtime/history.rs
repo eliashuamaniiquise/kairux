@@ -463,7 +463,7 @@ pub(crate) fn reconcile(old: &crate::View, new: &crate::View, stats: &mut ReconS
 mod reconcile_tests {
     use super::*;
     use crate::View;
-    use crate::widgets::{Column, Row, Text};
+    use crate::widgets::{Column, Text};
 
     fn col(texts: &[&str]) -> View {
         let mut column = Column::new();

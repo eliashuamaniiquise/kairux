@@ -26,7 +26,7 @@ fn default_tokens_match_legacy_helper_values() {
 }
 
 #[test]
-fn accentDerivationPicksContrastAndMixesContainer() {
+fn accent_derivation_picks_contrast_and_mixes_container() {
     let dark_accent = MaterialTheme::light().with_accent(Color(88, 101, 242));
     assert_eq!(dark_accent.colors.primary, Color(88, 101, 242));
     assert_eq!(dark_accent.colors.on_primary, Color(255, 255, 255));

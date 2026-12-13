@@ -7,7 +7,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
@@ -63,6 +62,7 @@ struct HoverApp {
     snapshot: Arc<Mutex<(bool, bool, bool)>>,
 }
 
+#[allow(dead_code)] // state-claim shape only
 struct HoverState {
     pad: u8,
 }
@@ -432,6 +432,7 @@ struct KeyboardApp {
     captured_text: Arc<Mutex<String>>,
 }
 
+#[allow(dead_code)]
 struct KeyboardState {
     pad: u8,
 }
@@ -589,6 +590,7 @@ struct ScopeApp {
     inner: Arc<AtomicUsize>,
 }
 
+#[allow(dead_code)]
 struct ScopeState {
     pad: u8,
 }

@@ -10,6 +10,7 @@
 //! On machines without a Vulkan loader/device, creation
 //! error is the documented outcome and the test passes.
 
+#[allow(unused_imports)] // Column/Text used only in vulkan-gated tests
 use kairux::widgets::{Column, Custom, Text, Widget};
 use kairux::{
     BackendPreference, BlendMode, Brush, Color, CustomPaint, Frame, Paint, PaintSink, Path, Point,
@@ -155,6 +156,7 @@ fn gpu_offscreen_render_matches_cpu_within_tolerance() {
 }
 
 /// Mean/max channel error between two equal-length frames.
+#[allow(dead_code)] // used only with the vulkan feature
 fn channel_error(gpu_px: &[Color], cpu_px: &[Color]) -> (f64, i32, u64) {
     assert_eq!(gpu_px.len(), cpu_px.len());
     let (mut sum, mut over, mut max_err) = (0u64, 0u64, 0i32);
@@ -172,6 +174,7 @@ fn channel_error(gpu_px: &[Color], cpu_px: &[Color]) -> (f64, i32, u64) {
     (sum as f64 / samples as f64, max_err, over)
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
 struct VectorScene;
 impl CustomPaint for VectorScene {
     fn measure(&self) -> (usize, usize) {
@@ -331,6 +334,7 @@ fn gpu_text_matches_cpu_and_persists_across_frames() {
     );
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
 struct BlendScene;
 impl CustomPaint for BlendScene {
     fn measure(&self) -> (usize, usize) {
@@ -371,6 +375,7 @@ fn gpu_strict_rejects_unsupported_blend_path() {
     );
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
 struct LayerScene;
 impl CustomPaint for LayerScene {
     fn measure(&self) -> (usize, usize) {
@@ -535,6 +540,7 @@ fn gpu_layers_effects_match_cpu() {
     );
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
 struct DeepLayerScene;
 impl CustomPaint for DeepLayerScene {
     fn measure(&self) -> (usize, usize) {
@@ -631,6 +637,7 @@ impl CustomPaint for SolidScene {
     }
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
 struct ChurnScene {
     size: f32,
     frame: u32,
@@ -703,6 +710,7 @@ fn gpu_sustained_churn_stays_bounded() {
     }
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
 struct BackdropScene {
     alt: bool,
 }
@@ -775,6 +783,7 @@ fn gpu_backdrop_is_deterministic_across_frames() {
     }
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
 struct ManyLayersScene;
 impl CustomPaint for ManyLayersScene {
     fn measure(&self) -> (usize, usize) {
@@ -838,6 +847,7 @@ fn gpu_retained_layer_eviction_never_recycles_live_entries() {
     );
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
 struct CoverageScene;
 impl CustomPaint for CoverageScene {
     fn measure(&self) -> (usize, usize) {

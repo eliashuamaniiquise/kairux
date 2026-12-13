@@ -1008,7 +1008,7 @@ fn gallery_layout_screen_fits_viewport_widths() {
             .unwrap();
             let mut runtime =
                 Runtime::new(cfg, GalleryApp::with_screen(GalleryScreen::Layout)).unwrap();
-            runtime.resize_physical_with_density(
+            let _ = runtime.resize_physical_with_density(
                 (width as f32 * density).round() as usize,
                 (900.0 * density).round() as usize,
                 density,
@@ -1047,7 +1047,7 @@ fn gallery_layout_screen_renders_at_all_widths() {
             .unwrap();
             let mut runtime =
                 Runtime::new(cfg, GalleryApp::with_screen(GalleryScreen::Layout)).unwrap();
-            runtime.resize_physical_with_density(
+            let _ = runtime.resize_physical_with_density(
                 (width as f32 * density).round() as usize,
                 (900.0 * density).round() as usize,
                 density,

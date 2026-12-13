@@ -158,7 +158,7 @@ impl Default for ComponentTokens {
 /// alongside its `ColorScheme` and `Typography`; defaults
 /// reproduce the historical Material helper values exactly,
 /// so existing themes render unchanged.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DesignTokens {
     pub spacing: SpacingScale,
     pub shape: ShapeTokens,
@@ -166,19 +166,6 @@ pub struct DesignTokens {
     pub opacity: OpacityTokens,
     pub motion: MotionTokens,
     pub component: ComponentTokens,
-}
-
-impl Default for DesignTokens {
-    fn default() -> Self {
-        Self {
-            spacing: SpacingScale::default(),
-            shape: ShapeTokens::default(),
-            elevation: ElevationTokens::default(),
-            opacity: OpacityTokens::default(),
-            motion: MotionTokens::default(),
-            component: ComponentTokens::default(),
-        }
-    }
 }
 
 #[derive(Clone)]

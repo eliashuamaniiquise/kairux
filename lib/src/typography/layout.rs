@@ -430,20 +430,20 @@ impl TextLayout {
             return Err(LayoutError::InvalidDensity);
         }
 
-        if let Some(width) = config.max_width {
-            if !width.is_finite() || width <= 0.0 {
-                return Err(LayoutError::InvalidWidth);
-            }
+        if let Some(width) = config.max_width
+            && (!width.is_finite() || width <= 0.0)
+        {
+            return Err(LayoutError::InvalidWidth);
         }
 
         if !style.letter_spacing.is_finite() {
             return Err(LayoutError::InvalidSpacing);
         }
 
-        if let Some(height) = style.line_height {
-            if !height.is_finite() || height <= 0.0 {
-                return Err(LayoutError::InvalidLineHeight);
-            }
+        if let Some(height) = style.line_height
+            && (!height.is_finite() || height <= 0.0)
+        {
+            return Err(LayoutError::InvalidLineHeight);
         }
 
         Ok(())
@@ -472,6 +472,7 @@ impl TextLayout {
     }
 
     /// Compone un párrafo aplicando su modo de ajuste.
+    #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn compose_paragraph(
         parser: &FontParser<'_>,
         items: &[GlyphItem],
@@ -580,6 +581,7 @@ impl TextLayout {
             && character != '\u{2007}'
     }
 
+    #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn append_item(
         parser: &FontParser<'_>,
         item: GlyphItem,

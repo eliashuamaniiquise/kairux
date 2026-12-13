@@ -401,8 +401,6 @@ impl Clone for View {
 }
 
 impl View {
-    /// Mark a subtree as replaceable by a layout with the same name.
-
     /// Structural hash of everything that can affect
     /// *measurement* of this subtree (06B incremental
     /// layout), plus whether the subtree contains Custom

@@ -6,7 +6,7 @@
 //! semantics, the hover tooltip, and reduced motion.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kairux::app::{AppConfig, Application};
@@ -14,7 +14,7 @@ use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, PointerDevice, Runtime};
 use kairux::widgets::{
     AccessibilityRole, AnimatedContainer, AnimationSpec, BuildContext, Button, Checkbox, Column,
-    Container, Curve, Custom, Focusable, Image, ListTile, RgbImage, SemanticsAction,
+    Container, Curve, Custom, Focusable, ListTile, RgbImage, SemanticsAction,
     SemanticsActions, SemanticsDesc, SemanticsValue, Slider, SliderState, Switch, Text, TextField,
     Tooltip, Widget, WidgetKey,
 };
@@ -35,6 +35,7 @@ struct SemanticsApp {
     show_check: bool,
 }
 
+#[allow(dead_code)] // fields claimed as state shape in tests
 struct SemanticsState {
     check: bool,
     pad: u8,
@@ -330,6 +331,7 @@ struct ModalApp {
     clicks: Arc<AtomicUsize>,
 }
 
+#[allow(dead_code)]
 struct ModalState {
     overlays: kairux::widgets::OverlayStack<String>,
     pad: u8,

@@ -161,16 +161,13 @@ impl Kerning {
                 && horizontal
                 && !minimum
                 && !cross_stream
+                && let Some(value) = Self::kern_format0(&table, left, right)?
             {
-                if let Some(value) =
-                    Self::kern_format0(&table, left, right)?
-                {
-                    if replace {
-                        adjustment = i32::from(value);
-                    } else {
-                        adjustment = adjustment
-                            .checked_add(i32::from(value))?;
-                    }
+                if replace {
+                    adjustment = i32::from(value);
+                } else {
+                    adjustment = adjustment
+                        .checked_add(i32::from(value))?;
                 }
             }
 

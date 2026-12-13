@@ -6,7 +6,7 @@ use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::typography::{FontManager, LayoutConfig, TextStyle, TextWrap};
-use kairux::widgets::{BuildContext, Column, RgbImage, Row, Text, WidgetKey};
+use kairux::widgets::{Column, RgbImage, Row, Text, WidgetKey};
 use kairux::{ButtonId, Color, Frame, View};
 
 fn config() -> AppConfig {

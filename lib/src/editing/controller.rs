@@ -484,10 +484,11 @@ impl TextEditingController {
         true
     }
 
-    /// Establece/reemplaza el texto en composición.
-    /// `new_cursor_position` sigue la semántica Android:
-    /// > 0: desde el final del texto insertado; <= 0: desde el inicio.
-    /// Reemplaza la composición previa si existe; si no, reemplaza la selección.
+    /// Sets/replaces the composing text.
+    /// `new_cursor_position` follows Android semantics: positive
+    /// counts back from the end of the inserted text; zero or
+    /// negative counts from its start. Replaces any previous
+    /// composition, or the selection when there is none.
     pub fn set_composing_text(&mut self, text: &str, new_cursor_position: i32) -> bool {
         let (start, end) = match &self.composing {
             Some(r) => (r.start, r.end),
