@@ -2,7 +2,8 @@ use super::GalleryApp;
 use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    BuildContext, Column, ExpandableTile, ListTile, Signal, Slider, Text, VerticalScroll,
+    BuildContext, Column, ExpandableTile, GestureDetector, ListTile, Signal, Slider, Text,
+    VerticalScroll,
     WidgetKey,
 };
 use crate::{Button, ButtonId, ScrollId, SizedBox, View};
@@ -36,19 +37,37 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             Text::new(format!("Scrollable line {i:02}")).color(theme.colors.on_surface)
         }));
 
+    #[derive(Clone)]
     struct ArenaDemo {
         clicks: Signal<u32>,
+        doubles: Signal<u32>,
+        longs: Signal<u32>,
+        pans: Signal<u32>,
+        scale: Signal<f32>,
+        rotation: Signal<f32>,
     }
-    let arena_clicks_signal = ctx
-        .state::<ArenaDemo>(
-            &WidgetKey::new("gallery-scrolling", "arena"),
-            || ArenaDemo {
-                clicks: Signal::new(0),
-            },
-        )
-        .clicks
+    let arena = ctx
+        .state::<ArenaDemo>(&WidgetKey::new("gallery-scrolling", "arena"), || ArenaDemo {
+            clicks: Signal::new(0),
+            doubles: Signal::new(0),
+            longs: Signal::new(0),
+            pans: Signal::new(0),
+            scale: Signal::new(1.0),
+            rotation: Signal::new(0.0),
+        })
         .clone();
-    let arena_clicks = ctx.observe(&arena_clicks_signal);
+    let arena_clicks = ctx.observe(&arena.clicks);
+    let arena_doubles = ctx.observe(&arena.doubles);
+    let arena_longs = ctx.observe(&arena.longs);
+    let arena_pans = ctx.observe(&arena.pans);
+    let arena_scale = ctx.observe(&arena.scale);
+    let arena_rotation = ctx.observe(&arena.rotation);
+    let arena_clicks_signal = arena.clicks.clone();
+    let arena_doubles_signal = arena.doubles.clone();
+    let arena_longs_signal = arena.longs.clone();
+    let arena_pans_signal = arena.pans.clone();
+    let arena_scale_signal = arena.scale.clone();
+    let arena_rotation_signal = arena.rotation.clone();
 
     Column::new()
         .spacing(16)
@@ -94,10 +113,27 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .child(section(
             theme,
             "Gesture arena: tap, slider and scroll",
-            "Tap the button to count a click. Drag vertically to scroll (the tap is cancelled); drag the slider horizontally to move it, vertically to scroll instead.",
+            "Tap, double-tap or long-press the button; drag vertically to scroll (the tap is cancelled); drag the slider horizontally to move it, vertically to scroll instead. Two fingers drive scale and rotation.",
             SizedBox::new().height(190).child(
                 VerticalScroll::new(ScrollId(66)).child(
-                    Column::new()
+                    GestureDetector::new()
+                        .key(WidgetKey::new("gallery-scrolling", "arena-detector"))
+                        .on_double_tap(move |_event| {
+                            arena_doubles_signal.update(|n| *n += 1)
+                        })
+                        .on_long_press(move |_event| {
+                            arena_longs_signal.update(|n| *n += 1)
+                        })
+                        .on_pan_update(move |_event| {
+                            arena_pans_signal.update(|n| *n += 1)
+                        })
+                        .on_scale_update(move |event| {
+                            arena_scale_signal.set(event.scale);
+                        })
+                        .on_rotation_update(move |event| {
+                            arena_rotation_signal.set(event.rotation);
+                        })
+                        .child(Column::new()
                         .spacing(8)
                         .child(Text::new(format!("Arena clicks: {arena_clicks}")).color(theme.colors.on_surface))
                         .child(
@@ -105,6 +141,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                                 .callback(ctx, "arena-tap", move || {
                                     arena_clicks_signal.update(|n| *n += 1)
                                 }),
+                        )
+                        .child(
+                            Text::new(format!(
+                                "doubles {arena_doubles} · long {arena_longs} · pans {arena_pans} · scale {arena_scale:.2} · rot {arena_rotation:.2}"
+                            ))
+                            .color(theme.colors.on_surface),
                         )
                         .child(
                             Slider::new(
@@ -117,7 +159,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         )
                         .children((1..=20).map(|i| {
                             Text::new(format!("Arena row {i:02}")).color(theme.colors.on_surface)
-                        })),
+                        })))
+                        .build(ctx),
                 ),
             ),
         ))
