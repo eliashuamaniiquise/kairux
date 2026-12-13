@@ -295,8 +295,13 @@ impl AnimationController {
     /// and status (used when a claimed spec changes).
     pub fn configure(&self, spec: AnimationSpec) {
         let mut inner = self.lock();
+        // Cycle countdown is progress state, not spec
+        // (RT-09, Phase M00.1): resetting it on every
+        // per-build claim made Repeat::Times(n) behave as
+        // infinite Loop. Only a changed repeat resets it.
+        let repeat_changed = inner.spec.repeat != spec.repeat;
         inner.spec = spec;
-        if let Repeat::Times(n) = spec.repeat {
+        if repeat_changed && let Repeat::Times(n) = spec.repeat {
             inner.cycles_left = Some(n);
         }
     }

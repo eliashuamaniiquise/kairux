@@ -294,6 +294,26 @@ fn controller_reverse_repeat_modes_and_value() {
     assert_eq!(instant.status(), kairux::AnimStatus::Completed);
 }
 
+#[test]
+fn repeat_times_completes_under_per_build_configure() {
+    // RT-09 (M00.1): claiming a controller in a build calls
+    // configure(same spec) every frame; that used to reset
+    // cycles_left each time, so Times(n) never completed.
+    let spec =
+        AnimationSpec::repeating(Duration::from_millis(1000), Curve::Linear, Repeat::Times(2));
+    let controller = AnimationController::new(spec.clone());
+    controller.play();
+    for _ in 0..40 {
+        controller.configure(spec.clone());
+        controller.advance(Duration::from_millis(100));
+        if controller.status() == kairux::AnimStatus::Completed {
+            break;
+        }
+    }
+    assert_eq!(controller.status(), kairux::AnimStatus::Completed);
+    assert_eq!(controller.progress(), 1.0);
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Screen {
     Root,
