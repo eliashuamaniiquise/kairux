@@ -1556,7 +1556,25 @@ impl<A: Application> Runtime<A> {
         dx: f32,
         dy: f32,
     ) -> (bool, bool, Option<crate::ScrollId>) {
+        // Snapshot the chain at the point so every container whose
+        // logical position or overscroll actually changed (the
+        // innermost consumer plus any remainder-chained ancestors)
+        // publishes fresh metrics to its controller observers below.
+        // Drag/wheel application previously never published, leaving
+        // observer labels and snapshot-driven bars stale until an
+        // unrelated rebuild.
+        let chain_before: Vec<(crate::ScrollId, (f32, f32), (f32, f32))> =
+            self.frame.scroll_areas_at_full(x, y).iter().map(|area| {
+                let state = self.frame.scroll_state(area.id);
+                (area.id, state.position, state.overscroll)
+            }).collect();
         let applied = self.frame.scroll_by_at(x, y, dx, dy);
+        for (id, position_before, overscroll_before) in chain_before {
+            let state = self.frame.scroll_state(id);
+            if state.position != position_before || state.overscroll != overscroll_before {
+                self.publish_scroll_metrics(id);
+            }
+        }
         let scrolled_id = applied.first_moved;
         if let Some(id) = scrolled_id {
             self.keyboard_scroll.cancel_motion(id);

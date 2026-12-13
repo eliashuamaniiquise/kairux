@@ -491,6 +491,44 @@ fn virtual_list_constructs_only_the_window_at_any_offset() {
 }
 
 #[test]
+fn drag_and_wheel_publish_metrics_to_controller_observers() {
+    let controller = ScrollController::new(ScrollId(1));
+    let seen: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let seen = seen.clone();
+        controller.observe_metrics(move |metrics| {
+            seen.lock().unwrap().push(metrics.offset.1);
+        });
+    }
+    let mut rt = Runtime::new(
+        config(),
+        VerticalApp {
+            physics: ScrollPhysics::Clamping,
+            controller: Some(controller.clone()),
+        },
+    )
+    .unwrap();
+    down(&mut rt, 1, 240, 400, 1_000_000);
+    move_to(&mut rt, 1, 240, 360, 1_050_000);
+    move_to(&mut rt, 1, 240, 300, 1_100_000);
+    up(&mut rt, 1, 240, 300, 1_150_000);
+    let after_drag = seen.lock().unwrap().clone();
+    assert!(
+        after_drag.last().copied().unwrap_or(0.0) > 0.0,
+        "drag publishes observer metrics: {after_drag:?}"
+    );
+    let count_after_drag = after_drag.len();
+    wheel(&mut rt, 240, 300, 120, 0);
+    let after_wheel = seen.lock().unwrap().clone();
+    assert!(
+        after_wheel.len() > count_after_drag
+            && after_wheel.last().copied().unwrap_or(0.0)
+                > after_drag.last().copied().unwrap_or(0.0),
+        "wheel publishes further metrics: {after_wheel:?}"
+    );
+}
+
+#[test]
 fn scrollbar_thumb_drag_drives_the_controller() {
     struct BarApp {
         controller: ScrollController,
