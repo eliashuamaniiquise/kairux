@@ -37,8 +37,8 @@ use std::{
 
 use crate::typography::FontManagerError;
 use crate::widgets::{
-    BuildContext, BuildOutcome, ButtonBinding, DiagnosticsInfo, PointerBinding, PointerPhase,
-    PointerSample, StateError, StateStore, VirtualWindow, WidgetKey, visible_range,
+    BackBinding, BuildContext, BuildOutcome, ButtonBinding, DiagnosticsInfo, PointerBinding,
+    PointerPhase, PointerSample, StateError, StateStore, VirtualWindow, WidgetKey, visible_range,
 };
 use crate::{ButtonId, FontFamily, Frame, View, material::MaterialTheme};
 
@@ -250,6 +250,16 @@ pub trait Application {
     /// Comando de foco pendiente tras `on_click` (p. ej. botones
     /// Siguiente/Anterior de una galería). El Runtime lo ejecuta
     /// tras la reconstrucción del click; por defecto, ninguno.
+    /// Back/Escape handling (Phase 07D), consulted after
+    /// the IME check and registered back bindings. Return
+    /// `true` when the event was consumed (typically by
+    /// closing an overlay or popping navigation); the
+    /// Runtime rebuilds after a consumed event.
+    fn on_back(&mut self) -> bool {
+        let _ = self;
+        false
+    }
+
     fn take_focus_command(&mut self) -> Option<FocusCommand> {
         let _ = self;
         None
@@ -334,6 +344,9 @@ pub struct Runtime<A: Application> {
     pointer_bindings: Vec<PointerBinding>,
     /// Bindings de edición dirigidos por foco (TextField).
     text_bindings: Vec<crate::widgets::TextBinding>,
+    /// Back handlers de la última construcción aplicada
+    /// (Phase 07D); se invocan en orden inverso al registro.
+    back_bindings: Vec<BackBinding>,
     /// Generación de sesión IME: se incrementa al cambiar el
     /// editor enfocado o al recrear la conexión.
     ime_session: u64,
@@ -606,6 +619,7 @@ impl<A: Application> Runtime<A> {
             store,
             bindings: outcome.bindings,
             pointer_bindings: outcome.pointer_bindings,
+            back_bindings: outcome.back_bindings,
             text_bindings: outcome.text_bindings,
             virtual_windows: outcome.windows,
             capture_session: None,
@@ -1382,6 +1396,7 @@ impl<A: Application> Runtime<A> {
             }
             self.bindings = outcome.bindings;
             self.pointer_bindings = outcome.pointer_bindings;
+            self.back_bindings = outcome.back_bindings;
             self.text_bindings = outcome.text_bindings;
             self.virtual_windows = outcome.windows;
             if !self.focus.apply_registry(outcome.destinations) {
@@ -1499,6 +1514,37 @@ impl<A: Application> Runtime<A> {
 
     /// Ejecuta un comando de foco desde `dispatch`: si cambió,
     /// reconstruye en el acto (mismo criterio que un click).
+    /// Back/Escape resolution (Phase 07D): active editor
+    /// under a visible keyboard first (closes the IME via
+    /// focus clearing), then registered back bindings in
+    /// reverse order, then `Application::on_back`, then the
+    /// legacy focus clear. A consumed event rebuilds.
+    fn dispatch_back(&mut self) -> io::Result<EventOutcome> {
+        if self.keyboard_visible && self.has_active_text_editor() {
+            return self.dispatch_focus(FocusCommand::Clear);
+        }
+        for binding in self.back_bindings.iter_mut().rev() {
+            if binding.invoke(&mut self.store) {
+                let rebuilt = self.rebuild_after_click();
+                if let Some(error) = self.last_build_error.take() {
+                    return Err(state_io(error));
+                }
+                return Ok(EventOutcome::new(true, rebuilt));
+            }
+        }
+        if self.application.on_back() {
+            let rebuilt = self.rebuild_after_click();
+            if let Some(error) = self.last_build_error.take() {
+                return Err(state_io(error));
+            }
+            return Ok(EventOutcome::new(true, rebuilt));
+        }
+        if self.focus.focused().is_some() {
+            return self.dispatch_focus(FocusCommand::Clear);
+        }
+        Ok(EventOutcome::default())
+    }
+
     fn dispatch_focus(&mut self, command: FocusCommand) -> io::Result<EventOutcome> {
         let changed = self
             .execute_focus_command(command)
@@ -1996,6 +2042,7 @@ impl<A: Application> Runtime<A> {
             Event::FocusNext if !suspended => self.dispatch_focus(FocusCommand::Next)?,
             Event::FocusPrevious if !suspended => self.dispatch_focus(FocusCommand::Previous)?,
             Event::FocusCleared if !suspended => self.dispatch_focus(FocusCommand::Clear)?,
+            Event::BackRequested if !suspended => self.dispatch_back()?,
             Event::TextInput(text) if !suspended => {
                 self.dispatch_edit(crate::editing::EditEvent::Text(text))?
             }

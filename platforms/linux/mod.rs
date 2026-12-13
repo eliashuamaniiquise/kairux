@@ -356,7 +356,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                     KeyAction::Command(command) => runtime.dispatch(Event::EditCommand(command))?,
                     KeyAction::FocusNext => runtime.dispatch(Event::FocusNext)?,
                     KeyAction::FocusPrevious => runtime.dispatch(Event::FocusPrevious)?,
-                    KeyAction::ClearFocus => runtime.dispatch(Event::FocusCleared)?,
+                    // Escape acts as Back (Phase 07D): the
+                    // Runtime resolves IME → overlays/nav
+                    // bindings → on_back → legacy focus clear.
+                    KeyAction::ClearFocus => runtime.dispatch(Event::BackRequested)?,
                     KeyAction::None => EventOutcome::default(),
                 };
                 if key_outcome.render_needed {

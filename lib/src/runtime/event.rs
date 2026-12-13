@@ -113,6 +113,12 @@ pub enum Event {
     },
     /// Solicitud explícita de repintado sin cambio de estado.
     RedrawRequested,
+    /// Back (Android) / Escape (desktop) request (Phase 07D).
+    /// Resolution order in the Runtime: close the IME when a
+    /// text editor is active under a visible keyboard,
+    /// then registered back bindings in reverse order, then
+    /// `Application::on_back`, then legacy focus clearing.
+    BackRequested,
     /// Suspensión de la aplicación (equivalente a `Runtime::pause`):
     /// cancela la pulsación activa y conserva todo el estado.
     Suspended,

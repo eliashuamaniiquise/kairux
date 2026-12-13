@@ -17,6 +17,7 @@ mod layers;
 mod layout;
 mod lists;
 mod material_screen;
+mod nav_overlays;
 mod performance_lab;
 mod registry;
 mod responsive;
@@ -58,10 +59,11 @@ pub enum GalleryScreen {
     PerformanceLab,
     StylesTemplates,
     Responsive,
+    NavigationOverlays,
 }
 
 impl GalleryScreen {
-    pub const ALL: [GalleryScreen; 17] = [
+    pub const ALL: [GalleryScreen; 18] = [
         GalleryScreen::Overview,
         GalleryScreen::Typography,
         GalleryScreen::Layout,
@@ -79,10 +81,11 @@ impl GalleryScreen {
         GalleryScreen::PerformanceLab,
         GalleryScreen::StylesTemplates,
         GalleryScreen::Responsive,
+        GalleryScreen::NavigationOverlays,
     ];
 
     /// Categorías navegables desde Overview (sin Overview misma).
-    pub const NAVIGABLE: [GalleryScreen; 16] = [
+    pub const NAVIGABLE: [GalleryScreen; 17] = [
         GalleryScreen::Typography,
         GalleryScreen::Layout,
         GalleryScreen::BasicComponents,
@@ -99,6 +102,7 @@ impl GalleryScreen {
         GalleryScreen::PerformanceLab,
         GalleryScreen::StylesTemplates,
         GalleryScreen::Responsive,
+        GalleryScreen::NavigationOverlays,
     ];
 
     pub fn title(self) -> &'static str {
@@ -120,6 +124,7 @@ impl GalleryScreen {
             Self::PerformanceLab => "Performance Lab",
             Self::StylesTemplates => "Styles & Templates",
             Self::Responsive => "Responsive & Adaptive",
+            Self::NavigationOverlays => "Navigation & Overlays",
         }
     }
 
@@ -320,6 +325,11 @@ impl GalleryApp {
                 theme,
                 GalleryScreen::Responsive,
                 responsive::build(self, theme, ctx),
+            ),
+            GalleryScreen::NavigationOverlays => self.with_header(
+                theme,
+                GalleryScreen::NavigationOverlays,
+                nav_overlays::build(self, theme, ctx),
             ),
         }
     }

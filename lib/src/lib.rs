@@ -49,7 +49,8 @@ pub use widgets::{
     ConstrainedBox, Container, ControlState, CounterState, CounterWidget, DANGER_BACKGROUND,
     DANGER_CONTENT, DefaultButtonTemplate, DefaultCardTemplate, DefaultListTileTemplate,
     DefaultTextFieldTemplate, DefaultToggleTemplate, Divider, ExpandableTile, Expanded,
-    LinearProgressIndicator, ListTile, ListTileParts, ListTileTemplate, Orientation, Padding,
+    LinearProgressIndicator, ListTile, ListTileParts, ListTileTemplate, Navigator, Orientation,
+    OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, Padding,
     RadioGroup, RadioState, ResolvedStyle, Row, SelectableChip, SizeClass, SizedBox, Slider,
     SliderState, Spacer,
     StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Switch, SwitchTemplate,
@@ -57,8 +58,8 @@ pub use widgets::{
     StateStore,
     ToggleParts,
     VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget, WidgetKey,
-    WindowInsets, component_gallery, pick_size_class, resolve_control_style, state_style,
-    token_style, variant_style,
+    WindowInsets, component_gallery, overlay_host, pick_size_class, resolve_control_style,
+    state_style, token_style, variant_style,
 };
 pub use motion::Transition;
 pub use state::State;

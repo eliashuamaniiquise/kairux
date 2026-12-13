@@ -86,6 +86,23 @@ public class ImeActivity extends NativeActivity {
         handler.post(poll);
     }
 
+    // Phase 07D: system Back goes to Rust first (IME ->
+    // overlays -> navigation). Only when nothing consumes
+    // it does the default activity finish run. With the
+    // soft keyboard visible the system delivers Back to
+    // the IME instead, which hides it before reaching us.
+    @Override
+    public void onBackPressed() {
+        boolean consumed = false;
+        try {
+            consumed = ImeBridge.nativeBackPressed();
+        } catch (Throwable ignored) {
+        }
+        if (!consumed) {
+            super.onBackPressed();
+        }
+    }
+
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(poll);

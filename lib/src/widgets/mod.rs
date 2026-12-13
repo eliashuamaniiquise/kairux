@@ -78,6 +78,8 @@ mod gallery;
 mod key;
 mod list_tile;
 mod modifiers;
+mod navigation;
+mod overlay;
 mod padding;
 mod progress;
 mod radio;
@@ -109,6 +111,10 @@ pub use divider::Divider;
 pub use expandable::ExpandableTile;
 pub use gallery::{GALLERY_COUNTER_IDS, GALLERY_TILE_ID, component_gallery};
 pub use list_tile::ListTile;
+pub use navigation::Navigator;
+pub use overlay::{
+    OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, overlay_host,
+};
 pub use progress::LinearProgressIndicator;
 pub use radio::{RadioGroup, RadioState};
 pub use responsive::{
@@ -138,7 +144,7 @@ pub use style::{
     TextFieldParts, TextFieldTemplate, ToggleParts, resolve_control_style, state_style,
     token_style, variant_style,
 };
-pub(crate) use state::{BuildOutcome, ButtonBinding, PointerBinding, TextBinding};
+pub(crate) use state::{BackBinding, BuildOutcome, ButtonBinding, PointerBinding, TextBinding};
 pub use text::Text;
 mod image;
 pub use image::{Image, RgbImage};

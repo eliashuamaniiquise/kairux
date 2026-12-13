@@ -32,6 +32,11 @@ pub struct ScrollId(pub u64);
 pub(crate) enum Flow {
     Fixed(Axis),
     RowOrColumn,
+    /// Overlapping stack (Phase 07D overlays): the first
+    /// child is the base sized to the node; later children
+    /// paint and hit-test above it in order, each arranged
+    /// over the full node rect.
+    Overlay,
 }
 
 pub(crate) enum Content {

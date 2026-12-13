@@ -328,3 +328,38 @@ resize/keyboard rebuilds), tablet-physical validation
 on phone via forced Gallery mode and in-process tests),
 and physical rotation handling (pre-existing pending item
 from 06C).
+
+## Phase 07D implemented note
+
+Navigation is an owned typed value (`Navigator<S, R>`):
+screens are Rust values (no string routes), the root
+cannot be popped, results are delivered once through an
+interior lock so builds can consume them, and independent
+section navigators are just more instances. Apps keep
+widget state keyed by `WidgetKey` and scroll by `ScrollId`
+across pushes/pops, which is what preserves screens.
+Overlays compose into the same view tree through a new
+engine overlap flow (`Flow::Overlay`): the base child
+sizes the node, later layers arrange over the full rect
+(root-aware, so sub-rect hosts like a Scaffold body work),
+paint in stack order and hit-test topmost-first. Modal
+entries add a full-area barrier button under their panel,
+so base controls never receive presses behind a modal
+(verified on device: tapping Send behind an edit dialog
+dismissed it via the barrier without sending). Focus
+destinations carry an overlay depth: cycling and requests
+are trapped at the deepest scope, and the pre-overlay
+destination is restored on close. Back/Escape
+(`Event::BackRequested`) resolve IME → `bind_back`
+bindings (reverse registration) → `Application::on_back`
+→ legacy focus clear; Android forwards system Back via
+`ImeActivity.onBackPressed` → JNI only when unconsumed
+does the activity finish, and desktop Escape maps to the
+same event. Placement reuses 07C viewport metrics:
+centered dialogs, bottom sheets/snackbars above keyboard
+occlusion, anchored menus clamped/flipped inside the
+viewport (anchor rects come from pointer samples). Known
+limits: there is no automatic focus into the first dialog
+field on open (apps/pointer taps drive it), anchored
+menus estimate panel size for flipping, and animations/
+transitions between overlays remain future work.

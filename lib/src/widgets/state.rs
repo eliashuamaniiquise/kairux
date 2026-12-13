@@ -172,6 +172,7 @@ pub(crate) struct BuildOutcome {
     pub(crate) windows: std::collections::HashMap<crate::ScrollId, super::VirtualWindow>,
     pub(crate) destinations: Vec<crate::runtime::FocusDestination>,
     pub(crate) text_bindings: Vec<TextBinding>,
+    pub(crate) back_bindings: Vec<BackBinding>,
 }
 
 /// Asociación editor→estado para eventos de edición dirigidos
@@ -272,6 +273,27 @@ impl ButtonBinding {
         self.id
     }
 
+    pub(crate) fn invoke(&mut self, store: &mut StateStore) -> bool {
+        let Some(mut handler) = self.handler.take() else {
+            return false;
+        };
+        let changed = store.apply(&self.key, &mut handler);
+        self.handler = Some(handler);
+        changed
+    }
+}
+
+/// Back/Escape handler registered for a state key
+/// (`BuildContext::bind_back`, Phase 07D). The Runtime
+/// invokes these in reverse registration order until one
+/// consumes the event (returns `true`), before falling
+/// back to `Application::on_back`.
+pub(crate) struct BackBinding {
+    pub(crate) key: WidgetKey,
+    handler: Option<StateHandler>,
+}
+
+impl BackBinding {
     pub(crate) fn invoke(&mut self, store: &mut StateStore) -> bool {
         let Some(mut handler) = self.handler.take() else {
             return false;
@@ -624,6 +646,11 @@ pub struct BuildContext<'store> {
     focused_snapshot: Option<WidgetKey>,
     bindings: Vec<ButtonBinding>,
     pointer_bindings: Vec<PointerBinding>,
+    back_bindings: Vec<BackBinding>,
+    /// Current overlay focus scope depth (Phase 07D):
+    /// destinations registered at depth > 0 trap focus
+    /// cycling until the overlay closes.
+    overlay_depth: usize,
     fallback: HashMap<TypeId, Box<dyn Any>>,
     error: Option<StateError>,
 }
@@ -647,6 +674,8 @@ impl<'store> BuildContext<'store> {
             focused_snapshot: None,
             bindings: Vec::new(),
             pointer_bindings: Vec::new(),
+            back_bindings: Vec::new(),
+            overlay_depth: 0,
             fallback: HashMap::new(),
             error: None,
         }
@@ -707,6 +736,7 @@ impl<'store> BuildContext<'store> {
                 key: key.clone(),
                 enabled,
                 button_id,
+                overlay_depth: self.overlay_depth,
             });
     }
 
@@ -1027,6 +1057,61 @@ impl<'store> BuildContext<'store> {
         });
     }
 
+    /// Registers a Back/Escape handler for `key` (Phase
+    /// 07D): invoked by the Runtime on `Event::BackRequested`
+    /// in reverse registration order (after the IME check)
+    /// until one returns `true`. Typical use: close the top
+    /// overlay, else pop the navigator. Requires `state`
+    /// to have been claimed for `key` in this build.
+    pub fn bind_back<S: 'static>(
+        &mut self,
+        key: WidgetKey,
+        mut handler: impl FnMut(&mut S) -> bool + Send + 'static,
+    ) {
+        let claimed = self.present.contains(&key);
+        let expected = TypeId::of::<S>();
+        let existing = self
+            .store
+            .type_of(&key)
+            .or_else(|| self.staged.get(&key).map(|state| (**state).type_id()));
+        if !claimed || (existing.is_some() && existing != Some(expected)) {
+            self.record(StateError::BindingWithoutState {
+                id: crate::ButtonId(0),
+                key,
+            });
+            return;
+        }
+        self.back_bindings.push(BackBinding {
+            key,
+            handler: Some(Box::new(move |raw: &mut dyn Any| {
+                match raw.downcast_mut::<S>() {
+                    Some(state) => handler(state),
+                    None => false,
+                }
+            })),
+        });
+    }
+
+    /// Current overlay focus scope depth (0 = base content).
+    pub fn overlay_depth(&self) -> usize {
+        self.overlay_depth
+    }
+
+    /// Builds overlay content under a focus-trapped scope:
+    /// destinations registered inside get this depth, focus
+    /// cycling stays inside while the overlay is present,
+    /// and focus returns to the pre-overlay destination on
+    /// close (handled by the Runtime's focus manager).
+    pub fn with_overlay_scope<R>(
+        &mut self,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.overlay_depth += 1;
+        let result = build(self);
+        self.overlay_depth -= 1;
+        result
+    }
+
     /// Claves reclamadas en esta construcción hasta ahora.
     /// Tras una construcción aplicada, el almacén retiene
     /// exactamente este conjunto (GC de `finish`), así que es
@@ -1069,6 +1154,7 @@ impl<'store> BuildContext<'store> {
         Ok(BuildOutcome {
             bindings: std::mem::take(&mut self.bindings),
             pointer_bindings: std::mem::take(&mut self.pointer_bindings),
+            back_bindings: std::mem::take(&mut self.back_bindings),
             windows: std::mem::take(&mut self.virtual_windows),
             destinations: std::mem::take(&mut self.focus_destinations),
             text_bindings: std::mem::take(&mut self.text_bindings),

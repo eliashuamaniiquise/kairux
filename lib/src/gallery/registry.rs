@@ -158,6 +158,15 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("BuildContext.viewport", "Responsive & Adaptive"),
     entry!("Runtime.set_window_insets", "Responsive & Adaptive"),
     entry!("pick_size_class", "Responsive & Adaptive"),
+    // Navigation & Overlays (Phase 07D)
+    entry!("Navigator", "Navigation & Overlays"),
+    entry!("OverlayStack", "Navigation & Overlays"),
+    entry!("OverlayKind", "Navigation & Overlays"),
+    entry!("OverlayView", "Navigation & Overlays"),
+    entry!("overlay_host", "Navigation & Overlays"),
+    entry!("BuildContext.bind_back", "Navigation & Overlays"),
+    entry!("Event::BackRequested", "Navigation & Overlays"),
+    entry!("Application.on_back", "Navigation & Overlays"),
 ];
 
 /// Número de demostraciones registradas.

@@ -273,6 +273,7 @@ impl<'a> Layout<'a> {
                 let gaps = view.gap.saturating_mul(views.len().saturating_sub(1));
                 let direction = match flow {
                     Flow::Fixed(direction) => *direction,
+                    Flow::Overlay => Axis::Vertical,
                     Flow::RowOrColumn => {
                         let row_width = children.iter().fold(gaps, |width, (_, _, child)| {
                             width.saturating_add(child.width)
@@ -284,6 +285,15 @@ impl<'a> Layout<'a> {
                         }
                     }
                 };
+                if matches!(flow, Flow::Overlay) {
+                    // Overlapping stack: the node takes the
+                    // base child's size; overlays are
+                    // arranged over the full rect in arrange().
+                    children
+                        .first()
+                        .map(|(_, _, child)| (child.width, child.height))
+                        .unwrap_or((0, 0))
+                } else {
                 axis = Some(direction);
                 // Flex children in a row must be measured
                 // with the width that actually remains after
@@ -324,6 +334,7 @@ impl<'a> Layout<'a> {
                     across = across.max(breadth);
                 }
                 direction.orient(along, across)
+                }
             }
         };
         Ok(Self {
@@ -343,7 +354,11 @@ impl<'a> Layout<'a> {
                 if *halign != HorizontalAlignment::Start
                     || *valign != VerticalAlignment::Start
         );
-        if matches!(self.view.content, Content::Scroll(..)) || box_aligned {
+        let is_overlay = matches!(
+            &self.view.content,
+            Content::Stack(crate::core::Flow::Overlay, _)
+        );
+        if matches!(self.view.content, Content::Scroll(..)) || box_aligned || is_overlay {
             self.arrange(width, height);
         } else if matches!(self.view.content, Content::Box { .. }) {
             // Conserva la caja medida, pero dispone al hijo incluso
@@ -425,6 +440,22 @@ impl<'a> Layout<'a> {
             child.arrange_root(content_width, height.saturating_sub(inset));
             if self.view.content_max_width.is_some() {
                 *offset_x = inner_width.saturating_sub(child.width.min(content_width)) / 2;
+            }
+            return;
+        }
+        if matches!(
+            &self.view.content,
+            Content::Stack(crate::core::Flow::Overlay, _)
+        ) {
+            // Every layer arranges over the full node rect;
+            // overlays position their own content inside.
+            for (x, y, child) in &mut self.children {
+                *x = 0;
+                *y = 0;
+                // arrange_root (not arrange) so layers keep
+                // their measured size: the base expands like
+                // a root, wrappers keep their viewport size.
+                child.arrange_root(width, height);
             }
             return;
         }

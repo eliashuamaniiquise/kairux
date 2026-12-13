@@ -30,6 +30,10 @@ pub struct FocusDestination {
     /// Botón asociado: pulsarlo solicita el foco (además de su
     /// binding propio, si lo tiene).
     pub button_id: Option<ButtonId>,
+    /// Overlay focus scope depth at registration (Phase 07D;
+    /// 0 = base content). Cycling is trapped at the deepest
+    /// scope present.
+    pub overlay_depth: usize,
 }
 
 /// Orden de solicitud ejecutable por la aplicación tras un click.
@@ -81,6 +85,9 @@ pub struct FocusManager {
     focused: Option<WidgetKey>,
     destinations: Vec<FocusDestination>,
     last_transition: Option<FocusTransition>,
+    /// Base destination to restore when an overlay scope
+    /// closes (Phase 07D).
+    return_focus: Option<WidgetKey>,
     window_focused: bool,
     /// Nodo de ventana: por defecto con foco (el host lo ajusta).
     initialized: bool,
@@ -92,6 +99,7 @@ impl FocusManager {
             focused: None,
             destinations: Vec::new(),
             last_transition: None,
+            return_focus: None,
             window_focused: true,
             initialized: true,
         }
@@ -144,8 +152,49 @@ impl FocusManager {
     /// Sustituye el registro por el de la última construcción
     /// aplicada y valida el foco actual contra él. Devuelve
     /// `true` si el foco se liberó por validación.
+    fn max_overlay_depth(destinations: &[FocusDestination]) -> usize {
+        destinations.iter().map(|d| d.overlay_depth).max().unwrap_or(0)
+    }
+
+    /// Enabled destinations focus cycling may visit: when an
+    /// overlay scope is present, only the deepest scope
+    /// (the modal trap, Phase 07D).
+    fn cycle_keys(&self) -> Vec<&WidgetKey> {
+        let deepest = Self::max_overlay_depth(&self.destinations);
+        self.destinations
+            .iter()
+            .filter(|d| d.enabled && d.overlay_depth == deepest)
+            .map(|d| &d.key)
+            .collect()
+    }
+
     pub(super) fn apply_registry(&mut self, destinations: Vec<FocusDestination>) -> bool {
+        let previous_max = Self::max_overlay_depth(&self.destinations);
+        let new_max = Self::max_overlay_depth(&destinations);
+        // Entering an overlay scope: remember the base
+        // destination to restore when it closes.
+        if previous_max == 0
+            && new_max > 0
+            && let Some(focused) = &self.focused
+            && self
+                .destinations
+                .iter()
+                .any(|d| &d.key == focused && d.overlay_depth == 0)
+        {
+            self.return_focus = Some(focused.clone());
+        }
         self.destinations = destinations;
+        // Leaving every overlay scope: restore the saved
+        // base destination when it is registered again.
+        if new_max == 0
+            && let Some(saved) = self.return_focus.take()
+            && self
+                .destinations
+                .iter()
+                .any(|d| d.key == saved && d.enabled)
+        {
+            return self.set_focused(Some(saved));
+        }
         match &self.focused {
             None => false,
             Some(key) => {
@@ -169,6 +218,13 @@ impl FocusManager {
             Some(destination) if !destination.enabled => {
                 Err(FocusError::Disabled(key.clone()))
             }
+            Some(destination)
+                if destination.overlay_depth < Self::max_overlay_depth(&self.destinations) =>
+            {
+                // Outside the active modal trap: refuse
+                // without changing focus (Phase 07D).
+                Ok(false)
+            }
             Some(_) => Ok(self.set_focused(Some(key.clone()))),
         }
     }
@@ -180,12 +236,7 @@ impl FocusManager {
     /// Siguiente destino habilitado en orden de registro, sin
     /// circular: en el último (o sin destinos) devuelve `false`.
     pub(super) fn focus_next(&mut self) -> bool {
-        let enabled: Vec<&WidgetKey> = self
-            .destinations
-            .iter()
-            .filter(|d| d.enabled)
-            .map(|d| &d.key)
-            .collect();
+        let enabled: Vec<&WidgetKey> = self.cycle_keys();
         if enabled.is_empty() {
             return false;
         }
@@ -206,12 +257,7 @@ impl FocusManager {
 
     /// Anterior destino habilitado, sin circular.
     pub(super) fn focus_previous(&mut self) -> bool {
-        let enabled: Vec<&WidgetKey> = self
-            .destinations
-            .iter()
-            .filter(|d| d.enabled)
-            .map(|d| &d.key)
-            .collect();
+        let enabled: Vec<&WidgetKey> = self.cycle_keys();
         if enabled.is_empty() {
             return false;
         }

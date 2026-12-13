@@ -138,6 +138,14 @@ fn registry_matches_expected_inventory_exactly() {
         "BuildContext.viewport",
         "Runtime.set_window_insets",
         "pick_size_class",
+        "Navigator",
+        "OverlayStack",
+        "OverlayKind",
+        "OverlayView",
+        "overlay_host",
+        "BuildContext.bind_back",
+        "Event::BackRequested",
+        "Application.on_back",
     ]
     .into_iter()
     .collect();

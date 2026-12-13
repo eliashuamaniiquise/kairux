@@ -748,6 +748,29 @@ and stays pinned above the virtual keyboard, and
 long-word wrapping verified end to end — validated on
 desktop (PPM) and on a physical Adreno 619, including
 the new Gallery *Responsive & Adaptive* screen.
+Phase 07D adds typed navigation and overlays:
+`Navigator<S, R>` (push/pop/replace/pop_to, typed results,
+independent per-section stacks, no string routes, no
+globals) and an `OverlayStack` composed through
+`overlay_host` (Dialog, AlertDialog, ContextMenu,
+PopupMenu, BottomSheet, Snackbar) over the existing view
+tree — modal barriers block base hit-testing, focus is
+trapped inside modal scopes and restored on close, and
+placements adapt to the 07C viewport (centered dialogs,
+bottom sheets, clamped anchored popups, keyboard-aware
+bottom anchoring). Back/Escape resolve in order: IME,
+registered back bindings (`BuildContext::bind_back`),
+`Application::on_back`, then legacy focus clearing; the
+Android host forwards system Back through the same path.
+The `discord-client` reference app migrated its manual
+screen flag onto the navigator (Appearance is a pushed
+screen) and gained real local overlays: message context
+menu, edit dialog, delete confirmation, member profiles,
+channel actions (bottom sheet on compact, popup on
+larger), and snackbars after send/edit/delete — validated
+on desktop and on a physical Adreno 619, including modal
+blocking of the send button behind a dialog and Back
+priority (IME → snackbar → screen → exit).
 
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/

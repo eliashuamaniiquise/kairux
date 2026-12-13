@@ -17,8 +17,9 @@
 //!   los KeySym de control/navegación/foco; el texto confirmado
 //!   solo para el resto. Sin texto derivado de una tecla de
 //!   control (Backspace no inserta `\b`, Tab no inserta `\t`).
-//! - Escape ⇒ `FocusCleared` (libera el foco lógico vía el
-//!   contrato existente; nunca cierra la app). Enter ⇒ sin
+//! - Escape ⇒ Back request (Phase 07D): the Runtime closes
+//!   the IME, overlays or navigation first and only then
+//!   clears logical focus; it never closes the app. Enter ⇒ sin
 //!   efecto: no hay consumidor de «confirmar» en campos de una
 //!   línea (sin formularios en esta fase) y nunca se inserta
 //!   un salto de línea.
@@ -60,7 +61,7 @@ pub(super) enum KeyAction {
     FocusNext,
     /// `Event::FocusPrevious` (Shift+Tab).
     FocusPrevious,
-    /// `Event::FocusCleared` (Escape).
+    /// `Event::BackRequested` (Escape, Phase 07D).
     ClearFocus,
     /// Sin efecto (tecla muerta en curso, Enter, F1…, atajo no
     /// implementado, evento consumido por el IM sin confirmar).

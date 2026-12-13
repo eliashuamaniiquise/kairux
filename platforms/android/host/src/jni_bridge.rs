@@ -489,6 +489,28 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSendKeyEvent(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeBackPressed(_env: JNIEnv, _class: JClass) -> JBoolean {
+    // Phase 07D: system Back -> Event::BackRequested. The
+    // Runtime outcome reports consumption (IME close, a
+    // back binding, or on_back all rebuild/repaint); when
+    // nothing consumed it, Java falls back to finishing
+    // the activity.
+    let consumed = with_state_mut(|state| {
+        match state.runtime.dispatch(kairux::runtime::Event::BackRequested) {
+            Ok(outcome) => {
+                state.after_outcome(outcome);
+                outcome.render_needed || outcome.rebuilt
+            }
+            Err(error) => {
+                super::ffi::log_info(&format!("back dispatch failed: {error}"));
+                false
+            }
+        }
+    }).unwrap_or(false);
+    if consumed { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformEditorAction(_env: JNIEnv, _class: JClass, _action: JInt) -> JBoolean { JNI_FALSE }
 
 #[unsafe(no_mangle)]
