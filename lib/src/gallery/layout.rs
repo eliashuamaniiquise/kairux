@@ -1,14 +1,15 @@
 use super::GalleryApp;
 use super::{responsive_row, section, wrapped_text};
 use crate::material::MaterialTheme;
+use crate::ui;
 use crate::widgets::{
     Align, BuildContext, Button, Center, Container, LayoutBuilder, Padding, Positioned, SafeArea,
-    Stack, Text, WidgetKey, Wrap,
+    Stack, Text, WidgetKey,
 };
 use crate::{
     BoxConstraints, ButtonId, Color, Column, ConstrainedBox, CrossAxisAlignment, EdgePadding,
-    Expanded, Flexible, HorizontalAlignment, LayoutDebugConfig, MainAxisAlignment, OverflowPolicy,
-    Row, SizedBox, Spacer, VerticalAlignment, View,
+    Expanded, HorizontalAlignment, LayoutDebugConfig, MainAxisAlignment, OverflowPolicy,
+    Row, ScrollId, SizedBox, Spacer, VerticalAlignment, View,
 };
 
 /// Phase 07H.2 diagnostics demo state (buttons 1700..).
@@ -353,15 +354,19 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         )
         .build();
 
-    let wrap_demo = Wrap::new()
-        .spacing(6)
-        .child(bx(RED, 70, 18))
-        .child(bx(GREEN, 50, 18))
-        .child(bx(BLUE, 90, 18))
-        .child(bx(RED, 40, 18))
-        .child(bx(GREEN, 80, 18))
-        .child(bx(BLUE, 60, 18))
-        .build();
+    // Migrated to `ui!` (Phase M02): identical setters,
+    // values and order as the builder form it replaces.
+    let wrap_demo = ui! {
+        Wrap {
+            spacing: 6.0,
+            SizedBox { width: 70.0, height: 18.0, background: RED }
+            SizedBox { width: 50.0, height: 18.0, background: GREEN }
+            SizedBox { width: 90.0, height: 18.0, background: BLUE }
+            SizedBox { width: 40.0, height: 18.0, background: RED }
+            SizedBox { width: 80.0, height: 18.0, background: GREEN }
+            SizedBox { width: 60.0, height: 18.0, background: BLUE }
+        }
+    };
 
     // Align-Start inside the SizedBox pins the stack to
     // its base size (a stretched section would anchor
@@ -380,17 +385,87 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         )
         .build();
 
-    let flexible_demo = SizedBox::new()
-        .width(200)
-        .height(20)
-        .background(TRACK)
-        .child(
-            Row::new()
-                .child(Flexible::new(bx(RED, 12, 12)).loose())
-                .child(bx(GREEN, 24, 12))
-                .child(Flexible::new(bx(BLUE, 12, 12))),
-        )
-        .build();
+    // Migrated to `ui!` (Phase M02): `loose: true` is the
+    // flag form of the argless `loose()` setter.
+    let flexible_demo = ui! {
+        SizedBox {
+            width: 200.0,
+            height: 20.0,
+            background: TRACK,
+            Row {
+                Flexible {
+                    loose: true,
+                    SizedBox { width: 12.0, height: 12.0, background: RED }
+                }
+                SizedBox { width: 24.0, height: 12.0, background: GREEN }
+                Flexible {
+                    SizedBox { width: 12.0, height: 12.0, background: BLUE }
+                }
+            }
+        }
+    };
+
+    // Phase M02 `ui!` showcase: Length keywords, SafeArea,
+    // conditionals, iteration, Scroll, const-id event
+    // routing (ButtonId 1701 is the inspector toggle bound
+    // above) and a stateful Slider through the explicit
+    // `ui!(ctx; ...)` form. Claim/insertion order follows
+    // source order.
+    let ui_demo = ui!(ctx;
+        Column {
+            spacing: 8.0,
+            padding: 8.0,
+            stretch: true,
+            Text("ui! declarativo") { font_size: 20.0, color: ink }
+            Container {
+                width: Percent(80.0),
+                height: Auto,
+                background: BLUE,
+                padding: 6.0,
+                Text("Percent(80.0) = 80% del ancho") { color: INK }
+            }
+            SafeArea {
+                minimum_all: 8.0,
+                background: TRACK,
+                Text("SafeArea via ui!") { color: ink }
+            }
+            if inspector_on {
+                Text("Rama if: inspector activo") { color: ink }
+            } else {
+                Text("Rama else: inspector inactivo") { color: ink }
+            }
+            for i in 0..3 {
+                Text(format!("fila ui {i}")) { color: ink }
+            }
+            Slider(
+                WidgetKey::new("gallery-layout", "ui-slider"),
+                ButtonId(1702),
+            ) {
+                range: (0.0, 100.0),
+                initial: 40.0,
+                step: 5.0,
+            }
+            Button(if inspector_on {
+                "Inspector ON (toca para apagar)"
+            } else {
+                "Inspector OFF (toca para encender)"
+            }) {
+                on_click: ButtonId(1701)
+            }
+            SizedBox {
+                width: 220.0,
+                height: 84.0,
+                VerticalScroll(ScrollId(1703)) {
+                    Column {
+                        spacing: 4.0,
+                        for i in 0..6 {
+                            Text(format!("scroll ui {i}")) { color: ink }
+                        }
+                    }
+                }
+            }
+        }
+    );
 
     Column::new()
         .spacing(16)
@@ -484,6 +559,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "Flexible (tight/loose)",
             "Loose conserva su tamano medido dentro del espacio reservado; tight lo rellena.",
             flexible_demo,
+        ))
+        .child(section(
+            theme,
+            "ui! declarativo (M02)",
+            "Length, SafeArea, if/for, Scroll, eventos por id y un Slider con estado escritos con la macro ui!.",
+            ui_demo,
         ))
         .build()
 }
