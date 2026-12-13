@@ -42,18 +42,20 @@ pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{
     BackendPreference, Frame, GpuInfo, NativeSurface, PresentMode, VectorRasterMode,
 };
-pub use runtime::Runtime;
+pub use runtime::{AsyncValue, CancellationToken, Runtime, ServiceRegistry, TaskHandle, TaskHub};
 pub use widgets::{
     Align, AppBar, Avatar, Badge, Breakpoints, BuildContext, Button, ButtonParts, ButtonTemplate,
     Card, CardTemplate, Checkbox, CheckboxTemplate, Chip, Column, ComponentStyle, ComponentVariant,
-    ConstrainedBox, Container, ControlState, CounterState, CounterWidget, DANGER_BACKGROUND,
+    Computed, ConstrainedBox, Container, ControlState, CounterState, CounterWidget,
+    DANGER_BACKGROUND,
     DANGER_CONTENT, DefaultButtonTemplate, DefaultCardTemplate, DefaultListTileTemplate,
     DefaultTextFieldTemplate, DefaultToggleTemplate, Divider, ExpandableTile, Expanded,
     LinearProgressIndicator, ListTile, ListTileParts, ListTileTemplate, Navigator, Orientation,
     OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, Padding,
-    RadioGroup, RadioState, ResolvedStyle, Row, SelectableChip, SizeClass, SizedBox, Slider,
-    SliderState, Spacer,
-    StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Switch, SwitchTemplate,
+    RadioGroup, RadioState, ResolvedStyle, Row, SelectableChip, Signal, SignalSource, SizeClass,
+    SizedBox, Slider, SliderState, Spacer,
+    StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Subscription, Switch,
+    SwitchTemplate,
     TextField, TextFieldParts, TextFieldState, TextFieldTemplate,
     StateStore,
     ToggleParts,

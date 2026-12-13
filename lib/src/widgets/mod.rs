@@ -83,6 +83,7 @@ mod overlay;
 mod padding;
 mod progress;
 mod radio;
+mod reactive;
 mod responsive;
 mod scroll;
 mod virtual_list;
@@ -117,6 +118,7 @@ pub use overlay::{
 };
 pub use progress::LinearProgressIndicator;
 pub use radio::{RadioGroup, RadioState};
+pub use reactive::{Computed, Signal, SignalSource, Subscription};
 pub use responsive::{
     Breakpoints, Orientation, SizeClass, ViewportInfo, WindowInsets, pick as pick_size_class,
 };

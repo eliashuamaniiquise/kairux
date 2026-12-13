@@ -14,15 +14,19 @@
 //! configuración). Core, Typography y Engine no dependen de
 //! Runtime, y Runtime no depende de plataformas concretas.
 
+mod async_task;
 mod event;
 pub mod focus;
+mod services;
 mod history;
 mod invalidation;
 mod keyboard_scroll;
 mod lifecycle;
 mod scheduler;
 
+pub use async_task::{AsyncValue, CancellationToken, TaskHandle, TaskHub};
 pub use event::{Event, EventOutcome, PointerButton};
+pub use services::ServiceRegistry;
 pub use focus::{FocusCommand, FocusDestination, FocusError, FocusTransition};
 pub use invalidation::Invalidation;
 pub use lifecycle::LifecycleState;
@@ -255,6 +259,11 @@ pub trait Application {
     /// `true` when the event was consumed (typically by
     /// closing an overlay or popping navigation); the
     /// Runtime rebuilds after a consumed event.
+    /// Registers app-scoped shared services (Phase 07E),
+    /// called once by the Runtime before the first build.
+    /// Builds resolve them with `BuildContext::service`.
+    fn services(&self, _registry: &mut ServiceRegistry) {}
+
     fn on_back(&mut self) -> bool {
         let _ = self;
         false
@@ -303,7 +312,16 @@ pub struct Runtime<A: Application> {
     application: A,
     frame: Frame,
     root: View,
-    pending: Invalidation,
+    /// Shared invalidation slot (Phase 07E): signals and
+    /// async completions merge rebuild requests from any
+    /// thread; consumed at frame boundaries on the UI thread.
+    pending: std::sync::Arc<std::sync::Mutex<Invalidation>>,
+    /// Background task hub (Phase 07E).
+    hub: std::sync::Arc<crate::runtime::async_task::TaskHub>,
+    /// App-scoped services (Phase 07E).
+    services: ServiceRegistry,
+    /// Subscription guards of the last applied build.
+    signal_subscriptions: Vec<Box<dyn std::any::Any + Send>>,
     lifecycle: LifecycleState,
     scheduler: FrameScheduler,
     /// Bounded recent-frame history (06A profiling).
@@ -375,6 +393,15 @@ pub struct Runtime<A: Application> {
 
 /// Construye la raíz con un almacén dado y aplica la
 /// construcción solo si no registró errores (GC incluida).
+/// Shared Runtime-owned inputs installed into each build
+/// context (Phase 07E): invalidation slot, task hub and
+/// app-scoped services.
+struct BuildShared {
+    pending: std::sync::Arc<std::sync::Mutex<Invalidation>>,
+    hub: std::sync::Arc<TaskHub>,
+    services: ServiceRegistry,
+}
+
 fn build_with_store<A: Application>(
     application: &A,
     theme: &MaterialTheme,
@@ -382,9 +409,13 @@ fn build_with_store<A: Application>(
     diagnostics: DiagnosticsInfo,
     scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
     focused: Option<WidgetKey>,
+    shared: &BuildShared,
 ) -> Result<(View, BuildOutcome), StateError> {
     let mut ctx = BuildContext::new(store);
     ctx.set_theme(theme.clone());
+    ctx.set_pending_arc(shared.pending.clone());
+    ctx.set_task_hub(shared.hub.clone());
+    ctx.set_services(shared.services.clone());
     ctx.set_diagnostics(diagnostics);
     ctx.set_scroll_offsets(scroll_offsets);
     ctx.set_focused_snapshot(focused);
@@ -581,6 +612,11 @@ impl<A: Application> Runtime<A> {
             }
         };
         let scroll_offsets = frame.scroll_offsets_snapshot();
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(Invalidation::None));
+        let hub = std::sync::Arc::new(TaskHub::new());
+        let mut services = ServiceRegistry::new();
+        services.provide(hub.clone());
+        application.services(&mut services);
         let (root, outcome) = build_with_store(
             &application,
             config.theme(),
@@ -588,6 +624,11 @@ impl<A: Application> Runtime<A> {
             diagnostics,
             scroll_offsets,
             None,
+            &BuildShared {
+                pending: pending.clone(),
+                hub: hub.clone(),
+                services: services.clone(),
+            },
         )
         .map_err(state_io)?;
         frame.render(&root).map_err(io::Error::other)?;
@@ -600,7 +641,10 @@ impl<A: Application> Runtime<A> {
             application,
             frame,
             root,
-            pending: Invalidation::None,
+            pending,
+            hub,
+            services,
+            signal_subscriptions: outcome.signal_subscriptions,
             lifecycle: LifecycleState::Active,
             scheduler,
             frame_history: history::FrameHistory::default(),
@@ -752,8 +796,8 @@ impl<A: Application> Runtime<A> {
         // present in finish_frame, or the CPU mirror ready.
         self.frames_presented += 1;
         self.frame_history.push(self.frame.frame_stats().into());
-        if self.pending == Invalidation::Paint {
-            self.pending = Invalidation::None;
+        if self.pending_now() == Invalidation::Paint {
+            self.clear_pending();
         }
         self.scheduler.note_frame(at.unwrap_or_else(Instant::now));
         Ok(())
@@ -772,7 +816,7 @@ impl<A: Application> Runtime<A> {
         self.rebuild_root().map_err(state_io)?;
         let target = reveal_editor.then(|| self.active_editor_button()).flatten();
         self.render_revealing(None, target)?;
-        self.pending = Invalidation::None;
+        self.clear_pending();
         Ok(())
     }
 
@@ -818,7 +862,7 @@ impl<A: Application> Runtime<A> {
                 .restore(|id| self.frame.scroll_offset(id), now);
         }
         self.render_at(Some(now))?;
-        self.pending = Invalidation::None;
+        self.clear_pending();
         Ok(())
     }
 
@@ -900,14 +944,71 @@ impl<A: Application> Runtime<A> {
 
     /// Invalidación pendiente de aplicar con `flush`.
     pub fn pending_invalidation(&self) -> Invalidation {
-        self.pending
+        self.pending_now()
+    }
+
+    fn pending_now(&self) -> Invalidation {
+        *self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn merge_pending(&self, invalidation: Invalidation) {
+        if let Ok(mut slot) = self.pending.lock() {
+            *slot = slot.merge(invalidation);
+        }
+    }
+
+    fn clear_pending(&self) {
+        if let Ok(mut slot) = self.pending.lock() {
+            *slot = Invalidation::None;
+        }
+    }
+
+    /// Task hub for background work (Phase 07E).
+    pub fn tasks(&self) -> std::sync::Arc<crate::runtime::async_task::TaskHub> {
+        self.hub.clone()
+    }
+
+    /// Installs the host wake callback (invoked from worker
+    /// threads when a task completes; see `TaskHub`).
+    pub fn set_wake_callback(&self, callback: impl Fn() + Send + Sync + 'static) {
+        self.hub.set_wake_callback(callback);
+    }
+
+    /// Registers (or replaces) an app-scoped service.
+    pub fn provide_service<T: Send + Sync + 'static>(&self, service: std::sync::Arc<T>) {
+        self.services.provide(service);
+    }
+
+    /// Resolves an app-scoped service by type.
+    pub fn service<T: Send + Sync + 'static>(&self) -> Option<std::sync::Arc<T>> {
+        self.services.get()
+    }
+
+    /// Drains completed background tasks into signals and
+    /// handles (Phase 07E). Called at tick/flush/dispatch
+    /// boundaries on the UI thread; returns delivered count.
+    pub fn drain_async(&mut self) -> usize {
+        if self.lifecycle == LifecycleState::Suspended {
+            return 0;
+        }
+        let delivered = self.hub.deliver_all();
+        if delivered > 0 {
+            // Delivery itself is a state change (signals
+            // bound to results may have no notifier of
+            // their own, e.g. standalone handles).
+            self.merge_pending(Invalidation::Rebuild);
+        }
+        delivered
     }
 
     /// Solicita reconstruir la raíz y renderizarla en el
     /// próximo `flush`. Varias solicitudes se agrupan en una
     /// sola reconstrucción y un solo render.
     pub fn invalidate(&mut self) {
-        self.pending = self.pending.merge(Invalidation::Rebuild);
+        self.merge_pending(Invalidation::Rebuild);
     }
 
     /// Replaces the root theme and schedules a rebuild, so
@@ -969,7 +1070,7 @@ impl<A: Application> Runtime<A> {
 
     /// Solicita repintar la raíz vigente sin reconstruirla.
     pub fn request_redraw(&mut self) {
-        self.pending = self.pending.merge(Invalidation::Paint);
+        self.merge_pending(Invalidation::Paint);
     }
 
     /// Actualiza texto en el árbol existente y conserva el cambio en futuras
@@ -1024,17 +1125,18 @@ impl<A: Application> Runtime<A> {
     /// Como `flush`, registrando el frame en `at` si renderiza.
     /// Devuelve si realmente renderizó.
     fn flush_inner(&mut self, at: Option<Instant>) -> io::Result<bool> {
-        match self.pending {
+        self.drain_async();
+        match self.pending_now() {
             Invalidation::None => Ok(false),
             Invalidation::Paint => {
                 self.render_at(at)?;
-                self.pending = Invalidation::None;
+                self.clear_pending();
                 Ok(true)
             }
             Invalidation::Rebuild => {
                 self.rebuild_root().map_err(state_io)?;
                 self.render_at(at)?;
-                self.pending = Invalidation::None;
+                self.clear_pending();
                 Ok(true)
             }
         }
@@ -1082,9 +1184,14 @@ impl<A: Application> Runtime<A> {
         if !self.is_active() {
             return None;
         }
+        // Async completions wake the host immediately
+        // (Phase 07E): the next tick drains them.
+        if self.hub.has_pending() {
+            return Some(Duration::ZERO);
+        }
         if !self.scheduler.animation_active()
             && !self.keyboard_scroll.is_active()
-            && self.pending == Invalidation::None
+            && self.pending_now() == Invalidation::None
             && !self.application.wants_periodic_ticks()
         {
             return None;
@@ -1109,6 +1216,9 @@ impl<A: Application> Runtime<A> {
             ));
         }
 
+        // Async completions land before the app tick so
+        // results are visible to it in the same frame.
+        let delivered = self.drain_async();
         let elapsed = self.scheduler.begin_tick(now);
         let step = self.application.tick(elapsed);
         if step.changed {
@@ -1116,13 +1226,13 @@ impl<A: Application> Runtime<A> {
         }
         self.scheduler.set_animation_active(step.needs_next_frame);
 
-        if !self.scheduler.is_due(now) {
+        if !self.scheduler.is_due(now) && delivered == 0 {
             return Ok(FrameOutcome::new(
                 false,
                 false,
                 step.needs_next_frame
                     || self.keyboard_scroll.is_active()
-                    || self.pending != Invalidation::None,
+                    || self.pending_now() != Invalidation::None,
             ));
         }
 
@@ -1138,15 +1248,15 @@ impl<A: Application> Runtime<A> {
                 scroll_invalidation = scroll_invalidation.merge(invalidation);
             }
         });
-        self.pending = self.pending.merge(scroll_invalidation);
-        let was_rebuild = self.pending == Invalidation::Rebuild;
+        self.merge_pending(scroll_invalidation);
+        let was_rebuild = self.pending_now() == Invalidation::Rebuild;
         let rendered = self.flush_inner(Some(now))?;
         Ok(FrameOutcome::new(
             rendered,
             rendered && was_rebuild,
             step.needs_next_frame
                 || self.keyboard_scroll.is_active()
-                || self.pending != Invalidation::None,
+                || self.pending_now() != Invalidation::None,
         ))
     }
 
@@ -1198,7 +1308,7 @@ impl<A: Application> Runtime<A> {
             glyph_used_bytes: stats.used_bytes,
             glyph_hits: stats.hits,
             glyph_misses: stats.misses,
-            pending_invalidation: format!("{:?}", self.pending),
+            pending_invalidation: format!("{:?}", self.pending_now()),
             lifecycle: format!("{:?}", self.lifecycle),
             focused_widget: self
                 .focus
@@ -1374,6 +1484,11 @@ impl<A: Application> Runtime<A> {
                 diagnostics,
                 scroll_offsets,
                 focused,
+                &BuildShared {
+                    pending: self.pending.clone(),
+                    hub: self.hub.clone(),
+                    services: self.services.clone(),
+                },
             );
             self.last_build_duration = build_started.elapsed();
             self.store = store;
@@ -1397,6 +1512,7 @@ impl<A: Application> Runtime<A> {
             self.bindings = outcome.bindings;
             self.pointer_bindings = outcome.pointer_bindings;
             self.back_bindings = outcome.back_bindings;
+            self.signal_subscriptions = outcome.signal_subscriptions;
             self.text_bindings = outcome.text_bindings;
             self.virtual_windows = outcome.windows;
             if !self.focus.apply_registry(outcome.destinations) {
@@ -1713,8 +1829,8 @@ impl<A: Application> Runtime<A> {
     fn rebuild_after_click(&mut self) -> bool {
         match self.rebuild_root() {
             Ok(()) => {
-                if self.pending == Invalidation::Rebuild {
-                    self.pending = Invalidation::Paint;
+                if self.pending_now() == Invalidation::Rebuild {
+                    self.merge_pending(Invalidation::Paint);
                 }
                 true
             }
@@ -1977,6 +2093,9 @@ impl<A: Application> Runtime<A> {
     fn dispatch_inner(&mut self, event: Event) -> io::Result<EventOutcome> {
         self.ensure_not_terminated("procesar eventos")?;
         let suspended = self.lifecycle == LifecycleState::Suspended;
+        if !suspended {
+            self.drain_async();
+        }
         let outcome = match event {
             Event::Suspended => {
                 self.pause()?;
@@ -1984,7 +2103,7 @@ impl<A: Application> Runtime<A> {
             }
             Event::Resumed => {
                 self.resume()?;
-                EventOutcome::new(self.pending != Invalidation::None, false)
+                EventOutcome::new(self.pending_now() != Invalidation::None, false)
             }
             Event::CloseRequested => {
                 self.terminate()?;
@@ -2316,7 +2435,7 @@ impl<A: Application> Runtime<A> {
             self.frame.density(),
         );
         if before != after && self.lifecycle == LifecycleState::Suspended {
-            self.pending = self.pending.merge(Invalidation::Paint);
+            self.merge_pending(Invalidation::Paint);
         }
     }
 }

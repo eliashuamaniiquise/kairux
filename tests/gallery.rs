@@ -146,6 +146,15 @@ fn registry_matches_expected_inventory_exactly() {
         "BuildContext.bind_back",
         "Event::BackRequested",
         "Application.on_back",
+        "Signal",
+        "Computed",
+        "Subscription",
+        "BuildContext.signal",
+        "BuildContext.observe",
+        "TaskHub spawn",
+        "AsyncValue",
+        "ServiceRegistry",
+        "BuildContext.service",
     ]
     .into_iter()
     .collect();

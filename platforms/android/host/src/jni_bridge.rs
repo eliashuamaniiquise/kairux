@@ -286,6 +286,15 @@ pub(super) unsafe fn request_frame(activity: *mut crate::ffi::ANativeActivity) {
     // Java solo publica un callback, sin entrar a Rust en esta llamada.
     unsafe {
         let env = (*activity).env as JNIEnv;
+        request_frame_with_env(activity, env);
+    }
+}
+
+#[cfg(target_os = "android")]
+unsafe fn request_frame_with_env(activity: *mut crate::ffi::ANativeActivity, env: JNIEnv) {
+    // SAFETY: caller guarantees `env` is valid for the
+    // calling thread and the activity is alive.
+    unsafe {
         let object = (*activity).clazz;
         let fns = jni(env);
         let class = (fns.GetObjectClass)(env, object);
@@ -299,6 +308,88 @@ pub(super) unsafe fn request_frame(activity: *mut crate::ffi::ANativeActivity) {
             (fns.CallVoidMethodA)(env, object, method, ptr::null());
         }
         (fns.DeleteLocalRef)(env, class);
+    }
+}
+
+/// Wakes the UI thread from a task worker thread (Phase
+/// 07E): attaches the worker to the VM, posts a frame
+/// request and detaches. Guarded by the host lock and the
+/// registered state identity, so completions landing after
+/// `onDestroy` are dropped instead of touching a dead
+/// activity.
+#[cfg(target_os = "android")]
+pub(super) fn wake_from_worker(vm: usize, activity: usize) {
+    // try_lock, never block: if the UI thread already
+    // holds the host lock (e.g. a cancel enqueued from a
+    // click handler), its current cycle presents and the
+    // next frame_wait (ZERO with pending completions)
+    // re-frames — waking again would deadlock.
+    let _guard = match HOST_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
+    let p = HOST_STATE.load(Ordering::SeqCst);
+    if p.is_null() || vm == 0 || activity == 0 {
+        return;
+    }
+    // SAFETY: HOST_STATE is installed before callbacks and
+    // cleared in onDestroy under the same lock discipline.
+    let state = unsafe { &*(p as *mut HostState<crate::HostApp>) };
+    if state.activity as usize != activity || state.vm as usize != vm {
+        return;
+    }
+    unsafe {
+        let vm_ptr = vm as *mut c_void;
+        let table = *(vm_ptr as *const *const *const c_void);
+        if table.is_null() {
+            return;
+        }
+        type AttachFn =
+            unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut c_void) -> i32;
+        type DetachFn = unsafe extern "system" fn(*mut c_void) -> i32;
+        // JavaVMInvokeInterface layout: 3 reserved slots,
+        // DestroyJavaVM (3), AttachCurrentThread (4),
+        // DetachCurrentThread (5), GetEnv (6), ...
+        // GetEnv first (index 6): wake callbacks can also
+        // fire on already-attached threads (e.g. a cancel
+        // enqueued from a UI handler). Only threads we
+        // attach ourselves get detached afterwards —
+        // detaching the VM's own main thread is fatal.
+        type GetEnvFn =
+            unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut c_void) -> i32;
+        let get_env_raw = table.add(6).read();
+        if get_env_raw.is_null() {
+            return;
+        }
+        let get_env: GetEnvFn = std::mem::transmute_copy(&get_env_raw);
+        let mut env: *mut c_void = ptr::null_mut();
+        let attached_here;
+        // GetEnv takes the desired JNI version by value
+        // (JNI_VERSION_1_6); passing 0 fails with EVERSION
+        // and would wrongly take the attach path on the
+        // main thread (then detach it: fatal).
+        if get_env(vm_ptr, &mut env, 0x0001_0006usize as *mut c_void) == 0 && !env.is_null() {
+            attached_here = false;
+        } else {
+            let attach_raw = table.add(4).read();
+            if attach_raw.is_null() {
+                return;
+            }
+            let attach: AttachFn = std::mem::transmute_copy(&attach_raw);
+            if attach(vm_ptr, &mut env, ptr::null_mut()) != 0 || env.is_null() {
+                return;
+            }
+            attached_here = true;
+        }
+        request_frame_with_env(activity as *mut crate::ffi::ANativeActivity, env as JNIEnv);
+        if attached_here {
+            let detach_raw = table.add(5).read();
+            if !detach_raw.is_null() {
+                let detach: DetachFn = std::mem::transmute_copy(&detach_raw);
+                detach(vm_ptr);
+            }
+        }
     }
 }
 

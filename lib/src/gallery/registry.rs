@@ -167,6 +167,16 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("BuildContext.bind_back", "Navigation & Overlays"),
     entry!("Event::BackRequested", "Navigation & Overlays"),
     entry!("Application.on_back", "Navigation & Overlays"),
+    // Reactive State & Services (Phase 07E)
+    entry!("Signal", "Reactive State & Services"),
+    entry!("Computed", "Reactive State & Services"),
+    entry!("Subscription", "Reactive State & Services"),
+    entry!("BuildContext.signal", "Reactive State & Services"),
+    entry!("BuildContext.observe", "Reactive State & Services"),
+    entry!("TaskHub spawn", "Reactive State & Services"),
+    entry!("AsyncValue", "Reactive State & Services"),
+    entry!("ServiceRegistry", "Reactive State & Services"),
+    entry!("BuildContext.service", "Reactive State & Services"),
 ];
 
 /// Número de demostraciones registradas.

@@ -27,7 +27,15 @@ public class ImeActivity extends NativeActivity {
 
     // Llamado por el host en el hilo de la actividad; el layout y el
     // rasterizado siguen ejecutándose en Rust.
+    // Callable from any thread (Phase 07E worker wake):
+    // Choreographer requires a Looper, so hop to the main
+    // handler first; on the main thread this still posts
+    // before the next vsync in practice.
     private void requestKairuxFrame() {
+        handler.post(this::requestKairuxFrameOnMain);
+    }
+
+    private void requestKairuxFrameOnMain() {
         if (!framePending) {
             framePending = true;
             Choreographer.getInstance().postFrameCallback(frameCallback);

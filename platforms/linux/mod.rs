@@ -131,17 +131,26 @@ impl Image {
 /// Espera hasta que la conexión X11 tenga actividad o venza
 /// el timeout (`None` = bloqueo indefinido). Reintenta tras
 /// EINTR recalculando el tiempo restante.
-fn wait_for_x_input(display: *mut Display, timeout: Option<Duration>) -> io::Result<()> {
+fn wait_for_x_input(
+    display: *mut Display,
+    timeout: Option<Duration>,
+    wake_fd: Option<i32>,
+) -> io::Result<()> {
     let fd = unsafe { XConnectionNumber(display) };
     if !(0..1024).contains(&fd) {
         // Descriptor fuera del rango de fd_set: degrada a no
         // esperar aquí; XNextEvent bloqueará como antes.
         return Ok(());
     }
+    let wake_fd = wake_fd.filter(|fd| (0..1024).contains(fd));
     let start = Instant::now();
     loop {
         let mut set = FdSet { bits: [0; 16] };
         set.bits[(fd as usize) / 64] = 1 << ((fd as usize) % 64);
+        if let Some(wake) = wake_fd {
+            set.bits[(wake as usize) / 64] |= 1 << ((wake as usize) % 64);
+        }
+        let nfds = wake_fd.map_or(fd + 1, |wake| fd.max(wake) + 1);
         let mut timeval = timeout.map(|limit| {
             let remaining = limit.saturating_sub(start.elapsed());
             Timeval {
@@ -151,7 +160,7 @@ fn wait_for_x_input(display: *mut Display, timeout: Option<Duration>) -> io::Res
         });
         let result = unsafe {
             select(
-                fd + 1,
+                nfds,
                 &mut set,
                 ptr::null_mut(),
                 ptr::null_mut(),
@@ -280,6 +289,27 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         runtime.render()?;
     }
 
+    // Async wake pipe (Phase 07E): task completions write
+    // one byte via the Runtime wake callback; the wait
+    // selects on it alongside the X connection, so results
+    // wake the loop without polling.
+    let (mut wake_reader, wake_writer) = std::io::pipe()?;
+    {
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&wake_reader);
+        let flags = unsafe { fcntl(fd, F_GETFL, 0) };
+        if flags >= 0 {
+            unsafe { fcntl(fd, F_SETFL, flags | O_NONBLOCK) };
+        }
+    }
+    let wake_writer = std::sync::Arc::new(std::sync::Mutex::new(wake_writer));
+    runtime.set_wake_callback(move || {
+        if let Ok(mut writer) = wake_writer.lock() {
+            use std::io::Write;
+            let _ = writer.write_all(b"w");
+        }
+    });
+    let wake_fd = std::os::fd::AsRawFd::as_raw_fd(&wake_reader);
+
     let mut event = XEvent { pad: [0; 24] };
     loop {
         // Primero, eventos ya bufferizados por Xlib; si no hay,
@@ -287,7 +317,12 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         // scheduler (indefinido sin trabajo temporal: sin busy
         // waiting ni polling en reposo).
         if unsafe { XPending(display) } == 0 {
-            wait_for_x_input(display, runtime.frame_wait(Instant::now()))?;
+            wait_for_x_input(display, runtime.frame_wait(Instant::now()), Some(wake_fd))?;
+            {
+                use std::io::Read;
+                let mut buf = [0u8; 64];
+                while wake_reader.read(&mut buf).is_ok_and(|n| n > 0) {}
+            }
             if runtime.is_active() {
                 let outcome = runtime.tick(Instant::now())?;
                 if outcome.rendered {

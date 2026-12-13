@@ -363,3 +363,37 @@ limits: there is no automatic focus into the first dialog
 field on open (apps/pointer taps drive it), anchored
 menus estimate panel size for flipping, and animations/
 transitions between overlays remain future work.
+
+## Phase 07E implemented note
+
+Reactive state reuses the widget store: `Signal<T>` is a
+cloneable handle claimed by key (`BuildContext::signal`
+installs the Runtime pending-invalidation notifier), so
+persistence and GC follow the existing key lifecycle.
+`observe` subscriptions are rebuilt every applied build
+(the previous build's guards drop atomically), and
+explicit `Subscription` guards unsubscribe on drop —
+including when widget state holding them is collected.
+Effective-change-only notification (`set` with equality)
+plus pending-slot consolidation means N updates before a
+flush cost one root rebuild (incremental layout cache
+still applies); there is deliberately no granular
+per-widget rebuild while the Runtime rebuilds the root.
+`Computed<T>` is pull-based memoization keyed by
+dependency versions (graphs are acyclic by construction:
+deps are fixed at creation). Async work runs on plain
+std threads behind `TaskHub`: completions queue in a
+mutex-guarded channel-like deque, wake the host through a
+callback (Linux wake pipe in `select`; Android guarded
+JNI attach + post-to-handler frame request — workers
+never touch graphics resources), and are applied on the
+UI thread by `Runtime::drain_async` at tick/flush/
+dispatch. `spawn_into` bumps a per-signal generation so
+superseded completions are dropped; cancellation delivers
+`Cancelled` immediately and the worker's late result is
+discarded. Services are plain typed `Arc<T>` instances in
+a registry (app-scoped via `Application::services`, plus
+`with_service` subtree shadowing) — no DI container.
+Deferred: a bounded thread pool (thread-per-task is
+enough for widget-scale work), async/await syntax, and
+streaming/backpressure primitives.

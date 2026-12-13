@@ -40,10 +40,14 @@ use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use std::sync::Arc;
+
 use crate::ButtonId;
 use crate::material::MaterialTheme;
+use crate::runtime::{Invalidation, ServiceRegistry, TaskHub};
 
 use super::key::WidgetKey;
+use super::reactive::{Computed, Signal, SignalSource};
 
 /// Error de construcción de estado local. El primer error de
 /// una construcción aborta su aplicación (raíz y asociaciones
@@ -173,6 +177,10 @@ pub(crate) struct BuildOutcome {
     pub(crate) destinations: Vec<crate::runtime::FocusDestination>,
     pub(crate) text_bindings: Vec<TextBinding>,
     pub(crate) back_bindings: Vec<BackBinding>,
+    /// Subscription guards from this build's observations
+    /// (Phase 07E); replaced atomically on each applied
+    /// build, releasing the previous build's subscriptions.
+    pub(crate) signal_subscriptions: Vec<Box<dyn Any + Send>>,
 }
 
 /// Asociación editor→estado para eventos de edición dirigidos
@@ -651,6 +659,20 @@ pub struct BuildContext<'store> {
     /// destinations registered at depth > 0 trap focus
     /// cycling until the overlay closes.
     overlay_depth: usize,
+    /// Shared Runtime invalidation slot (Phase 07E) used as
+    /// the notifier for claimed/observed signals. Installed
+    /// by the Runtime per build; `None` in manual previews.
+    pending_arc: Option<Arc<std::sync::Mutex<Invalidation>>>,
+    /// Task hub for this build (Phase 07E).
+    task_hub: Arc<TaskHub>,
+    /// App-scoped services snapshot (Phase 07E).
+    services: Option<ServiceRegistry>,
+    /// Subtree service overrides, innermost last.
+    scoped_services: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
+    /// Subscription guards taken by `observe` in this build.
+    signal_subscriptions: Vec<Box<dyn Any + Send>>,
+    /// Signal identities already observed in this build.
+    observed: Vec<usize>,
     fallback: HashMap<TypeId, Box<dyn Any>>,
     error: Option<StateError>,
 }
@@ -676,6 +698,12 @@ impl<'store> BuildContext<'store> {
             pointer_bindings: Vec::new(),
             back_bindings: Vec::new(),
             overlay_depth: 0,
+            pending_arc: None,
+            task_hub: Arc::new(TaskHub::new()),
+            services: None,
+            scoped_services: Vec::new(),
+            signal_subscriptions: Vec::new(),
+            observed: Vec::new(),
             fallback: HashMap::new(),
             error: None,
         }
@@ -1112,6 +1140,136 @@ impl<'store> BuildContext<'store> {
         result
     }
 
+    // --- Reactive state, async tasks and services (07E) ---
+
+    pub(crate) fn set_pending_arc(
+        &mut self,
+        pending: Arc<std::sync::Mutex<Invalidation>>,
+    ) {
+        self.pending_arc = Some(pending);
+    }
+
+    pub(crate) fn set_task_hub(&mut self, hub: Arc<TaskHub>) {
+        self.task_hub = hub;
+    }
+
+    pub(crate) fn set_services(&mut self, services: ServiceRegistry) {
+        self.services = Some(services);
+    }
+
+    fn invalidation_notifier(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let pending = self.pending_arc.clone()?;
+        Some(Arc::new(move || {
+            if let Ok(mut slot) = pending.lock() {
+                *slot = slot.merge(Invalidation::Rebuild);
+            }
+        }))
+    }
+
+    /// Claims (creating on first use) the reactive signal
+    /// stored under `key`, reusing the widget state store:
+    /// the same `Signal` handle persists across builds and
+    /// is garbage-collected with the key like any state.
+    /// The Runtime invalidation notifier is (re)installed
+    /// on every claim, so `set` from any thread (including
+    /// binding handlers) schedules exactly one rebuild.
+    pub fn signal<T: Clone + PartialEq + Send + Sync + 'static>(
+        &mut self,
+        key: &WidgetKey,
+        initial: impl FnOnce() -> T,
+    ) -> Signal<T> {
+        let signal = self
+            .state::<Signal<T>>(key, || Signal::new(initial()))
+            .clone();
+        if let Some(notifier) = self.invalidation_notifier() {
+            signal.install_notifier(notifier);
+        }
+        signal
+    }
+
+    /// Reads a signal and subscribes this build to it: the
+    /// subscription lives only for bugs applied builds —
+    /// replaced on the next applied build, so widgets that
+    /// stop reading the signal release it automatically.
+    pub fn observe<T: Clone + PartialEq + Send + Sync + 'static>(
+        &mut self,
+        signal: &Signal<T>,
+    ) -> T {
+        let notifier = self
+            .invalidation_notifier()
+            .unwrap_or_else(|| Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>);
+        self.observe_source(signal.identity(), || signal.subscribe_erased(notifier));
+        signal.get()
+    }
+
+    /// Reads a computed value and subscribes this build to
+    /// all of its (transitive) dependencies.
+    pub fn observe_computed<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        computed: &Computed<T>,
+    ) -> T {
+        let notifier = self
+            .invalidation_notifier()
+            .unwrap_or_else(|| Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>);
+        let identity = std::ptr::addr_of!(*computed) as usize;
+        self.observe_source(identity, || computed.subscribe_erased(notifier));
+        computed.get()
+    }
+
+    fn observe_source(
+        &mut self,
+        identity: usize,
+        subscribe: impl FnOnce() -> Box<dyn Any + Send>,
+    ) {
+        if self.observed.contains(&identity) {
+            return;
+        }
+        self.observed.push(identity);
+        let guard = subscribe();
+        self.signal_subscriptions.push(guard);
+    }
+
+    /// Task hub for background work (Phase 07E). Spawn from
+    /// handlers/builds; results arrive via `spawn_into`
+    /// signals or `TaskHandle` slots after the Runtime
+    /// drains completions at frame boundaries.
+    pub fn tasks(&self) -> Arc<TaskHub> {
+        self.task_hub.clone()
+    }
+
+    /// Resolves a shared service by type: innermost subtree
+    /// override first, then the app-scoped registry.
+    pub fn service<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        let wanted = TypeId::of::<T>();
+        for (id, erased) in self.scoped_services.iter().rev() {
+            if *id == wanted {
+                return erased.clone().downcast::<T>().ok();
+            }
+        }
+        self.services.as_ref().and_then(|registry| registry.get())
+    }
+
+    /// Provides a service for the rest of this build
+    /// (subtree-scoped; does not persist across builds).
+    pub fn provide_service<T: Send + Sync + 'static>(&mut self, service: Arc<T>) {
+        self.scoped_services
+            .push((TypeId::of::<T>(), service as Arc<dyn Any + Send + Sync>));
+    }
+
+    /// Builds a subtree with `service` shadowing any
+    /// app-scoped instance of `T` for the duration.
+    pub fn with_service<T: Send + Sync + 'static, R>(
+        &mut self,
+        service: Arc<T>,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.scoped_services
+            .push((TypeId::of::<T>(), service as Arc<dyn Any + Send + Sync>));
+        let result = build(self);
+        self.scoped_services.pop();
+        result
+    }
+
     /// Claves reclamadas en esta construcción hasta ahora.
     /// Tras una construcción aplicada, el almacén retiene
     /// exactamente este conjunto (GC de `finish`), así que es
@@ -1155,6 +1313,7 @@ impl<'store> BuildContext<'store> {
             bindings: std::mem::take(&mut self.bindings),
             pointer_bindings: std::mem::take(&mut self.pointer_bindings),
             back_bindings: std::mem::take(&mut self.back_bindings),
+            signal_subscriptions: std::mem::take(&mut self.signal_subscriptions),
             windows: std::mem::take(&mut self.virtual_windows),
             destinations: std::mem::take(&mut self.focus_destinations),
             text_bindings: std::mem::take(&mut self.text_bindings),

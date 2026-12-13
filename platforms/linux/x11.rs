@@ -314,4 +314,11 @@ unsafe extern "C" {
         exceptfds: *mut FdSet,
         timeout: *mut Timeval,
     ) -> c_int;
+    pub(super) fn fcntl(fd: c_int, cmd: c_int, arg: c_int) -> c_int;
 }
+
+/// `fcntl` commands/flags used to make the async wake pipe
+/// non-blocking (Phase 07E).
+pub(super) const F_GETFL: c_int = 3;
+pub(super) const F_SETFL: c_int = 4;
+pub(super) const O_NONBLOCK: c_int = 2048;

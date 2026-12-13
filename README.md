@@ -771,6 +771,30 @@ larger), and snackbars after send/edit/delete — validated
 on desktop and on a physical Adreno 619, including modal
 blocking of the send button behind a dialog and Back
 priority (IME → snackbar → screen → exit).
+Phase 07E adds reactive state and async services on the
+existing state store (no second system): cloneable
+`Signal<T>` handles claimed per widget key with
+`BuildContext::signal`, `observe` subscriptions that live
+exactly one applied build, `Subscription` RAII guards,
+memoized `Computed<T>` derived values, and a thread-based
+`TaskHub` (std workers only) delivering typed
+`AsyncValue<T>` states (Idle/Loading/Success/Error/
+Cancelled) into signals with stale-generation dropping
+and cooperative cancellation. Results wake the host
+without polling — Linux through a wake pipe selected
+alongside X11, Android through a guarded JNI frame
+request from the worker — and are applied on the UI
+thread at tick/flush/dispatch boundaries; `frame_wait`
+reports an immediate tick while completions are queued.
+Typed app-scoped services resolve through
+`BuildContext::service` (registered via
+`Application::services`) with subtree shadowing via
+`with_service`. Invalidation stays root-rebuild based
+(the Runtime model), consolidated through the shared
+pending slot. The Gallery gained a *Reactive State &
+Services* screen, validated on a physical Adreno 619
+(counter/derived, loading→ok delivery, cancellation,
+error, shared service and navigation persistence).
 
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/
