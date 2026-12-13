@@ -28,7 +28,7 @@ use super::super::commands::DrawCommand;
 use super::super::composition::layer::LayerState;
 use super::super::composition::{LayerStats, SurfacePool};
 use super::super::effects::{blur, mask::MaskEntry, shadow};
-use super::super::painter::{Painter, TypographyPaint, physical_transform};
+use super::super::painter::{Painter, TypographyPaint, physical_transform, rotated_clips_allow};
 use super::super::raster;
 use super::super::surface::{Clip, ClipRegion, EffectiveClip, Surface, scaled_coord};
 use super::RenderBackend;
@@ -524,6 +524,7 @@ fn draw_text_rgba(
     max_width: Option<f32>,
     device_clip: Clip,
     transform: Transform2D,
+    rotated_clips: &[(Rect, Transform2D)],
 ) -> Result<(), FontManagerError> {
     // Transformed sampling (M06.2) shared with the main path:
     // singular transforms paint nothing.
@@ -600,6 +601,14 @@ fn draw_text_rgba(
                                 if gx < 0.0 || gy < 0.0 || gx >= gw as f32 || gy >= gh as f32 {
                                     continue;
                                 }
+                                if !rotated_clips_allow(
+                                    rotated_clips,
+                                    column as f32 + 0.5,
+                                    row as f32 + 0.5,
+                                    density,
+                                ) {
+                                    continue;
+                                }
                                 let coverage = glyph.coverage()[gy as usize * gw + gx as usize];
                                 if coverage > 0 {
                                     let source = Premultiplied::from_color_a(ColorA::new(
@@ -628,6 +637,14 @@ fn draw_text_rgba(
                     for column in area.left..area.right {
                         let local_x = column as i128 - origin_x as i128;
                         if local_x < 0 {
+                            continue;
+                        }
+                        if !rotated_clips_allow(
+                            rotated_clips,
+                            column as f32 + 0.5,
+                            row as f32 + 0.5,
+                            density,
+                        ) {
                             continue;
                         }
                         let coverage = glyph.coverage()[offset + (column as i128 - left) as usize];
@@ -851,10 +868,13 @@ impl RenderBackend for CpuBackend {
                     transform,
                 } => {
                     if self.layers.is_empty() {
-                        let clip = self.effective_clip().axis;
-                        Painter::draw_image(&mut self.surface, *image, clip, *rect, *opacity, *transform);
+                        let effective = self.effective_clip();
+                        let clip = effective.axis;
+                        Painter::draw_image(&mut self.surface, *image, clip, *rect, *opacity, *transform, &effective.rotated);
                     } else {
-                        let clip = self.effective_clip().axis;
+                        let effective = self.effective_clip();
+                        let clip = effective.axis;
+                        let rotated_clips = effective.rotated.clone();
                         let density = self.surface.density();
                         let device_clip = clip.scaled_f32(density).clamped(
                             self.surface.pixel_dimensions().0,
@@ -913,6 +933,14 @@ impl RenderBackend for CpuBackend {
                                             if local_x < 0 {
                                                 continue;
                                             }
+                                            if !rotated_clips_allow(
+                                                &rotated_clips,
+                                                device_x as f32 + 0.5,
+                                                device_y as f32 + 0.5,
+                                                density,
+                                            ) {
+                                                continue;
+                                            }
                                             let layout_pt = inv.map_point(Point::new(
                                                 device_x as f32 + 0.5,
                                                 device_y as f32 + 0.5,
@@ -966,6 +994,14 @@ impl RenderBackend for CpuBackend {
                                     if local_x < 0 {
                                         continue;
                                     }
+                                    if !rotated_clips_allow(
+                                        &rotated_clips,
+                                        device_x as f32 + 0.5,
+                                        device_y as f32 + 0.5,
+                                        density,
+                                    ) {
+                                        continue;
+                                    }
                                     let u = (device_x - left) as f32 / (right - left).max(1) as f32
                                         * image.width as f32
                                         - 0.5;
@@ -999,7 +1035,8 @@ impl RenderBackend for CpuBackend {
                     transform,
                 } => {
                     if self.layers.is_empty() {
-                        let clip = self.effective_clip().axis;
+                        let effective = self.effective_clip();
+                        let clip = effective.axis;
                         Painter::draw_typography(
                             &mut self.surface,
                             fonts,
@@ -1015,13 +1052,15 @@ impl RenderBackend for CpuBackend {
                                 align: *align,
                                 max_width: *max_width,
                                 transform: *transform,
+                                rotated_clips: &effective.rotated,
                             },
                         )?;
                     } else {
                         let density = self.surface.density();
                         let (main_w, main_h) = self.surface.pixel_dimensions();
-                        let device_clip = self
-                            .effective_clip()
+                        let effective = self.effective_clip();
+                        let rotated_clips = effective.rotated.clone();
+                        let device_clip = effective
                             .axis
                             .scaled_f32(density)
                             .clamped(main_w, main_h);
@@ -1045,6 +1084,7 @@ impl RenderBackend for CpuBackend {
                                 *max_width,
                                 device_clip,
                                 *transform,
+                                &rotated_clips,
                             )?;
                         }
                     }

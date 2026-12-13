@@ -54,6 +54,32 @@ pub(super) struct TypographyPaint<'a> {
     /// Layout→device render transform (identity = axis-aligned
     /// fast path, unchanged).
     pub(super) transform: Transform2D,
+    /// Exact rotated clip regions (rect, device→local inverse)
+    /// from the effective clip stack (REN-05).
+    pub(super) rotated_clips: &'a [(crate::core::Rect, Transform2D)],
+}
+
+/// Exact rotated-clip test for one device pixel (physical px):
+/// the pixel center in logical coordinates must lie inside
+/// every rotated rect after inverse mapping.
+pub(super) fn rotated_clips_allow(
+    rotated: &[(crate::core::Rect, Transform2D)],
+    phys_x: f32,
+    phys_y: f32,
+    density: f32,
+) -> bool {
+    if rotated.is_empty() {
+        return true;
+    }
+    let d = if density > 0.0 && density.is_finite() { density } else { 1.0 };
+    let logical = crate::core::Point::new(phys_x / d, phys_y / d);
+    rotated.iter().all(|(rect, inverse)| {
+        let local = inverse.map_point(logical);
+        local.x >= rect.x
+            && local.y >= rect.y
+            && local.x < rect.x + rect.width
+            && local.y < rect.y + rect.height
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -85,12 +111,13 @@ impl Painter {
         rect: RoundedRect,
         opacity: u8,
         transform: Transform2D,
+        rotated_clips: &[(crate::core::Rect, Transform2D)],
     ) {
         if opacity == 0 {
             return;
         }
         if !transform.is_identity() {
-            Self::draw_image_transformed(surface, image, clip, rect, opacity, transform);
+            Self::draw_image_transformed(surface, image, clip, rect, opacity, transform, rotated_clips);
             return;
         }
         let density = surface.density();
@@ -110,6 +137,9 @@ impl Painter {
             let source_y = ((dy as f64 + 0.5) / scale + offset_y) as usize;
             let edge_y = dy.min(height - 1 - dy) as f64 + 0.5;
             for column in clip.left..clip.right {
+                if !rotated_clips_allow(rotated_clips, column as f32 + 0.5, row as f32 + 0.5, density) {
+                    continue;
+                }
                 let dx = (column as i128 - x) as usize;
                 let edge_x = dx.min(width - 1 - dx) as f64 + 0.5;
                 let corner_x = (radius - edge_x).max(0.0);
@@ -143,6 +173,7 @@ impl Painter {
         rect: RoundedRect,
         opacity: u8,
         transform: Transform2D,
+        rotated_clips: &[(crate::core::Rect, Transform2D)],
     ) {
         let density = surface.density();
         let Some(fwd) = physical_transform(transform, density) else {
@@ -189,6 +220,14 @@ impl Painter {
         let offset_y = (image.height as f64 - height as f64 / scale) / 2.0;
         for row in area.top..area.bottom {
             for column in area.left..area.right {
+                if !rotated_clips_allow(
+                    rotated_clips,
+                    column as f32 + 0.5,
+                    row as f32 + 0.5,
+                    density,
+                ) {
+                    continue;
+                }
                 let layout = inv.map_point(crate::core::Point::new(
                     column as f32 + 0.5,
                     row as f32 + 0.5,
@@ -371,6 +410,7 @@ impl Painter {
             align,
             max_width,
             transform,
+            rotated_clips,
         } = paint;
         // El clip lógico pasa una sola vez a píxeles físicos y el
         // layout recibe la densidad una sola vez: el tamaño del
@@ -418,6 +458,14 @@ impl Painter {
                         for row in area.top..area.bottom {
                             let offset = (row as i128 - top) as usize * glyph.width();
                             for column in area.left..area.right {
+                                if !rotated_clips_allow(
+                                    rotated_clips,
+                                    column as f32 + 0.5,
+                                    row as f32 + 0.5,
+                                    density,
+                                ) {
+                                    continue;
+                                }
                                 let coverage =
                                     glyph.coverage()[offset + (column as i128 - left) as usize];
                                 if coverage > 0 {
@@ -482,6 +530,14 @@ impl Painter {
                                 let gx = layout.x - left as f32;
                                 let gy = layout.y - top as f32;
                                 if gx < 0.0 || gy < 0.0 || gx >= gw as f32 || gy >= gh as f32 {
+                                    continue;
+                                }
+                                if !rotated_clips_allow(
+                                    rotated_clips,
+                                    column as f32 + 0.5,
+                                    row as f32 + 0.5,
+                                    density,
+                                ) {
                                     continue;
                                 }
                                 let coverage =

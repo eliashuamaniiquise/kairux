@@ -632,3 +632,44 @@ fn gesture_pan_drives_transform_scale() {
     // painted coverage extends past (45,45).
     assert_eq!(pixel(&rt, 45, 45), RED, "gesture-scaled box painted larger");
 }
+
+/// REN-05 regression: CPU text must respect rotated clips
+/// exactly (per-pixel inverse test), not just the axis bounds.
+#[test]
+fn cpu_text_respects_rotated_clip_exactly() {
+    struct ClippedText;
+    impl kairux::CustomPaint for ClippedText {
+        fn measure(&self) -> (usize, usize) {
+            (200, 120)
+        }
+        fn paint(&self, canvas: &mut dyn kairux::PaintSink) {
+            canvas.rotate(0.6);
+            canvas.clip_rect(kairux::Rect::new(0.0, 0.0, 60.0, 20.0));
+            canvas.draw_text(
+                "HELLO WORLD HELLO",
+                kairux::Point::new(0.0, 14.0),
+                &kairux::TextStyle::default(),
+                &kairux::FontFamily::default(),
+                RED,
+            );
+        }
+    }
+    let view = Custom::from_paint(ClippedText).build();
+    let mut frame = kairux::Frame::new(200, 120, BG).unwrap();
+    frame.render(&view).unwrap();
+    let px = |x: usize, y: usize| frame.pixels()[y * 200 + x];
+    // Glyphs near local x=70 sit at device ~(52,48): inside the
+    // clip AABB (axis clip would paint them) but outside the
+    // rotated rect (local x > 60), so exact clipping rejects.
+    assert!(
+        px(52, 48) == BG && px(58, 45) == BG,
+        "text outside the rotated clip is not painted: {:?} {:?}",
+        px(52, 48),
+        px(58, 45)
+    );
+    // Inside the clip some glyph pixels exist.
+    assert!(
+        frame.pixels().iter().any(|p| *p == RED || (p.0 > 200 && p.1 < 120)),
+        "clipped text still paints inside the region"
+    );
+}
