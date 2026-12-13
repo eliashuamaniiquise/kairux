@@ -266,6 +266,39 @@ fn length_keywords_resolve_in_ui() {
     assert_eq!(a.pixels(), b.pixels());
 }
 
+/// Regression (found by migrating the BrasaCine example):
+/// a method-call property value (`c.mix(..)`) must not be
+/// mistaken for a child-node start, and a bare `if`/`else`
+/// expression as a property value must keep its `else`.
+#[test]
+fn prop_values_method_calls_and_if_expressions() {
+    let flag = true;
+    let via_ui = ui! {
+        Column {
+            spacing: 4.0,
+            Container {
+                background: Color(10, 20, 30).mix(Color(200, 40, 40), 128),
+                padding: 6.0,
+                Text("mezcla") { color: if flag { Color(1, 2, 3) } else { Color(9, 9, 9) } }
+            }
+        }
+    };
+    let via_builders = Column::new()
+        .spacing(4)
+        .child(
+            Container::new()
+                .background(Color(10, 20, 30).mix(Color(200, 40, 40), 128))
+                .padding(6)
+                .child(Text::new("mezcla").color(Color(1, 2, 3))),
+        )
+        .build();
+    let mut a = Frame::new(200, 100, Color(0, 0, 0)).unwrap();
+    let mut b = Frame::new(200, 100, Color(0, 0, 0)).unwrap();
+    a.render(&via_ui).unwrap();
+    b.render(&via_builders).unwrap();
+    assert_eq!(a.pixels(), b.pixels());
+}
+
 /// Compile-failure diagnostics (nested cargo check on a
 /// temp crate depending on kairux by path; std only).
 #[test]

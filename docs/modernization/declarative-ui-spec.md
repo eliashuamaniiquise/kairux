@@ -65,6 +65,11 @@ Value    := Rust tokens (group nesting preserved)
   sub-expression of multi-arg setters aside) at a lookahead
   property/node/`if`/`for` start. Closure parameter pipes `|…|`
   inside a value are tracked so their commas do not split.
+  Method calls and qualified paths are continuations of the
+  value, never sibling starts (`PILL.mix(ACCENT, p)` stays one
+  value), and a bare `if`/`else` expression may be a whole
+  value (`color: if flag { A } else { B }`). Both were pinned
+  by migrating the BrasaCine example (`tests/ui_macro.rs`).
 - Multi-argument setters accept either bare comma-separated
   sub-values (`drop_shadow: c, v, s, sp`) or one parenthesized
   tuple (`range: (0.0, 100.0)`), which unwraps identically.

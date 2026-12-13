@@ -350,6 +350,13 @@ fn parse_prop(cur: &mut Cursor, component: &str) -> PResult<Prop> {
 fn collect_value(cur: &mut Cursor, last_sub: bool) -> PResult<(TokenStream, Span)> {
     let mut out: Vec<TokenTree> = Vec::new();
     let mut pipe_depth = 0i32;
+    // `if`-expression-as-value state: while the header/branches
+    // are incomplete, sibling lookaheads must not fire (the
+    // condition ident before `{` reads as a node start, and the
+    // `else` belongs to the value). Complete once an `else`
+    // branch block closes; a further `else` reopens it.
+    let mut seen_else = false;
+    let mut if_complete = false;
     let start_span = cur.peek().map(span_of).unwrap_or_else(Span::call_site);
     while let Some(tt) = cur.peek() {
         if pipe_depth == 0 {
@@ -357,19 +364,51 @@ fn collect_value(cur: &mut Cursor, last_sub: bool) -> PResult<(TokenStream, Span
                 break;
             }
             if last_sub && !out.is_empty() {
-                let here = cur.pos;
-                if cur.prop_start_at(here) || cur.node_start_at(here) {
-                    break;
-                }
-                if let Some(word) = ident_str(tt)
-                    && (word == "if" || word == "for" || word == "else")
-                {
-                    break;
+                let value_is_if = matches!(
+                    out.first(),
+                    Some(TokenTree::Ident(id)) if id.to_string() == "if"
+                );
+                let in_if_header = value_is_if && !if_complete;
+                if !in_if_header {
+                    let here = cur.pos;
+                    // Continuation guard: after a punctuation token
+                    // (`a.method(..)`, `a::path`, `a + b(..)`) the next
+                    // ident belongs to this value, never to a sibling
+                    // prop/node — `PILL.mix(ACCENT, p)` must not stop
+                    // at `mix`, which a bare lookahead reads as a
+                    // component-node start.
+                    let prev_is_punct = matches!(out.last(), Some(TokenTree::Punct(_)));
+                    if !prev_is_punct && (cur.prop_start_at(here) || cur.node_start_at(here)) {
+                        break;
+                    }
+                    if let Some(word) = ident_str(tt) {
+                        let kw_break = if word == "else" {
+                            !value_is_if
+                        } else {
+                            word == "if" || word == "for"
+                        };
+                        if kw_break {
+                            break;
+                        }
+                    }
                 }
             }
         }
         if is_punct(tt, '|') {
             pipe_depth = if pipe_depth == 0 { 1 } else { 0 };
+        }
+        // Track `if`-value state from the token being consumed.
+        if matches!(out.first(), Some(TokenTree::Ident(id)) if id.to_string() == "if")
+            || ident_str(tt).as_deref() == Some("if")
+        {
+            if ident_str(tt).as_deref() == Some("else") {
+                seen_else = true;
+                if_complete = false;
+            } else if seen_else
+                && matches!(tt, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace)
+            {
+                if_complete = true;
+            }
         }
         out.push(cur.bump().unwrap().clone());
     }
