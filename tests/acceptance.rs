@@ -53,6 +53,35 @@ impl Application for IdleApp {
 }
 
 #[test]
+fn idle_runtime_reports_no_frame_wait_until_work_arrives() {
+    let mut rt = runtime(IdleApp);
+    assert_eq!(
+        rt.frame_wait(Instant::now()),
+        None,
+        "no permanent polling when idle"
+    );
+    let signal = Signal::new(kairux::AsyncValue::<u32>::Idle);
+    rt.tasks().spawn_into(&signal, |_token| Ok::<_, String>(1u32));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rt.tasks().pending_count() == 0 {
+        assert!(Instant::now() < deadline, "worker must publish");
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        rt.frame_wait(Instant::now()),
+        Some(Duration::ZERO),
+        "queued completion wakes the host immediately"
+    );
+    rt.flush().unwrap();
+    assert_eq!(signal.get(), kairux::AsyncValue::Success(1));
+    assert_eq!(
+        rt.frame_wait(Instant::now()),
+        None,
+        "host returns to idle after consuming work"
+    );
+}
+
+#[test]
 fn shutdown_and_drop_do_not_wait_for_noncooperative_work() {
     let mut rt = runtime(IdleApp);
     let handle = rt.tasks().spawn(|_token| {

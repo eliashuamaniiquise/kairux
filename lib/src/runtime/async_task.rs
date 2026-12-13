@@ -1078,6 +1078,56 @@ mod tests {
     }
 
     #[test]
+    fn representative_submission_workloads_all_reach_terminal_states() {
+        // M04.4 §4 workloads: submissions are not drained while the
+        // loop runs, so admission and delivery bounds both engage.
+        for submitted in [100usize, 1_000, 10_000] {
+            let hub = TaskHub::new();
+            let handles: Vec<_> = (0..submitted)
+                .map(|_| hub.spawn(|_token| Ok::<_, String>(1u32)))
+                .collect();
+            assert!(
+                hub.pending_count() <= MAX_PENDING_COMPLETIONS,
+                "delivery queue exceeded its bound at {submitted} submissions"
+            );
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                hub.deliver_all();
+                if handles.iter().all(|handle| !handle.state().is_loading()) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "workload {submitted} must reach terminal states"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let succeeded = handles
+                .iter()
+                .filter(|handle| handle.state().is_success())
+                .count();
+            let rejected = handles
+                .iter()
+                .filter(|handle| match handle.state() {
+                    AsyncValue::Error(message) => message.contains("too many pending"),
+                    _ => false,
+                })
+                .count();
+            assert_eq!(
+                succeeded + rejected,
+                submitted,
+                "every submission is accounted for at {submitted}"
+            );
+            assert_eq!(hub.pending_count(), 0);
+            assert!(lock(&hub.inner.controls).is_empty());
+            assert!(lock(&hub.inner.sinks).is_empty());
+            if submitted == 100 {
+                assert_eq!(succeeded, 100, "small workloads are fully accepted");
+            }
+        }
+    }
+
+    #[test]
     fn shutdown_cancels_running_and_rejects_new_spawns() {
         let hub = TaskHub::new();
         let (release_tx, release_rx) = mpsc::channel::<()>();
