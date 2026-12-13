@@ -482,6 +482,11 @@ pub struct Runtime<A: Application> {
     accepted_gestures: u64,
     rejected_gestures: u64,
     cancelled_pointer_sequences: u64,
+    /// Host wake callback shared with the task hub and every
+    /// registered scroll controller (ADR-020): enqueued scroll
+    /// commands must wake the host exactly like task completions.
+    /// Interior slot because `set_wake_callback` takes `&self`.
+    host_wake_slot: std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     /// Linked scroll controllers by container id (M05.3).
     scroll_controllers: std::collections::HashMap<
         crate::ScrollId,
@@ -907,7 +912,16 @@ impl<A: Application> Runtime<A> {
     /// Installs the host wake callback (invoked from worker
     /// threads when a task completes; see `TaskHub`).
     pub fn set_wake_callback(&self, callback: impl Fn() + Send + Sync + 'static) {
-        self.hub.set_wake_callback(callback);
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(callback);
+        self.hub.set_wake_callback({
+            let wake = wake.clone();
+            move || wake()
+        });
+        *self
+            .host_wake_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(wake);
+        self.install_scroll_wake();
     }
 
     /// Registers (or replaces) an app-scoped service.
@@ -1440,6 +1454,7 @@ impl<A: Application> Runtime<A> {
             .into_iter()
             .map(|(id, inner, owner)| (id, (inner, owner)))
             .collect();
+        self.install_scroll_wake();
         self.virtualized_items_constructed = virtualized_items_constructed;
         self.last_observed = outcome.observed;
         if let Some(config) = outcome.layout_debug {

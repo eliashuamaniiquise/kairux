@@ -393,6 +393,7 @@ impl<A: Application> Runtime<A> {
             cancelled_pointer_sequences: 0,
             detectors: detector_map,
             gesture_bindings: outcome.gesture_bindings,
+            host_wake_slot: std::sync::Mutex::new(None),
             scroll_controllers: outcome
                 .scroll_controllers
                 .into_iter()

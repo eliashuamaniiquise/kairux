@@ -547,6 +547,7 @@ impl<A: Application> Runtime<A> {
         for (id, inner, owner) in &outcome.scroll_controllers {
             self.scroll_controllers.insert(*id, (inner.clone(), owner.clone()));
         }
+        self.install_scroll_wake();
         self.detectors
             .retain(|_, registration| registration.owner.as_ref().is_none_or(|o| !removed.contains(o)));
         for registration in &outcome.detectors {

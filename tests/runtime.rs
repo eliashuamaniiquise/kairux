@@ -405,7 +405,8 @@ fn dispatch_scroll_inside_and_outside_the_viewport() {
             .dispatch(Event::Scroll {
                 x: 0,
                 y: 20,
-                delta: 20
+                delta: 20,
+                horizontal_delta: 0,
             })
             .unwrap()
             .render_needed
@@ -415,7 +416,8 @@ fn dispatch_scroll_inside_and_outside_the_viewport() {
             .dispatch(Event::Scroll {
                 x: 0,
                 y: 20,
-                delta: 20
+                delta: 20,
+                horizontal_delta: 0,
             })
             .unwrap(),
         EventOutcome::new(false, false)

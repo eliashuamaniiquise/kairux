@@ -105,6 +105,25 @@ impl<A: Application> Runtime<A> {
         map
     }
 
+    /// Installs the current host wake callback into every
+    /// registered controller inner (ADR-020), so enqueued commands
+    /// wake the host even when no frame is otherwise pending.
+    /// Called when the wake callback is set and after each commit
+    /// that (re)registers controllers.
+    pub(super) fn install_scroll_wake(&self) {
+        let wake = self
+            .host_wake_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(wake) = wake else {
+            return;
+        };
+        for (_, (inner, _)) in &self.scroll_controllers {
+            *inner.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake.clone());
+        }
+    }
+
     pub(super) fn publish_scroll_metrics(&self, id: crate::ScrollId) {
         let Some(metrics) = self.scroll_metrics(id) else {
             return;

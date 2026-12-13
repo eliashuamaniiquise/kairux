@@ -6,7 +6,7 @@
 use kairux::prelude::*;
 use kairux::runtime::{Event, PointerButton, PointerDevice, PointerId};
 use kairux::widgets::{
-    ScrollBar, ScrollController, ScrollMetrics, ScrollView, VerticalScroll, VirtualList,
+    ScrollBar, ScrollController, ScrollView, VerticalScroll, VirtualList,
     VirtualListState,
 };
 use std::sync::{
@@ -371,7 +371,7 @@ impl Application for CrossNestedApp {
         Column::new().build()
     }
 
-    fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+    fn build_with_context(&self, _: &MaterialTheme, _ctx: &mut BuildContext) -> View {
         VerticalScroll::new(ScrollId(1))
             .child(
                 Column::new()
@@ -526,6 +526,38 @@ fn drag_and_wheel_publish_metrics_to_controller_observers() {
                 > after_drag.last().copied().unwrap_or(0.0),
         "wheel publishes further metrics: {after_wheel:?}"
     );
+}
+
+#[test]
+fn controller_commands_wake_the_host() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let controller = ScrollController::new(ScrollId(1));
+    let mut rt = Runtime::new(
+        config(),
+        VerticalApp {
+            physics: ScrollPhysics::Clamping,
+            controller: Some(controller.clone()),
+        },
+    )
+    .unwrap();
+    {
+        let wakes = wakes.clone();
+        rt.set_wake_callback(move || {
+            wakes.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    controller.jump_to_xy(0.0, 100.0);
+    assert!(
+        wakes.load(Ordering::SeqCst) >= 1,
+        "enqueued command wakes the host so the drain can run"
+    );
+    rt.tick(Instant::now() + Duration::from_millis(20)).unwrap();
+    assert_eq!(rt.scroll_metrics(ScrollId(1)).unwrap().offset.1, 100.0);
+    // A rebuilt registration keeps the wake installed.
+    rt.rebuild().unwrap();
+    let before = wakes.load(Ordering::SeqCst);
+    controller.jump_to_xy(0.0, 200.0);
+    assert!(wakes.load(Ordering::SeqCst) > before);
 }
 
 #[test]

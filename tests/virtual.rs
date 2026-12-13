@@ -79,6 +79,7 @@ fn scroll_to<A: Application>(runtime: &mut Runtime<A>, delta: isize) {
             x: 20,
             y: 100,
             delta,
+            horizontal_delta: 0,
         })
         .unwrap();
     runtime.render().unwrap();
