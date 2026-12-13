@@ -87,6 +87,7 @@ impl Application for ScrollTapApp {
         VerticalScroll::new(ScrollId(1))
             .child(
                 Column::new()
+                    .child(tall_rows(10))
                     .child(Button::new("Tap me").id(ButtonId(10)))
                     .child(tall_rows(60)),
             )
@@ -130,9 +131,9 @@ fn vertical_drag_scrolls_and_cancels_the_tap() {
     .unwrap();
     let (x, y) = center(&rt, "Tap me");
     down(&mut rt, 1, x, y, 1_000_000);
-    move_to(&mut rt, 1, x, y + 80, 1_050_000); // crosses slop: scroll claims
-    move_to(&mut rt, 1, x, y + 160, 1_100_000); // drag continues
-    up(&mut rt, 1, x, y + 160, 1_150_000);
+    move_to(&mut rt, 1, x, y.saturating_sub(80), 1_050_000); // crosses slop: scroll claims
+    move_to(&mut rt, 1, x, y.saturating_sub(160), 1_100_000); // drag continues
+    up(&mut rt, 1, x, y.saturating_sub(160), 1_150_000);
     assert_eq!(clicks.load(Ordering::SeqCst), 0, "rejected tap never clicks");
     assert!(
         rt.frame().scroll_offset(ScrollId(1)) > 0,
@@ -159,7 +160,12 @@ impl Application for SliderScrollApp {
         .step(5.0)
         .build(ctx);
         VerticalScroll::new(ScrollId(2))
-            .child(Column::new().child(slider).child(tall_rows(60)))
+            .child(
+                Column::new()
+                    .child(tall_rows(15))
+                    .child(slider)
+                    .child(tall_rows(60)),
+            )
             .build()
     }
 }
@@ -202,9 +208,9 @@ fn vertical_drag_wins_over_slider_capture() {
     let (start_x, start_y) = find_press_point(&mut rt, ButtonId(20));
     down(&mut rt, 1, start_x, start_y, 1_000_000);
     let value_at_down = slider_value(&rt);
-    move_to(&mut rt, 1, start_x, start_y + 80, 1_050_000);
-    move_to(&mut rt, 1, start_x, start_y + 200, 1_100_000);
-    up(&mut rt, 1, start_x, start_y + 200, 1_150_000);
+    move_to(&mut rt, 1, start_x, start_y.saturating_sub(80), 1_050_000);
+    move_to(&mut rt, 1, start_x, start_y.saturating_sub(200), 1_100_000);
+    up(&mut rt, 1, start_x, start_y.saturating_sub(200), 1_150_000);
     assert_eq!(
         slider_value(&rt),
         value_at_down,
@@ -363,7 +369,7 @@ impl Application for NestedScrollApp {
                 Column::new()
                     .child(
                         kairux::widgets::SizedBox::new()
-                            .size(400, 200)
+                            .size(400, 400)
                             .child(
                                 VerticalScroll::new(ScrollId(2))
                                     .child(tall_rows(30)),
@@ -378,15 +384,16 @@ impl Application for NestedScrollApp {
 #[test]
 fn nested_drag_chains_remainder_to_the_outer_scroll() {
     let mut rt = Runtime::new(config(), NestedScrollApp).unwrap();
-    // Start inside the inner region (top of the outer column).
-    down(&mut rt, 1, 200, 100, 1_000_000);
-    move_to(&mut rt, 1, 200, 200, 1_050_000); // claims scroll; delta skipped
-    move_to(&mut rt, 1, 200, 1000, 1_100_000); // 800 logical px applied
-    up(&mut rt, 1, 200, 1000, 1_150_000);
+    // Start inside the inner region, drag upward: the claim move's
+    // delta is skipped, the next move applies 270 logical px.
+    down(&mut rt, 1, 200, 350, 1_000_000);
+    move_to(&mut rt, 1, 200, 270, 1_050_000); // claims scroll; delta skipped
+    move_to(&mut rt, 1, 200, 0, 1_100_000); // 270 logical px applied, finger-follow
+    up(&mut rt, 1, 200, 0, 1_150_000);
     let inner = rt.frame().scroll_offset(ScrollId(2));
     let outer = rt.frame().scroll_offset(ScrollId(1));
     assert!(inner > 0 && outer > 0, "inner {inner} outer {outer}");
-    assert_eq!(inner + outer, 800, "GST-04 remainder chaining keeps the total");
+    assert_eq!(inner + outer, 270, "GST-04 remainder chaining keeps the total");
 }
 
 #[test]
