@@ -333,9 +333,13 @@ impl<'list> Compositor<'list> {
                     let effective = state.effective();
                     let child_x = content_x + *offset_x as i128 - effective.0.max(-1.0e9).round() as i128;
                     let child_y = content_y + *offset_y as i128 - effective.1.max(-1.0e9).round() as i128;
-                    let visible_width = width.min(layout.view.content_max_width.unwrap_or(width));
+                    // The child rect is the full content extent at
+                    // its translated origin; intersecting with the
+                    // viewport width instead would wrongly cull
+                    // every item once a horizontal offset exceeds
+                    // one viewport (visible at the content end).
                     if let Some(content_clip) =
-                        viewport.intersect(child_x, child_y, visible_width, child.height)
+                        viewport.intersect(child_x, child_y, child.width, child.height)
                     {
                         self.list.push(DrawCommand::PushClip(content_clip));
                         self.push_debug_path(path, 0);

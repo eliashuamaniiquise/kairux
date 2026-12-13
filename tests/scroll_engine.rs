@@ -364,6 +364,25 @@ fn horizontal_drag_and_wheel_scroll_the_x_axis_only() {
     assert!(metrics.offset.0 >= 120.0, "wheel horizontal: {metrics:?}");
 }
 
+#[test]
+fn horizontal_end_of_content_still_paints_visible_items() {
+    // Regression: the compositor intersected the scrolled child
+    // rect with the viewport using the visible width instead of
+    // the content width, so offsets beyond one viewport width
+    // painted nothing at all.
+    let mut rt = Runtime::new(config(), HorizontalApp).unwrap();
+    let at_start = rt.frame().frame_stats().draw_commands;
+    wheel(&mut rt, 200, 100, 0, 1_000_000);
+    rt.render().unwrap();
+    let metrics = rt.scroll_metrics(ScrollId(5)).unwrap();
+    assert_eq!(metrics.offset.0, metrics.max_offset.0);
+    let at_end = rt.frame().frame_stats().draw_commands;
+    assert!(
+        at_end + 2 >= at_start,
+        "end of content paints its visible window: start={at_start} end={at_end}"
+    );
+}
+
 struct CrossNestedApp;
 
 impl Application for CrossNestedApp {
