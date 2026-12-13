@@ -1920,6 +1920,19 @@ mod layout_fit_tests {
     use crate::widgets::{BuildContext, StateStore};
 
     fn max_width(layout: &super::super::layout::Layout<'_>) -> usize {
+        // Content inside a horizontal scroll container measures
+        // wider than the viewport by design (it is clipped and
+        // translated); only the container's own fitted width
+        // participates in the narrow-viewport budget.
+        if matches!(
+            layout.view.content,
+            crate::Content::Scroll {
+                direction: crate::ScrollDirection::Horizontal,
+                ..
+            }
+        ) {
+            return layout.width;
+        }
         layout
             .children
             .iter()
