@@ -1,23 +1,35 @@
-//! Contrato de eventos tipados entre los hosts nativos y el
-//! `Runtime`.
+//! Typed events between native hosts and the `Runtime`
+//! (normalized in Phase M05.1).
 //!
 //! Only variants with real behavior in `Runtime::dispatch`
-//! exist. Hosts translate native events here and filter
-//! what the contract does not represent (other mouse
-//! buttons…): `PointerMove` is dispatched only with an
-//! active pointer capture (dragging a slider), while free
-//! movement arrives as `Hover` (Phase 07G) and the Runtime
-//! itself owns enter/leave transitions, keyboard
-//! resolution and shortcut scopes.
+//! exist. Hosts translate native events here and filter what
+//! the contract does not represent: `PointerMove` is dispatched
+//! for every tracked contact while it is down (the runtime arena
+//! arbitrates drag versus scroll), while free movement arrives
+//! as `Hover` (Phase 07G) and the Runtime itself owns
+//! enter/leave transitions, keyboard resolution and shortcut
+//! scopes. See `docs/modernization/input-contract.md`.
 
-/// Botón del puntero con comportamiento implementado.
+/// Pointer button with implemented behavior.
 ///
-/// Hoy el motor solo registra la pulsación del botón primario
-/// (`Frame` mantiene un único botón presionado); los demás
-/// botones nativos no se traducen a eventos.
+/// Today the engine registers only the primary button
+/// (`Frame` keeps a single primary press); other native
+/// buttons are not translated to events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PointerButton {
     Primary,
+}
+
+/// Stable identity of one pointer contact for its whole
+/// sequence (M05.1, ADR-010). Android reports its stable
+/// per-pointer id; single-pointer hosts use `PRIMARY` (0).
+/// Never an array index, which changes as contacts come and go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct PointerId(pub u32);
+
+impl PointerId {
+    /// The legacy single primary pointer.
+    pub const PRIMARY: Self = PointerId(0);
 }
 
 /// Physical kind of pointing device behind pointer events
@@ -129,160 +141,179 @@ impl KeyChord {
     }
 }
 
-/// Evento independiente de la plataforma, en coordenadas del
-/// búfer lógico del `Frame`.
+/// Platform-independent event in logical `Frame` buffer
+/// coordinates.
 ///
-/// No existen variantes de superficie disponible/perdida: el
-/// `Surface` de Engine es un búfer en memoria siempre presente
-/// y ningún host consume todavía una superficie nativa
-/// separable; se definirán cuando ese consumidor exista. Los
-/// eventos de ciclo de vida (`Suspended`/`Resumed`/
-/// `CloseRequested`) son de administración del runtime, no de
-/// entrada del usuario, y se procesan también en suspensión
-/// (salvo que el runtime ya esté terminado).
+/// There are no surface-available/lost variants: the engine
+/// `Surface` is an always-present in-memory buffer and no host
+/// consumes a separable native surface yet; they will be
+/// defined when that consumer exists. Lifecycle events
+/// (`Suspended`/`Resumed`/`CloseRequested`) are runtime
+/// administration, not user input, and are processed while
+/// suspended (unless the runtime already terminated).
 ///
-/// - `x`/`y` son píxeles lógicos (`usize`); los hosts convierten
-///   desde sus coordenadas físicas/nativas dividiendo por la
-///   escala de presentación. El centinela `usize::MAX` que usan
-///   algunos hosts para «fuera de la ventana» se conserva tal
-///   cual: las consultas de hit-testing simplemente no aciertan.
-/// - El desplazamiento de `Scroll` es en píxeles lógicos;
-///   un valor positivo desplaza el contenido hacia abajo.
-/// - `Resize` lleva dimensiones lógicas y densidad física
-///   (1 o 2); cualquier otro valor lo rechaza `Frame` con
-///   error y `dispatch` lo propaga sin producir resultado.
+/// - `x`/`y` are logical pixels (`usize`); hosts convert from
+///   physical/native coordinates by dividing by the
+///   presentation scale. The `usize::MAX` sentinel some hosts
+///   use for "outside the window" is preserved as-is: hit
+///   testing simply misses.
+/// - `time_us` is a host monotonic timestamp in microseconds
+///   (`0` when a host genuinely cannot supply one).
+/// - `Scroll` delta is in logical pixels; a positive value
+///   moves the content down.
+/// - `Resize` carries logical dimensions and physical density
+///   (1 or 2); any other value is rejected by `Frame` with an
+///   error that `dispatch` propagates without an outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// Pulsación del botón primario en `(x, y)` lógicos.
+    /// Primary button press at logical `(x, y)`: normalized
+    /// contact start (M05.1).
     PointerDown {
         button: PointerButton,
         x: usize,
         y: usize,
+        pointer: PointerId,
+        device: PointerDevice,
+        time_us: u64,
+        modifiers: KeyModifiers,
     },
-    /// Liberación del botón primario en `(x, y)` lógicos.
+    /// Primary button release at logical `(x, y)`: contact end.
     PointerUp {
         button: PointerButton,
         x: usize,
         y: usize,
+        pointer: PointerId,
+        device: PointerDevice,
+        time_us: u64,
+        modifiers: KeyModifiers,
     },
-    /// Movimiento del puntero primario en `(x, y)` lógicos con
-    /// una captura activa (p. ej. arrastre de un `Slider`).
-    /// El host solo lo despacha mientras la pulsación pertenece
-    /// a un control con captura (`Runtime::pointer_capture_active`);
-    /// sin captura no produce efecto.
+    /// Movement of a tracked contact at logical `(x, y)`.
+    /// Hosts dispatch it for every contact they track while
+    /// down; the runtime arena arbitrates drag versus scroll.
     PointerMove {
         button: PointerButton,
         x: usize,
         y: usize,
+        pointer: PointerId,
+        device: PointerDevice,
+        time_us: u64,
+        modifiers: KeyModifiers,
     },
-    /// Cancelación de la pulsación en curso (p. ej. pérdida
-    /// de foco real), sin coordenadas ni click posterior. No
-    /// altera el foco lógico (política explícita de 8.7.1).
-    PointerCancel,
+    /// Cancellation of one contact (e.g. real focus loss),
+    /// with no following click. Does not alter logical focus
+    /// (explicit Phase 8.7.1 policy).
+    PointerCancel { pointer: PointerId, time_us: u64 },
     /// Free pointer movement without a press (Phase 07G):
     /// hosts dispatch hover-capable motion (mouse/stylus)
     /// here; the Runtime tracks enter/leave transitions and
     /// only invalidates when the hover target changes.
     /// Touch motion never arrives as hover (no artificial
     /// hover for touch), and the sentinel `usize::MAX`
-    /// position means "outside the window".
+    /// position means "outside the window". Motion while a
+    /// contact is active is never hover (GST-10).
     Hover {
         x: usize,
         y: usize,
         device: PointerDevice,
+        pointer: PointerId,
+        time_us: u64,
     },
     /// The pointer left the host window (Phase 07G): clears
     /// hover (and any hover-driven tooltip timing).
-    PointerLeave { device: PointerDevice },
+    PointerLeave {
+        device: PointerDevice,
+        pointer: PointerId,
+        time_us: u64,
+    },
     /// A key press (Phase 07G): hosts translate native keys
     /// to logical codes; the Runtime resolves shortcuts,
     /// focus traversal, text editing, focused-control keys
     /// (arrows) and activation centrally. Text/IME paths
     /// keep precedence for the focused text destination.
     Key { chord: KeyChord },
-    /// Solicitud de foco para un destino registrado.
+    /// Focus request for a registered destination.
     FocusRequested { key: crate::widgets::WidgetKey },
-    /// Transfiere el foco al siguiente destino habilitado.
+    /// Transfers focus to the next enabled destination.
     FocusNext,
-    /// Transfiere el foco al destino habilitado anterior.
+    /// Transfers focus to the previous enabled destination.
     FocusPrevious,
-    /// Libera el foco lógico (ningún destino enfocado).
+    /// Clears logical focus (no focused destination).
     FocusCleared,
-    /// Texto producido por un mecanismo de entrada, dirigido
-    /// al destino enfocado que acepta texto (ver
-    /// `Runtime::dispatch`): sin foco, sin foco de ventana o
-    /// suspendido se rechaza sin efecto.
+    /// Text produced by an input method, directed at the
+    /// focused text-accepting destination (see
+    /// `Runtime::dispatch`): rejected with no effect when
+    /// unfocused, without window focus, or suspended.
     TextInput(String),
-    /// Comando de edición dirigido al destino enfocado.
+    /// Edit command directed at the focused destination.
     EditCommand(crate::editing::EditCommand),
-    /// Confirma texto del IME (puede reemplazar composición).
-    /// `new_cursor_position` usa semántica Android.
+    /// IME text commit (may replace composition).
+    /// `new_cursor_position` uses Android semantics.
     ImeCommitText {
         text: String,
         new_cursor_position: i32,
         session: u64,
         target_generation: u64,
     },
-    /// Establece/reemplaza composición IME.
+    /// Sets/replaces IME composition.
     ImeSetComposing {
         text: String,
         new_cursor_position: i32,
         session: u64,
         target_generation: u64,
     },
-    /// Fija región de composición por UTF-16.
+    /// Sets the composing region by UTF-16 offsets.
     ImeSetComposingRegion {
         start_utf16: usize,
         end_utf16: usize,
         session: u64,
         target_generation: u64,
     },
-    /// Finaliza composición conservando texto.
+    /// Finishes composition keeping the text.
     ImeFinishComposing {
         session: u64,
         target_generation: u64,
     },
-    /// Cancela composición eliminando su contenido.
+    /// Cancels composition discarding the text.
     ImeCancelComposing {
         session: u64,
         target_generation: u64,
     },
-    /// Selección por offsets UTF-16 (start,end).
+    /// Selection by UTF-16 offsets (start, end).
     ImeSetSelection {
         start_utf16: usize,
         end_utf16: usize,
         session: u64,
         target_generation: u64,
     },
-    /// Borrado circundante en unidades UTF-16.
+    /// Surrounding delete in UTF-16 units.
     ImeDeleteSurrounding {
         before_utf16: usize,
         after_utf16: usize,
         session: u64,
         target_generation: u64,
     },
-    /// Borrado circundante en code points.
+    /// Surrounding delete in code points.
     ImeDeleteSurroundingCodePoints {
         before: usize,
         after: usize,
         session: u64,
         target_generation: u64,
     },
-    /// Acción del editor IME (Enter/Done/etc.); sin semántica aún.
+    /// IME editor action (Enter/Done/etc.); no semantics yet.
     ImeEditorAction {
         action: i32,
         session: u64,
         target_generation: u64,
     },
-    /// Rueda sobre `(x, y)` lógicos; delta positivo baja.
+    /// Wheel over logical `(x, y)`; positive delta lowers.
     Scroll { x: usize, y: usize, delta: isize },
-    /// Nuevas dimensiones lógicas y densidad física.
+    /// New logical dimensions and physical density.
     Resize {
         width: usize,
         height: usize,
         density: f32,
     },
-    /// Solicitud explícita de repintado sin cambio de estado.
+    /// Explicit repaint request with no state change.
     RedrawRequested,
     /// Back (Android) / Escape (desktop) request (Phase 07D).
     /// Resolution order in the Runtime: close the IME when a
@@ -290,35 +321,115 @@ pub enum Event {
     /// then registered back bindings in reverse order, then
     /// `Application::on_back`, then legacy focus clearing.
     BackRequested,
-    /// Suspensión de la aplicación (equivalente a `Runtime::pause`):
-    /// cancela la pulsación activa y conserva todo el estado.
+    /// Application suspension (equivalent to
+    /// `Runtime::pause`): cancels the active press and
+    /// preserves all state.
     Suspended,
-    /// Reanudación tras una suspensión (equivalente a
-    /// `Runtime::resume`); no aplica invalidaciones por sí
-    /// misma: el outcome indica si había trabajo pendiente
-    /// para `flush`.
+    /// Application resume (equivalent to
+    /// `Runtime::resume`); applies no invalidations by
+    /// itself: the outcome reports whether work was pending
+    /// for `flush`.
     Resumed,
-    /// Cierre solicitado por el sistema (equivalente a
-    /// `Runtime::terminate`); el host conserva la destrucción
-    /// de su ventana.
+    /// System-requested close (equivalent to
+    /// `Runtime::terminate`); the host keeps destroying its
+    /// window.
     CloseRequested,
 }
 
-/// Resultado de procesar un `Event` con `Runtime::dispatch`.
+impl Event {
+    /// Legacy-default pointer press (GST-14 migration helper):
+    /// primary pointer, mouse device, no timestamp/modifiers.
+    pub const fn pointer_down(button: PointerButton, x: usize, y: usize) -> Self {
+        Self::PointerDown {
+            button,
+            x,
+            y,
+            pointer: PointerId::PRIMARY,
+            device: PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: KeyModifiers {
+                shift: false,
+                control: false,
+                alt: false,
+                meta: false,
+                alt_gr: false,
+            },
+        }
+    }
+
+    /// Legacy-default pointer release; see `pointer_down`.
+    pub const fn pointer_up(button: PointerButton, x: usize, y: usize) -> Self {
+        Self::PointerUp {
+            button,
+            x,
+            y,
+            pointer: PointerId::PRIMARY,
+            device: PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: KeyModifiers {
+                shift: false,
+                control: false,
+                alt: false,
+                meta: false,
+                alt_gr: false,
+            },
+        }
+    }
+
+    /// Legacy-default tracked movement; see `pointer_down`.
+    pub const fn pointer_move(button: PointerButton, x: usize, y: usize) -> Self {
+        Self::PointerMove {
+            button,
+            x,
+            y,
+            pointer: PointerId::PRIMARY,
+            device: PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: KeyModifiers {
+                shift: false,
+                control: false,
+                alt: false,
+                meta: false,
+                alt_gr: false,
+            },
+        }
+    }
+
+    /// Legacy-default primary-pointer cancellation.
+    pub const fn pointer_cancel() -> Self {
+        Self::PointerCancel {
+            pointer: PointerId::PRIMARY,
+            time_us: 0,
+        }
+    }
+
+    /// Legacy-default hover (primary pointer, no timestamp).
+    pub const fn hover(x: usize, y: usize, device: PointerDevice) -> Self {
+        Self::Hover {
+            x,
+            y,
+            device,
+            pointer: PointerId::PRIMARY,
+            time_us: 0,
+        }
+    }
+}
+
+/// Outcome of processing an `Event` with `Runtime::dispatch`.
 ///
-/// `render_needed` y `rebuilt` son independientes a propósito:
-/// liberar el puntero fuera del botón cancela su estado
-/// visual (hay que repintar) sin producir click ni
-/// reconstrucción. No hay campo `consumed`: el hit-testing de
-/// `Frame` no expone si un área «consumió» el evento (no hay
-/// propagación entre widgets) y afirmar lo contrario sería
-/// inventar semántica. `dispatch` nunca renderiza: el host
-/// llama a `Runtime::render` una sola vez si `render_needed`.
+/// `render_needed` and `rebuilt` are independent on purpose:
+/// releasing the pointer outside the button cancels its visual
+/// state (a repaint is needed) without producing a click or a
+/// rebuild. There is no `consumed` field: `Frame` hit testing
+/// does not expose whether an area "consumed" the event (there
+/// is no propagation between widgets) and claiming otherwise
+/// would invent semantics. `dispatch` never renders: the host
+/// calls `Runtime::render` once when `render_needed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EventOutcome {
-    /// El estado visual cambió y hay que repintar.
+    /// Visual state changed; repaint.
     pub render_needed: bool,
-    /// La raíz se reconstruyó desde la aplicación (click aceptado).
+    /// The root was rebuilt from the application (accepted click).
     pub rebuilt: bool,
 }
 

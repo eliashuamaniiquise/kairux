@@ -11,6 +11,7 @@ mod constructor;
 mod diagnostics;
 mod event;
 pub mod focus;
+mod gesture;
 mod history;
 mod invalidation;
 mod keyboard_scroll;
@@ -24,6 +25,7 @@ mod services;
 pub use async_task::{AsyncValue, CancellationToken, TaskHandle, TaskHub};
 pub use event::{
     CursorKind, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers, PointerButton, PointerDevice,
+    PointerId,
 };
 pub use focus::{FocusCommand, FocusDestination, FocusError, FocusTransition};
 pub use invalidation::Invalidation;
@@ -469,6 +471,14 @@ pub struct Runtime<A: Application> {
     focus: focus::FocusManager,
     /// Last focus command error from `pointer_up`.
     last_focus_error: Option<FocusError>,
+    /// Tracked pointer contacts and their gesture arenas (M05.1).
+    sequences: std::collections::HashMap<PointerId, gesture::PointerSequence>,
+    /// Movement threshold separating tap from drag/scroll (M05.1).
+    touch_slop_logical_px: f32,
+    /// Cumulative arena resolutions (M05.1 diagnostics).
+    accepted_gestures: u64,
+    rejected_gestures: u64,
+    cancelled_pointer_sequences: u64,
 }
 
 /// Dropping the runtime shuts its task hub down (M04.4): tokens are
@@ -758,6 +768,7 @@ impl<A: Application> Runtime<A> {
                 self.scheduler.suspend();
                 self.frame.pointer_cancel();
                 self.capture_session = None;
+                self.cancel_all_sequences();
                 self.application.on_pause();
                 // Adaptive resource relief (06F): release
                 // GPU caches while backgrounded; they are
@@ -1438,8 +1449,13 @@ impl<A: Application> Runtime<A> {
                 button: PointerButton::Primary,
                 x,
                 y,
+                pointer,
+                device,
+                time_us,
+                modifiers,
             } if !suspended => {
-                let (render_needed, rebuilt) = self.pointer_down_inner(x, y);
+                let (render_needed, rebuilt) =
+                    self.pointer_down_envelope(x, y, pointer, device, time_us, modifiers);
                 if let Some(error) = self.last_build_error.take() {
                     return Err(state_io(error));
                 }
@@ -1449,8 +1465,13 @@ impl<A: Application> Runtime<A> {
                 button: PointerButton::Primary,
                 x,
                 y,
+                pointer,
+                device,
+                time_us,
+                modifiers,
             } if !suspended => {
-                let (render_needed, rebuilt) = self.pointer_move_inner(x, y);
+                let (render_needed, rebuilt) =
+                    self.pointer_move_envelope(x, y, pointer, device, time_us, modifiers);
                 if let Some(error) = self.last_build_error.take() {
                     return Err(state_io(error));
                 }
@@ -1460,8 +1481,13 @@ impl<A: Application> Runtime<A> {
                 button: PointerButton::Primary,
                 x,
                 y,
+                pointer,
+                device,
+                time_us,
+                modifiers,
             } if !suspended => {
-                let (render_needed, rebuilt) = self.pointer_up_inner(x, y);
+                let (render_needed, rebuilt) =
+                    self.pointer_up_envelope(x, y, pointer, device, time_us, modifiers);
                 if let Some(error) = self.last_build_error.take() {
                     // Keep the applied root and return the error through dispatch
                     // only.
@@ -1574,45 +1600,32 @@ impl<A: Application> Runtime<A> {
                 crate::editing::EditEvent::ImeDeleteSurroundingCodePoints { before, after },
             )?,
             Event::ImeEditorAction { .. } if !suspended => EventOutcome::default(),
-            Event::PointerCancel if !suspended => EventOutcome::new(self.pointer_cancel(), false),
-            Event::Hover { x, y, device } if !suspended => self.dispatch_hover(x, y, device)?,
-            Event::PointerLeave { device: _ } if !suspended => self.set_hover_target(None)?,
+            Event::PointerCancel { pointer, .. } if !suspended => {
+                EventOutcome::new(self.pointer_cancel_envelope(pointer), false)
+            }
+            Event::Hover {
+                x,
+                y,
+                device,
+                pointer: _,
+                time_us: _,
+            } if !suspended => self.dispatch_hover(x, y, device)?,
+            Event::PointerLeave { .. } if !suspended => self.set_hover_target(None)?,
             Event::Key { chord } if !suspended => self.dispatch_key(chord)?,
             Event::Scroll { x, y, delta } if !suspended => {
-                let scrolled_id = self.frame.scroll_vertical_id(x, y, delta);
-                if let Some(id) = scrolled_id {
-                    self.keyboard_scroll.cancel_motion(id);
-                }
-                let changed = scrolled_id.is_some();
-                let mut rebuilt = false;
-                if let Some(scroll_id) = scrolled_id
-                    && self.root.contains_virtual_scroll(scroll_id)
-                {
-                    // Repopulate virtual rows only when scrolling outside the
-                    // built window. Inside the window the compositor translates
-                    // content during repaint.
-                    let new_offset = self
-                        .frame
-                        .scroll_offsets_snapshot()
-                        .get(&scroll_id)
-                        .copied()
-                        .unwrap_or(0);
-                    let window_unchanged =
-                        self.virtual_windows.get(&scroll_id).is_some_and(|window| {
-                            visible_range(
-                                new_offset,
-                                window.row_height,
-                                window.viewport_height,
-                                window.overscan,
-                                window.item_count,
-                            ) == (window.first, window.end)
-                        });
-                    if !window_unchanged {
-                        rebuilt = self.rebuild_after_click();
-                        if let Some(error) = self.last_build_error.take() {
-                            return Err(state_io(error));
-                        }
+                let (changed, rebuilt) = self.apply_scroll_at(x, y, delta);
+                if changed {
+                    // GST-05: a wheel takeover ends any captured
+                    // gesture cleanly; tap/drag participants of the
+                    // primary contact lose arbitration (M05.1).
+                    self.capture_session = None;
+                    if let Some(sequence) = self.sequences.get_mut(&PointerId::PRIMARY) {
+                        let newly_rejected = sequence.arena.reject_tap_and_drag();
+                        self.rejected_gestures += newly_rejected as u64;
                     }
+                }
+                if let Some(error) = self.last_build_error.take() {
+                    return Err(state_io(error));
                 }
                 EventOutcome::new(changed, rebuilt)
             }

@@ -67,6 +67,11 @@ impl<A: Application> Runtime<A> {
                 .iter()
                 .filter(|subscription| subscription.owner.is_some())
                 .count(),
+            active_pointer_contacts: self.sequences.len(),
+            active_gesture_arenas: self.sequences.len(),
+            accepted_gestures: self.accepted_gestures,
+            rejected_gestures: self.rejected_gestures,
+            cancelled_pointer_sequences: self.cancelled_pointer_sequences,
             draw_commands: frame_stats.draw_commands,
             display_list_bytes: frame_stats.display_list_bytes,
             layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,

@@ -38,11 +38,13 @@ impl<A: Application> Runtime<A> {
         if !self.is_active() {
             return false;
         }
-        self.capture_session = None;
+        // M05.1: cancelling the primary contact resolves its arena
+        // (participants Cancelled, capture released) before hover.
+        let cancelled = self.pointer_cancel_envelope(PointerId::PRIMARY);
         let had_hover = self.hovered_button.take().is_some();
         self.hover_since = None;
         self.hover_tooltip_announced = None;
-        self.frame.pointer_cancel() || had_hover
+        cancelled || had_hover
     }
 
     pub fn pressed_button(&self) -> Option<ButtonId> {

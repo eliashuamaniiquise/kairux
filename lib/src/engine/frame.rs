@@ -1348,6 +1348,17 @@ impl Frame {
         self.scroll_vertical_id(x, y, delta).is_some()
     }
 
+    /// Scroll areas containing a logical point, innermost first
+    /// (paint order reversed), for arena registration (M05.1).
+    pub(crate) fn scroll_areas_at(&self, x: usize, y: usize) -> Vec<ScrollId> {
+        self.scroll_areas
+            .iter()
+            .rev()
+            .filter(|area| area.clip.contains(x, y))
+            .map(|area| area.id)
+            .collect()
+    }
+
     /// Como `scroll_vertical`, devolviendo el `ScrollId` desplazado.
     pub(crate) fn scroll_vertical_id(
         &mut self,

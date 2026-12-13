@@ -3,6 +3,7 @@
 //! parts that turn host input into binding invocations,
 //! focus requests and coalesced rebuilds.
 
+use super::gesture;
 use super::*;
 
 impl<A: Application> Runtime<A> {
@@ -71,6 +72,10 @@ impl<A: Application> Runtime<A> {
         device: PointerDevice,
     ) -> io::Result<EventOutcome> {
         if matches!(device, PointerDevice::Touch | PointerDevice::Unknown) {
+            return Ok(EventOutcome::default());
+        }
+        // GST-10: motion while a contact is active is never hover.
+        if !self.sequences.is_empty() {
             return Ok(EventOutcome::default());
         }
         self.hover_pos = (x, y);
@@ -674,14 +679,96 @@ impl<A: Application> Runtime<A> {
 
     /// Registers the press; returns whether the pressed
     /// button changed or a captured control changed value.
+    /// Legacy entry point (primary pointer, mouse, no timestamp):
+    /// delegates to the normalized envelope path (M05.1).
     pub fn pointer_down(&mut self, x: usize, y: usize) -> bool {
-        self.pointer_down_inner(x, y).0
+        self.pointer_down_envelope(
+            x,
+            y,
+            PointerId::PRIMARY,
+            PointerDevice::Mouse,
+            0,
+            KeyModifiers::default(),
+        )
+        .0
     }
 
     pub(super) fn pointer_down_inner(&mut self, x: usize, y: usize) -> (bool, bool) {
+        self.pointer_down_envelope(
+            x,
+            y,
+            PointerId::PRIMARY,
+            PointerDevice::Mouse,
+            0,
+            KeyModifiers::default(),
+        )
+    }
+
+    /// Normalized contact start (M05.1): registers the sequence and
+    /// its arena participants from the initial hit path, then runs
+    /// the primary-contact press path. Non-primary contacts are
+    /// tracked only (single-press Frame limitation, ADR-010).
+    pub(super) fn pointer_down_envelope(
+        &mut self,
+        x: usize,
+        y: usize,
+        pointer: PointerId,
+        device: PointerDevice,
+        time_us: u64,
+        _modifiers: KeyModifiers,
+    ) -> (bool, bool) {
         if !self.is_active() {
             return (false, false);
         }
+        // A duplicate down for a live id restarts that contact
+        // (legacy press-at-point callers rely on re-pressing):
+        // drop the stale sequence without touching Frame state.
+        self.sequences.remove(&pointer);
+        if self.sequences.len() >= gesture::MAX_ACTIVE_CONTACTS {
+            return (false, false);
+        }
+        let is_primary = !self.sequences.values().any(|sequence| sequence.is_primary);
+        let pressed_button = self.frame.button_at(x, y);
+        let has_binding = pressed_button.is_some_and(|id| {
+            self.pointer_bindings
+                .iter()
+                .any(|binding| binding.id() == id)
+        });
+        let has_scroll = !self.frame.scroll_areas_at(x, y).is_empty();
+        let mut participants: Vec<Box<dyn gesture::GestureRecognizer>> = Vec::new();
+        if let Some(id) = pressed_button
+            && has_binding
+        {
+            participants.push(Box::new(gesture::AxisDragRecognizer::new(id)));
+        }
+        if has_scroll {
+            participants.push(Box::new(gesture::VerticalScrollRecognizer::new()));
+        }
+        if let Some(id) = pressed_button
+            && !has_binding
+        {
+            participants.push(Box::new(gesture::TapRecognizer::new(id)));
+        }
+        self.sequences.insert(
+            pointer,
+            gesture::PointerSequence {
+                pointer,
+                device,
+                is_primary,
+                start: (x, y),
+                start_time_us: time_us,
+                last: (x, y),
+                arena: gesture::GestureArena::new(participants),
+                winner_counted: false,
+            },
+        );
+        if !is_primary {
+            return (false, false);
+        }
+        self.pointer_down_primary(x, y)
+    }
+
+    fn pointer_down_primary(&mut self, x: usize, y: usize) -> (bool, bool) {
         let changed = self.frame.pointer_down(x, y);
         // Hover snapshot follows the press silently
         // (Phase 07G): no Enter/Leave events fire for a
@@ -739,13 +826,129 @@ impl<A: Application> Runtime<A> {
     /// Moves a captured control and reports whether the value changed and
     /// required a rebuild.
     pub fn pointer_move(&mut self, x: usize, y: usize) -> bool {
-        self.pointer_move_inner(x, y).0
+        self.pointer_move_envelope(
+            x,
+            y,
+            PointerId::PRIMARY,
+            PointerDevice::Mouse,
+            0,
+            KeyModifiers::default(),
+        )
+        .0
     }
 
-    pub(super) fn pointer_move_inner(&mut self, x: usize, y: usize) -> (bool, bool) {
+    /// Normalized contact movement (M05.1): the sequence arena
+    /// arbitrates before any control sees the move. Scroll
+    /// acceptance releases capture and applies deltas at the
+    /// contact anchor; drag acceptance keeps the captured path.
+    pub(super) fn pointer_move_envelope(
+        &mut self,
+        x: usize,
+        y: usize,
+        pointer: PointerId,
+        _device: PointerDevice,
+        _time_us: u64,
+        _modifiers: KeyModifiers,
+    ) -> (bool, bool) {
         if !self.is_active() {
             return (false, false);
         }
+        enum Action {
+            ScrollFirst,
+            ScrollDelta(i64),
+            Drag,
+            ProvisionalDrag,
+            RejectAll,
+            Ignore,
+        }
+        let action = {
+            let Some(sequence) = self.sequences.get_mut(&pointer) else {
+                return if pointer == PointerId::PRIMARY {
+                    self.pointer_move_captured(x, y)
+                } else {
+                    (false, false)
+                };
+            };
+            let snapshot = gesture::SequenceSnapshot {
+                start: sequence.start,
+                current: (x, y),
+                last: sequence.last,
+                slop_logical_px: self.touch_slop_logical_px,
+            };
+            let dy = y as i64 - snapshot.last.1 as i64;
+            let (outcome, newly_rejected) = sequence.arena.on_move(&snapshot);
+            sequence.last = (x, y);
+            self.rejected_gestures += newly_rejected as u64;
+            match outcome {
+                gesture::ArenaMove::Claimed(index) => {
+                    let first = !sequence.winner_counted;
+                    sequence.winner_counted = true;
+                    if first {
+                        self.accepted_gestures += 1;
+                    }
+                    match sequence.arena.kind_at(index) {
+                        gesture::RecognizerKind::VerticalScroll => {
+                            if first {
+                                Action::ScrollFirst
+                            } else {
+                                Action::ScrollDelta(dy)
+                            }
+                        }
+                        gesture::RecognizerKind::AxisDrag => Action::Drag,
+                        gesture::RecognizerKind::Tap => Action::Ignore,
+                    }
+                }
+                gesture::ArenaMove::RejectedAll => Action::RejectAll,
+                gesture::ArenaMove::Pending => {
+                    if sequence.arena.has_kind(gesture::RecognizerKind::AxisDrag) {
+                        Action::ProvisionalDrag
+                    } else {
+                        Action::Ignore
+                    }
+                }
+            }
+        };
+        let is_primary = self
+            .sequences
+            .get(&pointer)
+            .is_some_and(|sequence| sequence.is_primary);
+        match action {
+            Action::ScrollFirst => {
+                if !is_primary {
+                    return (false, false);
+                }
+                self.capture_session = None;
+                (self.frame.pointer_cancel(), false)
+            }
+            Action::ScrollDelta(dy) => {
+                if !is_primary || dy == 0 {
+                    return (false, false);
+                }
+                let anchor = self.sequences[&pointer].start;
+                self.apply_scroll_at(anchor.0, anchor.1, dy as isize)
+            }
+            Action::Drag | Action::ProvisionalDrag => {
+                if is_primary {
+                    self.pointer_move_captured(x, y)
+                } else {
+                    (false, false)
+                }
+            }
+            Action::RejectAll => {
+                if is_primary {
+                    self.capture_session = None;
+                    (self.frame.pointer_cancel(), false)
+                } else {
+                    (false, false)
+                }
+            }
+            Action::Ignore => (false, false),
+        }
+    }
+
+    /// Captured-control movement path (pre-arena body): only a
+    /// pointer-binding control under capture receives the move.
+    fn pointer_move_captured(&mut self, x: usize, y: usize) -> (bool, bool) {
         let Some(id) = self.frame.pressed_button() else {
             return (false, false);
         };
@@ -784,12 +987,114 @@ impl<A: Application> Runtime<A> {
     /// error is kept for `take_build_error` (this API returns
     /// only `bool`).
     pub fn pointer_up(&mut self, x: usize, y: usize) -> bool {
-        self.pointer_up_inner(x, y).0
+        self.pointer_up_envelope(
+            x,
+            y,
+            PointerId::PRIMARY,
+            PointerDevice::Mouse,
+            0,
+            KeyModifiers::default(),
+        )
+        .0
     }
 
-    /// Like `pointer_up`, also reporting whether the root was rebuilt. Captured
-    /// controls receive `Up` even outside their bounds, never a click.
     pub(super) fn pointer_up_inner(&mut self, x: usize, y: usize) -> (bool, bool) {
+        self.pointer_up_envelope(
+            x,
+            y,
+            PointerId::PRIMARY,
+            PointerDevice::Mouse,
+            0,
+            KeyModifiers::default(),
+        )
+    }
+
+    /// Normalized contact completion (M05.1): the arena verdict
+    /// decides between the tap click path, the captured-control
+    /// `Up` path, and silent completion (scroll won). Rejected
+    /// participants never dispatch.
+    pub(super) fn pointer_up_envelope(
+        &mut self,
+        x: usize,
+        y: usize,
+        pointer: PointerId,
+        _device: PointerDevice,
+        _time_us: u64,
+        _modifiers: KeyModifiers,
+    ) -> (bool, bool) {
+        if !self.is_active() {
+            return (false, false);
+        }
+        let Some(sequence) = self.sequences.remove(&pointer) else {
+            return if pointer == PointerId::PRIMARY {
+                self.pointer_up_legacy(x, y)
+            } else {
+                (false, false)
+            };
+        };
+        if !sequence.is_primary {
+            return (false, false);
+        }
+        let mut sequence = sequence;
+        if sequence.arena.on_up().is_some() {
+            self.accepted_gestures += 1;
+            return self.pointer_up_legacy(x, y);
+        }
+        match sequence.arena.winner_kind() {
+            Some(gesture::RecognizerKind::AxisDrag) => self.pointer_up_captured(x, y),
+            _ => {
+                self.capture_session = None;
+                let was_pressed = self.frame.pressed_button().is_some();
+                self.frame.pointer_up(x, y);
+                (was_pressed, false)
+            }
+        }
+    }
+
+    /// Captured-control release path: delivers `Up` to the binding
+    /// when the capture session still matches, never a click.
+    fn pointer_up_captured(&mut self, x: usize, y: usize) -> (bool, bool) {
+        let was_pressed = self.frame.pressed_button().is_some();
+        let pressed_before = self.frame.pressed_button();
+        let rect_before = self.frame.pressed_area().map(|(_, rect)| rect);
+        let _ = self.frame.pointer_up(x, y);
+        let Some(pid) = pressed_before else {
+            return (was_pressed, false);
+        };
+        let Some(position) = self
+            .pointer_bindings
+            .iter()
+            .position(|binding| binding.id() == pid)
+        else {
+            self.capture_session = None;
+            return (was_pressed, false);
+        };
+        let session_matches = match &self.capture_session {
+            Some((session_id, session_key)) => {
+                *session_id == pid && self.pointer_bindings[position].key() == session_key
+            }
+            None => true,
+        };
+        self.capture_session = None;
+        if !session_matches {
+            return (was_pressed, false);
+        }
+        let changed = match rect_before {
+            Some(rect) => self.invoke_pointer_with_rect(position, PointerPhase::Up, x, y, rect),
+            None => false,
+        };
+        let rebuilt = if changed {
+            self.rebuild_after_click()
+        } else {
+            false
+        };
+        (was_pressed, rebuilt)
+    }
+
+    /// Pre-arena release body, retained for tap acceptance and
+    /// sequence-less legacy releases: captured bindings receive
+    /// `Up`, otherwise the same-button click path runs.
+    fn pointer_up_legacy(&mut self, x: usize, y: usize) -> (bool, bool) {
         if !self.is_active() {
             return (false, false);
         }
@@ -846,5 +1151,117 @@ impl<A: Application> Runtime<A> {
             }
         }
         (was_pressed, rebuilt)
+    }
+
+    /// Cancels one contact's sequence (M05.1): pending participants
+    /// become `Cancelled`, capture is released for the primary
+    /// contact, and no click can result. Returns whether the
+    /// primary pressed visual was cleared.
+    pub(super) fn pointer_cancel_envelope(&mut self, pointer: PointerId) -> bool {
+        let Some(mut sequence) = self.sequences.remove(&pointer) else {
+            return if pointer == PointerId::PRIMARY {
+                self.capture_session = None;
+                self.frame.pointer_cancel()
+            } else {
+                false
+            };
+        };
+        sequence.arena.on_cancel();
+        self.cancelled_pointer_sequences += 1;
+        if sequence.is_primary {
+            self.capture_session = None;
+            self.frame.pointer_cancel()
+        } else {
+            false
+        }
+    }
+
+    /// Cancels every tracked contact (suspension/termination/host
+    /// loss): participants resolve as cancelled, capture released.
+    pub(super) fn cancel_all_sequences(&mut self) {
+        let pointers: Vec<PointerId> = self.sequences.keys().copied().collect();
+        for pointer in pointers {
+            self.pointer_cancel_envelope(pointer);
+        }
+    }
+}
+
+impl<A: Application> Runtime<A> {
+    /// Applies one vertical scroll delta at a logical point through
+    /// the existing innermost-first consumption (GST-04 remainder
+    /// chaining) plus the virtual-window repopulation check.
+    /// Shared by wheel events and arena scroll acceptance (M05.1).
+    /// Build errors stay in `last_build_error` for the caller.
+    pub(super) fn apply_scroll_at(
+        &mut self,
+        x: usize,
+        y: usize,
+        delta: isize,
+    ) -> (bool, bool) {
+        let scrolled_id = self.frame.scroll_vertical_id(x, y, delta);
+        if let Some(id) = scrolled_id {
+            self.keyboard_scroll.cancel_motion(id);
+        }
+        let changed = scrolled_id.is_some();
+        let mut rebuilt = false;
+        if let Some(scroll_id) = scrolled_id
+            && self.root.contains_virtual_scroll(scroll_id)
+        {
+            // Repopulate virtual rows only when scrolling outside the
+            // built window. Inside the window the compositor translates
+            // content during repaint.
+            let new_offset = self
+                .frame
+                .scroll_offsets_snapshot()
+                .get(&scroll_id)
+                .copied()
+                .unwrap_or(0);
+            let window_unchanged = self.virtual_windows.get(&scroll_id).is_some_and(|window| {
+                visible_range(
+                    new_offset,
+                    window.row_height,
+                    window.viewport_height,
+                    window.overscan,
+                    window.item_count,
+                ) == (window.first, window.end)
+            });
+            if !window_unchanged {
+                rebuilt = self.rebuild_after_click();
+            }
+        }
+        (changed, rebuilt)
+    }
+
+    /// Current tap/drag movement threshold in logical pixels (M05.1).
+    pub fn touch_slop(&self) -> f32 {
+        self.touch_slop_logical_px
+    }
+
+    /// Sets the tap-versus-drag movement threshold (logical px,
+    /// finite and non-negative; invalid values are ignored).
+    pub fn set_touch_slop(&mut self, logical_px: f32) {
+        if logical_px.is_finite() && logical_px >= 0.0 {
+            self.touch_slop_logical_px = logical_px;
+        }
+    }
+
+    /// Active tracked pointer contacts (M05.1 diagnostics).
+    pub fn active_pointer_contacts(&self) -> usize {
+        self.sequences.len()
+    }
+
+    /// Cumulative accepted recognizer verdicts (M05.1 diagnostics).
+    pub fn accepted_gestures(&self) -> u64 {
+        self.accepted_gestures
+    }
+
+    /// Cumulative rejected recognizer verdicts (M05.1 diagnostics).
+    pub fn rejected_gestures(&self) -> u64 {
+        self.rejected_gestures
+    }
+
+    /// Cumulative cancelled pointer sequences (M05.1 diagnostics).
+    pub fn cancelled_pointer_sequences(&self) -> u64 {
+        self.cancelled_pointer_sequences
     }
 }

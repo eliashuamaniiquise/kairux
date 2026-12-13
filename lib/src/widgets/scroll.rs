@@ -9,18 +9,14 @@ use crate::{ScrollId, View};
 /// to the `vertical_scroll` function plus modifiers; inside a
 /// column it takes its height from `flex(1)` as before.
 ///
-/// Gesture audit (Phase 07H.2; the full gesture system is
-/// Phase 07H.3): vertical only — there is no horizontal
-/// scroll container (use `Wrap`, clipping or
-/// `OverflowPolicy` horizontally). Nested regions consume
-/// wheel/drag deltas innermost-first; an inner region at
-/// its limit falls through to the outer region, but a
-/// partially consumed delta's remainder is currently
-/// discarded (known defect). There is no inertia, fling
-/// physics or multitouch recognition; touch drags scroll
-/// through host `Scroll` events after the drag threshold
-/// cancels the press (buttons, sliders and text fields
-/// keep their capture until then).
+/// Vertical only — there is no horizontal scroll container
+/// (use `Wrap`, clipping or `OverflowPolicy` horizontally).
+/// Nested regions consume wheel/drag deltas innermost-first
+/// with remainder chaining (GST-04): a partially consumed delta
+/// flows to the next outer region. Dragging is arbitrated by
+/// the runtime gesture arena (M05.1): vertical-dominant drags
+/// scroll and cancel taps/captures; there is no inertia or
+/// fling physics yet (M05.3).
 pub struct VerticalScroll {
     id: ScrollId,
     child: Option<View>,
@@ -36,7 +32,7 @@ impl VerticalScroll {
         }
     }
 
-    /// Fija el contenido desplazable; un segundo `child` lo sustituye.
+    /// Sets the scrollable content; a second `child` replaces it.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.child = Some(child.build());
         self

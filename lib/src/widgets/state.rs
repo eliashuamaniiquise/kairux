@@ -641,6 +641,16 @@ pub struct DiagnosticsInfo {
     pub active_retained_factories: usize,
     /// Active subscriptions owned by retained boundaries (M04.3).
     pub active_regional_subscriptions: usize,
+    /// Tracked pointer contacts right now (M05.1).
+    pub active_pointer_contacts: usize,
+    /// Gesture arenas alive right now (M05.1; one per contact).
+    pub active_gesture_arenas: usize,
+    /// Cumulative accepted recognizer verdicts (M05.1).
+    pub accepted_gestures: u64,
+    /// Cumulative rejected recognizer verdicts (M05.1).
+    pub rejected_gestures: u64,
+    /// Cumulative cancelled pointer sequences (M05.1).
+    pub cancelled_pointer_sequences: u64,
 }
 
 /// Captured pointer binding for controls such as `Slider`. Unlike clicks it
