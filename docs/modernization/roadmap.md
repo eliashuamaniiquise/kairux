@@ -70,17 +70,21 @@ API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05.
 Exit: minimal app compiles with prelude only; ejemplos + cli template +
 web mirror build against the new facade; `cargo test` full green.
 
-## M02 — Declarative UI Compiler (`ui!`)
+## M02 — Declarative UI Compiler (`ui!`) (completed)
 
-Goal: std-only proc-macro (or explicitly chosen `macro_rules!` design)
-expanding to existing builders/`View` — no interpreted runtime language.
-Entry: M01 trait/identity decisions; M03 `Length` literal policy.
-Findings: UI-01…06, ECO-07 (additive-only recommended).
-Exit: sketch from the spec compiles to builder calls; const-id `on_click`
-routes; closure form works via synthesized state or errors clearly;
-conditionals/iterations covered by tests; Gallery demo added in the
-existing Layout category (permanent rule); compile-time cost measured on
-the Gallery screens.
+Goal: std-only proc-macro expanding to existing builders/`View` — no
+interpreted runtime language. **Done**: internal `kairux-macros` crate
+(std-only `proc_macro`, hand-written parser/registry/expansion),
+`kairux::ui` + prelude. Contract: `declarative-ui-spec.md`.
+Explicit ctx form `ui!(ctx; …)` (no assumed ambient name);
+const-id `on_click` only — closure forms are a clear diagnostic
+deferred to **M04** (binding-capture staging), as are identity
+allocator/scope limits. Gallery: Wrap/Flexible demos migrated to
+`ui!` plus a dedicated “ui! declarativo (M02)” Layout section
+(Length, SafeArea, if/for, Scroll, Slider state). Macro-crate
+compile cost measured (~0.8 s cold / ~0.2 s incremental, isolated
+target dir). Next phase is **M04** (do not advance from M02).
+Findings: UI-01…06, ECO-07 (additive-only, as recommended).
 
 ## M03 — UI Construction & Layout Engine (completed)
 
@@ -220,7 +224,7 @@ blocks the preview; P2s carry explicit waivers).
 |---|---|
 | M00.1 (done) | REN-01, REN-02, REN-03, REN-04, SEC-01, SEC-02, GST-04, RT-01, RT-02, RT-09, REN-16, TYP-01 (partial) |
 | M01 (done) | API-01…06, API-08…18, API-21, API-25, API-26, API-28, API-29, API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05, LAY-19; UI-04/UI-05 decisions (macro in M02) |
-| M02 | UI-01…06, ECO-07 |
+| M02 (done) | UI-01…06, ECO-07 (closure callbacks + identity allocator limits deferred to M04) |
 | M03 (done) | LAY-01, LAY-02, LAY-03, LAY-06, LAY-08, LAY-09, LAY-10, LAY-11, LAY-15, LAY-16, LAY-20 (partial), LAY-21, LAY-22 (decision), API-22, API-27, RT-12, RT-13. LAY-17/18 remain open (perf, M09-gated) |
 | M04 | RT-01, RT-02, RT-04…11, RT-15, RT-17…22, ARQ-02, SEC-12 |
 | M05 | GST-01…13, RT-14, SEC-10 |

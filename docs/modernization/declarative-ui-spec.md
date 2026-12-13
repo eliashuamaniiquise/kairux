@@ -1,0 +1,207 @@
+# Declarative UI (`ui!`) — specification (Phase M02)
+
+Status: **implemented** in `kairux-macros` (std-only proc-macro,
+no syn/quote/proc-macro2), re-exported as `kairux::ui` and through
+the prelude. This document is the normative grammar/contract;
+`component-contract.md` (ADR-001…005), `public-api-spec.md` §6–7 and
+`layout-contract.md` (ADR-L1) remain in force where they overlap.
+
+## 1. Canonical form (must compile and work exactly)
+
+```rust
+ui! {
+    Column {
+        spacing: 12.0,
+        padding: 16.0,
+        Text("Bienvenido") { font_size: 28.0 }
+        Button("Comenzar") { on_click: START }
+    }
+}
+```
+
+Components are PascalCase paths, properties are snake_case
+`name: value`, children follow one another without separators,
+trailing commas are allowed, and there is no manual `.build()`
+inside a declaration (the expansion builds). The sketch above is
+exercised end-to-end by `tests/ui_macro.rs`
+(`canonical_sketch_compiles_and_routes_clicks`).
+
+## 2. The two forms
+
+| Form | Use | Expansion finish |
+|---|---|---|
+| `ui! { … }` | Pure subtrees (no stateful/context widgets) | `.build()` (inherent/`Widget`) |
+| `ui!(ctx_expr; …)` | Anything inside `build_with_context`, required when a stateful component appears | `::kairux::CtxWidget::build_with_context(builder, &mut *ctx_expr)` (fully qualified: the method name also exists on `Widget`, so dot syntax is ambiguous, E0034) |
+
+`ctx_expr` is an explicit variable/field path written by the user;
+the macro never assumes a variable literally named `ctx` and never
+fabricates a `BuildContext`. It is reborrowed (`&mut *ctx_expr`) at
+each sequential use, never held across a child expression (a child
+is first bound to a block-local `View`, then inserted with
+`child_ctx(ctx, view)`; `View` is a `CtxWidget` identity, so no
+build runs twice and state-claim order equals source order).
+
+Inside the `kairux` crate itself the generated `::kairux::…` paths
+resolve via `extern crate self as kairux;` in `lib.rs`.
+
+## 3. Grammar
+
+```text
+Ui       := [CtxExpr ';'] Root
+Root     := Node | If
+Node     := Path ['(' Args ')'] ['{' Body '}']
+Body     := (Prop | Child)*
+Prop     := snake_ident ':' Value (',' | lookahead-end)
+Child    := Node
+          | 'if' Expr Block ['else' (Block | If)]
+          | 'for' Pattern 'in' Expr Block
+Value    := Rust tokens (group nesting preserved)
+```
+
+- Expressions are preserved as token slices with their original
+  spans; nothing is stringified and reparsed. Calls, closures,
+  macros, nested structs and blocks inside groups work as-is.
+- A property value ends at a top-level comma, or (last
+  sub-expression of multi-arg setters aside) at a lookahead
+  property/node/`if`/`for` start. Closure parameter pipes `|…|`
+  inside a value are tracked so their commas do not split.
+- Multi-argument setters accept either bare comma-separated
+  sub-values (`drop_shadow: c, v, s, sp`) or one parenthesized
+  tuple (`range: (0.0, 100.0)`), which unwraps identically.
+- Root must be exactly one component or one `if`/`else` whose
+  branches each produce the root view. A root `for` is rejected.
+- Properties inside `if`/`else`/`for` bodies are rejected (they
+  would have no builder to apply to).
+- Limitations (explicit): generic angle brackets in values are
+  not tracked — wrap expressions containing top-level commas
+  inside `<…>` in parentheses; struct literals in `if`/`for`
+  conditions should be parenthesized.
+
+## 4. Registered components
+
+Expansion is driven by a per-component registry in
+`kairux-macros` mirroring the real builder contracts (verified
+against `lib/src/widgets`): constructor shape, setter table with
+arity/kind, children kind, statefulness. Initially registered:
+`Column`, `Row`, `Wrap`, `Stack`, `Container`, `SizedBox`, `Card`,
+`Spacer`, `Divider`, `Text`, `Button`, `Padding`, `Align`,
+`Center`, `SafeArea`, `Expanded`, `Flexible`, `Positioned`,
+`VerticalScroll`, `TextField`, `Checkbox`, `Switch`, `Slider`,
+`Image`. No setter is invented: where a widget only exposes e.g.
+`min_width(usize)` (whole px) or `Container::width(impl Into<Length>)`,
+the registry says so and rustc enforces the rest.
+
+Unknown property or duplicate property on a registered component
+is a macro diagnostic listing the known properties (with the
+property-name span). Wrong positional-arg counts, disallowed
+children and missing identity are likewise diagnosed by the macro.
+
+## 5. Literals (ADR-L1 policy)
+
+- `Length` properties (`Container::width/height/size`): bare
+  numeric literals pass through to `Into<Length>` (`Fixed`);
+  `Fill`/`Auto` map to the keywords; `Percent(v)` in `ui!` is a
+  percentage on the 0..100 scale and expands to
+  `Length::percent(v / 100.0)` — so `Percent(80.0)` means 80%,
+  never 80×. Negative literals are a macro error; non-finite or
+  negative runtime values are sanitized by the `Length`
+  constructors (documented engine behavior, not silent macro magic).
+- Whole-pixel properties (`spacing`, `padding`, `SizedBox`
+  dimensions, `min_width`, …): the value expands to
+  `(value as usize)`; negative literals are a macro error.
+- Flag properties (argless setters: `stretch`, `heading`,
+  `loose`, `tight`, `themed` on some widgets): value must be a
+  `true`/`false` literal; `true` emits the call, `false` emits
+  nothing.
+- Everything else passes through verbatim to the setter of the
+  same name (or the registry's mapped setter, e.g.
+  `Text.font_size` → `.size(..)`).
+
+## 6. Identity (ADR-002)
+
+Stateful components (`TextField`, `Checkbox`, `Switch`, `Slider`)
+require explicit stable identity — `(key, id)` positional args or
+`key:`/`id:` properties, but not both. `VerticalScroll` requires
+its `ScrollId` (positional or `id:`). The macro never synthesizes
+keys from position, addresses or randomness; collisions remain
+the store's diagnosable concern. Identity allocator/scope limits
+are deferred to M04 (see roadmap).
+
+## 7. Events (ADR-004)
+
+Only the const-id form is supported in M02:
+
+```rust
+Button("Guardar") { on_click: SAVE } // SAVE: ButtonId const
+```
+
+It expands to the existing `Button::on_click(ButtonId)` setter and
+rides the one dispatcher (`Application::on_click` or a
+`bind_button` binding registered in Rust code). Closure forms
+(`on_click: |id| { … }`, `move |…| …`) are a clear macro
+diagnostic deferring to M04 binding-capture staging; implementing
+them would require synthesized state claims, which M02 must not
+hide. There is no second event system.
+
+## 8. Control flow
+
+`if`/`else` and `for pat in expr { … }` expand to ordinary Rust
+statements accumulating children in source/build order; empty
+iterations are fine. Single-child containers (`Container`,
+`Card`, `SizedBox`, `Padding`, `VerticalScroll`, `Button`, …)
+diagnose control-flow children — wrap them in a `Column`. 
+`SingleChildCtor` widgets (`Align`, `Center`, `SafeArea`,
+`Expanded`, `Flexible`, `Positioned`) take exactly one child from
+braces or one positional arg and do not accept `if`/`for` there.
+`VirtualList` is not registered and keeps its visible-window
+contract untouched (no granular rebuild; that is M04).
+
+## 9. Custom components
+
+No closed native-only list and no runtime registry. Unregistered
+names expand generically and rustc validates the contract:
+
+- PascalCase `Name(args) { … }` → `Name::new(args)`, then
+  property setters, children via `child`/`child_ctx`, then
+  `build`/`build_with_context`. The type must implement `Widget`
+  (pure) or `CtxWidget` (context) — ADR-001.
+- Lowercase path `name(args) {}` → `name(args)` called directly;
+  it must return a builder/`View` (`View` itself satisfies both
+  build paths).
+
+A `#[component]` attribute is deferred (not needed for M02
+acceptance; adding it later must not change these conventions).
+
+## 10. Diagnostics
+
+Macro diagnostics (single `compile_error!` with the joined
+messages, spanned at the offending token): syntax errors,
+unknown/duplicate properties on known components, wrong argument
+counts, disallowed children, missing/ambiguous identity, invalid
+dimension literals, incomplete declarations, closure handlers,
+properties in control-flow bodies, and stateful components used
+without the `ui!(ctx; …)` form. Native rustc errors (types,
+ownership, lifetimes, unknown methods on custom components) are
+preserved untouched. Stable Rust only; no `unsafe` in the macro
+crate.
+
+## 11. Hygiene, cost, equivalence
+
+- Generated paths are crate-rooted (`::kairux::widgets::…`,
+  `::kairux::Length`, `::kairux::CtxWidget`); helpers use
+  mixed-site spans so user identifiers cannot collide. Using the
+  macro through a renamed dependency (`kairux = { package = … }`
+  under another name) is a documented limitation.
+- Expansion is plain builder calls on a block-local builder: no
+  interpreter, no `Box`, no hidden state. `tests/ui_macro.rs`
+  proves pixel-for-pixel equivalence with the builder forms
+  (geometry, click routing, slider identity across rebuilds,
+  claim order).
+- Compile cost of the macro crate itself (this machine,
+  `cargo build -p kairux-macros`, isolated target dir): ~0.8 s
+  cold, ~0.2 s incremental rebuild — one dependency-free crate.
+- Gallery validation: the Layout screen's Wrap and Flexible
+  demos are migrated to `ui!`, and a dedicated “ui! declarativo
+  (M02)” section exercises Length, SafeArea, `if`/`for`,
+  `VerticalScroll`, const-id routing and a stateful `Slider`
+  through `ui!(ctx; …)` (`lib/src/gallery/layout.rs`).

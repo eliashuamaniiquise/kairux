@@ -174,12 +174,12 @@ register as audited; resolution status lives in the table's Status column.
 | API-32 | Legacy/tools | P3 | Confirmed | M09 | `live_layout` public dev subsystem, no root items |
 | API-33 | Public API | P3 | Deferred (documented; removal needs M11 launcher renegotiation) | M01 | Demo/example code (`component_gallery`, Counter) in facade |
 | API-34 | Public API | P4 | Documented in M01 (spec §2); unification deferred | M01 | `render_app` third divergent launch path |
-| UI-01 | ui! | P2 | Contract specified in M01 (ADR-004); implementation M02 | M02 | No `Button::on_click` exists (id routing or bindings) |
-| UI-02 | ui! | P2 | Contract specified in M01 (ADR-004); implementation M02/M04 | M02 | Bindings need pre-claimed state; closures `'static+Send` |
-| UI-03 | ui! | P2 | Contract specified in M01 (ADR-004); implementation M02 | M02 | Sketch `on_click: CONST` maps only to App-level routing |
-| UI-04 | ui! | P2 | **Fixed in M01** (`2c2ddbb`, ADR-001) | M01→M02 | `Widget` has no ctx; stateful widgets not composable |
-| UI-05 | ui! | P2 | Decided in M01 (ADR-002); macro enforcement M02 | M01→M02 | Identity policy forbids auto-derived hierarchy keys |
-| UI-06 | ui! | P3 | Options documented in M01 (spec §7); decision in M02 | M02 | Zero-dep std-only proc-macro limits diagnostics |
+| UI-01 | ui! | P2 | **Fixed in M02** (`Button::on_click` const-id routing in `ui!`) | M02 | No `Button::on_click` exists (id routing or bindings) |
+| UI-02 | ui! | P2 | Partially fixed in M02: const-id only; closure synthesis deferred to M04 with clear diagnostic | M04 | Bindings need pre-claimed state; closures `'static+Send` |
+| UI-03 | ui! | P2 | **Fixed in M02** (sketch compiles to id-routing; closures diagnosed) | M02 | Sketch `on_click: CONST` maps only to App-level routing |
+| UI-04 | ui! | P2 | **Fixed in M01** (`2c2ddbb`, ADR-001); `ui!(ctx; …)` form in M02 | M01→M02 | `Widget` has no ctx; stateful widgets not composable |
+| UI-05 | ui! | P2 | **Enforced in M02** (ADR-002; explicit key/id required, no synthesis; allocator limits M04) | M01→M02 | Identity policy forbids auto-derived hierarchy keys |
+| UI-06 | ui! | P3 | **Decided in M02**: std-only `proc_macro` parser in `kairux-macros` (zero deps) | M02 | Zero-dep std-only proc-macro limits diagnostics |
 | GST-01 | Gestures | P2 | By-design absent | M05 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
 | GST-02 | Gestures | P2 | Confirmed structural | M05 | Pointer envelope lacks id/device/time |
 | GST-03 | Gestures | P2 | Confirmed | M05 | Drag-scroll/wheel parity is single-host |
@@ -212,7 +212,7 @@ register as audited; resolution status lives in the table's Status column.
 | ECO-04 | Ecosystem | P2 | Partially fixed in M01 (compat shims); template migration M11 | M01 | Template shape mirrored ×3 (cli, web JS, ejemplos) |
 | ECO-05 | Ecosystem | P3 | Preserved in M01 (contract frozen, see api-migration.md) | M01 | CLI coupled only to `live_layout` — small but load-bearing |
 | ECO-06 | Ecosystem | P3 | Confirmed | M11 | `Length` migration touches ~109 ejemplo + 200+ Gallery sites |
-| ECO-07 | Ecosystem | P3 | Confirmed | M02 | `ui!` impact binary: additive = free, replacement = rewrite |
+| ECO-07 | Ecosystem | P3 | **Resolved in M02** (additive-only decision kept; templates untouched) | M02 | `ui!` impact binary: additive = free, replacement = rewrite |
 | ECO-08 | Ecosystem | P3 | Confirmed | M11 | No ejemplo exercises 07E/07F/07G/07H.2 APIs |
 | ECO-09 | Ecosystem | P3 | Confirmed | M11 | No version pinning anywhere; fictional `0.1.0` in generated metadata |
 | ECO-10 | Ecosystem | P4 | Confirmed | M11 | Discord header doc lags its 07D code |
@@ -1088,6 +1088,8 @@ Location: `widgets/button.rs:50-202`. Routing: `.id(ButtonId)` →
 `Application::on_click` fallback (`runtime/mod.rs:233`) or
 `ctx.bind_button` state bindings. Fix in M02: macro maps `on_click:` to
 either binding (with UI-02 state synthesis) or id+match on app.
+Resolution (M02): `ui!` maps `on_click: CONST` to the builder's
+`Button::on_click(ButtonId)`; no macro-only routing invented.
 
 **UI-02 — Bindings require pre-claimed state (P2, confirmed, M02).**
 `widgets/state.rs:1399-1426`: `bind_button` without prior `ctx.state` claim
@@ -1095,12 +1097,17 @@ records `BindingWithoutState` and drops handler; closures must be
 `'static + Send`, cannot capture `&mut App`. Fix in M02: macro must
 synthesize key+state claim (needs declared state in sketch) or restrict
 `on_click` to const-id routing (UI-03).
+Resolution (M02): const-id only; closure forms are a targeted
+diagnostic deferred to M04 binding-capture staging (no synthesized
+state claims hidden in the macro).
 
 **UI-03 — Sketch `on_click: START` semantics (P2, confirmed, M02).**
 Const-id form maps cleanly to Application::on_click path; closure form does
 not. M02 grammar must define both explicitly or reject closures with a
 diagnostic. Acceptance: sketch compiles to id-routing; closure form either
 works via synthesized state or errors clearly.
+Resolution (M02): acceptance met — sketch compiles to id-routing
+(tests/ui_macro.rs); closures error clearly per UI-02 above.
 
 **UI-04 — `Widget` has no ctx (P2, confirmed blocker, M01→M02).**
 `widgets/mod.rs:42-44`; `StatefulWidget` doesn't extend `Widget`;
@@ -1108,6 +1115,8 @@ parents eagerly `child.build()` at insertion, so ctx cannot thread through
 nested `child()` chains. Any `ui!` expansion must emit bottom-up statements
 with ambient ctx or M01 must introduce a ctx-aware trait convention.
 Decision required in M01 before M02 grammar design.
+Resolution (M02): explicit `ui!(ctx_expr; …)` form threads the
+context with sequential reborrows; claim order equals source order.
 
 **UI-05 — Identity policy vs synthesized keys (P2, confirmed, M01→M02).**
 `widgets/key.rs:3-10` explicitly forbids auto-derived hierarchy keys
@@ -1115,6 +1124,9 @@ Decision required in M01 before M02 grammar design.
 state on reorder/insert and still can't name ButtonId/ScrollId (no
 allocator, API-25). Viable contract: explicit `key:`/`id:` props required
 for stateful/interactive nodes; synthesis only for stateless ones.
+Resolution (M02): macro requires explicit `key:`/`id:` (or ctor
+args) for stateful widgets and `ScrollId` for `VerticalScroll`;
+no keys synthesized. Allocator/scope limits deferred to M04.
 
 **UI-06 — Std-only proc-macro constraints (P3, confirmed constraint, M02).**
 Zero dependencies today (`Cargo.toml:12-13` empty); no proc-macro crate in
@@ -1124,6 +1136,9 @@ hand-walk TokenTrees, type-check literals itself (API-22 split becomes the
 parser's problem), and diagnostics degrade to `compile_error!` at coarse
 spans. Alternative: `macro_rules! ui!` today (zero deps, runtime errors).
 M02 must choose and document compile-time cost budget.
+Resolution (M02): chose std-only hand-written `proc_macro` parser
+(`kairux-macros`, zero dependencies); macro crate builds in ~0.8 s
+cold / ~0.2 s incremental (isolated target dir, this machine).
 
 **UI-02b — (folded)** bind_pointer/bind_text/bind_key/bind_back share UI-02.
 
@@ -1332,6 +1347,9 @@ Zero current usage; additive = free, replacement = rewrite of templates/
 snippets (69 `.child(` in web snippets). Decision needed in M02 design:
 additive-only recommended. Acceptance: decision recorded; templates migrate
 only if additive contract keeps them compiling unchanged.
+Resolution (M02): additive-only kept — `ui!` is a new macro export;
+no template/snippet changed and all existing call sites compile
+unchanged (full regression green).
 
 **ECO-08 — Ejemplos don't exercise 07E/07F/07G/07H.2 (P3, confirmed, M11).**
 Grep zeros across ejemplos for Signal/Computed/TaskHub/Semantics/KeyChord/

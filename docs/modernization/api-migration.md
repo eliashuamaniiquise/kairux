@@ -79,6 +79,15 @@ obligations** for M11 (and the reason M01 kept every old path working):
 | Minimum clamping at measure | Behavior change (fix) | Measured sizes now respect offered minimums (LAY-01); layouts relying on sub-minimum shrinkage will measure larger — intended contract fix |
 | ECO-06 codemod | **Not required by M03 signatures** | `From<usize>` keeps all existing call sites compiling; a future strict-`Length` tightening would be the codemod (M11 budgets it) |
 
+## 3c. M02 changes (2026, `ui!` declarative compiler)
+
+| Path / item | Class | Notes |
+|---|---|---|
+| `kairux::ui` macro + prelude | New | Std-only proc-macro in internal workspace crate `kairux-macros`; additive only, no existing signature changed |
+| `ui! { … }` / `ui!(ctx; …)` | New syntax | Expands to existing builders/`Widget`/`CtxWidget`; see `declarative-ui-spec.md`. Closure `on_click` forms are a diagnostic deferred to M04 |
+| Gallery Layout Wrap/Flexible demos | Migrated in-tree | Same setters/values via `ui!`; new “ui! declarativo (M02)” section added. No consumer migration required |
+| `extern crate self as kairux;` (lib.rs) | Internal | Lets generated `::kairux::…` paths resolve inside the crate; renamed-dependency use is a documented limitation |
+
 ## 4. Compatibility verification performed in M01
 
 - Full framework suites green after each commit (targeted during work;

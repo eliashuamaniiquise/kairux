@@ -304,6 +304,28 @@ let ui = row([
 ]).gap(3);
 ```
 
+The same builders are also available as the `ui!` declarative
+macro (Phase M02, `kairux::ui`, std-only proc-macro). It expands
+to ordinary builder calls — no interpreter, no second tree:
+
+```rust
+const START: ButtonId = ButtonId(1);
+
+ui! {
+    Column {
+        spacing: 12.0,
+        padding: 16.0,
+        Text("Bienvenido") { font_size: 28.0 }
+        Button("Comenzar") { on_click: START }
+    }
+}
+```
+
+Pure trees use `ui! { … }`; stateful widgets inside
+`build_with_context` use the explicit `ui!(ctx; …)` form.
+Grammar, literal policy (`Percent(80.0)` means 80%), identity
+rules and limitations: `docs/modernization/declarative-ui-spec.md`.
+
 Layout measures children by their content and applies padding
 and spacing in pixels; the surface clips drawing (pixels and
 clicks) to its edges. `flex(weight)` first reserves each

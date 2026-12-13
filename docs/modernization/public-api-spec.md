@@ -109,14 +109,17 @@ One dispatch architecture (unchanged): `Runtime` dispatch → bindings or
    same build; closures are `'static + Send` and mutate store-owned
    state (they cannot capture `&mut App`).
 
-Future closure form (`on_click: handle_save`) requires the macro to
-synthesize a key + state claim — possible only when the sketch declares
-state; that synthesis is an M02 grammar decision depending on M04
-(binding capture semantics), specified now so M02 does not improvise it:
+Closure form (`on_click: handle_save`): **not supported in M02** —
+the macro emits a clear diagnostic deferring to M04 binding-capture
+staging (synthesizing a key + state claim would hide ownership):
 **no macro magic may hide ownership**. Stale bindings cannot outlive a
 build (registries are replaced atomically per applied build).
 
-## 7. `ui!` specification (preliminary, for M02 — no parser yet)
+## 7. `ui!` specification (implemented in M02)
+
+Normative document: `declarative-ui-spec.md`. The M01 contracts
+below are what M02 implemented; where they differ, the M02 spec
+wins and this section is the summary.
 
 Canonical model (preserved exactly):
 
@@ -147,29 +150,33 @@ Contracts the expansion must satisfy (decided in M01):
 - **Typed properties**: property names map to builder setters; kinds are
   length / text-size / bool / enum-ident / color / widget-slot / event.
   Literal policy **decided in M03** (layout-contract ADR-L1): bare
-  numeric literals mean `Length::Fixed`; `Fill`/`Auto`/`Percent(v)` map
-  directly; negative/NaN/infinite literals are macro compile errors.
-  Padding/spacing literals resolve to whole logical px (macro-defined
-  coercion in M02).
+  numeric literals mean `Length::Fixed`; `Fill`/`Auto` map directly
+  and `Percent(v)` in `ui!` is a 0..100 percentage expanding to
+  `Length::percent(v / 100.0)`; negative literals are macro compile
+  errors (non-finite runtime values are sanitized by `Length`).
+  Padding/spacing literals resolve to whole logical px (`(v as usize)`).
 - **Composition**: children blocks expand to ordered `child()` /
   `child_ctx(ctx, …)` calls with the ambient `BuildContext` threaded
   explicitly (ADR-001). Heterogeneous children are pre-built `View`s.
-- **Context**: expansion assumes a `ctx: &mut BuildContext` in scope
-  (inside `build_with_context`); pure subtrees may use `child()`.
+- **Context**: two forms — pure `ui! { … }` and explicit
+  `ui!(ctx_expr; …)` (required for stateful nodes). The context
+  expression is written by the user; no ambient name is assumed
+  and none is fabricated (M02 decision, declarative-ui-spec §2).
 - **Identity**: stateful/interactive nodes require explicit `key:`/`id:`
   properties (or constructor args); the macro **must not** synthesize
   path-based keys (UI-05). Stateless nodes need none.
-- **Events**: `on_click: CONST_ID` → `.id(CONST_ID)` routing (path 1).
-  Closure forms require declared state in the sketch (path 2) — grammar
-  to be designed in M02 with M04 dependencies (§6).
+- **Events**: `on_click: CONST_ID` → `.on_click(CONST_ID)` routing
+  (path 1). Closure forms are a macro diagnostic deferred to M04 (§6).
 - **Custom components**: user types implementing `Widget` (pure) or
-  `CtxWidget` (context) participate identically; `StatefulWidget`
-  impls participate via their `CtxWidget` delegation.
+  `CtxWidget` (context) participate via the generic convention
+  (PascalCase → `Name::new(..)`, lowercase → direct call);
+  `StatefulWidget` impls participate via their `CtxWidget` delegation.
 - **Conditionals/iterations**: statement-level `if { … }` and
   `for x in expr { … }` blocks expanding to ordered builder accumulation;
-  expression splices for values. (Grammar detail in M02.)
-- **State**: sketches declare state explicitly (future grammar);
-  M01 imposes no syntax, only the ownership rule above.
+  expression splices for values.
+- **State**: sketches declare state explicitly in Rust code
+  (`ctx.state`/`bind_*`, or stateful widget constructors with
+  `key:`/`id:`); the macro imposes no syntax and hides no ownership.
 
 ## 8. Themes (spec §10)
 
@@ -198,8 +205,9 @@ so M07 does not break imports again.
 ## 10. Deferred to later phases (explicit non-goals of M01)
 
 - `Length`/`Constraints`/`Insets` types and literal policy → **M03**
-  (entry criterion for M02).
-- `ui!` parser/expansion → **M02** (after M03 type decisions).
+  (done; entry criterion for M02 was met).
+- `ui!` parser/expansion → **M02** (done; closure callbacks and
+  identity allocator/scope limits deferred to M04).
 - Granular rebuild → **M04** (RT-22 staging in roadmap).
 - Control/theme completion (`themed()` unification API-20, animated
   modifier dedup API-19, `ColorA` acceptance API-24, token units API-23)
