@@ -19,6 +19,7 @@ mod lists;
 mod material_screen;
 mod performance_lab;
 mod registry;
+mod responsive;
 mod scrolling;
 mod state_screen;
 mod styles;
@@ -56,10 +57,11 @@ pub enum GalleryScreen {
     LayersEffects,
     PerformanceLab,
     StylesTemplates,
+    Responsive,
 }
 
 impl GalleryScreen {
-    pub const ALL: [GalleryScreen; 16] = [
+    pub const ALL: [GalleryScreen; 17] = [
         GalleryScreen::Overview,
         GalleryScreen::Typography,
         GalleryScreen::Layout,
@@ -76,10 +78,11 @@ impl GalleryScreen {
         GalleryScreen::LayersEffects,
         GalleryScreen::PerformanceLab,
         GalleryScreen::StylesTemplates,
+        GalleryScreen::Responsive,
     ];
 
     /// Categorías navegables desde Overview (sin Overview misma).
-    pub const NAVIGABLE: [GalleryScreen; 15] = [
+    pub const NAVIGABLE: [GalleryScreen; 16] = [
         GalleryScreen::Typography,
         GalleryScreen::Layout,
         GalleryScreen::BasicComponents,
@@ -95,6 +98,7 @@ impl GalleryScreen {
         GalleryScreen::LayersEffects,
         GalleryScreen::PerformanceLab,
         GalleryScreen::StylesTemplates,
+        GalleryScreen::Responsive,
     ];
 
     pub fn title(self) -> &'static str {
@@ -115,6 +119,7 @@ impl GalleryScreen {
             Self::LayersEffects => "Layers & Effects",
             Self::PerformanceLab => "Performance Lab",
             Self::StylesTemplates => "Styles & Templates",
+            Self::Responsive => "Responsive & Adaptive",
         }
     }
 
@@ -166,6 +171,8 @@ pub struct GalleryApp {
     pub(crate) pending_focus: Option<crate::runtime::FocusCommand>,
     /// Join/cap indices chosen in the Vector Graphics demo (955/956).
     pub(crate) vector_join: usize,
+    /// Responsive demo distribution override (0=auto, 1=compact, 2=medium, 3=expanded; buttons 800-803).
+    pub(crate) resp_mode: usize,
     /// Blend-mode cycle index of the Layers & Effects demo (963).
     pub(crate) layer_blend: usize,
     /// Backdrop blur toggle of the Layers & Effects demo (964).
@@ -215,6 +222,7 @@ impl GalleryApp {
             ],
             pending_focus: None,
             vector_join: 0,
+            resp_mode: 0,
             layer_blend: 0,
             layer_backdrop: true,
             vector_cap: 0,
@@ -307,6 +315,11 @@ impl GalleryApp {
                 theme,
                 GalleryScreen::StylesTemplates,
                 styles::build(self, theme, ctx),
+            ),
+            GalleryScreen::Responsive => self.with_header(
+                theme,
+                GalleryScreen::Responsive,
+                responsive::build(self, theme, ctx),
             ),
         }
     }
@@ -589,6 +602,22 @@ impl Application for GalleryApp {
             ButtonId(700..=739) => {
                 self.app_clicks.update(|v| v + 1);
                 self.note("Styles & Templates");
+            }
+            ButtonId(800) => {
+                self.resp_mode = 0;
+                self.note("Responsive: automático");
+            }
+            ButtonId(801) => {
+                self.resp_mode = 1;
+                self.note("Responsive: compacto");
+            }
+            ButtonId(802) => {
+                self.resp_mode = 2;
+                self.note("Responsive: medio");
+            }
+            ButtonId(803) => {
+                self.resp_mode = 3;
+                self.note("Responsive: expandido");
             }
             other => {
                 self.note(&format!("botón {other:?}"));

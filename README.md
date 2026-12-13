@@ -732,6 +732,22 @@ including local message sending and theme switching with
 draft/channel state preservation. A layout fix measures
 flex row children with their remaining width, so wrapped
 text next to fixed siblings no longer overflows.
+Phase 07C adds responsive layout on the same build
+context: configurable `Breakpoints` (Material-3 window
+size classes by default) and a `ViewportInfo` snapshot
+(window size, density, orientation, system-bar insets,
+virtual-keyboard state) available as
+`BuildContext::viewport()`, with host plumbing
+(`Runtime::set_window_insets`, keyboard rebuilds). The
+`discord-client` reference app now builds once for
+compact/medium/expanded distributions (channel chips,
+sidebar, members panel) with channel, draft and scroll
+state preserved across resizes and keyboard changes, a
+composer that scrolls horizontally following the cursor
+and stays pinned above the virtual keyboard, and
+long-word wrapping verified end to end — validated on
+desktop (PPM) and on a physical Adreno 619, including
+the new Gallery *Responsive & Adaptive* screen.
 
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/

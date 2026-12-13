@@ -312,6 +312,15 @@ pub struct Runtime<A: Application> {
     /// Reconciliation counters of the last rebuild (06B).
     recon_last: history::ReconStats,
     keyboard_scroll: keyboard_scroll::KeyboardScroll,
+    /// Host-reported window insets (Phase 07C, logical px),
+    /// installed into every build's diagnostics snapshot.
+    window_insets: crate::widgets::WindowInsets,
+    /// Virtual keyboard open on a resized host (Phase 07C;
+    /// set by `rebuild_for_keyboard`).
+    keyboard_visible: bool,
+    /// Overlay keyboard occlusion in logical px (Phase 07C;
+    /// hosts that do not resize report it here).
+    keyboard_height: f32,
     /// Estado local de componentes (`widgets::state`), propiedad
     /// del runtime: sobrevive a reconstrucciones y a la
     /// suspensión; se libera con el `Drop` del runtime.
@@ -399,6 +408,12 @@ impl<A: Application> Runtime<A> {
                 physical_width,
                 physical_height,
                 density: frame.density(),
+                inset_top: 0.0,
+                inset_left: 0.0,
+                inset_bottom: 0.0,
+                inset_right: 0.0,
+                keyboard_visible: false,
+                keyboard_height: 0.0,
                 framebuffer_bytes: physical_width
                     .saturating_mul(physical_height)
                     .saturating_mul(3),
@@ -585,6 +600,9 @@ impl<A: Application> Runtime<A> {
             live_text: Vec::new(),
             live_layouts: Default::default(),
             keyboard_scroll: keyboard_scroll::KeyboardScroll::default(),
+            window_insets: crate::widgets::WindowInsets::ZERO,
+            keyboard_visible: false,
+            keyboard_height: 0.0,
             store,
             bindings: outcome.bindings,
             pointer_bindings: outcome.pointer_bindings,
@@ -760,6 +778,14 @@ impl<A: Application> Runtime<A> {
     /// El host notifica el cierre para recuperar los offsets anteriores.
     pub fn rebuild_for_keyboard(&mut self, open: bool, now: Instant) -> io::Result<()> {
         self.ensure_active("actualizar el área del teclado")?;
+        // Phase 07C: builds during this rebuild already see
+        // the keyboard state in their viewport snapshot. On
+        // resized hosts the frame has already shrunk, so the
+        // occlusion height stays 0 (see ViewportInfo docs).
+        self.keyboard_visible = open;
+        if !open {
+            self.keyboard_height = 0.0;
+        }
         self.rebuild_root().map_err(state_io)?;
         if open {
             self.keyboard_scroll.begin_reveal();
@@ -876,6 +902,55 @@ impl<A: Application> Runtime<A> {
     pub fn set_theme(&mut self, theme: MaterialTheme) {
         self.config.theme = theme;
         self.invalidate();
+    }
+
+    /// Installs host-reported window insets (Phase 07C,
+    /// logical px). Stored for the next builds' viewport
+    /// snapshots; hosts resizing the frame call this before
+    /// rebuilding (the Android host does). Does not schedule
+    /// a rebuild by itself.
+    pub fn set_window_insets(&mut self, insets: crate::widgets::WindowInsets) {
+        let clean = |value: f32| {
+            if value.is_finite() && value > 0.0 {
+                value
+            } else {
+                0.0
+            }
+        };
+        self.window_insets = crate::widgets::WindowInsets {
+            top: clean(insets.top),
+            left: clean(insets.left),
+            bottom: clean(insets.bottom),
+            right: clean(insets.right),
+        };
+    }
+
+    /// Reports overlay-keyboard occlusion in logical px
+    /// (Phase 07C) for hosts that do not resize the window
+    /// for the keyboard. A positive height also marks the
+    /// keyboard visible; zero clears the occlusion.
+    pub fn set_keyboard_occlusion(&mut self, height: f32) {
+        self.keyboard_height = if height.is_finite() && height > 0.0 {
+            height
+        } else {
+            0.0
+        };
+        self.keyboard_visible = self.keyboard_height != 0.0;
+    }
+
+    /// Current viewport snapshot (Phase 07C) from the live
+    /// frame size plus installed insets/keyboard metrics.
+    /// Builds normally read it through `BuildContext::viewport()`.
+    pub fn viewport(&self) -> crate::widgets::ViewportInfo {
+        let (logical_width, logical_height) = self.frame.dimensions();
+        crate::widgets::ViewportInfo::from_frame(
+            logical_width as f32,
+            logical_height as f32,
+            self.frame.density(),
+            self.window_insets,
+            self.keyboard_visible || self.keyboard_height > 0.0,
+            self.keyboard_height,
+        )
     }
 
     /// Solicita repintar la raíz vigente sin reconstruirla.
@@ -1096,6 +1171,12 @@ impl<A: Application> Runtime<A> {
             physical_width,
             physical_height,
             density: self.frame.density(),
+            inset_top: self.window_insets.top,
+            inset_left: self.window_insets.left,
+            inset_bottom: self.window_insets.bottom,
+            inset_right: self.window_insets.right,
+            keyboard_visible: self.keyboard_visible || self.keyboard_height > 0.0,
+            keyboard_height: self.keyboard_height,
             framebuffer_bytes: physical_width
                 .saturating_mul(physical_height)
                 .saturating_mul(3),

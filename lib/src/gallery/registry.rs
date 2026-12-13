@@ -149,6 +149,15 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("TextFieldTemplate", "Styles & Templates"),
     entry!("BuildContext.theme", "Styles & Templates"),
     entry!("BuildContext.with_theme", "Styles & Templates"),
+    // Responsive & Adaptive (Phase 07C)
+    entry!("Breakpoints", "Responsive & Adaptive"),
+    entry!("SizeClass", "Responsive & Adaptive"),
+    entry!("ViewportInfo", "Responsive & Adaptive"),
+    entry!("Orientation", "Responsive & Adaptive"),
+    entry!("WindowInsets", "Responsive & Adaptive"),
+    entry!("BuildContext.viewport", "Responsive & Adaptive"),
+    entry!("Runtime.set_window_insets", "Responsive & Adaptive"),
+    entry!("pick_size_class", "Responsive & Adaptive"),
 ];
 
 /// Número de demostraciones registradas.

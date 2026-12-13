@@ -130,6 +130,14 @@ fn registry_matches_expected_inventory_exactly() {
         "TextFieldTemplate",
         "BuildContext.theme",
         "BuildContext.with_theme",
+        "Breakpoints",
+        "SizeClass",
+        "ViewportInfo",
+        "Orientation",
+        "WindowInsets",
+        "BuildContext.viewport",
+        "Runtime.set_window_insets",
+        "pick_size_class",
     ]
     .into_iter()
     .collect();

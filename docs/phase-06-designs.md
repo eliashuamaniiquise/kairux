@@ -295,3 +295,36 @@ from the compositor), long-word breaking beyond
 `TextWrap::Word`/`Character` semantics, and any official
 Discord network integration (the reference app stays
 behind its local gateway trait).
+
+## Phase 07C implemented note
+
+Responsive layout is build-local state, not globals:
+`Breakpoints` (configurable compact/medium bounds,
+Material-3 defaults 600/840, sanitized) map the available
+width to a size class, and `ViewportInfo` (window logical
+size = frame + insets, density, orientation, insets,
+keyboard visibility/occlusion) is installed into every
+build's diagnostics snapshot by the Runtime and read via
+`BuildContext::viewport()`. Semantics: `available_*`
+subtracts insets (the drawable area); on `adjustResize`
+hosts the frame already shrinks for the keyboard, so
+`keyboard_visible` signals adaptation while
+`keyboard_height` (overlay occlusion) stays 0; overlay
+hosts report occlusion via `Runtime::set_keyboard_occlusion`.
+The Android host reports content-rect insets before each
+resize rebuild (status bar ≈ 89 logical px on the
+validation POCO). Distribution changes preserve state
+because apps keep the same widget keys and scroll ids in
+every branch (verified by test: text field draft,
+checkbox and scroll offset survive a compact→expanded
+resize). Long words already break by character under
+`TextWrap::Word` in the typography engine (now covered by
+tests, including inside a flex row); the Discord composer
+scrolls horizontally following the cursor. Deferred: a
+runtime hover/orientation-change event stream (apps poll
+the viewport snapshot per build, which is sufficient for
+resize/keyboard rebuilds), tablet-physical validation
+(no tablet device available; medium distribution verified
+on phone via forced Gallery mode and in-process tests),
+and physical rotation handling (pre-existing pending item
+from 06C).

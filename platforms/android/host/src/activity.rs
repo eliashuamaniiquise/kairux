@@ -448,6 +448,23 @@ impl<A: Application> HostState<A> {
                 } else {
                     None
                 };
+                // Phase 07C: report window insets (logical
+                // px) from the effective content rect so
+                // builds see them via ctx.viewport(). The
+                // frame starts at the content rect origin,
+                // so left/top are the system-bar areas of
+                // the window outside the drawable frame.
+                if self.density > 0.0 {
+                    let inset = |physical: i32| -> f32 {
+                        (physical.max(0) as f32 / self.density).max(0.0)
+                    };
+                    self.runtime.set_window_insets(kairux::WindowInsets {
+                        left: inset(left),
+                        top: inset(top),
+                        right: inset(window_width - right),
+                        bottom: inset(window_height - bottom),
+                    });
+                }
                 log_info("resize_to_window: rebuilding");
                 if let Err(error) = self.rebuild_timed(keyboard) {
                     log_info(&format!("rebuild after resize failed: {error}"));

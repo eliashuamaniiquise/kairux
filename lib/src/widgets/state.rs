@@ -295,6 +295,18 @@ pub struct DiagnosticsInfo {
     pub physical_height: usize,
     /// Densidad efectiva del frame (f32, finita y > 0 si hay frame).
     pub density: f32,
+    /// Window insets in logical px (Phase 07C): system-bar
+    /// areas outside the frame's drawable area, as reported
+    /// by the host via `Runtime::set_window_insets`.
+    pub inset_top: f32,
+    pub inset_left: f32,
+    pub inset_bottom: f32,
+    pub inset_right: f32,
+    /// A virtual keyboard is open (Phase 07C).
+    pub keyboard_visible: bool,
+    /// Logical height occluded by an overlay keyboard
+    /// inside the drawable area (0 on resized hosts).
+    pub keyboard_height: f32,
     /// Bytes RGB24 del framebuffer físico (`physical_w * physical_h * 3`).
     pub framebuffer_bytes: usize,
     pub glyph_entries: usize,
@@ -762,6 +774,29 @@ impl<'store> BuildContext<'store> {
     /// Instantánea del Runtime para esta construcción.
     pub fn diagnostics(&self) -> &DiagnosticsInfo {
         &self.diagnostics
+    }
+
+    /// Viewport snapshot for this construction (Phase 07C):
+    /// frame logical size and density from the diagnostics
+    /// snapshot, plus host-reported insets and keyboard
+    /// metrics. Apps branch layout on
+    /// `viewport().size_class(&Breakpoints::default())`
+    /// while keeping the same keys/scroll ids, so state
+    /// survives distribution changes.
+    pub fn viewport(&self) -> super::responsive::ViewportInfo {
+        super::responsive::ViewportInfo::from_frame(
+            self.diagnostics.logical_width as f32,
+            self.diagnostics.logical_height as f32,
+            self.diagnostics.density,
+            super::responsive::WindowInsets {
+                top: self.diagnostics.inset_top,
+                left: self.diagnostics.inset_left,
+                bottom: self.diagnostics.inset_bottom,
+                right: self.diagnostics.inset_right,
+            },
+            self.diagnostics.keyboard_visible,
+            self.diagnostics.keyboard_height,
+        )
     }
 
     /// Theme currently in scope for this construction: the

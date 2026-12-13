@@ -81,6 +81,7 @@ mod modifiers;
 mod padding;
 mod progress;
 mod radio;
+mod responsive;
 mod scroll;
 mod virtual_list;
 mod slider;
@@ -110,6 +111,9 @@ pub use gallery::{GALLERY_COUNTER_IDS, GALLERY_TILE_ID, component_gallery};
 pub use list_tile::ListTile;
 pub use progress::LinearProgressIndicator;
 pub use radio::{RadioGroup, RadioState};
+pub use responsive::{
+    Breakpoints, Orientation, SizeClass, ViewportInfo, WindowInsets, pick as pick_size_class,
+};
 pub use slider::{Slider, SliderState};
 pub use switch::Switch;
 pub use flex::{Expanded, Spacer};
