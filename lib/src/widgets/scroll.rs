@@ -13,12 +13,14 @@ use crate::{ScrollId, View};
 /// Phase 07H.3): vertical only — there is no horizontal
 /// scroll container (use `Wrap`, clipping or
 /// `OverflowPolicy` horizontally). Nested regions consume
-/// wheel/drag deltas innermost-first and do not chain to
-/// outer regions at their limits. There is no inertia,
-/// fling physics or multitouch recognition; touch drags
-/// scroll through host `Scroll` events after the drag
-/// threshold cancels the press (buttons, sliders and text
-/// fields keep their capture until then).
+/// wheel/drag deltas innermost-first; an inner region at
+/// its limit falls through to the outer region, but a
+/// partially consumed delta's remainder is currently
+/// discarded (known defect). There is no inertia, fling
+/// physics or multitouch recognition; touch drags scroll
+/// through host `Scroll` events after the drag threshold
+/// cancels the press (buttons, sliders and text fields
+/// keep their capture until then).
 pub struct VerticalScroll {
     id: ScrollId,
     child: Option<View>,

@@ -1,0 +1,228 @@
+# Kairux Modernization Roadmap (from Phase M00 Audit)
+
+Baseline: HEAD `e9e3f75` (07H.2). This roadmap is a plan, not a commitment
+to dates; each phase keeps the acceptance discipline in `AGENTS.md`
+(targeted checks during work, strict suites at phase end, full regressions
+at milestones, evidence before claims). Finding IDs refer to
+`../audit/findings.md`.
+
+## Execution order and dependencies
+
+Spec order M01→M12 is retained, with two audit-driven adjustments:
+
+1. **Optional fast-track M00.1 (stabilization patch)** before M01 for
+   confirmed one-line correctness fixes that should not wait for
+   architecture work: REN-01, REN-02, SEC-01 (with device stress),
+   SEC-02, GST-04 remainder, RT-09. Each lands with its finding's
+   acceptance test. This is a suggestion, not started by M00.
+2. **M02 depends on M03's type decisions.** The `ui!` grammar's literal
+   policy (API-22) cannot finalize before `Length`/`Insets` exist, so M03's
+   type decisions are an entry criterion for M02 implementation (M02 design
+   research may start earlier; code lands after).
+
+Dependency graph (edges = "must precede"):
+
+```
+M00.1 (optional) ──► M01 ──► M03 ──► M02
+                      │       │       │
+                      ├────► M07      ├────► M11
+                      │       │       │
+                      └────► M11 ◄────┘
+M04 ──► M08        M06 ──► M10 (SEC-07 recovery builds on REN-03)
+M04 ──► M05        M09 (parallelizable from M01; gates M12)
+M03 ──► M05 (scroll/layout contracts)   M12 depends on all
+```
+
+## M00.1 — Stabilization patch (optional fast-track)
+
+Goal: land confirmed correctness fixes with small blast radius.
+Findings: REN-01, REN-02, SEC-01, SEC-02, GST-04, RT-09, REN-16.
+Entry: none. Exit: each finding's acceptance test green; SEC-01 device
+stress clean; full debug suite + Android install smoke.
+
+## M01 — Public API Architecture
+
+Goal: one coherent facade. Root-export the app skeleton
+(`Application`, `AppConfig`, `MaterialTheme`, `Scaffold`, `Text`), define
+`prelude` + `advanced` tiers (inventory §5), unify the trait convention so
+stateful widgets compose through `child()` (API-13/UI-04 — the single most
+load-bearing decision), one launch entry name (API-02/11), identity rules
+(API-21/25, UI-05 decision: explicit keys for stateful nodes), diagnostics
+tiering (API-29), deprecate legacy surface (API-31, API-33), restrict
+`content_max_width` (LAY-19). Compatibility shims at old paths for one
+cycle; cli/web/ejemplos templates migrate in the same phase (ECO-04/05).
+Findings: API-01…06, API-08…18, API-21, API-25, API-26, API-28, API-29,
+API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05.
+Exit: minimal app compiles with prelude only; ejemplos + cli template +
+web mirror build against the new facade; `cargo test` full green.
+
+## M02 — Declarative UI Compiler (`ui!`)
+
+Goal: std-only proc-macro (or explicitly chosen `macro_rules!` design)
+expanding to existing builders/`View` — no interpreted runtime language.
+Entry: M01 trait/identity decisions; M03 `Length` literal policy.
+Findings: UI-01…06, ECO-07 (additive-only recommended).
+Exit: sketch from the spec compiles to builder calls; const-id `on_click`
+routes; closure form works via synthesized state or errors clearly;
+conditionals/iterations covered by tests; Gallery demo added in the
+existing Layout category (permanent rule); compile-time cost measured on
+the Gallery screens.
+
+## M03 — UI Construction & Layout Engine
+
+Goal: one length/constraint model. `Length`/`Insets`/`Constraints` types
+with decided `From` ergonomics (API-22/27, ECO-06 budget), minimums
+propagated or removed (LAY-01), honest `Option` bounds eliminating the
+width-0 sentinel (LAY-02), height-bound policy (LAY-03), flex contract
+documented/pinned (LAY-09), intrinsic matrix pinned (LAY-10), cache-key
+completeness (LAY-11), paint-vs-measure size contract (LAY-15), scroll
+cap fix (LAY-08), VirtualList allotment height (LAY-16), Box precedence
+pinned (LAY-21), SafeArea host contract completed with Scaffold/AppBar
+options (LAY-20, widgets in M07), Grid decision (LAY-22: build or
+document non-goal), hash/alloc perf (LAY-17/18), LayoutBuilder convergence
+(RT-12/13).
+Exit: layout contract tests for every row of the audit matrix; Gallery
+Layout screen re-validated at 320/393/600/840/1280 × densities 1.0/2.75.
+
+## M04 — Reactive Component Runtime
+
+Goal: correct wake/invalidation semantics, then staged granular rebuilds.
+Step 1 (correctness): pending epoch (RT-01), wake-on-signal (RT-02),
+TaskHub leaks/panics/cancel/shutdown (RT-04…08, SEC-12), `Times` reset
+(RT-09), double-rebuild coalescing (RT-10), reconcile cost/gating
+(RT-11), `observe_computed` identity (RT-15), outcome accuracies
+(RT-17…21), monolith split (ARQ-02).
+Step 2 (granular staging, RT-22): dirty-key capture from `observe()` →
+retained subtree factories + per-key registry slices → context
+snapshot/restore at element position → live-region replacement with
+root-rebuild fallback. One runtime, one store throughout.
+Exit: RT acceptance tests; build-count benchmarks on Gallery screens
+show subtree rebuilds skip unrelated subtrees; no second runtime exists.
+
+## M05 — Gesture & Scroll Engine
+
+Goal: unified pointer envelope + arena on the existing dispatch (no
+parallel event system). Envelope gains id/device/time (GST-02); arena
+owns sessions/competing recognizers/capture arbitration; timers ride
+tick/`frame_wait` (tooltip pattern). Fixes: nested-scroll remainder
+(GST-04), session cleanup routing (GST-05), hover clocks (GST-06/RT-14),
+capture-vs-scroll policy decided and tested (GST-08), Linux held-drag
+hover (GST-10), Android secondary-pointer (SEC-10), wheel units defined
+(GST-12), horizontal scroll container decision, offset preservation
+policy (GST-13), hit-shape limits documented (GST-11), slider-focus
+policy revisited with arena data (GST-07).
+Exit: synthetic pointer-sequence tests (ids+timestamps) for
+tap/long-press/double-tap/pinch/drag-scroll; parity across
+host-neutral tests; device spot-check on Android.
+
+## M06 — Rendering & Composition
+
+Goal: honest error/lifetime semantics in the GPU backend.
+Findings: REN-01…16 (hash fixes, error propagation + Auto recovery,
+present-mode buffer lifetimes REN-04 with device validation, retained
+replay-or-delete decision REN-06, partial-execution honesty REN-07,
+aggregate vector bounds REN-08, pool-exhaustion surfacing REN-09,
+region-scoped snapshots REN-10, budget accounting REN-11, glyph limits
+REN-12, dead-code/scan dedup REN-13, damage coverage REN-14, parity
+contract REN-15, CPU layer cap REN-16), ARQ-01 split, TYP-01/02/03/05/06/
+13/16/17 (fallback, shaping, kerning cache, UAX #14/bidi subsets,
+format matrix, hinting/gamma defaults, hot paths).
+Exit: fault-injection tests for device-lost; validation-layer-clean
+present-mode run on hardware; CPU↔GPU parity within documented budget.
+
+## M07 — Design System & Controls
+
+Goal: controls that compose the M01 API consistently.
+Findings: API-19 (animated modifiers), API-20 (`themed()`), API-23
+(token units), API-24 (ColorA acceptance), TYP-07 (multiline field or
+explicit no-op), TYP-08 (geometry fix), TYP-09 (sanitisation boundary),
+TYP-14 (register present font faces), TYP-18/19 (density helpers, align
+semantics), LAY-20 widget half (Scaffold/AppBar inset options).
+Exit: control matrix tests (enabled/disabled/focused/selected × themes)
+on the new facade; Gallery demos per permanent rule.
+
+## M08 — Animation & Navigation
+
+Goal: one transition vocabulary on the M04 runtime.
+Findings: API-07 (four transition concepts), API-30 (`motion::Transition`
+deprecation/removal coordinated with keyboard_scroll + gallery),
+animation rebuild cost reduction measured against RT-22 staging.
+Exit: no public `Transition` from `motion`; animation frame counts from
+benchmarks before/after; navigation/overlay suites green.
+
+## M09 — Debug & Developer Tools
+
+Goal: trustworthy diagnostics and test infrastructure.
+Findings: LAY-04/05/07/13 (inspector vs constraints, zero-height scroll
+report, reveal probe), RT-16 (live-patch pruning), API-32 (`live_layout`
+tier), TST-F1…F4 (deterministic conversions), TST-01…07 (consolidations,
+bench gating), TST-09 (GPU skip reporting), TYP-15 (malformed-font sweep),
+TYP-20 (test-shape gaps).
+Exit: testing-strategy §7 matrix adopted; bench checksum comparison in
+CI-style gate locally; inspector reports the audit's own false-negative
+cases (LAY-04 acceptance).
+
+## M10 — Platform & Accessibility Reliability
+
+Goal: every declared platform honest about its state.
+Findings: SEC-01…11 (SEC-07 after REN-03), PLA-01…03 (tick/wake/keyboard/
+wheel/resize completion or explicit partial declaration), TYP-10/11/12
+(IME anchors/preedit), A11Y-01 (TalkBack validation on capable device),
+A11Y-02 (AT-SPI bridge), A11Y-03 (hierarchy/events if required),
+TST-08 (host translator tests), RT-03 (Android wake epilogue).
+Exit: per-platform checklist (DPI/resize/orientation/IME/keyboard/cursor/
+lifecycle/a11y/presentation) executed with evidence; no platform claimed
+beyond its checklist.
+
+## M11 — API Migration & Ecosystem
+
+Goal: consumers migrate without breakage surprises.
+Findings: ECO-01 (website truthfulness), ECO-02 (remotes/clean trees —
+requires user authorization to create/push), ECO-03 (inventories),
+ECO-06 (Length codemod ~109 ejemplo sites + Gallery), ECO-08 (ejemplos
+coverage for 07E–07H.2 patterns), ECO-09 (version pinning/tags),
+ECO-10/11/12 (doc hygiene, preview pipeline tracked + re-rendered).
+Entry: M01 shims policy; M03 Length ergonomics.
+Exit: cli `new` project, web generator output, all ejemplos, and web
+content build/render against the release facade; recorded framework
+version/rev in generated metadata.
+
+## M12 — Framework Release Audit
+
+Goal: Developer Preview gate. Full debug + release + Vulkan suites
+(non-vacuous per TST-09), bench checksum comparison, device matrix
+(physical Android: gallery + one real app per recent phase), platform
+checklists from M10 re-run, docs/website truthfulness re-audit
+(ECO-01/03 closed), findings register re-scored (any remaining P0/P1
+blocks the preview; P2s carry explicit waivers).
+
+## Finding assignment summary
+
+| Phase | Findings |
+|---|---|
+| M00.1 optional | REN-01, REN-02, SEC-01, SEC-02, GST-04, RT-09, REN-16 |
+| M01 | API-01…06, API-08…18, API-21, API-25, API-26, API-28, API-29, API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05, LAY-19 |
+| M02 | UI-01…06, ECO-07 |
+| M03 | LAY-01, LAY-02, LAY-03, LAY-06, LAY-08, LAY-09, LAY-10, LAY-11, LAY-15, LAY-16, LAY-17, LAY-18, LAY-20, LAY-21, LAY-22, API-22, API-27, RT-12, RT-13 |
+| M04 | RT-01, RT-02, RT-04…11, RT-15, RT-17…22, ARQ-02, SEC-12 |
+| M05 | GST-01…13, RT-14, SEC-10 |
+| M06 | REN-01…16, ARQ-01, TYP-01, TYP-02, TYP-03, TYP-05, TYP-06, TYP-13, TYP-16, TYP-17 |
+| M07 | API-19, API-20, API-23, API-24, TYP-04, TYP-07, TYP-08, TYP-09, TYP-14, TYP-18, TYP-19, LAY-20 (widget half) |
+| M08 | API-07, API-30 |
+| M09 | LAY-04, LAY-05, LAY-07, LAY-13, RT-16, API-32, TST-F1…F4, TST-01…07, TST-09, TYP-15, TYP-20 |
+| M10 | SEC-01…11, PLA-01…03, TYP-10, TYP-11, TYP-12, A11Y-01…03, TST-08, RT-03 |
+| M11 | ECO-01, ECO-02, ECO-03, ECO-06, ECO-08, ECO-09, ECO-10, ECO-11, ECO-12 |
+| M12 | Re-audit of all open findings; release gate |
+
+## Risks and unknowns carried into modernization
+
+- REN-04 (present-mode race) and SEC-01 (destroy race) both need device
+  stress/ASan-class evidence; budgets should assume they may force
+  structural fixes (per-slot buffers; `Arc<HostState>`).
+- RT-22 granular rebuild is the largest unknown: the staging path is
+  credible, but context capture semantics (blocker 3 in the runtime
+  audit) may force `BuildContext` changes that interact with M01.
+- ECO-02: two repos have no remote; until that is resolved (requires
+  user action), M11 coordination relies on local state only.
+- A11Y-01 cannot be closed from this environment (no TalkBack-capable
+  device/ROM); M10 must budget a validation session or explicitly waive.

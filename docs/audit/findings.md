@@ -1,0 +1,1355 @@
+# Kairux Framework Audit — Findings Register (Phase M00)
+
+Audit date: HEAD `e9e3f75` (Phase 07H.2) + uncommitted `AGENTS.md` methodology
+update. Evidence is by direct source inspection (file:line) across
+`lib/src/**`, `platforms/**`, `tests/**`, `benches/**`, plus read-only
+inspection of the sibling repositories. No test suites or benchmarks were run
+for this audit; compilation was verified (`cargo check --lib`, with and
+without `vulkan`). Where a claim could not be settled by inspection alone it
+is marked *suspicion* and says what would settle it.
+
+## Severity scale (Phase M00, §16)
+
+- **P0** — critical: corruption, security, crash or grave blocking defect.
+- **P1** — major functional defect.
+- **P2** — relevant architectural debt or performance problem.
+- **P3** — ergonomics, maintenance or consistency problem.
+- **P4** — optional improvement.
+
+## Status legend
+
+- **Confirmed** — concrete code path inspected; behaviour follows necessarily.
+- **Suspicion** — plausible risk needing a runtime/device reproduction.
+- **By-design** — documented intentional limitation or pending-by-design item.
+
+## Summary
+
+| Severity | Count | IDs |
+|---|---|---|
+| P0 | 1 | SEC-01 |
+| P1 | 6 | RT-02, REN-01, REN-02, REN-03, REN-04 (suspicion), TYP-01 |
+| P2 | 34 | RT-01, RT-03, RT-04, RT-09, RT-11, LAY-01, LAY-02, LAY-03, LAY-04, LAY-11a, LAY-15, REN-05, REN-06, REN-07, REN-08, REN-09, REN-10, REN-16, TYP-04, TYP-05, TYP-06, TYP-07, TYP-10, TYP-12, TYP-13, SEC-02, SEC-03, SEC-04, SEC-05, API-02, API-09, API-11, API-13, UI-01…05 (grouped), ECO-01, ECO-02, ECO-04, GST-01, GST-02, GST-03, GST-04, TST-08 |
+| P3 | ~60 | see register |
+| P4 | ~30 | see register |
+
+No P0 was *confirmed by execution*; SEC-01 is confirmed by code path (a
+data race whose trigger needs a worker completion during destroy).
+REN-04 is a suspicion that would escalate to P0 if reproduced.
+
+## Register (compact)
+
+| ID | Subsystem | Sev | Status | Phase | Title |
+|---|---|---|---|---|---|
+| ARQ-01 | Architecture | P3 | Confirmed | M06 | `gpu/mod.rs` 8541-line monolith |
+| ARQ-02 | Architecture | P3 | Confirmed | M04 | `runtime/mod.rs` 3241-line monolith |
+| ARQ-03 | Architecture | P3 | Confirmed | M01 | core↔widgets layering inversion |
+| RT-01 | Runtime | P2 | Confirmed | M04 | Pending slot has no epoch; mid-build invalidations erased |
+| RT-02 | Runtime | P1 | Confirmed | M04 | `Signal::set` from worker threads never wakes the host |
+| RT-03 | Runtime/Android | P2 | Suspicion | M10 | Android dropped-wake residual paths |
+| RT-04 | Runtime | P2 | Confirmed | M04 | `TaskHub.controls` entries never removed |
+| RT-05 | Runtime | P3 | Confirmed | M04 | `TaskHub.generations` keyed by raw address, never evicted |
+| RT-06 | Runtime | P3 | Confirmed | M04 | Worker/sink panics lose tasks forever |
+| RT-07 | Runtime | P3 | By-design risk | M04 | Unbounded thread-per-task, queue and no shutdown |
+| RT-08 | Runtime | P3 | Suspicion | M04 | Cancel race: last-wins, cancel-after-delivery no-op |
+| RT-09 | Runtime | P2 | Confirmed | M04 | `Repeat::Times(n)` never completes under per-build claim |
+| RT-10 | Runtime | P3 | Confirmed | M04 | One PointerDown can rebuild root twice (semantics ×3) |
+| RT-11 | Runtime | P2 | Confirmed | M04 | Reconciliation is O(n·m·subtree) and misclassifies paint-only changes |
+| RT-12 | Runtime/Layout | P3 | Confirmed | M03 | LayoutBuilder measures every rebuild; one-shot correction |
+| RT-13 | Runtime/Layout | P3 | Confirmed/risk | M03 | LayoutBuilder measure errors swallowed; dup keys silent |
+| RT-14 | Runtime/Gestures | P3 | Risk | M05 | Hover snapshot staleness across suspend/flush |
+| RT-15 | Runtime | P3 | Confirmed (narrow) | M04 | `observe_computed` uses handle address as identity |
+| RT-16 | Runtime/Tools | P3 | Confirmed | M09 | Live-patch registries grow unbounded, re-applied O(n·tree) |
+| RT-17 | Runtime | P4 | Confirmed | M04 | Multi-pass rebuild commits pass 1 on later failure; `retained_states` always 0 |
+| RT-18 | Runtime | P4 | Risk | M04 | Resume/coalescing outcome inaccuracies |
+| RT-19 | Runtime | P4 | Risk | M04 | Poisoned pending mutex silently drops invalidations |
+| RT-20 | Runtime | P4 | Risk | M04 | Focus restore consumed when target absent; dup button destinations |
+| RT-21 | Runtime | P4 | Risk | M04 | User closures run under Signal/Computed locks |
+| RT-22 | Runtime | P3 | By-design pending | M04 | No granular rebuild (07E deferred) |
+| LAY-01 | Layout | P2 | Confirmed | M03 | Minimum constraints never propagated |
+| LAY-02 | Layout | P2 | Confirmed | M03 | Width-0 sentinel conflates unbounded with zero |
+| LAY-03 | Layout | P2 | Confirmed/by-design | M03 | Height effectively unbounded outside Box/SafeArea |
+| LAY-04 | Layout/Debug | P2 | Confirmed | M09 | Inspector compares allocated (grown) rect, not constraints |
+| LAY-05 | Layout/Debug | P3 | Confirmed | M09 | Left/Top attribution narrow, mostly dead |
+| LAY-06 | Layout | P3 | Suspicion | M03 | Positioned/overlay exemption inconsistent at Stack level |
+| LAY-07 | Layout | P3 | Confirmed | M09 | Zero-height Scroll renders nothing silently |
+| LAY-08 | Layout | P3 | Confirmed | M03 | Scroll measure discards `content_max_width` cap |
+| LAY-09 | Layout | P2 | By-design | M03 | Flex is grow-only; vertical has no re-measure |
+| LAY-10 | Layout | P3 | Confirmed | M03 | Intrinsic probe diverges structurally from bounded measure |
+| LAY-11 | Layout | P2 | Confirmed | M03 | Layout-cache key defects (safe quantization, mins, font generation) |
+| LAY-13 | Layout | P3 | Confirmed | M09 | Reveal probe bypasses sized measure |
+| LAY-14 | Layout | P1 | Confirmed | M06 | = REN-01 (image opacity); duplicate report merged there |
+| LAY-15 | Layout | P2 | Confirmed | M03 | Paint re-derives sizes invisible to inspector |
+| LAY-16 | Layout | P3 | By-design | M03 | VirtualList height is build-time field, not constraint-driven |
+| LAY-17 | Layout | P4 | Confirmed | M03 | Quadratic subtree hashing per measure |
+| LAY-18 | Layout | P4 | Confirmed | M03 | Per-node/per-frame layout allocations |
+| LAY-19 | Layout/API | P3 | Confirmed | M01 | `content_max_width` no-op off Scroll |
+| LAY-20 | Layout | P3 | Suspicion | M03 | SafeArea host-default footguns (Scaffold/AppBar/overlay) |
+| LAY-21 | Layout | P3 | Confirmed | M03 | Box min wins over explicit; explicit size is content-box |
+| LAY-22 | Layout | P4 | Confirmed | M03 | No Grid; dead/duplicate constraint helpers and size APIs |
+| REN-01 | Rendering | P1 | Confirmed | M06 | Image opacity in no fingerprint → stale reused frame |
+| REN-02 | Rendering | P1 | Confirmed | M06 | `hash_commands` omits Paint fields → retained-layer false hits |
+| REN-03 | Rendering | P1 | Confirmed | M06 | GPU execute/finish swallow all errors; no device-lost path |
+| REN-04 | Rendering | P1 | Suspicion | M06 | Present-mode shared buffers race the other frame slot |
+| REN-05 | Rendering | P2 | Confirmed | M06 | CPU text ignores exact transformed-clip test |
+| REN-06 | Rendering | P2 | Confirmed | M06 | Retained OwnedDrawCommand is write-only, byte-uncapped |
+| REN-07 | Rendering | P2 | Confirmed | M06 | "Partial" does not skip execution; metric hides it |
+| REN-08 | Rendering | P2 | Confirmed/suspicion | M06 | Vector coverage has no aggregate SSBO bound or binning |
+| REN-09 | Rendering | P2 | Confirmed | M06 | Pool exhaustion silently drops layers; strict check is estimator |
+| REN-10 | Rendering | P2 | Confirmed | M06 | Backdrop/snapshot copies are full-frame, not region-sized |
+| REN-11 | Rendering | P3 | Confirmed | M06 | Aggregate GPU budget reporting-only; retired bytes uncounted |
+| REN-12 | Rendering | P3 | Confirmed | M06 | Oversized glyphs silently dropped; atlas flush thrash |
+| REN-13 | Rendering | P3 | Confirmed | M06 | Dead code, duplicated command scans, stale docs, env gate |
+| REN-14 | Rendering | P3 | Suspicion | M06 | Damage bounds can under-cover large effects/overflow |
+| REN-15 | Rendering | P3 | By-design | M06 | CPU approximations and cross-backend parity tolerances |
+| REN-16 | Rendering | P2 | Confirmed | M06 | CPU layer nesting has no depth cap (GPU caps at 8) |
+| TYP-01 | Typography | P1 | Confirmed | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
+| TYP-02 | Typography | P2 | By-design absent | M06 | No shaping engine (GSUB absent) |
+| TYP-03 | Typography | P3 | Confirmed partial | M06 | Kerning subset rescanned per pair |
+| TYP-04 | Editing | P2 | By-design | M07 | Scalar-only cursor movement (no UAX #29) |
+| TYP-05 | Typography | P2 | By-design subset | M06 | Line breaking is whitespace-run wrap, not UAX #14 |
+| TYP-06 | Typography | P2 | By-design absent | M06 | No bidi/RTL |
+| TYP-07 | Controls | P2 | Confirmed limitation | M07 | TextField single-line; 06E line nav unwired |
+| TYP-08 | Editing | P3 | Confirmed (latent) | M07 | `MultilineTextGeometry::from_layout_result` offset bug |
+| TYP-09 | Controls | P3 | Confirmed | M07 | IME/semantics insertions bypass sanitisation; C1 shift |
+| TYP-10 | Platform IME | P2 | Confirmed gap | M10 | Android IME gets no cursor geometry |
+| TYP-11 | Platform IME | P3 | Confirmed gap | M10 | Composing text indistinguishable on Android |
+| TYP-12 | Platform IME | P2 | Confirmed gap | M10 | Linux XIM commit-only, no spot/preedit |
+| TYP-13 | Typography | P2 | By-design limitation | M06 | glyf-only fonts; no CFF/TTC/variable |
+| TYP-14 | Typography | P3 | Confirmed mismatch | M07 | 5 embedded faces vs 9 weights; 54 files unused |
+| TYP-15 | Typography | P3 | Confirmed gap | M09 | Parser robust by inspection, zero malformed-input tests |
+| TYP-16 | Typography | P3 | By-design divergence | M06 | Hinting off by default; gamma differs in layers |
+| TYP-17 | Typography | P3 | Confirmed risks | M06 | O(n·scan) layout hot paths; cliff-edged caches |
+| TYP-18 | Editing | P4 | Confirmed | M07 | Density footguns in geometry helpers |
+| TYP-19 | Controls | P4 | Confirmed | M07 | `Text::align` without wrap is a no-op |
+| TYP-20 | Tests | P3 | Confirmed gaps | M09 | Typography test-shape gaps (stub suite, manual visual) |
+| SEC-01 | Android FFI | **P0** | Confirmed code path | M10 | Destroy races worker wake → use-after-free |
+| SEC-02 | Android FFI | P2 | Confirmed | M10 | Dangling `HOST_STATE` on install-failure path |
+| SEC-03 | JNI | P2 | Potential | M10 | JNI exceptions never checked |
+| SEC-04 | JNI | P2 | Potential | M10 | Panics unwind across JNI entries |
+| SEC-05 | Engine API | P2 | Confirmed design | M10 | Safe `NativeSurface` exposes raw pointers to GPU |
+| SEC-06 | Vulkan | P3 | Potential (latent) | M10 | `GpuBuffer::Drop` frees mapped memory |
+| SEC-07 | Vulkan | P3 | Potential | M10 | No device-lost recovery (with REN-03) |
+| SEC-08 | Linux/Vulkan | P3 | Potential | M10 | X11 display closed before surface detach |
+| SEC-09 | X11 | P3 | Potential | M10 | No X error handlers / no XInitThreads |
+| SEC-10 | Android input | P3 | Potential | M05 | Secondary POINTER_UP can end primary tap early |
+| SEC-11 | Vulkan WSI | P4 | Potential | M10 | Unchecked enumeration results (panic-class only) |
+| SEC-12 | Runtime | P4 | Potential leak | M04 | `spawn_into` sink forms Arc self-cycle |
+| PLA-01 | Platforms | P3 | Confirmed gap | M10 | Windows/macOS: no tick/wake/keyboard/wheel/resize |
+| PLA-02 | Windows | P4 | Potential | M10 | Bitmap-in-window-property lifetime by ordering |
+| PLA-03 | macOS | P4 | Confirmed minor leak | M10 | `Object::own` leaks alloc ref on init failure |
+| API-01 | Public API | P3 | Confirmed | M01 | Functional vs builder duality at root |
+| API-02 | Public API | P2 | Confirmed | M01 | `run_app` name overload, different signatures |
+| API-03 | Public API | P4 | Confirmed | M01 | `pick` renamed `pick_size_class`; name unreachable |
+| API-04 | Public API | P4 | Confirmed | M01 | Four flex entry names, two semantics |
+| API-05 | Public API | P3 | Confirmed | M01 | Four Text entry points; `Text` builder not at root |
+| API-06 | Public API | P4 | Confirmed | M01 | `spacing()` vs `gap()` naming split |
+| API-07 | Public API | P3 | Confirmed | M08 | Four transition concepts at root |
+| API-08 | Public API | P4 | Confirmed | M01 | Case-only and State-vocabulary collisions |
+| API-09 | Public API | P2 | Confirmed | M01 | `Application`/`AppConfig` (and more) not at root |
+| API-10 | Public API | P4 | Confirmed | M01 | Stacked doc blocks misattribute trait hooks |
+| API-11 | Public API | P2 | Confirmed | M01 | No single root launch entry (with API-02) |
+| API-12 | Public API | P3 | Confirmed | M01 | `AppConfig` has no programmatic size/title constructor |
+| API-13 | Public API | P2 | Confirmed | M01 | Stateful widgets' `build(ctx)` not composable via `child()` |
+| API-14 | Public API | P3 | Confirmed | M01 | Two different `build_with_context` mutabilities |
+| API-15 | Public API | P3 | Confirmed | M01 | `child()` append vs replace semantics by widget |
+| API-16 | Public API | P3 | Confirmed | M01 | Some children accept `View` only, not `impl Widget` |
+| API-17 | Public API | P3 | Confirmed | M01 | Slot naming chaos (`label` two types; title/helper/… ) |
+| API-18 | Public API | P4 | Confirmed | M01 | `From` vs `Widget` paths undocumented |
+| API-19 | Controls | P3 | Confirmed | M07 | Animated widgets hand-duplicate a modifier subset |
+| API-20 | Controls | P3 | Confirmed | M07 | `themed()` same name, incompatible signatures |
+| API-21 | Public API | P3 | Confirmed | M01 | Identity args positional vs optional `.id()` inconsistent |
+| API-22 | Types | P3 | Confirmed | M03 | Length split: `usize` px vs `f32` metrics |
+| API-23 | Design tokens | P4 | Confirmed | M07 | Token structs mix `f32`/`usize` units |
+| API-24 | Design system | P3 | Confirmed | M07 | `Color` vs `ColorA` split in widget APIs |
+| API-25 | Public API | P3 | Confirmed | M01 | `ButtonId` lacks `Hash`; all ids hand-allocated |
+| API-26 | Public API | P4 | Confirmed | M01 | Hand-rolled bitflags pattern |
+| API-27 | Types | P3 | Confirmed | M03 | "None = intrinsic" expressed three ways |
+| API-28 | Public API | P4 | Confirmed | M01 | Bool setters vs argless opt-ins mixed |
+| API-29 | Public API | P3 | Confirmed | M01 | Diagnostics half in/half out of root facade |
+| API-30 | Legacy | P3 | Confirmed | M08 | `motion::Transition` superseded, still exported/used |
+| API-31 | Legacy | P3 | Confirmed | M01 | `state::State<T>` coexists with StateStore system |
+| API-32 | Legacy/tools | P3 | Confirmed | M09 | `live_layout` public dev subsystem, no root items |
+| API-33 | Public API | P3 | Confirmed | M01 | Demo/example code (`component_gallery`, Counter) in facade |
+| API-34 | Public API | P4 | Confirmed | M01 | `render_app` third divergent launch path |
+| UI-01 | ui! | P2 | Confirmed | M02 | No `Button::on_click` exists (id routing or bindings) |
+| UI-02 | ui! | P2 | Confirmed | M02 | Bindings need pre-claimed state; closures `'static+Send` |
+| UI-03 | ui! | P2 | Confirmed | M02 | Sketch `on_click: CONST` maps only to App-level routing |
+| UI-04 | ui! | P2 | Confirmed blocker | M01→M02 | `Widget` has no ctx; stateful widgets not composable |
+| UI-05 | ui! | P2 | Confirmed | M01→M02 | Identity policy forbids auto-derived hierarchy keys |
+| UI-06 | ui! | P3 | Confirmed constraint | M02 | Zero-dep std-only proc-macro limits diagnostics |
+| GST-01 | Gestures | P2 | By-design absent | M05 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
+| GST-02 | Gestures | P2 | Confirmed structural | M05 | Pointer envelope lacks id/device/time |
+| GST-03 | Gestures | P2 | Confirmed | M05 | Drag-scroll/wheel parity is single-host |
+| GST-04 | Gestures | P2 | Confirmed bug | M05 | Nested scroll: remainder discarded; doc contradicted code |
+| GST-05 | Gestures | P3 | Confirmed | M05 | Scroll/resize clear press bypassing session cleanup |
+| GST-06 | Gestures | P3 | Confirmed | M05 | `hover_age` two-clocks staleness |
+| GST-07 | Gestures | P4 | By-design | M05 | Slider press does not focus (opposite of TextField) |
+| GST-08 | Gestures | P3 | Confirmed behaviour | M05 | Capture monopolizes vertical drag; no scroll escape |
+| GST-09 | Gestures | P4 | Confirmed | M05 | Hover device fidelity (hard-coded Mouse leave; eraser merged) |
+| GST-10 | Gestures | P3 | Confirmed | M05 | Linux held-drag emits Hover while pressed |
+| GST-11 | Gestures | P3 | Confirmed | M05 | Hit shape is rectangle-only |
+| GST-12 | Gestures | P3 | Confirmed | M05 | Wheel units host-defined; no smooth scrolling |
+| GST-13 | Gestures | P3 | Confirmed behaviour | M05 | Scroll offset clamping on shrink is lossy |
+| TST-F1 | Tests | P3 | Confirmed fragile | M09 | Pacing test anchors synthetic grid to real render |
+| TST-F2 | Tests | P3 | Confirmed fragile | M09 | Reactive async tests sleep-poll real threads |
+| TST-F3 | Tests | P4 | Confirmed fragility (low) | M09 | Synthetic ticks anchored at real `Instant::now()` |
+| TST-F4 | Tests | P4 | Confirmed fragility (low) | M09 | Gallery perf-lab real-clock tick loop |
+| TST-01 | Tests | P4 | Confirmed redundancy | M09 | Dispatcher regression asserted twice |
+| TST-02 | Tests | P4 | Confirmed redundancy | M09 | Theme-restore trio overlaps |
+| TST-03 | Tests | P4 | Confirmed redundancy | M09 | Trivial-defaults cluster (~8 tests) |
+| TST-04 | Tests | P3 | Confirmed redundancy | M09 | Typography variant matrices near-duplicated (128 units) |
+| TST-05 | Tests | P3 | Confirmed redundancy | M09 | Builder≡functional equivalence repeated in 4 suites |
+| TST-06 | Tests | P3 | Confirmed | M09 | `tests/typography/main.rs` empty stub; `visual.rs` assert-free |
+| TST-07 | Tests | P3 | Confirmed | M09 | Bench is print-only; no thresholds/checksum gating |
+| TST-08 | Tests | P2 | Confirmed gap | M10 | Zero host-loop tests (X11/Win/macOS/Android activity/JNI) |
+| TST-09 | Tests | P3 | Confirmed risk | M09 | GPU suite vacuous-passes without Vulkan |
+| ECO-01 | Ecosystem | P2 | Confirmed | M11 | Website stale by 07G+07H.2 (roadmap stops at 07F) |
+| ECO-02 | Ecosystem | P2 | Confirmed | M11 | Web/ejemplos have no git remote; web worktree 32 entries dirty |
+| ECO-03 | Ecosystem | P3 | Confirmed | M11 | Example inventories stale in web + ejemplos README |
+| ECO-04 | Ecosystem | P2 | Confirmed | M01 | Template shape mirrored ×3 (cli, web JS, ejemplos) |
+| ECO-05 | Ecosystem | P3 | Confirmed | M01 | CLI coupled only to `live_layout` — small but load-bearing |
+| ECO-06 | Ecosystem | P3 | Confirmed | M11 | `Length` migration touches ~109 ejemplo + 200+ Gallery sites |
+| ECO-07 | Ecosystem | P3 | Confirmed | M02 | `ui!` impact binary: additive = free, replacement = rewrite |
+| ECO-08 | Ecosystem | P3 | Confirmed | M11 | No ejemplo exercises 07E/07F/07G/07H.2 APIs |
+| ECO-09 | Ecosystem | P3 | Confirmed | M11 | No version pinning anywhere; fictional `0.1.0` in generated metadata |
+| ECO-10 | Ecosystem | P4 | Confirmed | M11 | Discord header doc lags its 07D code |
+| ECO-11 | Ecosystem | P4 | Confirmed | M11 | Web widget-previews pipeline untracked, goes stale silently |
+| ECO-12 | Ecosystem | P4 | Confirmed | M11 | Dirty READMEs are translation-only |
+| A11Y-01 | Accessibility | P3 | Pending validation | M10 | TalkBack spoken validation never exercised (service absent on ROM) |
+| A11Y-02 | Accessibility | P3 | By-design absent | M10 | No AT-SPI bridge on Linux (internal tree only) |
+| A11Y-03 | Accessibility | P3 | Confirmed limitation | M10 | Flat hierarchy, no structural-change events, ScrollTo unsupported |
+
+Historical, fixed during 07H.2 (recorded for completeness, not open):
+- H-01 Layout-cache Column/Row hash collision → fixed by mixing the flow axis in
+  `layout_hash`/`paint_hash` (`core/view.rs`). 
+- H-02 Gallery page overflow from unwrapped status text + measure-at-density-1
+  → fixed by wrapping, TextField clamp, density-threaded measure (Phase 07G
+  redesign commit `e1ac9a9`).
+- H-03 07E dispatcher double-rebuild regression → fixed by compare-and-downgrade
+  (`runtime/mod.rs:2593-2606`); regression tests in `tests/runtime.rs` and
+  `tests/interaction.rs` (see TST-01).
+
+## Detailed entries
+
+### Architecture
+
+**ARQ-01 — `gpu/mod.rs` is an 8541-line monolith (P3, confirmed, M06).**
+Location: `lib/src/engine/backend/gpu/mod.rs`. Evidence: `wc -l` = 8541;
+`record_into` ≈1400 lines, `prepare_masks` ≈760; planner, caches, present,
+vector and effects orchestration in one file, with clip-stack interpretation
+duplicated in ≥4 places (REN-13). Impact: review cost, merge friction,
+duplicated logic drift. Proposal: split by existing submodules (composition
+already separate) without behaviour change. Acceptance: file < ~2500 lines,
+no public API change, GPU suite green on a Vulkan host.
+
+**ARQ-02 — `runtime/mod.rs` is a 3241-line monolith (P3, confirmed, M04).**
+Location: `lib/src/runtime/mod.rs`. It owns the app cycle, dispatch, rebuild
+passes, viewport/insets, diagnostics snapshot (~150 fields inline),
+pointer/keyboard/semantics dispatch. Impact: every runtime change touches
+one file; diagnostics construction prefers quantity over structure.
+Proposal: extract diagnostics snapshot builder and pointer/keyboard dispatch
+sections into sibling modules behind the same `Runtime` impl. Acceptance:
+`runtime/mod.rs` < ~1800 lines, suites green.
+
+**ARQ-03 — core↔widgets layering inversion (P3, confirmed, M01).**
+Evidence: `core/view.rs` stores `crate::widgets::SemanticsDesc` and
+`crate::widgets::WidgetKey` (layout-builder marker); `engine/layout.rs` takes
+`crate::widgets::WindowInsets`; `engine/compositor.rs` emits
+`crate::widgets::SemanticsNode`. Core therefore depends on widgets while
+widgets build on core. Impact: any M01 module reshuffle must touch all three;
+cycle risk if either side grows. Proposal: move `SemanticsDesc`-level types
+and `WindowInsets` to `core` (or a `host` types module) in M01, keep widgets
+as the only consumer-facing layer. Acceptance: `grep crate::widgets` in
+`core/` returns zero; suites green.
+
+### Runtime
+
+**RT-01 — Pending slot has no epoch (P2, confirmed, M04).**
+Location: `runtime/mod.rs:1399-1404` (`flush_inner` unconditional
+`clear_pending`), `:2593-2606` downgrade, `:1089-1099` merge/clear.
+Cause: single rank slot cannot distinguish invalidation satisfied by this
+build from one raised during/after it. Evidence: `Signal::set` mid-build or
+a worker completion during render is erased → stale UI until an unrelated
+event. Proposal: generation counter snapshot at build start; only clear if
+unchanged. Acceptance: mid-build signal-set test renders updated value on
+next flush with no external invalidation.
+
+**RT-02 — `Signal::set` from non-UI threads never wakes host (P1, confirmed, M04).**
+Location: `widgets/state.rs:1494-1520` (notifier only merges pending),
+`widgets/reactive.rs:137-158` (`notify` never touches hub wake),
+`platforms/linux/mod.rs:367-368` (blocks in `select` when `frame_wait==None`).
+Impact: documented "set from any thread schedules exactly one rebuild"
+stalls silently at idle; only unrelated input recovers it. Proposal:
+notifier also invokes hub wake (store wake Arc beside pending in
+`BuildShared`). Acceptance: idle-runtime worker `signal.set` presents new
+value with no other events (Linux loop + Android frame request).
+
+**RT-03 — Android try_lock dropped-wake residual paths (P2, suspicion, M10).**
+Location: `platforms/android/host/src/jni_bridge.rs:322-331`,
+`:258-265`; mitigations verified (`activity.rs:213-220,323-345`,
+`runtime/mod.rs:1452-1454`). Risk: completions landing during a non-frame
+JNI entry (poll/IME snapshot/pause) drop the wake with no re-request.
+Proposal: epilogue in `with_state_mut` re-requests frame when
+`hub.has_pending()`. Acceptance: completion during a held-lock non-frame
+entry still produces a frame.
+
+**RT-04 — `TaskHub.controls` never cleaned (P2, confirmed, M04).**
+Location: `runtime/async_task.rs:257-261` insert; only `sinks` removed at
+`:227-232`. Impact: unbounded growth per task ever spawned. Proposal:
+remove control at delivery/cancel paths. Acceptance: spawn+deliver N tasks
+leaves `controls` empty (internal test).
+
+**RT-05 — `generations` keyed by raw Arc address, never evicted (P3, confirmed, M04).**
+Location: `async_task.rs:112,191-200`; `widgets/reactive.rs:88-90`.
+Impact: entry per signal address ever used; correctness relies on sink
+holding the cell alive. Fix: monotonic cell id + eviction on last delivery.
+
+**RT-06 — Worker/sink panics lose tasks (P3, confirmed, M04).**
+Location: `async_task.rs:269-295` (uncaught worker), `:226-236` (sink panic
+drops remaining completions). Impact: panicking work leaves handle `Loading`
+forever. Fix: `catch_unwind` → enqueue `Error`; per-sink isolation in
+`deliver_all`. Acceptance: panicking work + following completions both deliver.
+
+**RT-07 — Unbounded threads/queue, no shutdown (P3, by-design risk, M04).**
+Location: `async_task.rs:267-269,182-189`; `mod.rs:1063-1075` terminate
+never touches hub; no `Runtime` Drop join. Impact: suspended app accumulates
+completions; thread exhaustion possible. Fix: bounded pool/caps, terminate
+cancels tokens. Acceptance: 10k spawns do not create 10k threads.
+
+**RT-08 — Cancel race semantics (P3, suspicion, M04).**
+Location: `async_task.rs:271-293,394-401,427-432,233-239`. Double completion
+is last-wins by queue order; cancel-after-delivery leaves `Success` while
+`is_cancelled()==true`. Fix: coerce kind via control flag at delivery.
+Acceptance: cancel-before-drain always ends `Cancelled`.
+
+**RT-09 — `Repeat::Times(n)` never completes when claimed per build (P2, confirmed, M04).**
+Location: `widgets/state.rs:1571,1577` (`configure` per claim),
+`widgets/animation.rs:296-302` (unconditional `cycles_left` reset),
+`:438-448` wrap check. Impact: `Times(n)` behaves as infinite Loop for
+ctx-claimed controllers. Fix: reset cycle count only when repeat spec
+actually changes. Acceptance: `Times(2)` reaches `Completed` under per-frame
+rebuilds.
+
+**RT-10 — One PointerDown can rebuild twice; semantics activation ×3 (P3, confirmed, M04).**
+Location: `runtime/mod.rs:2716-2734`. Fix: coalesce rebuilds within one
+dispatch. Acceptance: counting build invocations = 1 per PointerDown.
+
+**RT-11 — Reconciliation costs more than it measures (P2 perf, confirmed, M04).**
+Location: `runtime/history.rs:349-458`, called `runtime/mod.rs:1861-1865`
+every pass; result never reuses the old subtree. Hashes both trees per node,
+quadratic child-pair matching in stacks; paint-only edits count "unchanged"
+(layout hash excludes paint/button/id fields; SafeArea children not recursed).
+Fix: memoize hashes per pass or gate behind profiling flag. Acceptance:
+unchanged 1k-node tree reconcile is ~O(n).
+
+**RT-12 — LayoutBuilder measures every rebuild; one-shot correction (P3, confirmed, M03).**
+Location: `runtime/mod.rs:1898-1906`, startup duplicate `:730-745`;
+doc claim in `widgets/layout_builder.rs:19-22` ("no extra pass") is true for
+builds, false for measures. Oscillation (allotment depends on corrected
+layout) renders silently with stale allotment. Fix: iterate to stable or cap
+with unconverged diagnostic; skip measure when size+tree unchanged.
+Acceptance: oscillating fixture converges or reports unconverged.
+
+**RT-13 — LayoutBuilder errors swallowed, dup keys silent, stale keys kept (P3, confirmed/risk, M03).**
+Location: `engine/frame.rs:649-653` (error → empty map), `state.rs:1310-1314`
+dedup, `frame.rs:437-438` last-wins. Fix: surface measure error as build
+diagnostic; duplicate key = build error; prune map to claimed keys.
+
+**RT-14 — Hover snapshot staleness (P3, risk, M05).**
+Location: `runtime/mod.rs:1022-1030` (pause doesn't clear hover),
+`:1802-1805` (`now_hint` age), `:2698-2702` direct-API stamp. Impact:
+tooltip can fire on resume for a pointer no longer over the window.
+Fix: pause clears hover; stamp clock in flush/rebuild. Acceptance:
+suspend→resume shows no tooltip until fresh delay elapses.
+
+**RT-15 — `observe_computed` identity is handle address (P3, confirmed narrow, M04).**
+Location: `widgets/state.rs:1548` vs correct cell pointer in
+`widgets/reactive.rs:88-90`. Temporary computeds at reused stack slots
+collide → never subscribed. Fix: `Computed::identity()` from Arc inner.
+
+**RT-16 — Live-patch registries unbounded (P3, confirmed, M09).**
+Location: `runtime/mod.rs:313-314,1346-1370,1867-1876`. Fix: prune absent
+targets after K builds. Acceptance: removed-region patches dropped.
+
+**RT-17 — Multi-pass partial commit; `retained_states` always 0 (P4, confirmed, M04).**
+Location: `runtime/mod.rs:1834-1835` (store taken before snapshot reads its
+len), `:1866-1892` apply-per-pass vs `:1860` error return. Fix: snapshot
+before take; stage multi-pass apply or document. Acceptance: failing second
+pass leaves original root.
+
+**RT-18 — Outcome sampling inaccuracies (P4, risk, M04).**
+`Resumed` ignores queued completions (`mod.rs:2898-2900`); `rebuilt` sampled
+before final drain (`:1569-1570`); `drain_async` delivers after terminate
+(`:1125-1137`). Fix: drain after resume; sample after flush; guard Terminated.
+
+**RT-19 — Poisoned pending mutex drops invalidations silently (P4, risk, M04).**
+`pending_now` recovers poison; merge/clear/downgrade/notifier don't
+(`mod.rs:1082-1099,2600-2605`, `state.rs:1496-1500`). Fix: uniform
+`into_inner` recovery.
+
+**RT-20 — Focus restore/dup polish (P4, risk, M04).**
+`return_focus.take()` before presence check (`runtime/focus.rs:213-221`);
+duplicate `button_id` destinations first-wins (`focus.rs:299-303`).
+Otherwise focus verified correct (trap, stale clearing, per-build registry).
+
+**RT-21 — Closures under Signal/Computed locks (P4, risk, M04).**
+`widgets/reactive.rs:107-110,203-210,308-332`: user `with`/`update` closures
+run under cell locks → reentrant access deadlocks. Fix: document + debug
+assert, or clone-out pattern where `T: Clone`.
+
+**RT-22 — No granular rebuild (P3, by-design pending, M04).**
+Every invalidation is a whole-root `build_with_context`
+(`widgets/reactive.rs:11-13` documents it). Assets exist (WidgetKey GC,
+live-region patching `runtime/mod.rs:1356-1370`, hashes, layout cache) but
+`observe()` records no element owner and builders aren't retained. Staged
+path in framework-audit §6 / roadmap M04. Acceptance per stage defined there.
+
+### Layout
+
+**LAY-01 — Minimums never propagated (P2, confirmed, M03).**
+Location: `engine/layout.rs:199-200` (only maxes read), all internal
+`BoxConstraints::new` pass `min=0` (`:96,121,358,413,439,465,484,587`).
+Consequences: flex/stretch can't impose minimums; LayoutBuilder always sees
+`min=0`; cache key omits mins (latent collision). Fix: thread mins or delete
+engine min contract. Acceptance: min-height child in Column measures ≥ min;
+builder sees it.
+
+**LAY-02 — Width-0 sentinel conflation (P2, confirmed, M03).**
+Location: `layout.rs:96,209-222,267-271,302,550,164`. Real zeroes (flex pool
+exhaustion `:574-592`, padding saturation) are treated as unbounded probes by
+Image/Custom/TextField/Typography/Wrap. Repro: Row wider than viewport with
+fixed sibling + Expanded wrapped text measures unbounded instead of 0.
+Fix: honest `Option<usize>` (`None` vs `Some(0)`) end-to-end + cache key.
+
+**LAY-03 — Height unbounded outside Box/SafeArea (P2, confirmed/by-design, M03).**
+Height bound ignored by Box result, Stack sum, Image/Custom/Text heights
+(`layout.rs:214,226,278,312,426-432,603`). Column taller than frame keeps
+natural height, paints clipped by viewport, inspector silent. Fix: inspector
+compares against bound/viewport (with LAY-04) or clamp measured height.
+
+**LAY-04 — Inspector compares allocated, not constraints (P2, confirmed, M09).**
+Location: `engine/compositor.rs:717-773` vs adoption rules
+`engine/layout.rs:644-669,726`. When a parent "grows", allocated==measured
+and overflow reads 0: Row/Column sums exceeding the viewport at root or in a
+stretch parent escape detection; single-child leaves double-report the Box.
+Fix: also compare extent to `local_constraints` maxes/viewport in debug.
+Acceptance: 500px Row content at 393px root reports.
+
+**LAY-05 — Left/Top attribution mostly dead (P3, confirmed, M09).**
+Location: `compositor.rs:739-771` (first child of aligned Box only; excess
+normally 0 because aligned arrange passes measured size). Fix: compute from
+measured vs allocated origins or document the limit on `OverflowReport`.
+
+**LAY-06 — Positioned exemption inconsistency (P3, suspicion, M03).**
+Layer suppression `compositor.rs:458` vs Stack extent including layers
+`:720-731`: a Positioned layer wider than the stack reports against Stack
+despite the documented exemption; `stack_position` outside Overlay is
+silently ignored (`core/view.rs:171-173`). Fix: exclude layers from extent
+or document. Acceptance: wide positioned layer reports (or not) per new doc.
+
+**LAY-07 — Zero-height Scroll renders nothing silently (P3, confirmed, M09).**
+`layout.rs:473` measured height 0; without flex it arranges 0, viewport
+intersect fails → no paint/area/report. Fix: debug-report zero-height Scroll
+with non-empty content. Acceptance: inspector flags the footgun.
+
+**LAY-08 — Scroll discards `content_max_width` cap in measure (P3, confirmed, M03).**
+Location: `layout.rs:459,465,471` (`let width = child.width`). Ancestors can
+measure wider than cap. Fix: return `min(child.width, cap)`.
+
+**LAY-09 — Flex is grow-only; vertical never re-measures (P2, by-design, M03).**
+Location: `layout.rs:565-595` (horizontal re-measure), `:819,841-844`
+(arrange extra), `:484` (vertical measured at full bound). Tight flex final
+size = measured-at-share + surplus share, not the share; vertical flex child
+taller than share never shrinks; unbounded height → flex measures 0.
+Documented at `widgets/flex.rs:39-43`. Fix: document the contract precisely
+or add vertical re-measure + shrink policy. Acceptance: pinned by tests either way.
+
+**LAY-10 — Intrinsic probe diverges (P3, confirmed, M03).**
+`engine/frame.rs:740-743` (width 0, cache off, SafeArea minimums only).
+Wrap packs one-per-line, RowOrColumn always Vertical, Scroll intrinsic
+height always 0, wrapped text measures one natural line. Fix: expose
+`intrinsic_size_at(width)` or pin the matrix in doc+tests.
+
+**LAY-11 — Cache-key defects (P2, confirmed, M03).**
+(a) `safe_key` rounds (`v*4`) while padding ceils: insets 10.99/11.01 collide
+(→44) yet pad 11 vs 12 — stale skeleton (`layout.rs:148-155,339-340`).
+(b) Mins absent (with LAY-01). (c) `FontManager::generation` doesn't bump on
+`set_default_family` (`typography/manager.rs:210,223` vs `:251-259`) →
+layout cache + paint key can go stale for fallback families. Fix: exact/ceil
+safe key; bump generation on default-family change.
+
+**LAY-13 — Reveal probe bypasses sized measure (P3, confirmed, M09).**
+`engine/frame.rs:1294-1306` uses compat measure (no height bound, zero safe)
+while render/LayoutBuilder use `measure_sized`. SafeArea+scroll+focused
+field → probe geometry ≠ rendered geometry. Fix: switch probe to sized measure.
+
+**LAY-15 — Paint re-derives sizes (P2, confirmed, M03).**
+(a) Text: compositor passes arranged inner width as `max_width` and painter
+re-layouts (`compositor.rs:237-250`, `engine/painter.rs:258-268`);
+`wrap=None` paints full natural line regardless of arranged width.
+(b) Image fills arranged rect (aspect ignored). (c) `CustomPaint::paint`
+receives no rect (`core/paint.rs:491-494`) — paint extent untied to
+`measure()`. Fix: clip unwrapped text to measured width, pass measured size
+to custom paint, document Image stretch. Acceptance: stretched wrapped text
+paints lines identical to measure.
+
+**LAY-16 — VirtualList height is a field, not a constraint (P3, by-design, M03).**
+`widgets/virtual_list.rs:335-342` wraps scroll in exact `SizedBox` (.height()
+default 320); module doc claims no height propagation (stale since 07H.2).
+Fix: consume allotment via LayoutBuilder-style pass or update doc + flex support.
+
+**LAY-17 — Quadratic hashing per measure (P4, confirmed, M03).**
+`layout.rs:143` hashes per node; `layout_hash` recurses whole subtrees
+(`core/view.rs:350-468`) with fresh hashers per node. Root hit still O(n);
+frame adds two more full walks. Fix: hash once at construction/memoize.
+Acceptance: deep-chain scaling linear.
+
+**LAY-18 — Per-node allocations (P4, confirmed, M03).**
+Fresh children/text-position vecs per node, discarded flex first-pass,
+cache capture/restore clones, arrange scratch vecs, compositor string/family
+clones per frame, typography cache clones whole results. Fix: Cow text in
+display commands, scratch reuse. Acceptance: allocation-count bench.
+
+**LAY-19 — `content_max_width` no-op off Scroll (P3, confirmed, M01).**
+Setter on every builder (`widgets/modifiers.rs:463-466,574-577`) but only
+Scroll reads it. Fix: restrict setter to VerticalScroll or debug-assert.
+Acceptance: misuse caught in debug.
+
+**LAY-20 — SafeArea host footguns remain (P3, suspicion, M03).**
+Core contract sound (`runtime/mod.rs:1234-1248`, threaded by value). Risks:
+default consumed=all means a full-bleed host forgetting `set_consumed_insets(ZERO)`
+gets zero padding (and vice versa double-pads); `Scaffold` has no SafeArea
+option (`material/scaffold.rs:53-64`); `AppBar` delegates to host
+(`widgets/appbar.rs:9-10`); overlay barrier still builds a viewport-sized
+SizedBox (`widgets/overlay.rs:418-434`) and panels size from
+`viewport.available_*`, so inside a SafeArea on a full-bleed host panels can
+reach into the band. Fix: Scaffold/AppBar options + barrier follows
+`full_wrapper` rule (M07 for the widgets, contract in M03).
+
+**LAY-21 — Box precedence/content-box semantics (P3, confirmed, M03).**
+`layout.rs:391-425`: min raises above explicit and incoming avail;
+explicit size is pre-padding while `View::width()` documents exact *outer*
+width (true only via that wrapper). Fix: document or clamp; acceptance test
+pins semantics.
+
+**LAY-22 — No Grid; dead constraint helpers (P4, confirmed, M03).**
+No Grid widget/Content/Flow exists. `BoxConstraints::clamp_*/is_*_exact/deflate`
+used only by tests; engine duplicates the logic. Four overlapping size APIs
+wrap the same Box. Fix: consolidation pass; document Grid as non-goal or
+schedule it (M03 decision).
+
+### Rendering
+
+**REN-01 — Image opacity invisible to fingerprints (P1, confirmed, M06).**
+Location: `core/view.rs:360,1017,1152` (opacity wildcarded in layout_hash,
+paint_hash, shallow fingerprint); painted at `engine/compositor.rs:216-227`.
+Changing only opacity → zero damage, unchanged paint key → `ReusePrevious`
+keeps stale pixels indefinitely (also = LAY-14). Fix: mix opacity in all
+three hashes. Acceptance: opacity 255→128 test asserts `!reused_frame` and
+pixel change.
+
+**REN-02 — `hash_commands` holes → retained-layer false hits (P1, confirmed, M06).**
+Location: `engine/commands.rs:522-567` (brush+style+stroke width only),
+`:708-722` (mask path mixes only e/f of transform). Omitted: `Paint.opacity`,
+`blend_mode`, `fill_rule`, cap/join/miter, mask linear transform. Planner
+uses hash as layer identity (`gpu/composition/planner.rs:452-467`); hits
+skip recording. Fix: hash every raster-relevant field (+font generation/
+raster config, suspicion P3). Acceptance: per-field inequality unit tests +
+retained-layer opacity-change integration test.
+
+**REN-03 — GPU errors swallowed at backend boundary (P1, confirmed, M06).**
+Location: `backend/gpu/mod.rs:896-923,1185-1189,1136-1145` — `execute()`,
+`finish_frame()`, `readback()`, `execute_partial()` return `Ok` regardless.
+Auto transition exists only for pre-check rejection (`engine/frame.rs:963-969`).
+Impact: device-lost/OOM → incomplete pixels as success; strict-GPU undermined.
+Fix: propagate `GpuError`; Frame transitions Auto→CPU and re-executes on
+execution-class errors. Acceptance: fault-injection test (forced submit
+failure → `Err` for explicit Gpu; transparent CPU fallback for Auto).
+
+**REN-04 — Present-mode buffer lifetime race (P1, suspicion, M06).**
+Location: `backend/gpu/mod.rs:6456-6642` (host writes shared vertex buffers),
+`:681-702` (capacity replace drops old buffer), `:2594-2960` (text set free
+without idle), 2 frame slots `:6648-6665`. Only current slot's fence waited;
+other slot may still reference buffers/sets. Textures/masks/targets retire
+frame+3 correctly — vertex/text sets bypass it. Unverifiable without device
+stress; could escalate to P0. Fix: per-slot buffers or frame+3 retirement
+for replaced buffers/sets. Acceptance: validation-clean sustained
+present-mode load with reallocations on physical device.
+
+**REN-05 — CPU text ignores transformed clip exactly (P2, confirmed, M06).**
+Location: `backend/cpu.rs:836-884` (axis fold only) vs geometry fast-path
+refusal (`engine/canvas/mod.rs:163-173`) and GPU stencil text (correct).
+Canvas `rotate(); clip_rect(); draw_text()` paints glyphs outside rotated
+rect on CPU. Fix: clipped text path or per-glyph inverse test on CPU.
+Acceptance: CPU/GPU parity test with rotated clip + text.
+
+**REN-06 — Retained commands write-only (P2, confirmed, M06).**
+Location: `engine/commands.rs:181-472` (`as_borrowed`/`translated` zero
+callers), `engine/frame.rs:1093-1103` (clones every executed frame, cap is
+command count not bytes). Impact: per-frame clone cost for zero benefit;
+single huge DrawPath duplicates unbounded storage. Fix: implement segment
+replay into Partial or delete retention + stats. Acceptance: either (a)
+Partial executes from retained segments (proven by test) or (b) removal with
+no bench regression.
+
+**REN-07 — Partial does not skip execution (P2, confirmed/by-design limit, M06).**
+CPU re-executes full list per damage rect (≤8×, text re-shaped each time,
+`backend/cpu.rs:630-637`); GPU partial repaints bbox and full-copies
+(`gpu/mod.rs:1103-1146,6728-6816`); `commands_executed` reports `list.len()`.
+Fix: per-command bounds filtering or honest counters. Acceptance: bench shows
+partial ≤ full for text-heavy small-damage change, or counters corrected.
+
+**REN-08 — Vector coverage aggregate bounds (P2, confirmed code/suspicion device, M06).**
+Location: `backend/gpu/vector.rs:40-129` (per-job caps only),
+`gpu/mod.rs:4044-4080` packs all jobs' edges into shared buffers, never
+shrinks; no device storage-range query; no tile binning (CPU scanline has
+row buckets). Impact: many medium jobs can exceed SSBO range → failure/UB
+(compounds REN-03). Fix: query range, chunk packing, overflow→hybrid counted.
+Acceptance: aggregate-over-range scene renders correctly, validation clean.
+
+**REN-09 — Pool exhaustion silently drops layers (P2, confirmed, M06).**
+Location: `composition/render_target.rs:271-279`, `planner.rs:392-660`,
+`gpu/mod.rs:5548-5643,6380-6419`; strict check is an estimator
+(`gpu/mod.rs:7826-7984`) that doesn't model retirement timing/depth format.
+Explicit-GPU scenes can pass pre-check then lose layers/shadows/backdrops
+silently. Fix: exhaustion = propagated error (feeds REN-03) or counted
+surfacing in `GpuInfo`. Acceptance: churn-under-pressure asserts correct
+pixels or explicit error/transition, never silent omission.
+
+**REN-10 — Backdrop/snapshot copies are full-frame (P2, confirmed, M06).**
+CPU: whole framebuffer `to_vec()` per backdrop command
+(`backend/cpu.rs:417-449`). GPU: full-target snapshots per A→B segment
+switch (`gpu/mod.rs:3177-3221`) and full persistent→swapchain copy per
+native frame. Fix: region-scoped CPU snapshot first (easy), GPU snapshots
+long-term. Acceptance: region-sized allocation asserted, pixels identical.
+
+**REN-11 — Aggregate budget reporting-only (P3, confirmed, M06).**
+`backend/gpu/budget.rs:32-75`; `budget_exceeded` compares sums only;
+retired bytes excluded inconsistently (textures/masks) vs included (atlas).
+Fix: count retired; optional dynamic aggregate enforcement.
+
+**REN-12 — Oversized glyphs dropped; atlas thrash (P3, confirmed, M06).**
+`gpu/glyph_atlas.rs:250-278` (glyph > page → error counted, quad omitted);
+flush-all on overflow with synchronous re-upload. Non-strict mode loses
+text silently beyond unsupported counts. Fix: route oversized scenes to
+hybrid/CPU; surface missing-glyph count. Acceptance: >1024px glyph asserts
+explicit unsupported/transition, not blank.
+
+**REN-13 — Dead code/duplicated scans/stale docs (P3, confirmed, M06).**
+`layer_compat_error` production-dead (planner.rs:277-354);
+`scene_unsupported_op` test-only wrapper; ≥4 full-command scans per GPU
+frame (pre-check, prepare counts, prepare masks/textures/glyphs, planner,
+record) with clip-stack logic in multiple places; `gpu/mod.rs:1-16` doc
+still claims "05A scope"; `KAIRUX_SKIP_COMPOSITE` env gate in production
+path (`effects/composite.rs:75`). Fix: delete/wire dead paths, single compat
+scan, gate env shortcut to debug, update docs.
+
+**REN-14 — Damage under-coverage suspicion (P3, suspicion, M06).**
+`engine/frame.rs:1373-1398` effect margin capped 256 logical px;
+`collect_bounds` uses allocated not measured extents (`:1428-1471`).
+Blur σ>~85 or Allow-overflow paint outside rects can leave stale fringe in
+Partial. Fix: raise margin cap, include measured extents. Acceptance:
+σ=120 partial test matches full render everywhere.
+
+**REN-15 — CPU approximations (P3, by-design, M06).**
+Documented divergences: layer text gamma, layer image bilinear vs cover
+nearest, layer rects via gradient paths, hard-coded elevation shadow colour,
+√|det| stroke/text scaling under anisotropic transforms, scanline 4 sub-rows,
+RGB8 flattening of alpha blend modes, 16.7Mpx layer caps. GPU↔CPU tests use
+tolerances (mean<2, <2% samples >8). Fix: document parity contract precisely;
+tighten where cheap. Acceptance: tolerance budget documented per path.
+
+**REN-16 — CPU layer depth uncapped (P2, confirmed, M06).**
+Location: `backend/cpu.rs:115-163` — Vec grows per BeginLayer with no cap,
+unlike GPU `MAX_LAYER_DEPTH=8`. Deeply nested CustomPaint can allocate
+unbounded live surfaces (pool bounds retained, not live). Fix: cap parity
+with GPU, degrade + count. Acceptance: depth-9+ nested test doesn't allocate
+beyond cap.
+
+### Typography & editing
+
+**TYP-01 — Missing glyph hard-fails whole frame (P1, confirmed, M06).**
+Location: `typography/layout.rs:425-427` (`MissingGlyph` propagates),
+`typography/parser.rs:348-354` (gid 0 = missing), family-only fallback
+(`typography/manager.rs:306-309`), `runtime/mod.rs:901-925` propagates to
+app init; test codifies failure (`tests/runtime.rs:231-249`). Typing
+emoji/CJK/unmapped char via IME breaks subsequent renders app-wide.
+Fix: per-cluster fallback chain ending at gid-0 `.notdef`. Acceptance:
+field with 😀 renders tofu and rest of frame presents.
+
+**TYP-02 — No shaping engine (P2, by-design absent, M06).**
+`typography/layout.rs:365-443` maps char→glyph 1:1; no GSUB anywhere
+(GPOS kern only). No ligatures, Arabic joining, Indic reordering, mark
+attachment. Fix: shaping pass producing clusters (byte-range ↔ glyph run)
+consumed by layout+geometry. Acceptance: `fi` ligature advance; Arabic word
+joined; cursor↔geometry round-trips through clusters.
+
+**TYP-03 — Kerning subset rescanned per pair (P3, confirmed partial, M06).**
+`typography/kerning.rs:66-104,240-364`: GPOS kern feature PairPos 1/2 +
+extension, XAdvance only; rescanned every `spacing()` call; Word wrap
+computes spacing twice per glyph (`layout.rs:611-622,672-679`). Fix:
+per-font pair cache + single spacing pass.
+
+**TYP-04 — Scalar-only cursor movement (P2, by-design documented, M07).**
+`editing/mod.rs:8-11`, `controller.rs:764-781`; tests assert orphaned
+combining marks / 5-step ZWJ family (`tests/editing.rs:54-90`).
+Fix: UAX #29 segmentation for move/delete/extend (byte-offset API kept).
+
+**TYP-05 — Whitespace-run wrapping, not UAX #14 (P2, by-design subset, M06).**
+`typography/layout.rs:540-660,684-699`. No hyphenation/soft-hyphen/kinsoku.
+Fix: UAX #14 opportunities at minimum (no-break-before closing punctuation,
+break after hyphens/slashes).
+
+**TYP-06 — No bidi/RTL (P2, by-design absent, M06).**
+No bidi code; logical=visual order; `TextAlign` has no Justified/Right-to-left
+semantics beyond Start/Center/End offsets (`layout.rs:14-19,763-767`).
+Fix: UAX #9 subset integrated with shaping (TYP-02 dependency).
+
+**TYP-07 — TextField single-line; 06E nav unwired (P2, confirmed limitation, M07).**
+`widgets/textfield.rs:79,489-496,570,579-580`; engine forces wrap(None),
+first line only (`engine/layout.rs:241-254`); Up/Down act as Home/End.
+Fix: multiline variant using wrap + MultilineTextGeometry, or no-op+document.
+
+**TYP-08 — `MultilineTextGeometry::from_layout_result` offset bug (P3, confirmed latent, M07).**
+`editing/geometry.rs:117-127` stores absolute byte indices;
+`:252-285` treats them as local → cursor x wrong on line ≥1, `offset_at`
+double-adds line start; `text[cursor..]` panics on mismatched input
+(`:203-207`). Exported but unused/untested (only `::new` path tested).
+Fix: normalise to local; `text.get(..)`. Acceptance: round-trip on 3-line
+layout incl. blank lines/CRLF.
+
+**TYP-09 — Sanitisation bypass + C1 shift (P3, confirmed, M07).**
+Keyboard sanitised (`textfield.rs:562-563`); IME commit and semantics
+`set_text` raw (`:294-295,606-622`); sanitiser's 1-byte claim false for
+2-byte C1 controls (`:489-496`). Impact: IME `\n`/`\t` vs one-line display
+disagreement; cursor rects shift. Fix: single sanitisation boundary or
+raw↔display offset map; byte-length-preserving replacements.
+
+**TYP-10 — Android IME has no cursor geometry (P2, confirmed gap, M10).**
+`ImeConnection.java:169-171` (`requestCursorUpdates`→false), 1×1 alpha-0
+editor view (`ImeActivity.java:83-90`), no `updateCursorAnchorInfo`;
+`ime_snapshot` returns text/selection/composing only
+(`runtime/mod.rs:2492-2535`). Candidate window anchors to invisible view.
+Fix: report `CursorAnchorInfo` = logical×density on selection/scroll/density
+changes. Acceptance: anchor rect inside each focused field's physical bounds
+at density 2 on device/instrumented check.
+
+**TYP-11 — Android composing indistinguishable (P3, confirmed gap, M10).**
+`Content::TextField` has no composing range (`core/view.rs:94-110`);
+compositor draws one uniform run. Fix: carry range, underline segment.
+
+**TYP-12 — Linux XIM commit-only (P2, confirmed gap, M10).**
+`platforms/linux/x11.rs:71-73` (`XIMPreeditNothing`), no spot location
+(`keyboard.rs:180-194`). Fix: `XNSpotLocation` from cursor geometry at
+minimum; preedit callbacks ideally. Acceptance: candidate window follows
+cursor under ibus/fcitx after field scroll.
+
+**TYP-13 — glyf-only font coverage (P2, by-design limitation, M06).**
+`parser.rs:122-127,227-236,323-346`: sfnt 0x00010000 only; glyf+cmap(4/12)+
+loca+hmtx mandatory; no CFF/OTTO/TTC/variable axes. Blocks CJK fallback
+fonts. Fix: TTC face selection + CFF (large) or documented format matrix.
+Acceptance: OTTO/TTC fixtures render or typed `UnsupportedFormat` tested.
+
+**TYP-14 — Weight/width resolution mismatch (P3, confirmed, M07).**
+5 faces registered (`manager.rs:550-588`) vs 9 `FontWeight` values; style >
+width > weight priority (`:271-280`); all Normal width; 54 static + 2
+variable Roboto files unused. Fix: register present files with widths.
+Acceptance: full weight×style×width resolution matrix test.
+
+**TYP-15 — Parser robustness unproven by tests (P3, confirmed gap, M09).**
+Parser bounds-checked by inspection (`parser.rs:78-102,141-142,230-236`)
+but contains zero tests; no malformed-font suite (one truncated kern test).
+Edges: duplicate tags overwrite silently, checksums ignored.
+Fix: truncation sweep (every prefix → `Err`, never panic) + dup-tag reject.
+
+**TYP-16 — Hinting/gamma divergence (P3, by-design, M06).**
+Autohinter geometric-only, OFF by default (`manager.rs:179` overrides
+`HintingConfig::default` Light); no bytecode; fades >24px. Gamma: main
+painter linear tables vs CPU layer text skipping gamma
+(`backend/cpu.rs:495-498`). Fix: documented production defaults; unify or
+tolerance-test layered text. Acceptance: layered vs flat within tolerance test.
+
+**TYP-17 — Layout hot-path costs (P3, confirmed risks, M06).**
+Per-char cmap rescans (`parser.rs:303-355,410-436`), GPOS re-walks (TYP-03),
+compositor clones every text string per frame (`compositor.rs:243,385`),
+cliff-edged clear-all caches at 2048/1024 entries, O(n) LRU eviction scan,
+`FontManager::metrics` reparses (`manager.rs:312-318`). Fix: cmap/pair
+caches, incremental relayout, proper LRU, `Arc<str>` display text.
+
+**TYP-18 — Geometry density footguns (P4, confirmed, M07).**
+`editing/geometry.rs:100-109` hardcodes density 1.0; `geometry_from_layout`
+never divides by `layout.density` (`:117-132`) → density-2 layouts yield
+physical-as-logical positions. Fix: explicit density or normalise.
+
+**TYP-19 — `Text::align` without wrap is no-op (P4, confirmed, M07).**
+`max_width` only set when `wrap != None` (`engine/layout.rs:302-304`,
+`painter.rs:262-267`); alignment offset always 0 for default text. Fix:
+pass inner width as alignment reference even for wrap(None), or fix docs.
+
+**TYP-20 — Typography test gaps (P3, confirmed, M09).**
+`tests/typography/main.rs` empty stub; `visual.rs` manual PPM, zero asserts;
+no malformed-font, combining/ZWJ/emoji/CJK/RTL render, `from_layout_result`,
+IME-anchor or density-change e2e tests. Fix per TYP-01/08/10/15 acceptances.
+
+### Security / FFI / platforms
+
+**SEC-01 — Android destroy races worker wake: UAF (P0, confirmed code path, M10).**
+Location: `platforms/android/host/src/activity.rs:611-632` vs
+`jni_bridge.rs:321-341,258-266`. `wake_from_worker` dereferences `HOST_STATE`
+under `HOST_LOCK` claiming destroy clears it "under the same lock
+discipline" (`jni_bridge.rs:336-337`), but `cb_on_destroy` never takes
+`HOST_LOCK`: it nulls the pointer, `Box::from_raw`, drops `HostState`
+(incl. GPU teardown). Interleaving: worker loads non-null → main frees →
+worker derefs freed memory + stale activity to JNI. Verified by auditor
+re-read. Fix: take `HOST_LOCK` in destroy (or `Arc<HostState>`). Acceptance:
+destroy blocks until in-flight wake finishes; completing-tasks-during-destroy
+stress on device clean (incl. ASan/UBSan where available).
+Fast-track candidate for M00.1.
+
+**SEC-02 — Dangling HOST_STATE on install-failure (P2, confirmed, M10).**
+Location: `activity.rs:789-802` — registered before callbacks-null check;
+failure branch frees Box without `clear_host_state()`. Fix: register after
+check or clear on path. Acceptance: install-failure leaves HOST_STATE null.
+
+**SEC-03 — JNI exceptions never checked (P2, potential, M10).**
+`jni_bridge.rs:46` (`ExceptionOccurred` untyped/unused); unchecked calls at
+`:300,308,414-415,426,431,440`. Pending exception + continued JNI = UB/abort.
+Fix: type + check after fallible calls, clear+log+default. Acceptance:
+throwing Java callback → logged, no VM fatal.
+
+**SEC-04 — Panics unwind across JNI (P2, potential, M10).**
+All `native*` entries (`jni_bridge.rs:460-723`) lack `catch_unwind` (only
+`nativeFrame`/debug poll wrapped). Fix: boundary wrap returning false/null.
+Acceptance: panicking app via IME/a11y path aborts call, not process.
+
+**SEC-05 — Safe `NativeSurface` exposes raw pointers (P2, confirmed design, M10).**
+Location: `engine/backend/mod.rs:35-59` (public Copy enum with `*mut c_void`),
+`engine/frame.rs:773-775` safe setter, consumed at
+`gpu/vulkan/wsi/mod.rs:31-39`. Safe code can fabricate a garbage pointer the
+driver dereferences. Fix: unsafe constructors / crate-private mint token /
+`unsafe fn set_native_surface`. Acceptance: attaching a surface requires
+`unsafe`; host sites updated explicitly. Coordinate with M01 (breaking).
+
+**SEC-06 — `GpuBuffer::Drop` frees mapped memory (P3, potential latent, M10).**
+`gpu/vulkan/memory.rs:44,153-187`: Drop never unmaps; unreachable today
+(all callers unmap immediately). Fix: Drop unmaps if mapped.
+
+**SEC-07 — No device-lost recovery (P3, potential, M10).**
+`VK_ERROR_DEVICE_LOST` (`ffi.rs:60`) referenced nowhere; execution errors
+swallowed (REN-03). Fix with REN-03: detect, idle/destroy, recreate CPU.
+Acceptance: forced device loss keeps rendering on CPU with reason recorded.
+
+**SEC-08 — Linux surface detach ordering (P3, potential, M10).**
+No `clear_native_surface` in `platforms/linux/`; `Connection` drops first
+(`mod.rs:19-24` declared `:240`). `vkDestroySurfaceKHR` after
+`XCloseDisplay` — currently tolerated by Mesa. Fix: RAII/explicit detach on
+all exits. Acceptance: validation-clean close after native present.
+
+**SEC-09 — X11 error handlers/threading (P3, potential, M10).**
+Zero hits for `XSetErrorHandler|XSetIOErrorHandler|XInitThreads`.
+Default handler `exit(1)`s on protocol errors; shared Display with Vulkan
+threads without `XInitThreads`. Fix: returning handlers + thread init if
+sharing intended. Acceptance: induced X error logs instead of exiting.
+
+**SEC-10 — Android secondary POINTER_UP ends primary tap (P3, potential, M05).**
+`input.rs:434-446` ignores action index; POINTER_UP for finger #2 passes
+primary id + POINTER_UP → translator emits PointerUp. Fix: decode action
+index. Acceptance: secondary down/up during primary press emits no PointerUp.
+
+**SEC-11 — Enumeration results unchecked (P4, potential, M10).**
+`wsi/mod.rs:95-125`, `swapchain.rs:231-233`, `instance.rs:245` ignore second
+call results; pre-sized Vecs prevent overflow, worst case panic/stale count.
+Fix: `check()` both calls. Acceptance: injected failure → `GpuError`, no panic.
+
+**SEC-12 — TaskHub sink Arc cycle (P4, potential leak, M04).**
+`runtime/async_task.rs:110,216-241,356-383`: HubInner→sinks→Sink→TaskHub→
+HubInner cycle until delivery; never-finishing worker leaks hub (+ Linux
+wake pipe writer). Fix: `Weak` capture. Acceptance: drop runtime with
+in-flight task frees hub (weak-pointer test).
+
+**PLA-01 — Windows/macOS missing tick/wake/keyboard/wheel/resize (P3, confirmed gap, M10).**
+`platforms/windows/mod.rs:244-289` (animations freeze without clicks; tick
+never called; no wake callback installed), macOS equivalent
+(`platforms/macos/mod.rs:122-153`). README documents missing
+wheel/keyboard/resize but not missing tick/wake. Fix: timer/`frame_wait`
+loop + wake + key/wheel/resize translation like Linux. Acceptance: animation
+progresses without input; async completion repaints without click.
+
+**PLA-02 — Windows bitmap prop lifetime by ordering (P4, potential, M10).**
+`platforms/windows/mod.rs:99-108,122-140,201,237-241`: correct only by
+declaration/drop order + NCDESTROY removal. Fix: own via GWLP_USERDATA Box
+in Window guard, or assert order. Acceptance: lifetime structurally owned.
+
+**PLA-03 — macOS `Object::own` alloc leak (P4, confirmed minor, M10).**
+`platforms/macos/mod.rs:18-26`: init-failure path leaks +1 alloc ref per
+failed present. Fix: release on error. Acceptance: leak-free forced failures.
+
+Platform classification (evidence-based): Linux/X11 **interaction** (real
+host, resize/DPI-scaled paths, XIM, hover/cursor/wake; visual verification
+environment-limited, see framework-audit); Android **native-validated**
+(physical Adreno 619 per README + this project's device sessions); Windows
+**partial** (renders + primary click; no tick/key/wheel/resize); macOS
+**partial** (same); iOS **none** (no directory, Unsupported branch).
+
+### Public API & ui!
+
+**API-01 — Functional/builder duality (P3, confirmed, M01).**
+Root exports functional `column()/row()/button()/vertical_scroll()` + builders
+`Column/Row/Button/VerticalScroll`; `row_or_column()` has no builder;
+`container()/sized_box()/expanded()/center()` exist in `widgets::` but are not
+root-exported while their builders are. Location: `core/view.rs:847-894`,
+`widgets/mod.rs:182-209`, `lib.rs:38,58-73`. Fix: choose one canonical shape
+per concept in M01 (keep other as deprecated alias one cycle).
+
+**API-02 — `run_app` overload (P2, confirmed, M01).**
+Root `run_app` = `app::launch(app)` (`lib.rs:31`); `app::run_app(config, app)`
+is a different 2-arg function (`app.rs:26,69`). Same name, different
+signatures at adjacent paths. Fix: single root entry (`run`/`launch`) and
+rename the other. Acceptance: no two public `run_app` shapes.
+
+**API-03 — `pick`→`pick_size_class` (P4, confirmed, M01).**
+`widgets/mod.rs:136`; original name unreachable at root; conceptually
+collides with `size_class()` methods. Fix: restore `pick` alias or rename
+methods. Acceptance: one obvious name.
+
+**API-04 — Four flex names (P4, confirmed, M01).**
+`expanded(View)` fn, `Expanded` builder, `Flexible`, `View::flex(u32)`.
+Fix: document or unify in M01 (tight-only vs tight/loose explicit).
+
+**API-05 — Four Text entry points (P3, confirmed, M01).**
+Root `text()/typography()/text_scaled()` (`lib.rs:89-107`), `widgets::text`,
+`widgets::Text` builder **not at root**, `MaterialTheme::text()`.
+Fix: root-export `Text`; deprecate fn trio over one cycle.
+
+**API-06 — `spacing()` vs `gap()` (P4, confirmed, M01).**
+Same setter in builders (`modifiers.rs:585-593`); `View` has only `gap()`.
+Fix: add `View::spacing` alias or document deliberate split.
+
+**API-07 — Four transition concepts (P3, confirmed, M08).**
+`motion::Transition`, `SwitchTransition`, `NavTransition`, `transition_pair()`.
+Fix: rename/consolidate in M08 with API-30.
+
+**API-08 — Naming collisions (P4, confirmed, M01).**
+`typography()` fn vs `material::Typography` struct (case-only);
+`State`/`StateStore`/`*State`/`ControlState` vocabulary overlap.
+
+**API-09 — App skeleton types missing at root (P2, confirmed, M01).**
+`AppConfig` and `Application` not root-exported (`runtime/mod.rs:54,195`),
+nor `MaterialTheme`/`Scaffold`/`Text`. Minimal app needs `kairux::{app::…,
+material::…, widgets::*}` imports. Fix: prelude tier (inventory §5 proposal).
+Acceptance: 8-line skeleton compiles with only `kairux::prelude::*` (or root).
+
+**API-10 — Trait doc pile-up (P4, confirmed, M01).**
+Three doc blocks stacked above `services()` (`runtime/mod.rs:258-269`)
+misattribute `take_focus_command`/`on_back` docs. Fix: redistribute.
+
+**API-11 — No single root launch (P2, confirmed, M01).**
+With API-02: `launch` reachable only as alias; no `run(config, app)` at root.
+Fix under API-02 rename. (Kept as separate ID because ECO-04 templates use
+`kairux::run_app(app)` shape — migration must update cli/web/ejemplos
+templates together, see ECO-04.)
+
+**API-12 — `AppConfig` not constructible programmatically (P3, confirmed, M01).**
+Private fields, no size/title constructor (`runtime/mod.rs:54-192`); apps must
+parse rc text or mutate `Default`. Errors are Spanish `io::Error` strings
+(also language-rule debt — AGENTS.md requires English docs; error strings are
+user-facing, decide deliberately). `render_app` ignores backend preference
+(API-34).
+
+**API-13 — Stateful widgets not composable via `child()` (P2, confirmed, M01).**
+Evidence: `Widget::build(self)->View` has no ctx (`widgets/mod.rs:42-44`);
+`StatefulWidget` doesn't extend `Widget` (`widgets/state.rs:704-715`);
+stateful widgets use inherent `build(ctx)` (Slider, TextField, Animated*
+claim ctx.state yet impl neither trait) and must be pre-built manually
+(`widgets/gallery.rs:31` pattern). `Focusable`/`Tooltip` impl neither trait.
+Impact: mainstream composition fails for exactly the interactive widgets;
+also the core blocker for `ui!` (UI-04). Fix: unify traits (e.g. ctx-aware
+`Widget` with default delegating to `build`) in M01. Acceptance:
+`Column::child(Slider…)` compiles and works; Focusable/Tooltip composable.
+
+**API-14 — `build_with_context` mutability split (P3, confirmed, M01).**
+`Button::build_with_context(&BuildContext)` (immutable) vs
+`LayoutBuilder::build_with_context(&mut BuildContext)` (`button.rs:156`,
+`layout_builder.rs:62`); neither matches stateful `build(&mut)`.
+Fix: one convention in M01 trait unification.
+
+**API-15 — `child()` append vs replace (P3, confirmed, M01).**
+Append: Column/Row/Stack/Wrap. Replace: Container/SizedBox/Card/
+VerticalScroll/SafeArea (second call silently replaces; documented
+per-widget, same name). Fix: document prominently or rename single-child
+slot (`content()`), keep `child()` for stacks. Acceptance: no silent loss.
+
+**API-16 — `View`-only children (P3, confirmed, M01).**
+`Center::new(View)`, `center(View)`, `container(View)`,
+`sized_box(…, Option<View>)`, `expanded(View)`, `reveal(u16, View)`,
+`Scaffold::new(View)`, `OverlayView::new(kind, View)`,
+`MaterialTheme::card(View)` vs `Align::new(impl Widget)`. Fix: accept
+`impl Widget` uniformly (source-compatible: `View: Widget`).
+
+**API-17 — Slot naming chaos (P3, confirmed, M01).**
+`label()` = String on Checkbox/Switch/Counter, `impl Widget` on
+Slider/TextField; `title/subtitle/leading/trailing/helper/prefix/suffix`
+elsewhere. Fix: slot glossary in M01 (label = text; `label_view`/content
+slots distinct).
+
+**API-18 — `From` vs `Widget` paths (P4, confirmed, M01).**
+Only Align/Text/Center had `From<T> for View` in-tree (Text/Center per
+audit); convention undocumented. Fix: document one composition path.
+
+**API-19 — Animated widgets duplicate modifier subset (P3, confirmed, M07).**
+`animation.rs:702-1053` hand-copies background/padding/rounded/elevation/
+width/height/opacity/translation; any new modifier needs 3 edits (box macro,
+stack macro, animated copies). Fix: macro-generated animated modifiers or
+shared modifier struct in M07.
+
+**API-20 — `themed()` split (P3, confirmed, M07).**
+`Button/Card/ListTile::themed(&MaterialTheme)` vs
+`Checkbox/Switch/TextField::themed()` no-arg (`button.rs:110` vs
+`checkbox.rs:77`). Fix: one signature in M07.
+
+**API-21 — Identity construction inconsistency (P3, confirmed, M01).**
+`new(key, button_id)` positional for stateful widgets vs Button's optional
+`.id(...)` (silently non-clickable without id). Fix: uniform identity rule
+(setter with required-key diagnostics, or constructors everywhere).
+
+**API-22 — Length split `usize` vs `f32` (P3, confirmed, M03).**
+Layout lengths `usize` logical px (`core/view.rs:702-751`,
+`geometry.rs:70-181`) vs `TextStyle.size`, `WindowInsets`, `ViewportInfo`,
+`Point/Vector/Rect`, slider ranges `f32`. Float literal `12.0` invalid for
+spacing/padding/size; `size(12)` invalid for Text. Direct ui! blocker
+(UI-06) and migration cost ECO-06. Fix: `Length`/`Insets` types in M03 with
+`From<usize>`/`From<f32>` policy decided there.
+
+**API-22b — (folded into API-22)** token unit mix is API-23.
+
+**API-23 — Design-token unit mix (P4, confirmed, M07).**
+`material.rs:30-36,53-58,136-142`: `SpacingScale` f32 vs Shape/Component
+tokens usize. Fix: align in M07 design-system pass.
+
+**API-24 — Color/ColorA split (P3, confirmed, M07).**
+Opaque `Color` dominates widget APIs; `ColorA` only in drop_shadow/
+gradients/Paint; no `From<Color> for ColorA` in setters. Fix: accept
+`ColorA` (or `Into<ColorA>`) in paint setters in M07.
+
+**API-25 — Ids: Hash/allocator divergence (P3, confirmed, M01).**
+`ButtonId` lacks `Hash` (`core/view.rs:28`) while ScrollId/OverlayId/
+SemanticsId have it; all hand-allocated `u64` consts, no allocator type.
+Fix: derive Hash on ButtonId; consider id allocator in M01 (also UI-05).
+
+**API-26 — Hand-rolled bitflags (P4, confirmed, M01).**
+`SemanticsActions(pub u32)` manual consts/methods (`semantics.rs:82-108`).
+Zero-dep constraint makes this necessary; document as intentional.
+
+**API-27 — Option-size duality (P3, confirmed, M03).**
+`sized_box(Option,Option,Option<View>)` vs builder `width(usize)` vs
+`BoxConstraints` Option maxes vs `AnimatedSize::width(usize)` — "None =
+intrinsic" three ways. Fix with Length/Constraints in M03.
+
+**API-28 — Bool vs argless setters (P4, confirmed, M01).**
+`enabled(bool)` everywhere vs argless `stretch()/loose()/heading()`.
+Fix: document convention (flags with values vs opt-ins) in M01.
+
+**API-29 — Diagnostics half in/half out (P3, confirmed, M01).**
+Root exports `GpuInfo` (50+ pub fields) + `LayoutDebugConfig` but not
+`FrameStats`/`DiagnosticsInfo` (module-qualified only); `StateStore` root
+but opaque (len/contains pub(crate)); `live_layout` root module with zero
+root items. Fix: tier diagnostics in `advanced`/debug module in M01.
+
+**API-30 — `motion::Transition` legacy (P3, confirmed, M08).**
+Private module, root-exported type (`lib.rs:8,78`); superseded by 07F
+system; still used by gallery + keyboard_scroll (`runtime/keyboard_scroll.rs:69`);
+no `#[deprecated]` anywhere in crate. Fix: deprecate in M08, remove next cycle.
+
+**API-31 — `state::State<T>` legacy (P3, confirmed, M01).**
+27-line wrapper (`state.rs:2-27`) root-exported; overlaps StateStore
+vocabulary. Fix: deprecate/rename in M01 migration (templates use it —
+ECO-04 blast radius).
+
+**API-32 — `live_layout` tiering (P3, confirmed, M09).**
+Public dev hot-reload subsystem (`.kui` DSL, `patch_live_layout`,
+`live_view!` runtime-parsed) with zero root re-exports; purpose is CLI
+tooling. Fix: move to `advanced`/tools tier in M01, keep ECO-05 contract.
+
+**API-33 — Demo code in public facade (P3, confirmed, M01).**
+`component_gallery` root-exported (`widgets/gallery.rs:21`);
+`CounterWidget` "real consumer" example in lib; entire `pub mod gallery`
+inside library crate. Fix: move demos out of facade (keep gallery binary
+path working via ejemplos launcher).
+
+**API-34 — `render_app` divergence (P4, confirmed, M01).**
+`app.rs:53-64` ignores backend preference (Frame::new) vs Runtime path.
+Fix: route through same preference or document preview-only semantics.
+
+**UI-01 — No `Button::on_click` (P2, confirmed, M02).**
+Location: `widgets/button.rs:50-202`. Routing: `.id(ButtonId)` →
+`Application::on_click` fallback (`runtime/mod.rs:233`) or
+`ctx.bind_button` state bindings. Fix in M02: macro maps `on_click:` to
+either binding (with UI-02 state synthesis) or id+match on app.
+
+**UI-02 — Bindings require pre-claimed state (P2, confirmed, M02).**
+`widgets/state.rs:1399-1426`: `bind_button` without prior `ctx.state` claim
+records `BindingWithoutState` and drops handler; closures must be
+`'static + Send`, cannot capture `&mut App`. Fix in M02: macro must
+synthesize key+state claim (needs declared state in sketch) or restrict
+`on_click` to const-id routing (UI-03).
+
+**UI-03 — Sketch `on_click: START` semantics (P2, confirmed, M02).**
+Const-id form maps cleanly to Application::on_click path; closure form does
+not. M02 grammar must define both explicitly or reject closures with a
+diagnostic. Acceptance: sketch compiles to id-routing; closure form either
+works via synthesized state or errors clearly.
+
+**UI-04 — `Widget` has no ctx (P2, confirmed blocker, M01→M02).**
+`widgets/mod.rs:42-44`; `StatefulWidget` doesn't extend `Widget`;
+parents eagerly `child.build()` at insertion, so ctx cannot thread through
+nested `child()` chains. Any `ui!` expansion must emit bottom-up statements
+with ambient ctx or M01 must introduce a ctx-aware trait convention.
+Decision required in M01 before M02 grammar design.
+
+**UI-05 — Identity policy vs synthesized keys (P2, confirmed, M01→M02).**
+`widgets/key.rs:3-10` explicitly forbids auto-derived hierarchy keys
+("introduciría orden-dependencia"). Macro path-based keys would break
+state on reorder/insert and still can't name ButtonId/ScrollId (no
+allocator, API-25). Viable contract: explicit `key:`/`id:` props required
+for stateful/interactive nodes; synthesis only for stateless ones.
+
+**UI-06 — Std-only proc-macro constraints (P3, confirmed constraint, M02).**
+Zero dependencies today (`Cargo.toml:12-13` empty); no proc-macro crate in
+workspace; precedent `live_view!` is `macro_rules!` + runtime parse with
+panics (`live_layout/inline.rs:27-32`). A std-only `proc_macro` parser must
+hand-walk TokenTrees, type-check literals itself (API-22 split becomes the
+parser's problem), and diagnostics degrade to `compile_error!` at coarse
+spans. Alternative: `macro_rules! ui!` today (zero deps, runtime errors).
+M02 must choose and document compile-time cost budget.
+
+**UI-02b — (folded)** bind_pointer/bind_text/bind_key/bind_back share UI-02.
+
+### Gestures & scroll
+
+**GST-01 — No gesture recognizers (P2, by-design absent, M05).**
+Single tracked pointer everywhere; press duration unlimited (click on
+release-hit, `engine/frame.rs:1275-1278`); no tap timing/long-press/
+double-tap/pinch/multitouch/fling. Events carry no timestamps so timing
+recognizers aren't expressible. Fix: arena per framework-audit §8 (extend
+envelope with id/device/time, arbitrate in dispatch, timers via
+tick/frame_wait like tooltip). Acceptance: synthetic id+timestamp tests.
+
+**GST-02 — Pointer envelope lacks id/device/time (P2, confirmed structural, M05).**
+`runtime/event.rs:156-177` (Down/Move/Up: no id/device/timestamp);
+device only on Hover/Leave (`:189-196`); host-internal id never crosses
+(`platforms/android/host/src/input.rs:51,56,107`).
+Fix: extend envelope once; hosts translate only.
+
+**GST-03 — Platform parity single-host features (P2, confirmed, M05).**
+Android drag-scroll+slop (`input.rs:133-194`), no wheel; Linux wheel ±18
+fixed px (`platforms/linux/mod.rs:476-482`), no drag-scroll; Win/macOS
+pointer-down/up only. Fix: unify in runtime arena. Acceptance: drag on
+button in scroll region cancels+scrolls identically in host-neutral tests.
+
+**GST-04 — Nested scroll remainder discarded; doc contradicted code (P2, confirmed bug, M05).**
+Location: `engine/frame.rs:1327-1342` (falls through to outer only when
+inner offset unchanged; partial consumption returns, remainder lost);
+doc in `widgets/scroll.rs` claimed no chaining (corrected in this audit
+commit). No nested-scroll test exists. Fix: consume clamped portion,
+recurse with remainder (recommended policy). Acceptance: nested test —
+inner at limit → outer full delta; partial → outer remainder.
+
+**GST-05 — Frame-level scroll/resize clears press bypassing Runtime cleanup (P3, confirmed, M05).**
+`frame.rs:1336-1339` clears hit_areas/pressed; Runtime keeps stale
+`capture_session`/hover (`runtime/mod.rs:3061-3066`, resize `:3231-3240`).
+Fix: route through Runtime `pointer_cancel()` semantics. Acceptance:
+wheel during slider capture ends session cleanly; subsequent Up inert.
+
+**GST-06 — `hover_age` two clocks (P3, confirmed, M05).**
+Clock from `now_hint` (dispatch/tick only) vs tick announcement path
+(`runtime/mod.rs:1530-1539,1802-1805`); flush/rebuild at idle freeze age.
+Fix: thread explicit now through snapshot or document tick-only semantics.
+
+**GST-07 — Slider press does not focus (P4, by-design, M05).**
+Opposite policies slider vs TextField (pinned by test). Arena design
+question: capture winner should probably focus. Not a defect today.
+
+**GST-08 — Capture monopolizes vertical drag (P3, confirmed behaviour, M05).**
+Android capture branch precedes slop machine (`input.rs:520-536`); Linux
+routes captured motion to bindings (`platforms/linux/mod.rs:512-517`);
+pinned by `tests/textfield.rs:602-702`. Touch users must start drag
+off-field. Fix (arena policy decision): vertical-dominant drag losable to
+scroll recognizer, or document as policy. Acceptance: decided + tested.
+
+**GST-09 — Hover device fidelity (P4, confirmed, M05).**
+Android HOVER_EXIT hard-codes Mouse (`input.rs:502-505`); eraser→Pen
+merged (`:483`); `PointerLeave` ignores device (`runtime/mod.rs:3059`).
+
+**GST-10 — Linux held-drag emits Hover (P3, confirmed, M05).**
+No binding → no capture → motion dispatches Hover overwriting hover target
+while pressed remains (`platforms/linux/mod.rs:512-524`). Fix via arena:
+motion while down is never Hover.
+
+**GST-11 — Rectangle-only hit shapes (P3, confirmed, M05).**
+`engine/surface.rs:31-36`; rounded/transparent/effects hit full rects;
+Canvas transforms don't affect hit areas. Document as model limit or add
+shape hits if design requires.
+
+**GST-12 — Wheel units host-defined (P3, confirmed, M05).**
+Linux ±18 logical px fixed (`platforms/linux/mod.rs:15,476-482`); Android
+wheel untranslated; no smooth scrolling. Fix with GST-03 unification;
+define delta units in envelope contract.
+
+**GST-13 — Scroll offset clamping lossy (P3, confirmed behaviour, M05).**
+Compositor writes back `min(offset,max_offset)` (`compositor.rs:259-269`);
+shrink content → offset permanently clamped, regrow doesn't restore.
+Same in VirtualList (`virtual_list.rs:225-226,431-434`).
+Fix: preserve desired offset separately from clamped applied offset, or
+document lossy policy. Acceptance: shrink-regrow restores position or docs say so.
+
+### Tests
+
+**TST-F1 — Pacing test anchors to real render (P3, confirmed fragile, M09).**
+`tests/runtime.rs:1109-1141`: synthetic grid anchored at real render
+instant (`scheduler.rs:138-152` notes frames there); assertions hold only
+if build+render took ≲12ms. Fails under parallel load (observed repeatedly
+this audit cycle; passes standalone). Fix: capture base after real render
+(pattern already correct in `tests/textfield.rs:556-565`). Acceptance:
+passes under `cargo test` full parallel run repeatedly (×5).
+
+**TST-F2 — Reactive async sleep-polling (P3, confirmed fragile, M09).**
+`tests/reactive.rs:367-487`: sleeps 2–140ms + 2s polls against real threads.
+Fix: synchronous completion injection (test double for TaskHub) + one
+labelled real-thread smoke test. Acceptance: no sleeps in async contract tests.
+
+**TST-F3 — Synthetic ticks anchored at real now (P4, confirmed low fragility, M09).**
+`tests/runtime.rs:964-1031,1144-1181`, `tests/accessibility.rs:624-704`,
+`tests/animation.rs:440-849`, `tests/gallery.rs:323-332`. Mostly robust
+(tooltip has ~200ms slack); fix opportunistically with F1 pattern.
+
+**TST-F4 — Real-clock gallery tick loop (P4, confirmed, M09).**
+`tests/gallery.rs:388-395`: elapsed per tick is real loop time.
+Fix: accumulate synthetic now.
+
+**TST-01 — Dispatcher regression duplicated (P4, confirmed, M09).**
+`tests/runtime.rs:668` and `tests/interaction.rs:629` assert same contract.
+Keep canonical named regression; fold unique assertions.
+
+**TST-02 — Theme-restore trio (P4, confirmed, M09).**
+`tests/theming.rs:88`, `tests/styles.rs:496,546`. Merge parameterized.
+
+**TST-03 — Trivial-defaults cluster (P4, confirmed, M09).**
+`runtime/lifecycle.rs:36`, gamma/hinting/quality defaults, paint defaults
+part, scheduler defaults (~8 tests). Merge into per-module tables; keep
+invalid-input asserts.
+
+**TST-04 — Typography matrices near-duplicated (P3, confirmed, M09).**
+128 typography unit tests; cache/manager variant-isolation repeats.
+Table-drive. Acceptance: same contracts, fewer tests, no coverage loss.
+
+**TST-05 — Equivalence harness repeated (P3, confirmed, M09).**
+`widgets.rs`, `components.rs`, layout legacy test, styles equivalence.
+One shared render-compare harness at densities {1,2,2.75}.
+
+**TST-06 — Typography stub + manual visual (P3, confirmed, M09).**
+`tests/typography/main.rs` empty `fn main`; `visual.rs` zero asserts,
+writes PPM. Repurpose as harness entry or add checksum assertion.
+
+**TST-07 — Bench has no gates (P3, confirmed, M09).**
+`benches/pipeline_bench.rs` prints medians/checksums; no thresholds.
+M12 should gate on checksum stability + documented scenario budgets,
+not absolute ms.
+
+**TST-08 — Zero host-loop coverage (P2, confirmed gap, M10).**
+X11 loop (597+344 lines) 0 tests beyond `classify()` (9); Windows/macOS
+0; Android activity/JNI/Java 0 Rust tests. Fix: extract pure translators
+(touch translator pattern in android input.rs with 6 tests is the model)
+and test those. Acceptance: per-host translator suites exist; loop itself
+covered by manual/device checklist in M10/M12.
+
+**TST-09 — GPU suite vacuous pass (P3, confirmed risk, M09).**
+`tests/gpu.rs:104` early-returns without Vulkan → green CI that ran
+nothing. Fix: report skipped count / fail in strict mode env.
+Acceptance: Vulkan-less run prints explicit SKIP summary; strict env fails.
+
+### Accessibility & ecosystem
+
+**A11Y-01 — TalkBack spoken validation pending (P3, pending validation, M10).**
+Internal tree + Android provider verified via `uiautomator dump` (07G);
+TalkBack service absent on test ROM (`MiuiEnhanceTBService is not
+installed`), enabling it needs device-settings authorization. Acceptance:
+on a TalkBack-capable device, gallery a11y screen traversed/spoken with
+actions exercised.
+
+**A11Y-02 — No AT-SPI on Linux (P3, by-design absent, M10).**
+Zero AT-SPI references; semantics internal-only by documented contract
+(`widgets/semantics.rs:8-9`). Fix: AT-SPI2 bridge (own D-Bus protocol
+code, zero deps) consuming the same tree. Acceptance: AT-SPI inspector
+(or accerciser-equivalent) lists gallery nodes.
+
+**A11Y-03 — Flat hierarchy, no change events, ScrollTo unsupported (P3, confirmed limitation, M10).**
+07G design: flat nodes under root; no structural-change events; `ScrollTo`
+returns false rather than simulating. Fix: hierarchy + events in M10 if
+screen-reader UX requires; acceptance: nested list semantics with events.
+
+**ECO-01 — Website stale by 07G+07H.2 (P2, confirmed, M11).**
+`kairux-web/src/data/vision.js:12,31,96` claim 07A–07F only; zero hits for
+SafeArea/LayoutBuilder/07H/OverflowPolicy in web src; framework at 07H.2
+(170 demos). Untracked worktree guides already cover 07G accurately.
+Fix: update vision/content (EN+ES) + commit untracked guides. Acceptance:
+web claims match framework HEAD capabilities.
+
+**ECO-02 — No remotes for web/ejemplos; web worktree 32 dirty (P2, confirmed, M11).**
+`git remote -v` empty in both; web worktree risks losing untracked 07G
+guide + previews. Fix: create remotes/push when authorized; commit worktree
+after review. Acceptance: both repos have remotes and clean trees. (Audit
+phase must not push — recorded as prerequisite for M11.)
+
+**ECO-03 — Example inventories stale (P3, confirmed, M11).**
+Web content lists 4, ejemplos README 5; missing editor-vectorial (06D),
+editor-codigo (06E), dashboard (06F), discord-client (07A–07D).
+
+**ECO-04 — Template shape mirrored ×3 (P2, confirmed, M01).**
+Identical Application/AppConfig/MaterialApp template in cli
+`templates/app.rs`, web `src/lib/project.js` buildAppRs (header warns to
+update "a la par"), and 8 ejemplo apps. M01 prelude/module moves without
+shims break all three; web JS mirror fails silently (no compiler).
+Fix: compatibility re-exports at old paths in M01 + update mirror/templates
+in same phase. Acceptance: cli `new` project + web generator output +
+ejemplos build against new facade.
+
+**ECO-05 — CLI coupled only to `live_layout` (P3, confirmed, M01).**
+`kairux-cli/src/main.rs:1383` (3 fns, watch loop) + template hooks
+(`live_value`/`save_reload_state`). Fix: freeze this contract through M01
+shims. Acceptance: `kairux run android` hot-reload works post-M01.
+
+**ECO-06 — Length migration surface (P3, confirmed, M11).**
+Ejemplos `.padding(` 43 + `.spacing(` 50 + `.flex(` 13; Gallery `.spacing(`
+156 + `.child(` 684 (transitive). Fix: `From<usize>` ergonomics in M03 types;
+codemod budgeted in M11. Acceptance: counts re-grepped to zero legacy sites
+or explicitly shimmed.
+
+**ECO-07 — ui! impact binary (P3, confirmed, M02).**
+Zero current usage; additive = free, replacement = rewrite of templates/
+snippets (69 `.child(` in web snippets). Decision needed in M02 design:
+additive-only recommended. Acceptance: decision recorded; templates migrate
+only if additive contract keeps them compiling unchanged.
+
+**ECO-08 — Ejemplos don't exercise 07E/07F/07G/07H.2 (P3, confirmed, M11).**
+Grep zeros across ejemplos for Signal/Computed/TaskHub/Semantics/KeyChord/
+SafeArea/LayoutBuilder. Only framework Gallery covers them (16-line
+launcher). Fix: promote patterns into dashboard/discord when M01/M02 land.
+Acceptance: at least one ejemplo per recent phase builds against new APIs.
+
+**ECO-09 — No version pinning (P3, confirmed, M11).**
+CLI git dep `branch="main"`, depth-1 clone, hardcoded `0.1.0` in generated
+`kairux.toml`, path deps everywhere, zero tags; framework identity split
+Cargo `0.1.0` vs pseudo-version `0.0.0-1w`. Fix: tag releases, pin
+`rev=`/version in cli+templates+web. Acceptance: generated project records
+real framework version/rev.
+
+**ECO-10 — Discord header doc lag (P4, confirmed, M11).**
+`discord-client/lib/src/app.rs:1` says 07A–07C; code implements 07D.
+
+**ECO-11 — Web previews untracked/stale silently (P4, confirmed, M11).**
+`tools/widget-previews.mjs` untracked; 42 webp previews unreviewed.
+Fix: track tool; re-render on API changes; gate via web tests.
+
+**ECO-12 — Translation-only dirty READMEs (P4, confirmed, M11).**
+cli/ejemplos README diffs are ES→EN only. Bundle with ECO-01/03 content fixes.
+
