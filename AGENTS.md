@@ -83,3 +83,23 @@ Dual-licensed under `MIT OR Apache-2.0` (see `LICENSE-MIT` and
 - Preserve other people's uncommitted changes; never discard or
   overwrite work that is not yours.
 - Never push without explicit authorization in the current turn.
+
+## Zero warnings policy (permanent, M04 baseline `ce005c0`)
+
+Baseline at `ce005c0`: CPU 719 tests passed, Vulkan 762 passed,
+rustc 0 warnings, clippy 0 warnings, zero external crate
+dependencies. This is the reference HEAD for M04.
+
+- Zero warnings is an acceptance criterion for every phase:
+  `cargo check --workspace --all-targets` and
+  `cargo clippy --workspace --all-targets -- -D warnings`
+  (plus `--features vulkan`) must finish clean.
+- Do not introduce new warnings during modernization.
+- Do not use global `allow` attributes to hide problems. Lint
+  exceptions must be scoped to the item and technically justified
+  in a comment next to the attribute.
+- Do not delete functional code solely to satisfy a lint.
+- During implementation run targeted checks for the change being
+  made; reserve full suites for phase end (and whenever a change
+  touches memory, concurrency, FFI or state-corruption risk).
+

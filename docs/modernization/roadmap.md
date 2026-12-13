@@ -108,6 +108,14 @@ Layout screen re-validated at 320/393/600/840/1280 × densities 1.0/2.75.
 
 ## M04 — Reactive Component Runtime
 
+Baseline (M04 entry): HEAD `ce005c0` — CPU 719 passed, Vulkan 762
+passed, rustc/clippy zero warnings in `--workspace --all-targets`
+(default and `--features vulkan`, `-D warnings`), zero external
+crate dependencies. The zero-warnings policy is permanent
+(`AGENTS.md`). RT-01/RT-02/RT-09 were already fixed in M00.1;
+remaining M04 scope is the rest of Step 1 plus RT-22 staging.
+Secondary repositories are out of scope for M04; BrasaCine is
+explicitly out of scope.
 Goal: correct wake/invalidation semantics, then staged granular rebuilds.
 Step 1 (correctness): pending epoch (RT-01), wake-on-signal (RT-02),
 TaskHub leaks/panics/cancel/shutdown (RT-04…08, SEC-12), `Times` reset

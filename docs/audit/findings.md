@@ -193,6 +193,7 @@ register as audited; resolution status lives in the table's Status column.
 | GST-11 | Gestures | P3 | Confirmed | M05 | Hit shape is rectangle-only |
 | GST-12 | Gestures | P3 | Confirmed | M05 | Wheel units host-defined; no smooth scrolling |
 | GST-13 | Gestures | P3 | Confirmed behaviour | M05 | Scroll offset clamping on shrink is lossy |
+| GST-14 | Gestures | P3 | Confirmed | M05 | Public event/gesture enums break downstream exhaustive matches when variants are added (registered at M04 baseline) |
 | TST-F1 | Tests | P3 | Confirmed fragile | M09 | Pacing test anchors synthetic grid to real render |
 | TST-F2 | Tests | P3 | Confirmed fragile | M09 | Reactive async tests sleep-poll real threads |
 | TST-F3 | Tests | P4 | Confirmed fragility (low) | M09 | Synthetic ticks anchored at real `Instant::now()` |
@@ -214,10 +215,12 @@ register as audited; resolution status lives in the table's Status column.
 | ECO-06 | Ecosystem | P3 | Confirmed | M11 | `Length` migration touches ~109 ejemplo + 200+ Gallery sites |
 | ECO-07 | Ecosystem | P3 | **Resolved in M02** (additive-only decision kept; templates untouched) | M02 | `ui!` impact binary: additive = free, replacement = rewrite |
 | ECO-08 | Ecosystem | P3 | Confirmed | M11 | No ejemplo exercises 07E/07F/07G/07H.2 APIs |
-| ECO-09 | Ecosystem | P3 | Confirmed | M11 | No version pinning anywhere; fictional `0.1.0` in generated metadata |
+| ECO-09 | Ecosystem | P3 | Confirmed (re-registered at M04 baseline) | M11 | No version pinning anywhere; fictional `0.1.0` in generated metadata |
 | ECO-10 | Ecosystem | P4 | Confirmed | M11 | Discord header doc lags its 07D code |
 | ECO-11 | Ecosystem | P4 | Confirmed | M11 | Web widget-previews pipeline untracked, goes stale silently |
 | ECO-12 | Ecosystem | P4 | Confirmed | M11 | Dirty READMEs are translation-only |
+| ECO-13 | Ecosystem | P3 | Confirmed | M11 | Web-generated projects carry a placeholder SDK path and fail `cargo metadata` until edited (registered at M04 baseline) |
+| ECO-14 | Ecosystem | P3 | Confirmed | M11 | Generated projects are not validated (`cargo metadata` + `cargo check`) in the generation pipeline (registered at M04 baseline) |
 | A11Y-01 | Accessibility | P3 | Pending validation | M10 | TalkBack spoken validation never exercised (service absent on ROM) |
 | A11Y-02 | Accessibility | P3 | By-design absent | M10 | No AT-SPI bridge on Linux (internal tree only) |
 | A11Y-03 | Accessibility | P3 | Confirmed limitation | M10 | Flat hierarchy, no structural-change events, ScrollTo unsupported |
@@ -1220,6 +1223,15 @@ Same in VirtualList (`virtual_list.rs:225-226,431-434`).
 Fix: preserve desired offset separately from clamped applied offset, or
 document lossy policy. Acceptance: shrink-regrow restores position or docs say so.
 
+**GST-14 — Public event/gesture enum compatibility (P3, confirmed, M05).**
+Registered at the M04 baseline update (`ce005c0`). Adding variants to
+public enums (`PointerPhase::Enter/Leave` in 07G) silently broke
+downstream exhaustive matches: `editor-codigo` stopped compiling
+(E0004) until M04-baseline hygiene restored it. M05 must define the
+compatibility policy for public event/gesture enums (variant-addition
+semantics, `#[non_exhaustive]` trade-offs, downstream example checks)
+before the gesture engine grows these enums further.
+
 ### Tests
 
 **TST-F1 — Pacing test anchors to real render (P3, confirmed fragile, M09).**
@@ -1373,6 +1385,25 @@ Fix: track tool; re-render on API changes; gate via web tests.
 
 **ECO-12 — Translation-only dirty READMEs (P4, confirmed, M11).**
 cli/ejemplos README diffs are ES→EN only. Bundle with ECO-01/03 content fixes.
+
+**ECO-13 — Placeholder SDK path in web-generated projects (P3, confirmed, M11).**
+Registered at the M04 baseline update (`ce005c0`). The web generator
+(`kairux-web/src/lib/project.js`, `DEFAULT_SDK_PLACEHOLDER`) emits
+`path = "/ruta/a/tu/checkout-kairux"` in generated `Cargo.toml` /
+`kairux.toml`; a freshly generated project (observed: `~/Downloads/mi-app`)
+fails `cargo metadata` ("no matching package named `kairux`") and every
+editor diagnostic until a human edits the path. M11 must eliminate
+placeholder dependencies from web generation (real/skipped dependency,
+prompted SDK path, or vendored reference) so generated projects load.
+
+**ECO-14 — No generated-project validation (P3, confirmed, M11).**
+Registered at the M04 baseline update (`ce005c0`). Neither the web
+generator nor the CLI validates its output: neither `cargo metadata`
+nor `cargo check` runs over a freshly generated project, so placeholder
+deps (ECO-13), template API drift and broken paths ship silently.
+M11 acceptance: the generation pipeline (web + CLI) validates each
+generated project with `cargo metadata` and `cargo check` before
+presenting it as ready.
 
 ---
 
