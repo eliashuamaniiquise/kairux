@@ -1,9 +1,6 @@
-//! Punto de entrada de escritorio de una aplicación Kairux.
-//!
-//! La configuración y el contrato `Application` viven en
-//! `runtime`; este módulo solo selecciona el host nativo y
-//! adapta los argumentos de proceso (`--ppm`) al camino común
-//! de construcción y renderizado del `Runtime`.
+//! Desktop entry point. The runtime owns configuration and the `Application`
+//! contract. This module selects the native host and adapts command-line
+//! arguments to the shared build and render path.
 
 use std::{
     fs::File,
@@ -27,7 +24,7 @@ use crate::macos as native;
 use crate::windows as native;
 
 /// Loads the app configuration, selects the desktop host
-/// and accepts `--ppm archivo.ppm` to export the first view.
+/// and accepts `--ppm file.ppm` to export the first view.
 /// This is the canonical root entry (`kairux::run_app`).
 pub fn launch(application: impl Application) -> Result<(), AppError> {
     let config = application.config()?;
@@ -43,7 +40,7 @@ fn launch_inner(config: AppConfig, application: impl Application) -> Result<(), 
                 .next()
                 .filter(|_| args.next().is_none())
                 .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "usa --ppm archivo.ppm")
+                    io::Error::new(io::ErrorKind::InvalidInput, "use --ppm file.ppm")
                 })?;
             let runtime = Runtime::new(config, application)?;
             runtime
@@ -52,14 +49,13 @@ fn launch_inner(config: AppConfig, application: impl Application) -> Result<(), 
         }
         Some(_) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "argumento desconocido; usa --ppm archivo.ppm",
+            "unknown argument; use --ppm file.ppm",
         )),
     }
 }
 
-/// Renderiza el estado actual con el mismo tema y tamaño lógico usados al iniciar.
-/// Para aplicaciones con estado local usa un almacén efímero:
-/// sirve para previsualizar/exportar, no sustituye al `Runtime`.
+/// Renders the current state with startup theme and logical size. Uses an
+/// ephemeral store for preview and export, not persistent application execution.
 pub fn render_app(config: &AppConfig, application: &impl Application) -> io::Result<Frame> {
     let (width, height) = config.dimensions();
     let mut frame = Frame::new(width, height, config.theme().colors.surface)?;
@@ -88,7 +84,7 @@ pub fn run_with_config(config: AppConfig, application: impl Application) -> Resu
 pub fn run_with_config(_config: AppConfig, _application: impl Application) -> Result<(), AppError> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "run_with_config requiere un host de escritorio",
+        "run_with_config requires a desktop host",
     ))
 }
 
@@ -208,10 +204,10 @@ mod tests {
     #[test]
     fn reads_window_theme_and_font_from_app_rc() {
         let config: AppConfig =
-            "# Proyecto\ntitle = Mi aplicación\nwidth = 320\nheight = 240\nscale = 2\ntheme = dark\nfont = roboto"
+            "# Project\ntitle = My application\nwidth = 320\nheight = 240\nscale = 2\ntheme = dark\nfont = roboto"
                 .parse()
                 .unwrap();
-        assert_eq!(config.title().to_str().unwrap(), "Mi aplicación");
+        assert_eq!(config.title().to_str().unwrap(), "My application");
         assert_eq!(config.dimensions(), (320, 240));
         assert_eq!(config.scale(), 2);
         assert_eq!(config.theme().typography.family, FontFamily::Roboto);
@@ -258,7 +254,7 @@ mod tests {
             "theme = opaque",
             "scale = 100",
             "color = blue",
-            // Solo Roboto está integrada en el motor actual.
+            // Only Roboto is currently bundled.
             "font = noto",
         ] {
             assert!(invalid.parse::<AppConfig>().is_err(), "{invalid}");

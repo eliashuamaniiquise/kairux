@@ -110,11 +110,11 @@ impl RgbImage {
     }
 }
 
-/// Identificador estable y único para cada botón dentro de una vista.
+/// Stable button routing identity within a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ButtonId(pub u64);
 
-/// Identificador estable para conservar el desplazamiento de un contenedor.
+/// Stable identity for a container's retained scroll offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScrollId(pub u64);
 
@@ -169,27 +169,25 @@ pub(crate) enum Content {
         color: Color,
         style: TextStyle,
         family: FontFamily,
-        /// Ajuste de línea (defecto histórico: sin wrapping).
+        /// Line wrapping, historically disabled by default.
         wrap: TextWrap,
         align: TextAlign,
     },
     Reveal(u16, Box<View>),
-    /// Campo de edición de una línea (Fase 8.7.3): instantánea
-    /// del controlador en tiempo de construcción. El motor
-    /// mide con la misma configuración tipográfica que el
-    /// texto plano y deriva posiciones del cursor de los glifos.
+    /// Single-line editor controller snapshot at build time. The engine measures
+    /// with plain text metrics and derives cursor positions from glyphs.
     TextField {
         text: String,
         color: Color,
         placeholder: Option<String>,
         style: TextStyle,
         family: FontFamily,
-        /// `(inicio, fin)` en bytes UTF-8 (ordenados).
+        /// Ordered start and end offsets in UTF-8 bytes.
         selection: (usize, usize),
-        /// Offset del cursor si el campo está enfocado.
+        /// Cursor offset when focused.
         cursor: Option<usize>,
-        /// Desplazamiento horizontal preferido (celdas lógicas);
-        /// Engine lo clampea y garantiza el cursor visible.
+        /// Preferred horizontal offset in logical cells. The engine clamps it to
+        /// keep the cursor visible.
         scroll_x: usize,
         placeholder_color: Color,
         selection_color: Color,
@@ -214,7 +212,7 @@ pub(crate) enum Content {
     },
 }
 
-/// Una vista que puede anidarse en cualquier contenedor.
+/// A view that can be nested in any container.
 pub struct View {
     pub(crate) content: Content,
     live_region: Option<String>,
@@ -244,9 +242,8 @@ pub struct View {
     pub(crate) max_width_length: Option<super::Length>,
     pub(crate) min_height_length: Option<super::Length>,
     pub(crate) max_height_length: Option<super::Length>,
-    /// Marca de scroll virtualizado (la pone `VirtualList`):
-    /// al cambiar su offset, el Runtime reconstruye la raíz
-    /// para repoblar la ventana de filas.
+    /// Virtual scroll marker set by `VirtualList`. The runtime rebuilds to
+    /// refresh the visible row window when needed.
     pub(crate) virtualized: bool,
     /// Offscreen-layer options (group opacity / blend mode /
     /// filter) applied by the compositor around this node's
@@ -720,13 +717,13 @@ impl View {
         }
     }
 
-    /// Marca esta vista como región de scroll virtualizada.
+    /// Marks a virtual scroll region.
     pub(crate) fn mark_virtualized(mut self) -> Self {
         self.virtualized = true;
         self
     }
 
-    /// ¿Contiene esta vista una región virtualizada con este id?
+    /// Does this view contain a virtual region with this ID?
     pub fn contains_virtual_scroll(&self, id: ScrollId) -> bool {
         match &self.content {
             Content::Scroll(scroll_id, child) => {
@@ -751,20 +748,20 @@ impl View {
         self
     }
 
-    /// Fondo vertical entre dos colores.
+    /// Vertical gradient between two colors.
     pub fn gradient(mut self, top: Color, bottom: Color) -> Self {
         self.background = Some(top);
         self.gradient_end = Some(bottom);
         self
     }
 
-    /// Trazo de un píxel en el borde interior del fondo.
+    /// One-pixel stroke along the inner background edge.
     pub fn outline(mut self, color: Color) -> Self {
         self.outline = Some(color);
         self
     }
 
-    /// Sombra suave alrededor del fondo. Cero desactiva la elevación.
+    /// Soft shadow around the background. Zero disables elevation.
     pub fn elevation(mut self, depth: u8) -> Self {
         self.elevation = depth;
         self
@@ -832,19 +829,19 @@ impl View {
         self
     }
 
-    /// Capa de color del fondo mientras el botón está presionado.
+    /// Background overlay while pressed.
     pub fn pressed_overlay(mut self, color: Color, coverage: u8) -> Self {
         self.pressed_overlay = Some((color, coverage));
         self
     }
 
-    /// Radio de las esquinas del fondo, en píxeles.
+    /// Background corner radius in pixels.
     pub fn rounded(mut self, radius: usize) -> Self {
         self.radius = radius;
         self
     }
 
-    /// Limita el ancho del contenido de un contenedor vertical con scroll y lo centra.
+    /// Centers and limits the content width of a vertical scroll container.
     pub fn content_max_width(mut self, width: usize) -> Self {
         self.content_max_width = Some(width);
         self
@@ -855,29 +852,27 @@ impl View {
         self
     }
 
-    /// Reparte el espacio adicional del eje principal según este peso.
-    /// Un peso de cero conserva el tamaño intrínseco.
+    /// Weight for sharing extra main-axis space. Zero preserves intrinsic size.
     pub fn flex(mut self, weight: u32) -> Self {
         self.flex = weight;
         self
     }
 
-    /// Estira los hijos de una fila o columna en el eje transversal.
-    /// Equivale a `cross_alignment(CrossAxisAlignment::Stretch)`.
+    /// Stretches row or column children across the cross axis. Equivalent to
+    /// `cross_alignment(CrossAxisAlignment::Stretch)`.
     pub fn stretch(mut self) -> Self {
         self.stretch = true;
         self.cross_alignment = CrossAxisAlignment::Stretch;
         self
     }
 
-    /// Distribución a lo largo del eje principal cuando sobra
-    /// espacio y ningún hijo tiene `flex` que lo consuma.
+    /// Main-axis distribution of spare space not consumed by flexible children.
     pub fn main_alignment(mut self, alignment: MainAxisAlignment) -> Self {
         self.main_alignment = alignment;
         self
     }
 
-    /// Posición de los hijos en el eje transversal.
+    /// Cross-axis alignment of children.
     pub fn cross_alignment(mut self, alignment: CrossAxisAlignment) -> Self {
         self.cross_alignment = alignment;
         self.stretch = alignment == CrossAxisAlignment::Stretch;
@@ -1018,7 +1013,8 @@ pub fn row(children: impl IntoIterator<Item = View>) -> View {
     ))
 }
 
-/// Coloca los hijos en fila si caben en el ancho disponible y en columna si no.
+/// Places children in a row when they fit the available width, otherwise a
+/// column.
 pub fn row_or_column(children: impl IntoIterator<Item = View>) -> View {
     View::new(Content::Stack(
         Flow::RowOrColumn,
@@ -1026,13 +1022,13 @@ pub fn row_or_column(children: impl IntoIterator<Item = View>) -> View {
     ))
 }
 
-/// Recorta el hijo al área visible y permite recorrerlo verticalmente.
-/// En una columna, usa `flex` para asignarle altura. Como raíz ocupa el búfer.
+/// Clips the child to a vertically scrollable viewport. Assign height with `flex`
+/// inside a column. At the root it fills the buffer.
 pub fn vertical_scroll(id: ScrollId, child: View) -> View {
     View::new(Content::Scroll(id, Box::new(child)))
 }
 
-/// Un botón con contenido personalizable, incluidos otros componentes de presentación.
+/// A button with custom content, including other presentation components.
 pub fn button(id: ButtonId, child: View) -> View {
     // Semantics (Phase 07G): a direct text child becomes
     // the button's accessible label. Deeper content gets

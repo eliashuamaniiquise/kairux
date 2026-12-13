@@ -51,11 +51,11 @@ impl DemoState {
             ],
             move || {
                 let who = name2.get();
-                let who = if who.is_empty() { "nadie" } else { &who };
+                let who = if who.is_empty() { "nobody" } else { &who };
                 let value = counter2.get();
                 format!(
-                    "{who} tiene {value} ({})",
-                    if value % 2 == 0 { "par" } else { "impar" }
+                    "{who} has {value} ({})",
+                    if value % 2 == 0 { "even" } else { "odd" }
                 )
             },
         );
@@ -86,9 +86,9 @@ impl DemoState {
                 std::thread::sleep(Duration::from_millis(10));
             }
             if fail {
-                Err("falló a propósito".to_string())
+                Err("intentional failure".to_string())
             } else {
-                Ok("hecho".to_string())
+                Ok("done".to_string())
             }
         });
         *self
@@ -271,11 +271,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .child(keyed_counters(theme, ctx))
         .child(section(
             theme,
-            "Contador reactivo y derivado",
-            "El valor derivado se recalcula solo cuando cambia una dependencia; los updates iguales no notifican.",
+            "Reactive counter and computed value",
+            "The computed value changes with its dependencies. Setting an equal value sends no notification.",
             Column::new()
                 .spacing(6)
-                .child(wrapped_text(theme, format!("Contador: {count}")))
+                .child(wrapped_text(theme, format!("Count: {count}")))
                 .child(theme.styled_text(
                     derived_text,
                     theme.typography.body,
@@ -288,61 +288,61 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                             button(1200, "+1", ComponentVariant::Primary),
                             button(1201, "-1", ComponentVariant::Secondary),
                             button(1202, "Batch +3", ComponentVariant::Ghost),
-                            button(1203, "Nombre", ComponentVariant::Ghost),
-                            button(1204, "Sin nombre", ComponentVariant::Ghost),
+                            button(1203, "Set name", ComponentVariant::Ghost),
+                            button(1204, "Clear name", ComponentVariant::Ghost),
                         ],
                     ),
                 ),
         ))
         .child(section(
             theme,
-            "Tarea en segundo plano",
-            "La interfaz no bloquea: Loading inmediato, resultado al despertar el Runtime, cancelación cooperativa.",
+            "Background task",
+            "Loading appears immediately. Completion wakes the runtime. Cancellation is cooperative.",
             Column::new()
                 .spacing(6)
-                .child(wrapped_text(theme, format!("Estado async: {async_label}")))
+                .child(wrapped_text(theme, format!("Task state: {async_label}")))
                 .child(
                     responsive_row(
                         ctx,
                         vec![
-                            button(1210, "Tarea OK", ComponentVariant::Primary),
-                            button(1211, "Tarea error", ComponentVariant::Danger),
-                            button(1212, "Cancelar", ComponentVariant::Ghost),
+                            button(1210, "Run task", ComponentVariant::Primary),
+                            button(1211, "Fail task", ComponentVariant::Danger),
+                            button(1212, "Cancel", ComponentVariant::Ghost),
                         ],
                     ),
                 ),
         ))
         .child(section(
             theme,
-            "Servicio compartido (subárbol)",
-            "La misma instancia se resuelve dentro del scope; fuera no existe (sin contenedor global).",
+            "Shared service in a subtree",
+            "The service is shared inside this scope and unavailable at the root.",
             Column::new()
                 .spacing(6)
                 .child(wrapped_text(theme, format!(
-                    "Hits en scope: {} · servicio en raíz visible: {root_service}",
+                    "Scoped hits: {} · visible at root: {root_service}",
                     service_hits.unwrap_or(0)
                 )))
                 .child(button(
                     1213,
-                    "Golpear servicio",
+                    "Call service",
                     ComponentVariant::Secondary,
                 )),
         ))
         .child(section(
             theme,
-            "Navegación con estado persistente",
-            "Detail es una ruta empujada del Navigator; contador y tarea sobreviven al ir y volver.",
+            "Navigation with persistent state",
+            "Push the Detail route and return. The counter and task survive both transitions.",
             Column::new()
                 .spacing(6)
                 .child(wrapped_text(theme, format!(
-                    "Pantalla actual: {}",
+                    "Current screen: {}",
                     if on_detail { "Detail" } else { "Root" }
                 )))
                 .child(
                     Row::new()
                         .spacing(8)
                         .child(button(1214, "Push Detail", ComponentVariant::Primary))
-                        .child(button(1215, "Pop (o Back)", ComponentVariant::Ghost)),
+                        .child(button(1215, "Pop (or Back)", ComponentVariant::Ghost)),
                 ),
         ))
         .build()

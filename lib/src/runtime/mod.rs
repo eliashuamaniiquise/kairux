@@ -1,18 +1,10 @@
-//! Runtime de Kairux: configuración, contrato de aplicación y
-//! coordinación común de ejecución.
-//!
-//! `Runtime` es propietario de la instancia de `Application`,
-//! del `Frame` persistente (y con él del `FontManager` y su
-//! caché) y de la vista raíz actual. Los hosts nativos solo
-//! traducen eventos del sistema operativo a los métodos de
-//! interacción del runtime y presentan `runtime.frame()`; no
-//! recrean la lógica de clicks, scroll ni reconstrucción, que
-//! vive aquí y delega en los contratos existentes de `Frame`.
-//!
-//! Dependencias: Runtime consume Engine (`Frame`), Core
-//! (`View`, `Color`, IDs) y Material (`MaterialTheme` en la
-//! configuración). Core, Typography y Engine no dependen de
-//! Runtime, y Runtime no depende de plataformas concretas.
+//! Kairux runtime: application configuration, lifecycle and execution. Owns the
+//! application, persistent frame (including the font manager and its cache) and
+//! current root view. Native hosts translate operating system events and present
+//! frames. Interaction, scrolling and rebuilds use existing frame contracts here.
+//! The runtime depends on core, the engine and Material configuration, never a
+//! specific platform. Core, typography and the engine do not depend on the
+//! runtime.
 
 mod async_task;
 mod constructor;
@@ -54,7 +46,7 @@ use crate::widgets::{
 };
 use crate::{ButtonId, FontFamily, Frame, View, material::MaterialTheme};
 
-/// Configuración de arranque de una aplicación.
+/// Application startup configuration.
 pub struct AppConfig {
     title: CString,
     width: usize,
@@ -157,31 +149,31 @@ impl FromStr for AppConfig {
             let invalid = |message: &str| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("app.rc, línea {}: {message}", index + 1),
+                    format!("app.rc, line {}: {message}", index + 1),
                 )
             };
             let (key, value) = line
                 .split_once('=')
-                .ok_or_else(|| invalid("usa clave = valor"))?;
+                .ok_or_else(|| invalid("use key = value"))?;
             let key = key.trim();
             let value = value.trim();
             if !seen.insert(key) {
-                return Err(invalid("clave repetida"));
+                return Err(invalid("duplicate key"));
             }
             let dimension = || {
                 value
                     .parse::<usize>()
                     .ok()
                     .filter(|&n| n > 0)
-                    .ok_or_else(|| invalid("se requiere un entero positivo"))
+                    .ok_or_else(|| invalid("expected a positive integer"))
             };
             match key {
                 "title" => {
                     if value.is_empty() {
-                        return Err(invalid("el título está vacío"));
+                        return Err(invalid("empty title"));
                     }
                     config.title = CString::new(value)
-                        .map_err(|_| invalid("el título contiene un carácter nulo"))?;
+                        .map_err(|_| invalid("title contains a null character"))?;
                 }
                 "width" => config.width = dimension()?,
                 "height" => config.height = dimension()?,
@@ -189,19 +181,19 @@ impl FromStr for AppConfig {
                 "theme" => match value {
                     "light" => dark = false,
                     "dark" => dark = true,
-                    _ => return Err(invalid("theme admite light o dark")),
+                    _ => return Err(invalid("theme accepts light or dark")),
                 },
                 "font" => match value {
                     "roboto" => font = FontFamily::Roboto,
-                    _ => return Err(invalid("font admite roboto")),
+                    _ => return Err(invalid("font accepts roboto")),
                 },
                 "backend" => match value {
                     "auto" => config.backend_preference = crate::BackendPreference::Auto,
                     "cpu" => config.backend_preference = crate::BackendPreference::Cpu,
                     "gpu" => config.backend_preference = crate::BackendPreference::Gpu,
-                    _ => return Err(invalid("backend admite auto, cpu o gpu")),
+                    _ => return Err(invalid("backend accepts auto, cpu or gpu")),
                 },
-                _ => return Err(invalid("clave desconocida")),
+                _ => return Err(invalid("unknown key")),
             }
         }
         if [config.width, config.height].into_iter().any(|side| {
@@ -210,7 +202,7 @@ impl FromStr for AppConfig {
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "app.rc: las dimensiones de la ventana con la escala aplicada exceden 32767 píxeles",
+                "app.rc: scaled window dimensions exceed 32767 pixels",
             ));
         }
         config.theme = if dark {
@@ -223,32 +215,26 @@ impl FromStr for AppConfig {
     }
 }
 
-/// Raíz de una aplicación. La implementación conserva el estado entre clics.
+/// Application root. Implementations retain state between clicks.
 pub trait Application {
-    /// Ajustes iniciales. Implementa este método si la app tiene valores propios.
+    /// Override to supply custom startup settings.
     fn config(&self) -> io::Result<AppConfig> {
         Ok(AppConfig::default())
     }
 
     fn build(&self, theme: &MaterialTheme) -> View;
 
-    /// Construcción con contexto de estado local (Fase 8.2).
-    /// Por defecto delega en `build`, así que los
-    /// implementadores actuales no cambian. Las aplicaciones
-    /// con componentes `StatefulWidget` (p. ej. `CounterWidget`)
-    /// sobrescriben este método y construyen los componentes
-    /// con `ctx`; el `Runtime` les garantiza persistencia del
-    /// estado entre reconstrucciones y reanuda la GC solo tras
-    /// construcciones sin error (ver `widgets::state`).
+    /// Builds with local state (Phase 8.2). Defaults to `build`. Override for
+    /// stateful components that claim state through `ctx`. The runtime preserves
+    /// claimed state across builds and reclaims absent keys after successful
+    /// builds only.
     fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
         let _ = ctx;
         self.build(theme)
     }
 
-    /// Avanza el trabajo temporal de la aplicación (anima sus
-    /// `Transition` con el `elapsed` real desde el tick anterior).
-    /// Devuelve si la interfaz cambió y si sigue necesitando
-    /// ticks. Por defecto no hace nada.
+    /// Advances transitions by elapsed time since the previous tick. Reports
+    /// visual changes and whether more ticks are needed. Defaults to no work.
     fn tick(&mut self, _elapsed: Duration) -> TickOutcome {
         TickOutcome::default()
     }
@@ -272,14 +258,14 @@ pub trait Application {
         None
     }
 
-    /// Estado que el host Android de desarrollo conserva entre reinstalaciones.
-    /// La aplicación define el formato y decide qué valores guarda.
+    /// State preserved by the Android development host across installations.
+    /// Applications own the format and choose which values to save.
     fn save_reload_state(&self) -> Option<Vec<u8>> {
         None
     }
 
-    /// Restaura el estado antes de construir la primera vista. Ignora versiones
-    /// incompatibles del formato para poder seguir trabajando tras un cambio.
+    /// Restores state before the first build. Ignore incompatible versions to
+    /// allow continued development after format changes.
     fn restore_reload_state(&mut self, _bytes: &[u8]) {}
 
     /// Current value of a binding in a declarative live layout.
@@ -310,29 +296,21 @@ pub trait Application {
         None
     }
 
-    /// La aplicación acaba de suspenderse. Se invoca una sola
-    /// vez por transición Active → Suspended, con el estado
-    /// del runtime ya actualizado; solo recibe `&mut self`, así
-    /// que no puede alterar el ciclo de vida ajeno.
+    /// Called once after each Active to Suspended transition. Receives only the
+    /// application, without runtime lifecycle access.
     fn on_pause(&mut self) {}
 
-    /// La aplicación acaba de reanudarse (Suspended → Active).
+    /// Called after resuming from suspension.
     fn on_resume(&mut self) {}
 
-    /// La aplicación acaba de terminar. Una única vez por
-    /// transición a `Terminated`; terminar no destruye el
-    /// runtime, que sigue poseyendo sus recursos hasta `Drop`.
+    /// Called once on termination. The runtime continues to own resources until
+    /// drop.
     fn on_terminate(&mut self) {}
 }
 
-/// Coordinador de ejecución de una aplicación Kairux.
-///
-/// Posee la configuración, la instancia de la aplicación, el
-/// `Frame` persistente y la vista raíz vigente. La primera
-/// vista se construye y renderiza al crearlo; tras un click
-/// aceptado la raíz se reconstruye sin renderizar, y el host
-/// decide cuándo llamar a `render` (misma secuencia que los
-/// hosts nativos antes de esta extracción).
+/// Coordinates application execution. Owns configuration, application, persistent
+/// frame and current root. Creation builds and renders the initial view. Accepted
+/// clicks may rebuild immediately; the host schedules rendering.
 fn backend_requested_name(preference: crate::BackendPreference) -> String {
     match preference {
         crate::BackendPreference::Auto => "auto".to_string(),
@@ -434,53 +412,40 @@ pub struct Runtime<A: Application> {
     /// Overlay keyboard occlusion in logical px (Phase 07C;
     /// hosts that do not resize report it here).
     keyboard_height: f32,
-    /// Estado local de componentes (`widgets::state`), propiedad
-    /// del runtime: sobrevive a reconstrucciones y a la
-    /// suspensión; se libera con el `Drop` del runtime.
+    /// Runtime-owned local state survives rebuilds and suspension until
+    /// reclamation or runtime drop.
     store: StateStore,
-    /// Asociaciones botón→estado de la última construcción
-    /// aplicada. Se sustituyen atómicamente tras cada build
-    /// exitoso; un build con error conserva las anteriores.
+    /// Click bindings replaced atomically on successful builds.
     bindings: Vec<ButtonBinding>,
-    /// Asociaciones de puntero (captura) de la última
-    /// construcción aplicada; sustitución atómica como las de click.
+    /// Pointer capture bindings from the last applied build.
     pointer_bindings: Vec<PointerBinding>,
-    /// Bindings de edición dirigidos por foco (TextField).
+    /// Focus-directed text editing bindings.
     text_bindings: Vec<crate::widgets::TextBinding>,
-    /// Back handlers de la última construcción aplicada
-    /// (Phase 07D); se invocan en orden inverso al registro.
+    /// Back handlers invoked in reverse registration order.
     back_bindings: Vec<BackBinding>,
-    /// Generación de sesión IME: se incrementa al cambiar el
-    /// editor enfocado o al recrear la conexión.
+    /// IME session generation changes with the focused editor or a recreated
+    /// connection.
     ime_session: u64,
     ime_target_generation: u64,
     ime_last_editor: Option<WidgetKey>,
-    /// Error del último rebuild disparado por un click vía la
-    /// API `bool` (`pointer_up`), recuperable con
-    /// `take_build_error`. `flush`/`rebuild`/`dispatch` lo
-    /// devuelven directamente en su `Result`.
+    /// Last click rebuild error from `pointer_up`, retrieved through
+    /// `take_build_error`. `flush`, `rebuild` and `dispatch` return errors
+    /// directly.
     last_build_error: Option<StateError>,
-    /// Ventanas construidas por listas virtuales en la última
-    /// construcción aplicada (para no reconstruir al desplazar
-    /// dentro de la misma ventana).
+    /// Last applied virtual list windows. Scrolling within a window can skip
+    /// rebuilding.
     virtual_windows: std::collections::HashMap<crate::ScrollId, VirtualWindow>,
-    /// Captura de puntero activa: `(ButtonId, WidgetKey)` del
-    /// binding que recibió el Down. Si un rebuild cambia la
-    /// clave bajo el mismo botón, la captura se cancela sin
-    /// transferir el gesto a otro registro.
+    /// Active capture identity from pointer down. A replacement key on the same
+    /// button cancels capture instead of transferring the gesture.
     capture_session: Option<(ButtonId, WidgetKey)>,
-    /// Gestor de foco lógico (registro de la última
-    /// construcción aplicada + destino enfocado).
+    /// Logical focus manager: applied registry and focused destination.
     focus: focus::FocusManager,
-    /// Error del último comando de foco vía `pointer_up`.
+    /// Last focus command error from `pointer_up`.
     last_focus_error: Option<FocusError>,
 }
 
-/// Construye la raíz con un almacén dado y aplica la
-/// construcción solo si no registró errores (GC incluida).
-/// Shared Runtime-owned inputs installed into each build
-/// context (Phase 07E): invalidation slot, task hub and
-/// app-scoped services.
+/// Shared runtime inputs installed in each build context: invalidation slot, task
+/// hub, app services and interaction snapshots.
 struct BuildShared {
     pending: std::sync::Arc<std::sync::Mutex<PendingSlot>>,
     dirty: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<usize>>>,
@@ -565,8 +530,7 @@ impl<A: Application> Runtime<A> {
         &mut self.application
     }
 
-    /// Frame persistente; su `FontManager` y su caché sobreviven
-    /// entre renders mientras viva el runtime.
+    /// Persistent frame retaining the font manager and cache across renders.
     pub fn frame(&self) -> &Frame {
         &self.frame
     }
@@ -577,14 +541,14 @@ impl<A: Application> Runtime<A> {
         &mut self.frame
     }
 
-    /// Libera la caché de glifos (p. ej. ante `onLowMemory` de
-    /// Android); las fuentes registradas no se tocan.
+    /// Releases cached glyphs without unregistering fonts, for example on Android
+    /// low memory notifications.
     pub fn clear_glyph_cache(&mut self) {
         self.frame.typography_mut().clear_cache();
         self.frame.release_gpu_caches();
     }
 
-    /// Vista raíz vigente (reconstruida tras cada click aceptado).
+    /// Currently applied root view.
     pub fn root(&self) -> &View {
         &self.root
     }
@@ -593,7 +557,7 @@ impl<A: Application> Runtime<A> {
         self.frame.dimensions()
     }
 
-    /// Dimensiones físicas del búfer presentado.
+    /// Physical dimensions of the presented buffer.
     pub fn pixel_dimensions(&self) -> (usize, usize) {
         self.frame.pixel_dimensions()
     }
@@ -602,28 +566,23 @@ impl<A: Application> Runtime<A> {
         self.frame.pixels()
     }
 
-    /// Tamaño intrínseco de la raíz vigente, con las mismas
-    /// métricas que el pintado.
+    /// Intrinsic root size measured with the same metrics used to paint.
     pub fn intrinsic_size(&self) -> Result<(usize, usize), FontManagerError> {
         self.frame.intrinsic_size(&self.root)
     }
 
-    /// Renderiza la raíz vigente en el frame persistente.
-    ///
-    /// Si había una invalidación `Paint` pendiente, queda
-    /// satisfecha; una `Rebuild` permanece (esta llamada no
-    /// reconstruye). Si el render falla, la invalidación se
-    /// conserva tal cual.
+    /// Renders the current root into the persistent frame. Success satisfies
+    /// pending paint but not rebuild requests. Failure preserves pending work.
     fn ensure_active(&self, action: &str) -> io::Result<()> {
         match self.lifecycle {
             LifecycleState::Active => Ok(()),
             LifecycleState::Suspended => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("runtime suspendido: no se puede {action}"),
+                format!("runtime suspended: cannot {action}"),
             )),
             LifecycleState::Terminated => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("runtime terminado: no se puede {action}"),
+                format!("runtime terminated: cannot {action}"),
             )),
         }
     }
@@ -632,7 +591,7 @@ impl<A: Application> Runtime<A> {
         if self.lifecycle == LifecycleState::Terminated {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("runtime terminado: no se puede {action}"),
+                format!("runtime terminated: cannot {action}"),
             ));
         }
         Ok(())
@@ -642,9 +601,8 @@ impl<A: Application> Runtime<A> {
         self.render_at(None)
     }
 
-    /// Render con instante de frame explícito (o el actual si
-    /// es `None`): registra el frame en el scheduler solo si
-    /// el render tuvo éxito.
+    /// Renders at a supplied instant or now. Only successful renders advance the
+    /// scheduler.
     fn render_at(&mut self, at: Option<Instant>) -> io::Result<()> {
         self.render_revealing(at, None)
     }
@@ -654,7 +612,7 @@ impl<A: Application> Runtime<A> {
         at: Option<Instant>,
         target: Option<ButtonId>,
     ) -> io::Result<()> {
-        self.ensure_active("renderizar")?;
+        self.ensure_active("render")?;
         let epoch = self.pending_epoch();
         self.sync_frame_layout_inputs();
         if let Some(mode) = self.application.vector_raster_mode() {
@@ -676,16 +634,16 @@ impl<A: Application> Runtime<A> {
         Ok(())
     }
 
-    /// Reconstruye la raíz desde la aplicación y la renderiza.
-    /// Satisface cualquier invalidación pendiente si tiene éxito.
+    /// Rebuilds and renders the application root, consuming pending work on
+    /// success.
     pub fn rebuild(&mut self) -> io::Result<()> {
         self.rebuild_after_viewport_change(false)
     }
 
-    /// Tras reducir el área visible, permite revelar el editor activo en
-    /// los contenedores de scroll que lo envuelven, antes de presentar.
+    /// Optionally reveals the active editor inside its scroll containers before
+    /// presenting a smaller viewport.
     pub fn rebuild_after_viewport_change(&mut self, reveal_editor: bool) -> io::Result<()> {
-        self.ensure_active("reconstruir")?;
+        self.ensure_active("rebuild")?;
         let epoch = self.pending_epoch();
         self.rebuild_root().map_err(state_io)?;
         let target = reveal_editor.then(|| self.active_editor_button()).flatten();
@@ -706,10 +664,10 @@ impl<A: Application> Runtime<A> {
             .button_id
     }
 
-    /// Reconstruye con el nuevo viewport y anima el scroll del editor.
-    /// El host notifica el cierre para recuperar los offsets anteriores.
+    /// Rebuilds for a keyboard viewport change and animates editor scrolling. The
+    /// host reports dismissal to restore previous offsets.
     pub fn rebuild_for_keyboard(&mut self, open: bool, now: Instant) -> io::Result<()> {
-        self.ensure_active("actualizar el área del teclado")?;
+        self.ensure_active("update the keyboard area")?;
         // Phase 07C: builds during this rebuild already see
         // the keyboard state in their viewport snapshot. On
         // resized hosts the frame has already shrunk, so the
@@ -741,22 +699,20 @@ impl<A: Application> Runtime<A> {
         Ok(())
     }
 
-    /// Estado de ciclo de vida vigente.
+    /// Current lifecycle state.
     pub fn lifecycle_state(&self) -> LifecycleState {
         self.lifecycle
     }
 
-    /// `true` solo en estado `Active`.
+    /// True only while active.
     pub fn is_active(&self) -> bool {
         self.lifecycle == LifecycleState::Active
     }
 
-    /// Suspende la aplicación: cancela la pulsación activa y
-    /// conserva aplicación, raíz, frame, `FontManager`, caché
-    /// tipográfica e invalidaciones pendientes. GPU caches
-    /// are released for memory relief and recreated lazily
-    /// on resume (06F). Idempotente en suspensión; error si
-    /// el runtime ya terminó.
+    /// Suspends the application and cancels the active press. Preserves
+    /// application, root, frame, fonts, typography cache and pending
+    /// invalidations. GPU caches are released and recreated lazily on resume.
+    /// Idempotent unless terminated.
     pub fn pause(&mut self) -> io::Result<()> {
         match self.lifecycle {
             LifecycleState::Active => {
@@ -775,7 +731,7 @@ impl<A: Application> Runtime<A> {
             }
             LifecycleState::Suspended => Ok(()),
             LifecycleState::Terminated => {
-                self.ensure_not_terminated("pausar")?;
+                self.ensure_not_terminated("suspend")?;
                 unreachable!("ensure_not_terminated rejects Terminated")
             }
         }
@@ -793,7 +749,7 @@ impl<A: Application> Runtime<A> {
             }
             LifecycleState::Active => Ok(()),
             LifecycleState::Terminated => {
-                self.ensure_not_terminated("reanudar")?;
+                self.ensure_not_terminated("resume")?;
                 unreachable!("ensure_not_terminated rejects Terminated")
             }
         }
@@ -819,7 +775,7 @@ impl<A: Application> Runtime<A> {
         }
     }
 
-    /// Invalidación pendiente de aplicar con `flush`.
+    /// Invalidation pending the next flush.
     pub fn pending_invalidation(&self) -> Invalidation {
         self.pending_now()
     }
@@ -896,9 +852,8 @@ impl<A: Application> Runtime<A> {
         delivered
     }
 
-    /// Solicita reconstruir la raíz y renderizarla en el
-    /// próximo `flush`. Varias solicitudes se agrupan en una
-    /// sola reconstrucción y un solo render.
+    /// Requests a root rebuild and render at the next flush. Multiple requests
+    /// coalesce into a single rebuild and render.
     pub fn invalidate(&mut self) {
         self.merge_pending(Invalidation::Rebuild);
     }
@@ -1091,13 +1046,13 @@ impl<A: Application> Runtime<A> {
         CursorKind::Default
     }
 
-    /// Solicita repintar la raíz vigente sin reconstruirla.
+    /// Requests a repaint without rebuilding.
     pub fn request_redraw(&mut self) {
         self.merge_pending(Invalidation::Paint);
     }
 
-    /// Actualiza texto en el árbol existente y conserva el cambio en futuras
-    /// composiciones por eventos, sin volver a ejecutar `Application::build`.
+    /// Updates text in place without calling `Application::build` and preserves
+    /// the patch across event-driven compositions.
     pub fn patch_live_text(&mut self, before: &str, after: &str) -> bool {
         if self.root.count_live_text(before) != 1 || self.root.count_live_text(after) != 0 {
             return false;
@@ -1118,7 +1073,7 @@ impl<A: Application> Runtime<A> {
         let region = self
             .root
             .find_live_region(name)
-            .ok_or_else(|| format!("la región {name} no está en la vista activa"))?;
+            .ok_or_else(|| format!("region {name} is missing from the active view"))?;
         *region = layout
             .build(self.config.theme(), |key| self.application.live_value(key))
             .live_region(name);
@@ -1205,12 +1160,8 @@ impl<A: Application> Runtime<A> {
         let mut staged_root: Option<View> = None;
         let mut staged_outcome: Option<BuildOutcome> = None;
         let mut builder_corrections = 0u8;
-        // Como máximo tres pasadas: si la validación del foco
-        // libera el destino (ya no existe o está deshabilitado),
-        // se reconstruye una vez más para que la raíz aplicada
-        // ya refleje el foco liberado en este mismo frame; y una
-        // pasada extra cuando los LayoutBuilder (07H.2) cambian
-        // sus constraints locales tras la medición.
+        // At most three passes to settle released focus and changes to local
+        // LayoutBuilder constraints after measurement.
         for _pass in 0..3 {
             let focused = staged_focus.focused().cloned();
             let build_started = Instant::now();
@@ -1377,7 +1328,7 @@ impl<A: Application> Runtime<A> {
     }
 
     fn dispatch_inner(&mut self, event: Event) -> io::Result<EventOutcome> {
-        self.ensure_not_terminated("procesar eventos")?;
+        self.ensure_not_terminated("process events")?;
         let suspended = self.lifecycle == LifecycleState::Suspended;
         if !suspended {
             self.drain_async();
@@ -1442,9 +1393,8 @@ impl<A: Application> Runtime<A> {
             } if !suspended => {
                 let (render_needed, rebuilt) = self.pointer_up_inner(x, y);
                 if let Some(error) = self.last_build_error.take() {
-                    // La raíz anterior se conserva; el error se
-                    // devuelve como Err de dispatch (y no queda
-                    // también en take_build_error).
+                    // Keep the applied root and return the error through dispatch
+                    // only.
                     return Err(state_io(error));
                 }
                 EventOutcome::new(render_needed, rebuilt)
@@ -1568,10 +1518,9 @@ impl<A: Application> Runtime<A> {
                 if let Some(scroll_id) = scrolled_id
                     && self.root.contains_virtual_scroll(scroll_id)
                 {
-                    // Lista virtual: repoblar la ventana solo si
-                    // el nuevo offset exige filas no construidas.
-                    // Dentro de la ventana ya construida basta
-                    // repintar (el compositor traduce el contenido).
+                    // Repopulate virtual rows only when scrolling outside the
+                    // built window. Inside the window the compositor translates
+                    // content during repaint.
                     let new_offset = self
                         .frame
                         .scroll_offsets_snapshot()
@@ -1597,8 +1546,8 @@ impl<A: Application> Runtime<A> {
                 }
                 EventOutcome::new(changed, rebuilt)
             }
-            // Entrada en suspensión y RedrawRequested ya tratado:
-            // sin efecto y sin render, sin perder invalidaciones.
+            // Ignore suspended input and handled redraws while preserving pending
+            // invalidations.
             _ => EventOutcome::default(),
         };
         Ok(outcome)

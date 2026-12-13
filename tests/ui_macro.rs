@@ -38,11 +38,11 @@ impl Application for SketchApp {
                 spacing: 12.0,
                 padding: 16.0,
 
-                Text("Bienvenido") {
+                Text("Welcome") {
                     font_size: 28.0
                 }
 
-                Button("Comenzar") {
+                Button("Start") {
                     on_click: START
                 }
             }
@@ -87,30 +87,30 @@ fn ui_expansion_matches_builder_pixels() {
         Column {
             spacing: 6.0,
             padding: 8.0,
-            Text("Hola mundo") { font_size: 18.0 }
+            Text("Hello world") { font_size: 18.0 }
             Row {
                 spacing: 4.0,
-                Button("Uno") { on_click: START }
-                Button("Dos") {}
+                Button("One") { on_click: START }
+                Button("Two") {}
             }
             SafeArea {
                 minimum_all: 6.0,
-                Text("seguro") {}
+                Text("safe") {}
             }
         }
     };
     let via_builders = Column::new()
         .spacing(6)
         .padding(8)
-        .child(Text::new("Hola mundo").size(18.0))
+        .child(Text::new("Hello world").size(18.0))
         .child(
             Row::new()
                 .spacing(4)
-                .child(Button::new("Uno").on_click(START))
-                .child(Button::new("Dos")),
+                .child(Button::new("One").on_click(START))
+                .child(Button::new("Two")),
         )
         .child(
-            SafeArea::new(Text::new("seguro")).minimum_all(6),
+            SafeArea::new(Text::new("safe")).minimum_all(6),
         )
         .build();
     let mut a = Frame::new(240, 200, Color(0, 0, 0)).unwrap();
@@ -131,16 +131,16 @@ impl Application for CtxApp {
         ui!(ctx;
             Column {
                 spacing: 8.0,
-                Text("Nivel") {}
+                Text("Level") {}
                 Slider(WidgetKey::new("ui-test", "s1"), ButtonId(9)) {
                     range: (0.0, 100.0),
                     initial: 25.0,
                     step: 5.0,
                 }
                 if true {
-                    Text("siempre") {}
+                    Text("always") {}
                 } else {
-                    Text("nunca") {}
+                    Text("never") {}
                 }
                 for i in 0..3 {
                     Text(format!("item {i}")) {}
@@ -167,8 +167,8 @@ fn ctx_form_stateful_and_control_flow() {
         .iter()
         .filter_map(|n| n.label.clone())
         .collect();
-    assert!(labels.iter().any(|l| l == "siempre"));
-    assert!(!labels.iter().any(|l| l == "nunca"));
+    assert!(labels.iter().any(|l| l == "always"));
+    assert!(!labels.iter().any(|l| l == "never"));
     for i in 0..3 {
         assert!(labels.iter().any(|l| l == &format!("item {i}")));
     }
@@ -211,8 +211,8 @@ fn chip2(label: &str) -> View {
 fn custom_components_participate_in_ui() {
     let tree = ui! {
         Column {
-            Badge2("hola") {}
-            chip2("vale") {}
+            Badge2("hello") {}
+            chip2("okay") {}
         }
     };
     let mut frame = Frame::new(200, 120, Color(0, 0, 0)).unwrap();
@@ -222,8 +222,8 @@ fn custom_components_participate_in_ui() {
         .iter()
         .filter_map(|n| n.label.clone())
         .collect();
-    assert!(labels.iter().any(|l| l == "hola"), "{labels:?}");
-    assert!(labels.iter().any(|l| l == "vale"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "hello"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "okay"), "{labels:?}");
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn prop_values_method_calls_and_if_expressions() {
             Container {
                 background: Color(10, 20, 30).mix(Color(200, 40, 40), 128),
                 padding: 6.0,
-                Text("mezcla") { color: if flag { Color(1, 2, 3) } else { Color(9, 9, 9) } }
+                Text("blend") { color: if flag { Color(1, 2, 3) } else { Color(9, 9, 9) } }
             }
         }
     };
@@ -289,7 +289,7 @@ fn prop_values_method_calls_and_if_expressions() {
             Container::new()
                 .background(Color(10, 20, 30).mix(Color(200, 40, 40), 128))
                 .padding(6)
-                .child(Text::new("mezcla").color(Color(1, 2, 3))),
+                .child(Text::new("blend").color(Color(1, 2, 3))),
         )
         .build();
     let mut a = Frame::new(200, 100, Color(0, 0, 0)).unwrap();

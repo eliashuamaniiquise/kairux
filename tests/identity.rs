@@ -1,10 +1,6 @@
-//! Fase 8.2: identidad estable (`WidgetKey`) y estado local
-//! persistente propiedad del `Runtime`.
-//!
-//! Consumidor real: una aplicación con tres `CounterWidget`
-//! (claves explícitas) más botones de control para reordenar,
-//! insertar, eliminar y cambiar propiedades, todo sobre el
-//! mismo `View`/Engine de siempre.
+//! Phase 8.2: stable `WidgetKey` identity and persistent runtime-owned state.
+//! Three explicitly keyed counters exercise reordering, insertion, removal and
+//! property changes using the existing view tree.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,8 +31,8 @@ fn key(scope: &str, name: &str) -> WidgetKey {
     WidgetKey::new(scope, name)
 }
 
-/// Busca un punto de click real sobre el botón `id` barriendo la
-/// escena (sin asumir coordenadas: el layout lo decide Engine).
+/// Locate a real hit point by scanning the scene without assuming layout
+/// coordinates.
 fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize, usize) {
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
@@ -47,14 +43,14 @@ fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize,
             }
         }
     }
-    panic!("botón {id:?} no encontrado en la escena");
+    panic!("button {id:?} not found in the scene");
 }
 
 fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
     let (x, y) = find_point(runtime, id);
     runtime.pointer_down(x, y);
     assert_eq!(runtime.pressed_button(), Some(id));
-    assert!(runtime.pointer_up(x, y), "click completo en {id:?}");
+    assert!(runtime.pointer_up(x, y), "completed click on {id:?}");
     runtime.render().unwrap();
 }
 
@@ -64,7 +60,7 @@ fn count<A: Application>(runtime: &Runtime<A>, key: &WidgetKey) -> Option<u32> {
         .map(|state| state.count())
 }
 
-// --- Aplicación de demostración: contadores con control ---
+// Demo counters and controls.
 
 struct Demo {
     entries: Vec<(WidgetKey, ButtonId)>,
@@ -86,9 +82,8 @@ impl Demo {
 
 impl Application for Demo {
     fn build(&self, _theme: &MaterialTheme) -> View {
-        // `build` sin contexto: los contadores se muestran a
-        // cero con un almacén efímero (ver render_app). El
-        // Runtime siempre usa build_with_context.
+        // Context-free preview uses zeroed counters. The runtime calls
+        // `build_with_context`.
         let mut store = kairux::widgets::StateStore::default();
         let mut ctx = BuildContext::new(&mut store);
         self.build_with_context(_theme, &mut ctx)
@@ -100,16 +95,16 @@ impl Application for Demo {
             .child(
                 Row::new()
                     .spacing(4)
-                    .child(Button::new("Reordenar").id(BTN_REORDER))
-                    .child(Button::new("Añadir").id(BTN_ADD))
-                    .child(Button::new("Quitar").id(BTN_REMOVE))
-                    .child(Button::new("Etiqueta").id(BTN_LABEL)),
+                    .child(Button::new("Reorder").id(BTN_REORDER))
+                    .child(Button::new("Add").id(BTN_ADD))
+                    .child(Button::new("Remove").id(BTN_REMOVE))
+                    .child(Button::new("Label").id(BTN_LABEL)),
             );
         for (widget_key, button_id) in &self.entries {
             let label = if self.alt_label && widget_key.name() == "a" {
-                "Puntos"
+                "Points"
             } else {
-                "Clics"
+                "Clicks"
             };
             column = column.child(
                 CounterWidget::new(widget_key.clone(), *button_id)
@@ -150,7 +145,7 @@ fn key_equality_is_by_scope_and_name_not_memory() {
     assert_ne!(WidgetKey::root("a"), key("s", "a"));
     let mut set = HashSet::new();
     set.insert(key("s", "a"));
-    assert!(set.contains(&key("s", "a")), "hash accionado por igualdad real");
+    assert!(set.contains(&key("s", "a")), "hashed lookup uses real equality");
     assert_eq!(key("s", "a").scope(), "s");
     assert_eq!(key("s", "a").name(), "a");
     assert_eq!(WidgetKey::root("a").scope(), "");
@@ -193,14 +188,14 @@ fn removal_frees_state_and_reinsertion_reinitializes() {
     click(&mut runtime, ButtonId(13));
     click(&mut runtime, BTN_REMOVE);
 
-    assert_eq!(count(&runtime, &key("demo", "c")), None, "la GC libera al salir");
+    assert_eq!(count(&runtime, &key("demo", "c")), None, "removal releases state");
     assert_eq!(runtime.local_state_len(), 2);
 
     click(&mut runtime, BTN_ADD);
     assert_eq!(
         count(&runtime, &key("demo", "c")),
         Some(0),
-        "reinserción documentada: estado nuevo"
+        "reinsertion starts with fresh state"
     );
     assert_eq!(runtime.local_state_len(), 3);
 }
@@ -252,7 +247,7 @@ fn pause_preserves_state_and_clicks_do_nothing_suspended() {
 
     let (x, y) = find_point(&mut runtime, ButtonId(11));
     runtime.pause().unwrap();
-    assert!(!runtime.pointer_down(x, y), "suspendido: sin pulsación");
+    assert!(!runtime.pointer_down(x, y), "suspended: no press");
     assert!(!runtime.pointer_up(x, y));
     runtime.resume().unwrap();
 
@@ -270,7 +265,7 @@ fn repeated_rebuilds_do_not_grow_the_store() {
     assert_eq!(runtime.local_state_len(), 3);
 }
 
-// --- Errores de construcción ---
+// Build errors.
 
 struct DupeApp {
     dupe: bool,
@@ -284,7 +279,7 @@ impl Application for DupeApp {
     }
 
     fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
-        let mut column = Column::new().child(Button::new("Duplicar").id(BTN_REORDER));
+        let mut column = Column::new().child(Button::new("Duplicate").id(BTN_REORDER));
         column = column.child(
             CounterWidget::new(key("dupe", "k"), ButtonId(11)).build(ctx),
         );
@@ -319,14 +314,14 @@ fn duplicate_key_is_rejected_without_losing_state_or_root() {
     assert_eq!(
         count(&runtime, &key("dupe", "k")),
         Some(2),
-        "la construcción fallida no libera ni corrompe estados"
+        "failed builds preserve state"
     );
     assert_eq!(runtime.local_state_len(), 1);
     assert_eq!(
         runtime.root() as *const View, root_before,
-        "la raíz anterior se conserva"
+        "previous root survives"
     );
-    assert!(runtime.rebuild().is_err(), "mientras dupe siga activo, rebuild falla");
+    assert!(runtime.rebuild().is_err(), "duplicate claim still rejects rebuild");
 }
 
 struct TypeApp {
@@ -344,10 +339,10 @@ impl Application for TypeApp {
         if self.as_counter {
             let _ = ctx.state::<CounterState>(&key("t", "x"), CounterState::new);
         } else {
-            let _ = ctx.state::<String>(&key("t", "x"), || "hola".to_string());
+            let _ = ctx.state::<String>(&key("t", "x"), || "hello".to_string());
         }
         Column::new()
-            .child(Button::new("Cambiar tipo").id(BTN_REORDER))
+            .child(Button::new("Change type").id(BTN_REORDER))
             .build()
     }
 
@@ -363,17 +358,17 @@ fn type_mismatch_is_rejected_and_previous_state_survives() {
     let mut runtime = Runtime::new(config(), TypeApp { as_counter: false }).unwrap();
     assert_eq!(
         runtime.widget_state::<String>(&key("t", "x")).map(String::as_str),
-        Some("hola")
+        Some("hello")
     );
     click(&mut runtime, BTN_REORDER);
     match runtime.take_build_error() {
         Some(StateError::TypeMismatch { key: k, .. }) => assert_eq!(k, key("t", "x")),
-        other => panic!("se esperaba TypeMismatch, llegó {other:?}"),
+        other => panic!("expected TypeMismatch, got {other:?}"),
     }
     assert_eq!(
         runtime.widget_state::<String>(&key("t", "x")).map(String::as_str),
-        Some("hola"),
-        "sin corrupción: el estado anterior sigue accesible con su tipo"
+        Some("hello"),
+        "previous state remains available under its original type"
     );
     assert_eq!(count(&runtime, &key("t", "x")), None);
 }
@@ -397,7 +392,7 @@ impl Application for BadBindApp {
 fn binding_without_claimed_state_is_rejected_at_startup() {
     let error = Runtime::new(config(), BadBindApp).err().unwrap();
     assert!(
-        error.to_string().contains("sin estado reclamado"),
+        error.to_string().contains("without matching state claimed"),
         "error: {error}"
     );
 }
@@ -425,12 +420,12 @@ fn two_widgets_binding_the_same_button_is_rejected_at_startup() {
         .err()
         .unwrap();
     assert!(
-        error.to_string().contains("registrado por dos componentes"),
+        error.to_string().contains("registered by two components"),
         "error: {error}"
     );
 }
 
-// --- Handler sin cambio efectivo, Drop y compatibilidad ---
+// No-op handler, drop and compatibility.
 
 struct OnceState(u8);
 struct OnceWidget {
@@ -461,8 +456,8 @@ impl StatefulWidget for OnceWidget {
             }
         });
         Column::new()
-            .child(Text::new(format!("Veces: {value}")))
-            .child(Button::new("Una vez").id(self.button_id))
+            .child(Text::new(format!("Times: {value}")))
+            .child(Button::new("Once").id(self.button_id))
             .build()
     }
 }
@@ -505,7 +500,7 @@ fn handler_without_change_does_not_rebuild() {
             y,
         })
         .unwrap();
-    assert!(up.rebuilt, "primer click: cambio efectivo");
+    assert!(up.rebuilt, "first click changes state");
     runtime.render().unwrap();
 
     let (x, y) = find_point(&mut runtime, ButtonId(11));
@@ -523,7 +518,7 @@ fn handler_without_change_does_not_rebuild() {
             y,
         })
         .unwrap();
-    assert!(!up.rebuilt, "segundo click: sin cambio, sin reconstrucción");
+    assert!(!up.rebuilt, "second click: no change or rebuild");
     assert_eq!(runtime.pending_invalidation(), kairux::runtime::Invalidation::None);
 }
 
@@ -567,7 +562,7 @@ fn destroying_runtime_drops_local_state() {
         assert_eq!(runtime.local_state_len(), 1);
         assert!(!dropped.get());
     }
-    assert!(dropped.get(), "el Drop del estado corre al destruir el Runtime");
+    assert!(dropped.get(), "dropping the runtime drops its state");
 }
 
 #[test]
@@ -579,12 +574,12 @@ fn stateless_application_keeps_working_via_default_build_with_context() {
     impl Application for Plain {
         fn build(&self, theme: &MaterialTheme) -> View {
             Column::new()
-                .child(Text::new(format!("Clics: {}", self.clicks)))
+                .child(Text::new(format!("Clicks: {}", self.clicks)))
                 .child(
-                    Button::new("Incrementar")
+                    Button::new("Increment")
                         .id(BTN_REORDER)
                         .child(theme.styled_text(
-                            "Incrementar",
+                            "Increment",
                             theme.typography.label,
                             theme.colors.on_primary_container,
                         )),
@@ -610,15 +605,15 @@ fn stateless_application_keeps_working_via_default_build_with_context() {
     .unwrap();
     click(&mut runtime, BTN_REORDER);
     assert_eq!(runtime.application().clicks, 1);
-    // Sin componentes stateful: ningún estado retenido.
+    // Stateless components retain no local state.
     assert_eq!(runtime.local_state_len(), 0);
     let _ = Duration::from_millis(1);
 }
 
-// --- Regresiones de consistencia ante construcciones fallidas (Fase 8.3) ---
+// Phase 8.3: failed build consistency regressions.
 
-/// Construye primero un contador normal; tras el toggle reclama
-/// una clave nueva y después duplica la existente para fallar.
+/// Initially build a counter, then claim a new key before failing with a
+/// duplicate existing key.
 struct FailAfterInsertApp {
     fail: bool,
 }
@@ -634,9 +629,9 @@ impl Application for FailAfterInsertApp {
         let mut column = Column::new().child(Button::new("Fallar").id(BTN_REORDER));
         column = column.child(CounterWidget::new(key("f", "old"), ButtonId(11)).build(ctx));
         if self.fail {
-            // Clave nueva insertada antes del error…
+            // Insert a new key before the error.
             let _ = ctx.state::<CounterState>(&key("f", "new"), CounterState::new);
-            // …y duplicado de la existente que invalida la construcción.
+            // Duplicate the existing key to invalidate the build.
             let _ = ctx.state::<CounterState>(&key("f", "old"), CounterState::new);
         }
         column.build()
@@ -663,16 +658,16 @@ fn failed_build_does_not_retain_new_keys() {
     assert_eq!(
         runtime.local_state_len(),
         1,
-        "la clave nueva de una construcción fallida no se retiene"
+        "failed builds discard new keys"
     );
     assert_eq!(count(&runtime, &key("f", "new")), None);
     assert_eq!(
         count(&runtime, &key("f", "old")),
         Some(1),
-        "el estado preexistente tampoco se libera"
+        "pre-existing state survives"
     );
 
-    // Un nuevo intento fallido tampoco retiene nada.
+    // Another failed attempt retains no new state.
     assert!(runtime.rebuild().is_err());
     assert_eq!(runtime.local_state_len(), 1);
 }
@@ -715,19 +710,17 @@ fn failed_build_drops_staged_state_immediately() {
             dropped: dropped.clone(),
         },
     );
-    assert!(result.is_err(), "construcción inicial duplicada debe fallar");
+    assert!(result.is_err(), "duplicate initial claims must fail");
     assert!(
         dropped.get(),
-        "el estado staged de la construcción fallida se destruye, no se retiene"
+        "failed builds immediately drop staged state"
     );
 }
 
 #[test]
 fn handler_mutation_survives_failed_rebuild_documented() {
-    // Garantía explícita: sin transacciones sobre Any, la
-    // mutación de un handler sobre estado preexistente NO se
-    // revierte si la reconstrucción posterior falla; la raíz
-    // anterior sí se conserva.
+    // Mutations by handlers to existing `Any` values survive failed rebuilds; the
+    // applied root remains intact.
     let mut runtime = Runtime::new(config(), DupeApp { dupe: false }).unwrap();
     click(&mut runtime, ButtonId(11));
     let root_before = runtime.root() as *const View;
@@ -739,7 +732,7 @@ fn handler_mutation_survives_failed_rebuild_documented() {
         Some(StateError::DuplicateKey(_))
     ));
     assert_eq!(runtime.root() as *const View, root_before);
-    // La mutación del click anterior (count=1) sigue ahí: no hay rollback.
+    // The previous click mutation survives.
     assert_eq!(count(&runtime, &key("dupe", "k")), Some(1));
 }
 
@@ -772,6 +765,6 @@ fn binding_takes_precedence_over_manual_on_click_with_same_id() {
     assert_eq!(count(&runtime, &key("both", "c")), Some(1));
     assert_eq!(
         runtime.application().manual_clicks, 0,
-        "con binding registrado, on_click no recibe ese botón"
+        "registered bindings take precedence over application clicks"
     );
 }

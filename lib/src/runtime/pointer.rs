@@ -282,15 +282,7 @@ impl<A: Application> Runtime<A> {
         Ok(EventOutcome::default())
     }
 
-    /// Ejecuta un comando de foco desde `dispatch`: si cambió,
-    /// reconstruye en el acto (mismo criterio que un click).
-    /// Back/Escape resolution (Phase 07D): active editor
-    /// under a visible keyboard first (closes the IME via
-    /// focus clearing), then registered back bindings in
-    /// reverse order, then `Application::on_back`, then the
-    /// legacy focus clear. A consumed event rebuilds.
-    /// Semantics tree collected by the last render
-    /// (Phase 07G), in visual-tree traversal order.
+    /// Semantics tree collected by the last render in visual traversal order.
     pub fn semantics_tree(&self) -> &[crate::widgets::SemanticsNode] {
         self.frame.semantics_nodes()
     }
@@ -443,10 +435,8 @@ impl<A: Application> Runtime<A> {
         Ok(EventOutcome::new(true, rebuilt))
     }
 
-    /// Dirige un evento de edición al destino enfocado que
-    /// acepta texto, solo con foco lógico, foco de ventana y
-    /// runtime activo. Sin destino o sin binding: rechazado
-    /// sin efecto (outcome por defecto).
+    /// Routes edits to the focused text destination in an active runtime with
+    /// window focus. Missing targets or bindings produce the default outcome.
     pub(super) fn dispatch_edit(&mut self, event: crate::editing::EditEvent) -> io::Result<EventOutcome> {
         if !self.focus.window_focused() {
             return Ok(EventOutcome::default());
@@ -488,8 +478,8 @@ impl<A: Application> Runtime<A> {
         }
     }
 
-    /// Snapshot inmutable del editor activo para consultas IME
-    /// (hilo del glue / JNI). (session, generation, text, sel_start_u16, sel_end_u16, composing_start_u16, composing_end_u16)
+    /// Immutable active editor snapshot for IME queries (glue thread or JNI):
+    /// session, generation, text, selection and composing ranges in UTF-16.
     pub fn ime_snapshot(&mut self) -> (u64, u64, String, usize, usize, Option<(usize, usize)>) {
         self.sync_ime_target();
         let key = self.ime_last_editor.clone();
@@ -622,26 +612,23 @@ impl<A: Application> Runtime<A> {
         }
     }
 
-    /// Estado local de un componente, si existe con ese tipo.
+    /// Local state if the key and type match.
     pub fn widget_state<S: 'static>(&self, key: &WidgetKey) -> Option<&S> {
         self.store.get_ref(key)
     }
 
-    /// Número de estados locales retenidos actualmente.
+    /// Number of retained local state entries.
     pub fn local_state_len(&self) -> usize {
         self.store.len()
     }
 
-    /// Recupera (y limpia) el error del último rebuild tras
-    /// click detectado vía `pointer_up` (API `bool`).
+    /// Takes the last rebuild error from the boolean `pointer_up` API.
     pub fn take_build_error(&mut self) -> Option<StateError> {
         self.last_build_error.take()
     }
 
-    /// Hay captura de puntero activa: el botón presionado tiene
-    /// un binding de puntero (control deslizante). Los hosts la
-    /// consultan para traducir movimientos a `PointerMove` en
-    /// vez de a gestos de scroll/cancelación.
+    /// Whether the pressed control captures the pointer. Hosts then send pointer
+    /// motion rather than scrolling or cancelling.
     pub fn pointer_capture_active(&self) -> bool {
         match self.frame.pressed_button() {
             Some(id) => self
@@ -718,9 +705,8 @@ impl<A: Application> Runtime<A> {
                 .iter()
                 .position(|binding| binding.id() == id)
             {
-                // Sesión de captura ligada a (botón, clave): si un
-                // rebuild posterior cambia la clave bajo este
-                // botón, el gesto se cancelará, no se transferirá.
+                // Bind capture to the button and key. A key change cancels the
+                // gesture instead of transferring it.
                 self.capture_session = Some((id, self.pointer_bindings[position].key().clone()));
                 if self.invoke_pointer(position, PointerPhase::Down, x, y) {
                     needs_rebuild = true;
@@ -728,11 +714,9 @@ impl<A: Application> Runtime<A> {
             } else {
                 self.capture_session = None;
             }
-            // Asociación puntero→foco: pulsar un botón asociado a
-            // un destino enfoca ese destino (sin consumir su
-            // binding de click, que sigue su camino en el Up).
-            // Se procesa también tras un binding de puntero: un
-            // campo de texto enfoca y posiciona el cursor a la vez.
+            // Focus the associated destination without consuming its click on
+            // release. Run after pointer bindings so a text field can focus and
+            // position its cursor together.
             if let Some(destination) = self.focus.destination_for_button(id).cloned()
                 && !self.focus.is_focused(&destination.key)
                 && let Ok(true) = self.request_focus(&destination.key)
@@ -747,8 +731,8 @@ impl<A: Application> Runtime<A> {
         (render_needed, rebuilt)
     }
 
-    /// Movimiento con captura activa (control deslizante):
-    /// devuelve si el valor cambió y hubo que reconstruir.
+    /// Moves a captured control and reports whether the value changed and
+    /// required a rebuild.
     pub fn pointer_move(&mut self, x: usize, y: usize) -> bool {
         self.pointer_move_inner(x, y).0
     }
@@ -772,9 +756,8 @@ impl<A: Application> Runtime<A> {
             && *session_id == id
             && self.pointer_bindings[position].key() != session_key
         {
-            // La fila cambió de identidad bajo el mismo botón
-            // (reordenado/eliminado durante la captura): se
-            // cancela la captura sin invocar al nuevo binding.
+            // The row changed identity during capture. Cancel without calling the
+            // replacement binding.
             self.frame.pointer_cancel();
             self.capture_session = None;
             return (true, false);
@@ -799,10 +782,8 @@ impl<A: Application> Runtime<A> {
         self.pointer_up_inner(x, y).0
     }
 
-    /// Como `pointer_up`, informando además si la raíz se reconstruyó.
-    /// Con captura de puntero activa, la liberación se entrega
-    /// al control (fase `Up`, incluso fuera de su rect) y nunca
-    /// se convierte en click ni en `on_click`.
+    /// Like `pointer_up`, also reporting whether the root was rebuilt. Captured
+    /// controls receive `Up` even outside their bounds, never a click.
     pub(super) fn pointer_up_inner(&mut self, x: usize, y: usize) -> (bool, bool) {
         if !self.is_active() {
             return (false, false);
@@ -854,9 +835,8 @@ impl<A: Application> Runtime<A> {
                 }
             }
             if widget_changed {
-                // La reconstrucción inmediata ya satisface una
-                // Rebuild pendiente: queda solo el render (Paint)
-                // para que flush no reconstruya dos veces.
+                // Immediate rebuilding satisfies the pending rebuild; only paint
+                // remains for flush.
                 rebuilt = self.rebuild_after_click();
             }
         }

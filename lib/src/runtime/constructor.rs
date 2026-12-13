@@ -5,8 +5,7 @@
 use super::*;
 
 impl<A: Application> Runtime<A> {
-    /// Crea el runtime con la configuración dada: construye la
-    /// raíz con el tema configurado y la renderiza una vez.
+    /// Builds and renders the first root with the configured theme.
     pub fn new(config: AppConfig, application: A) -> io::Result<Self> {
         let (width, height) = config.dimensions();
         let mut frame = Frame::with_backend_preference(
@@ -329,7 +328,7 @@ impl<A: Application> Runtime<A> {
         })
     }
 
-    /// Crea el runtime usando `Application::config`.
+    /// Creates a runtime using `Application::config`.
     pub fn from_application(application: A) -> io::Result<Self> {
         let config = application.config()?;
         Self::new(config, application)
