@@ -38,6 +38,13 @@ use super::RenderBackend;
 /// layer instead of risking an unbounded allocation.
 const MAX_LAYER_PIXELS: usize = 16_777_216;
 
+/// Hard cap on simultaneously open layers, mirroring the GPU
+/// planner's `MAX_LAYER_DEPTH` (REN-16, Phase M00.1): deeper
+/// nesting degrades to empty layers instead of allocating
+/// unbounded live surfaces. The pool bounds *retained*
+/// surfaces only, never live ones.
+const MAX_LAYER_DEPTH: usize = 8;
+
 /// Software backend over its own RGB `Surface`, with a layer
 /// stack and a bounded intermediate-surface pool.
 pub(in super::super) struct CpuBackend {
@@ -72,8 +79,7 @@ impl CpuBackend {
     /// Effective clip (axis fold + rotated regions) for the
     /// next painter/vector operation.
     fn effective_clip(&self) -> EffectiveClip {
-        let mut effective =
-            EffectiveClip::from_stack(&self.clip_stack, self.surface.dimensions());
+        let mut effective = EffectiveClip::from_stack(&self.clip_stack, self.surface.dimensions());
         if let Some(base) = &self.partial_clip {
             effective.axis.left = effective.axis.left.max(base.left);
             effective.axis.top = effective.axis.top.max(base.top);
@@ -140,7 +146,11 @@ impl CpuBackend {
         let width = (right - origin_x).max(0) as usize;
         let height = (bottom - origin_y).max(0) as usize;
         let pixels = width.saturating_mul(height);
-        let surface = if width == 0 || height == 0 || pixels > MAX_LAYER_PIXELS {
+        let surface = if width == 0
+            || height == 0
+            || pixels > MAX_LAYER_PIXELS
+            || self.layers.len() >= MAX_LAYER_DEPTH
+        {
             None
         } else {
             match self.pool.acquire(width, height) {
@@ -1076,6 +1086,51 @@ mod tests {
 
     fn backend(width: usize, height: usize) -> CpuBackend {
         CpuBackend::new(Surface::new(width, height, Color(0, 0, 0)).unwrap())
+    }
+
+    #[test]
+    fn layer_depth_is_capped() {
+        // REN-16 (M00.1): nesting beyond MAX_LAYER_DEPTH
+        // degrades to empty layers (mirrors GPU planner)
+        // instead of allocating unbounded live surfaces.
+        // The magenta fill sits at depth 12 and must never
+        // reach the framebuffer; the green fill at depth 1
+        // must.
+        let mut backend = backend(20, 20);
+        let mut fonts = FontManager::with_builtin_fonts().unwrap();
+        let mut list = DisplayList::new();
+        let fill = |list: &mut DisplayList, color: Color| {
+            list.push(DrawCommand::FillRoundedRect {
+                rect: RoundedRect {
+                    x: 0,
+                    y: 0,
+                    width: 20,
+                    height: 20,
+                    radius: 0,
+                },
+                top: color,
+                bottom: color,
+            });
+        };
+        for depth in 0..12 {
+            list.push(DrawCommand::BeginLayer {
+                options: crate::LayerOptions::default(),
+                bounds: None,
+            });
+            if depth == 0 {
+                fill(&mut list, Color(30, 200, 30));
+            }
+            if depth == 11 {
+                fill(&mut list, Color(255, 0, 255));
+            }
+        }
+        for _ in 0..12 {
+            list.push(DrawCommand::EndLayer);
+        }
+        backend.execute(list.commands(), &mut fonts).unwrap();
+        let center = backend.surface.pixels()[10 * 20 + 10];
+        assert_eq!(center, Color(30, 200, 30));
+        assert_ne!(center, Color(255, 0, 255));
     }
 
     #[test]
