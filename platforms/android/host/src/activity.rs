@@ -358,15 +358,24 @@ impl<A: Application> HostState<A> {
     }
 
     /// Attaches Vulkan native presentation to the current
-    /// window when the app requested the GPU backend
-    /// (Phase 05E.2). Failure keeps the CPU mirror path
-    /// and is logged with the effective mode; the CPU
-    /// path and the Vulkan path are mutually exclusive.
+    /// window when the GPU backend is active: explicit `Gpu`
+    /// preference, or `Auto` resolved to a GPU backend
+    /// (M06.1: Auto previously never attempted direct
+    /// presentation on Android and always used the CPU
+    /// mirror). Failure keeps the CPU mirror path and is
+    /// logged with the effective mode; the CPU path and
+    /// the Vulkan path are mutually exclusive.
     fn try_attach_gpu(&mut self) {
         #[cfg(target_os = "android")]
         {
             use kairux::BackendPreference;
-            if self.runtime.config().backend_preference() != BackendPreference::Gpu {
+            let preference = self.runtime.config().backend_preference();
+            if preference == BackendPreference::Cpu {
+                return;
+            }
+            if preference == BackendPreference::Auto
+                && !self.runtime.frame().gpu_info().available
+            {
                 return;
             }
             let Some(window) = &self.window else { return };

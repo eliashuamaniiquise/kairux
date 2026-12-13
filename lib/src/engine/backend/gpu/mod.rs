@@ -1615,6 +1615,7 @@ impl GpuBackend {
             .as_ref()
             .map(|depth| depth.view)
             .unwrap_or(VK_NULL_HANDLE);
+        let surface_handle = query.surface;
         let swapchain = match self::vulkan::swapchain::Swapchain::create(
             &self.ctx,
             query,
@@ -1625,6 +1626,14 @@ impl GpuBackend {
         ) {
             Ok(sc) => sc,
             Err(_) => {
+                // `create` failed before taking ownership of the
+                // surface: destroy it here (as every other failure
+                // branch above) so a failed attach leaks nothing.
+                if let Some(destroy) = self.ctx.lib.destroy_surface {
+                    unsafe {
+                        destroy(self.ctx.instance, surface_handle, std::ptr::null());
+                    }
+                }
                 return false;
             }
         };
