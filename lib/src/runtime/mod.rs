@@ -471,6 +471,17 @@ pub struct Runtime<A: Application> {
     last_focus_error: Option<FocusError>,
 }
 
+/// Dropping the runtime shuts its task hub down (M04.4): tokens are
+/// cancelled and producers blocked on the bounded completion queue are
+/// released, so repeated create/drop cycles cannot strand worker
+/// threads. This is cooperative only — running closures are never
+/// forcibly terminated, and drop does not wait for them.
+impl<A: Application> Drop for Runtime<A> {
+    fn drop(&mut self) {
+        self.hub.shutdown();
+    }
+}
+
 /// Shared runtime inputs installed in each build context: invalidation slot, task
 /// hub, app services and interaction snapshots.
 struct BuildShared {

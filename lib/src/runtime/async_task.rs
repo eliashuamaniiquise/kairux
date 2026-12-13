@@ -125,6 +125,11 @@ const MAX_WORKERS: usize = 4;
 /// Maximum queued (not yet running) jobs; beyond it new spawns
 /// fail immediately with an Error completion (RT-07).
 const MAX_QUEUED_TASKS: usize = 1024;
+/// Maximum completions awaiting UI delivery (M04.4, ADR-009): the
+/// delivery queue is bounded independently of the submission queue.
+/// Workers block when it is full (backpressure) until the runtime
+/// drains; shutdown with a full queue drops further completions.
+const MAX_PENDING_COMPLETIONS: usize = 1024;
 
 fn pool_worker(pool: Arc<PoolState>) {
     loop {
@@ -152,6 +157,8 @@ fn pool_worker(pool: Arc<PoolState>) {
 
 struct HubInner {
     queue: Mutex<VecDeque<Completion>>,
+    /// Signaled when delivery frees completion-queue space (M04.4).
+    space: Condvar,
     sinks: Mutex<HashMap<u64, Sink>>,
     controls: Mutex<HashMap<u64, Arc<Control>>>,
     generations: Mutex<HashMap<usize, u64>>,
@@ -175,6 +182,7 @@ impl Drop for HubInner {
         }
         self.pool.shutdown.store(true, Ordering::SeqCst);
         self.pool.available.notify_all();
+        self.space.notify_all();
     }
 }
 
@@ -212,11 +220,7 @@ impl HubInner {
             .unwrap_or(0)
     }
 
-    fn enqueue(&self, completion: Completion) {
-        self.queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(completion);
+    fn wake_host(&self) {
         let callback = self
             .wake
             .lock()
@@ -225,6 +229,50 @@ impl HubInner {
         if let Some(callback) = callback {
             callback();
         }
+    }
+
+    /// Non-blocking enqueue for UI-thread producers (cancellations):
+    /// returns false when the bounded delivery queue is full, and the
+    /// caller delivers synchronously instead of blocking the UI thread.
+    fn try_enqueue(&self, completion: Completion) -> bool {
+        {
+            let mut queue = self
+                .queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if queue.len() >= MAX_PENDING_COMPLETIONS {
+                return false;
+            }
+            queue.push_back(completion);
+        }
+        self.wake_host();
+        true
+    }
+
+    /// Blocking enqueue for worker completions (M04.4 backpressure):
+    /// workers wait for delivery space instead of growing the queue
+    /// without bound. Shutdown wakes waiters; with a full queue at
+    /// shutdown the completion is dropped (the runtime is terminating
+    /// and will not drain again), guaranteeing workers can exit.
+    fn enqueue_blocking(&self, completion: Completion) {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while queue.len() >= MAX_PENDING_COMPLETIONS
+            && !self.pool.shutdown.load(Ordering::SeqCst)
+        {
+            queue = self
+                .space
+                .wait(queue)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        if queue.len() >= MAX_PENDING_COMPLETIONS {
+            return;
+        }
+        queue.push_back(completion);
+        drop(queue);
+        self.wake_host();
     }
 
     /// Evicts the generation entry for `key` when it still
@@ -247,6 +295,7 @@ impl TaskHub {
         Self {
             inner: Arc::new(HubInner {
                 queue: Mutex::new(VecDeque::new()),
+                space: Condvar::new(),
                 sinks: Mutex::new(HashMap::new()),
                 controls: Mutex::new(HashMap::new()),
                 generations: Mutex::new(HashMap::new()),
@@ -303,8 +352,38 @@ impl TaskHub {
             .len()
     }
 
-    fn enqueue(&self, completion: Completion) {
-        self.inner.enqueue(completion);
+    /// Delivers one completion synchronously on the calling thread
+    /// (M04.4): used when the bounded delivery queue is full or a spawn
+    /// is rejected, so the UI thread never blocks behind its own queue.
+    /// Sink and control are removed before invocation, mirroring
+    /// `deliver_all` (RT-04/RT-08 coercion included).
+    fn deliver_sync(&self, task_id: u64, completion: Completion) {
+        let sink = self
+            .inner
+            .sinks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&task_id);
+        let cancelled = self
+            .inner
+            .controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&task_id)
+            .is_some_and(|control| control.cancelled.load(Ordering::SeqCst));
+        let completion = if cancelled && completion.kind != PayloadKind::Cancelled {
+            Completion {
+                task_id,
+                kind: PayloadKind::Cancelled,
+                value: None,
+                error: None,
+            }
+        } else {
+            completion
+        };
+        if let Some(sink) = sink {
+            let _ = catch_unwind(AssertUnwindSafe(|| sink(completion)));
+        }
     }
 
     /// Shuts the hub down (RT-07, called from
@@ -326,6 +405,7 @@ impl TaskHub {
         }
         self.inner.pool.shutdown.store(true, Ordering::SeqCst);
         self.inner.pool.available.notify_all();
+        self.inner.space.notify_all();
     }
 
     fn ensure_workers(&self) {
@@ -342,6 +422,7 @@ impl TaskHub {
                 .name(format!("kairux-task-pool-{started}"))
                 .spawn(move || pool_worker(pool));
             if spawned.is_err() {
+                *started -= 1;
                 break;
             }
         }
@@ -360,6 +441,8 @@ impl TaskHub {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             queue.drain(..).collect()
         };
+        // Delivery freed bounded-queue space: wake blocked producers.
+        self.inner.space.notify_all();
         let mut delivered = 0;
         for completion in completions {
             let task_id = completion.task_id;
@@ -422,30 +505,6 @@ impl TaskHub {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(id, control.clone());
-        // RT-07 bounds: a shut-down hub and an over-full queue
-        // fail the spawn immediately instead of growing threads
-        // or memory without limit.
-        let overflow = if !self.inner.accepting.load(Ordering::SeqCst) {
-            Some("task hub shut down".to_string())
-        } else {
-            let queued = self
-                .inner
-                .pool
-                .jobs
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .len();
-            (queued >= MAX_QUEUED_TASKS).then(|| "too many pending tasks".to_string())
-        };
-        if let Some(message) = overflow {
-            self.enqueue(Completion {
-                task_id: id,
-                kind: PayloadKind::Error,
-                value: None,
-                error: Some(message),
-            });
-            return (id, control);
-        }
         let token = CancellationToken {
             flag: control.cancelled.clone(),
         };
@@ -458,7 +517,7 @@ impl TaskHub {
             // Cancelled while queued: never run the work.
             if worker_control.cancelled.load(Ordering::SeqCst) {
                 if let Some(hub) = weak.upgrade() {
-                    hub.enqueue(Completion {
+                    hub.enqueue_blocking(Completion {
                         task_id: id,
                         kind: PayloadKind::Cancelled,
                         value: None,
@@ -504,17 +563,42 @@ impl TaskHub {
                 }
             };
             if let Some(hub) = weak.upgrade() {
-                hub.enqueue(completion);
+                hub.enqueue_blocking(completion);
             }
         });
-        {
+        // RT-07/M04.4 admission: cap check and push under one lock, so
+        // concurrent submitters cannot overshoot the bound. Rejected
+        // work never runs; its explicit Error outcome is delivered
+        // synchronously on this thread (the delivery queue may be full
+        // precisely when the job queue is, and the UI thread must not
+        // block behind its own drain).
+        let overflow = {
             let mut jobs = self
                 .inner
                 .pool
                 .jobs
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            jobs.push_back(job);
+            if !self.inner.accepting.load(Ordering::SeqCst) {
+                Some("task hub shut down".to_string())
+            } else if jobs.len() >= MAX_QUEUED_TASKS {
+                Some("too many pending tasks".to_string())
+            } else {
+                jobs.push_back(job);
+                None
+            }
+        };
+        if let Some(message) = overflow {
+            self.deliver_sync(
+                id,
+                Completion {
+                    task_id: id,
+                    kind: PayloadKind::Error,
+                    value: None,
+                    error: Some(message),
+                },
+            );
+            return (id, control);
         }
         self.inner.pool.available.notify_one();
         self.ensure_workers();
@@ -616,12 +700,25 @@ impl TaskHub {
     }
 
     fn enqueue_cancelled(&self, task_id: u64) {
-        self.enqueue(Completion {
+        let completion = Completion {
             task_id,
             kind: PayloadKind::Cancelled,
             value: None,
             error: None,
-        });
+        };
+        if !self.inner.try_enqueue(completion) {
+            // Delivery queue full: deliver on this thread rather than
+            // blocking the (possibly UI) caller behind its own drain.
+            self.deliver_sync(
+                task_id,
+                Completion {
+                    task_id,
+                    kind: PayloadKind::Cancelled,
+                    value: None,
+                    error: None,
+                },
+            );
+        }
     }
 }
 
@@ -866,6 +963,121 @@ mod tests {
     }
 
     #[test]
+    fn completion_queue_never_exceeds_bound_under_slow_drain() {
+        let hub = TaskHub::new();
+        let handles: Vec<_> = (0..1500)
+            .map(|_| hub.spawn(|_token| Ok::<_, String>(1u32)))
+            .collect();
+        // Workers fill the bounded delivery queue and then apply
+        // backpressure instead of growing memory without limit.
+        wait_pending(&hub, MAX_PENDING_COMPLETIONS);
+        assert_eq!(
+            lock(&hub.inner.queue).len(),
+            MAX_PENDING_COMPLETIONS,
+            "M04.4: pending completions bounded independently of submissions"
+        );
+        assert_eq!(hub.deliver_all(), MAX_PENDING_COMPLETIONS);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while handles.iter().any(|handle| handle.state().is_loading()) {
+            assert!(Instant::now() < deadline, "accepted tasks must all deliver");
+            hub.deliver_all();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let succeeded = handles
+            .iter()
+            .filter(|handle| handle.state().is_success())
+            .count();
+        let rejected = handles
+            .iter()
+            .filter(|handle| matches!(handle.state(), AsyncValue::Error(_)))
+            .count();
+        assert_eq!(succeeded + rejected, 1500);
+        assert!(succeeded >= MAX_PENDING_COMPLETIONS);
+        assert!(lock(&hub.inner.controls).is_empty(), "controls leak");
+        assert!(lock(&hub.inner.sinks).is_empty(), "sinks leak");
+        assert_eq!(hub.pending_count(), 0);
+    }
+
+    #[test]
+    fn overload_rejection_is_explicit_and_never_stuck_loading() {
+        let hub = TaskHub::new();
+        let entered = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let mut blockers = Vec::new();
+        for _ in 0..MAX_WORKERS {
+            let entered = entered.clone();
+            let release_rx = release_rx.clone();
+            blockers.push(hub.spawn(move |_token| {
+                entered.fetch_add(1, AtomicOrdering::SeqCst);
+                let _ = release_rx
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .recv();
+                Ok::<_, String>(0u32)
+            }));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while entered.load(AtomicOrdering::SeqCst) < MAX_WORKERS {
+            assert!(Instant::now() < deadline, "blockers must occupy the pool");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let signals: Vec<Signal<AsyncValue<u32>>> = (0..1100)
+            .map(|_| Signal::new(AsyncValue::Idle))
+            .collect();
+        for signal in &signals {
+            hub.spawn_into(signal, |_token| Ok::<_, String>(1u32));
+        }
+        // Pool queue full: excess submissions already carry an explicit
+        // Error outcome; accepted ones are Loading behind the blockers.
+        let rejected_now = signals
+            .iter()
+            .filter(|signal| matches!(signal.get(), AsyncValue::Error(_)))
+            .count();
+        assert!(rejected_now > 0, "overload must reject explicitly");
+        for _ in 0..MAX_WORKERS {
+            let _ = release_tx.send(());
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            hub.deliver_all();
+            if signals.iter().all(|signal| !signal.get().is_loading()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no signal may stay Loading");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            signals
+                .iter()
+                .all(|signal| matches!(signal.get(), AsyncValue::Success(1) | AsyncValue::Error(_)))
+        );
+        assert!(lock(&hub.inner.generations).is_empty(), "generations leak");
+        assert!(lock(&hub.inner.controls).is_empty(), "controls leak");
+        assert!(lock(&hub.inner.sinks).is_empty(), "sinks leak");
+        drop(blockers);
+    }
+
+    #[test]
+    fn shutdown_releases_blocked_producers_promptly() {
+        let hub = TaskHub::new();
+        let handles: Vec<_> = (0..1500)
+            .map(|_| hub.spawn(|_token| Ok::<_, String>(1u32)))
+            .collect();
+        wait_pending(&hub, MAX_PENDING_COMPLETIONS);
+        let started = Instant::now();
+        hub.shutdown();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "shutdown must not wait for blocked producers"
+        );
+        assert_eq!(hub.deliver_all(), MAX_PENDING_COMPLETIONS);
+        assert!(hub.pending_count() <= MAX_PENDING_COMPLETIONS);
+        drop(handles);
+        drop(hub);
+    }
+
+    #[test]
     fn shutdown_cancels_running_and_rejects_new_spawns() {
         let hub = TaskHub::new();
         let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -879,8 +1091,8 @@ mod tests {
         hub.deliver_all();
         assert_eq!(running.state(), AsyncValue::Cancelled);
         let late = hub.spawn(|_token| Ok::<_, String>(4u32));
-        wait_pending(&hub, 1);
-        hub.deliver_all();
+        // M04.4: rejections deliver synchronously; nothing is queued.
+        assert_eq!(hub.pending_count(), 0, "rejection must not enqueue");
         match late.state() {
             AsyncValue::Error(message) => {
                 assert!(message.contains("shut down"), "{message}");

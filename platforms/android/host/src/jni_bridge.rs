@@ -296,10 +296,23 @@ fn with_state_mut<R>(f: impl FnOnce(&mut HostState<crate::HostApp>) -> R) -> Opt
     if p.is_null() {
         return None;
     }
-    // SAFETY: puntero instalado por install y limpiado en onDestroy antes de drop.
-    // El mutex serializa accesos JNI/callbacks; no se mantiene referencia a través de reentrada.
+    // SAFETY: pointer installed by install and cleared in onDestroy before drop.
+    // The mutex serializes JNI/callback access; no reference is held across reentry.
     let state = unsafe { &mut *(p as *mut HostState<crate::HostApp>) };
-    Some(f(state))
+    let result = f(state);
+    // RT-03 epilogue: a completion landing while this closure held the
+    // lock dropped its worker wake (`try_lock` in `wake_from_worker`).
+    // Re-request a frame when work is pending so delivery cannot be
+    // stranded until the next unrelated input. The window/activity
+    // guards mirror `HostState::request_frame`, so suspension and
+    // pre-window states stay idle instead of spinning.
+    #[cfg(target_os = "android")]
+    if state.window.is_some() && state.runtime.is_active() && state.runtime.tasks().has_pending() {
+        // SAFETY: state is installed and the host lock is held, so the
+        // activity/vm pair belongs to the live activity.
+        unsafe { request_frame_from_vm(state.vm as usize, state.activity as usize) };
+    }
+    Some(result)
 }
 
 #[cfg(target_os = "android")]
@@ -319,7 +332,7 @@ pub(super) fn call_activity_void(_method: &'static [u8]) {
 
 #[cfg(target_os = "android")]
 pub(super) unsafe fn request_frame(activity: *mut crate::ffi::ANativeActivity) {
-    // SAFETY: el callback corre en el hilo principal con la actividad viva.
+    // SAFETY: the callback runs on the main thread with the activity alive.
     // Java solo publica un callback, sin entrar a Rust en esta llamada.
     unsafe {
         let env = (*activity).env as JNIEnv;
@@ -338,7 +351,7 @@ unsafe fn request_frame_with_env(activity: *mut crate::ffi::ANativeActivity, env
         let method = (fns.GetMethodID)(env, class, c"requestKairuxFrame".as_ptr(), c"()V".as_ptr());
         if method.is_null() {
             (fns.ExceptionClear)(env);
-            log_info("no se encontró el callback de cuadros de Android");
+            log_info("Android frame callback not found");
         } else {
             (fns.CallVoidMethodA)(env, object, method, ptr::null());
         }
@@ -374,6 +387,16 @@ pub(super) fn wake_from_worker(vm: usize, activity: usize) {
     if state.activity as usize != activity || state.vm as usize != vm {
         return;
     }
+    // SAFETY: identity verified above under the host lock.
+    unsafe { request_frame_from_vm(vm, activity) }
+}
+
+#[cfg(target_os = "android")]
+/// Requests a frame from any thread (RT-03 extraction): attaches the
+/// current thread to the VM when needed, posts the frame request and
+/// detaches only threads attached here. The caller must guarantee the
+/// activity is alive (host lock held with installed state).
+unsafe fn request_frame_from_vm(vm: usize, activity: usize) {
     unsafe {
         let vm_ptr = vm as *mut c_void;
         let table = *(vm_ptr as *const *const *const c_void);
