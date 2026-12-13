@@ -350,9 +350,10 @@ pub(crate) fn count_nodes(view: &crate::View) -> u64 {
     use crate::Content;
     1 + match &view.content {
         Content::Stack(_, children) => children.iter().map(count_nodes).sum::<u64>(),
-        Content::Scroll(_, child) | Content::Box { child, .. } | Content::Reveal(_, child) => {
-            count_nodes(child)
-        }
+        Content::Scroll(_, child)
+        | Content::Box { child, .. }
+        | Content::Reveal(_, child)
+        | Content::SafeArea { child, .. } => count_nodes(child),
         _ => 0,
     }
 }
@@ -362,11 +363,31 @@ pub(crate) fn count_nodes(view: &crate::View) -> u64 {
 /// preserved, no recursion); kind changes are replaced;
 /// same-kind differences recurse into children (matched
 /// first by exact hash — reorders — then by position).
+///
+/// RT-11: child layout hashes are computed once per stack
+/// level into arrays (previously inside the O(n·m) matching
+/// loops), and paired recursions reuse the hashes already
+/// computed instead of rehashing. "Unchanged" means
+/// layout-hash equal: paint-only differences (colors, radius,
+/// elevation, button id, …) deliberately count as unchanged
+/// because the layout hash excludes paint fields — these
+/// counters are profiling statistics only and never reuse
+/// subtrees.
 pub(crate) fn reconcile(old: &crate::View, new: &crate::View, stats: &mut ReconStats) {
-    use crate::Content;
-    stats.visited += 1;
     let (old_hash, _) = old.layout_hash();
     let (new_hash, _) = new.layout_hash();
+    reconcile_with_hashes(old, new, old_hash, new_hash, stats);
+}
+
+fn reconcile_with_hashes(
+    old: &crate::View,
+    new: &crate::View,
+    old_hash: u64,
+    new_hash: u64,
+    stats: &mut ReconStats,
+) {
+    use crate::Content;
+    stats.visited += 1;
     if old_hash == new_hash {
         stats.unchanged += 1;
         return;
@@ -398,16 +419,24 @@ pub(crate) fn reconcile(old: &crate::View, new: &crate::View, stats: &mut ReconS
                     }
                 }
             }
+            // Hashes computed once per child (RT-11), not per
+            // candidate pair.
+            let old_hashes: Vec<u64> = old_children
+                .iter()
+                .map(|child| child.layout_hash().0)
+                .collect();
+            let new_hashes: Vec<u64> = new_children
+                .iter()
+                .map(|child| child.layout_hash().0)
+                .collect();
             // Match by exact hash first (reorders keep identity).
             let mut old_used = vec![false; old_children.len()];
             let mut pairs: Vec<Option<usize>> = vec![None; new_children.len()];
-            for (ni, nchild) in new_children.iter().enumerate() {
-                let (nh, _) = nchild.layout_hash();
-                for (oi, ochild) in old_children.iter().enumerate() {
+            for (ni, &nh) in new_hashes.iter().enumerate() {
+                for (oi, &oh) in old_hashes.iter().enumerate() {
                     if old_used[oi] {
                         continue;
                     }
-                    let (oh, _) = ochild.layout_hash();
                     if oh == nh {
                         pairs[ni] = Some(oi);
                         old_used[oi] = true;
@@ -433,7 +462,13 @@ pub(crate) fn reconcile(old: &crate::View, new: &crate::View, stats: &mut ReconS
                     None => {
                         if ni < old_children.len() && !old_used[ni] {
                             old_used[ni] = true;
-                            reconcile(&old_children[ni], nchild, stats);
+                            reconcile_with_hashes(
+                                &old_children[ni],
+                                nchild,
+                                old_hashes[ni],
+                                new_hashes[ni],
+                                stats,
+                            );
                         } else {
                             stats.inserted += count_nodes(nchild);
                         }
@@ -445,15 +480,18 @@ pub(crate) fn reconcile(old: &crate::View, new: &crate::View, stats: &mut ReconS
                     stats.removed += count_nodes(&old_children[oi]);
                 }
             }
-            // Pairwise-position pairs already recursed above;
-            // exact-hash pairs at the same index were counted
-            // without recursion (their hash equality was
-            // verified by the matching pass).
         }
         (Content::Scroll(_, oc), Content::Scroll(_, nc))
-        | (Content::Reveal(_, oc), Content::Reveal(_, nc)) => reconcile(oc, nc, stats),
-        (Content::Box { child: oc, .. }, Content::Box { child: nc, .. }) => {
-            reconcile(oc, nc, stats)
+        | (Content::Reveal(_, oc), Content::Reveal(_, nc)) => {
+            let (oh, _) = oc.layout_hash();
+            let (nh, _) = nc.layout_hash();
+            reconcile_with_hashes(oc, nc, oh, nh, stats);
+        }
+        (Content::Box { child: oc, .. }, Content::Box { child: nc, .. })
+        | (Content::SafeArea { child: oc, .. }, Content::SafeArea { child: nc, .. }) => {
+            let (oh, _) = oc.layout_hash();
+            let (nh, _) = nc.layout_hash();
+            reconcile_with_hashes(oc, nc, oh, nh, stats);
         }
         _ => {}
     }
@@ -517,6 +555,30 @@ mod reconcile_tests {
         let mut stats = ReconStats::default();
         reconcile(&old, &new, &mut stats);
         assert_eq!(stats.replaced, 1);
+    }
+
+    #[test]
+    fn unchanged_wide_tree_short_circuits_at_root() {
+        // RT-11 acceptance shape: an unchanged 1k-node tree
+        // reconciles by root hash equality without recursing.
+        let labels: Vec<String> = (0..1000).map(|i| format!("item-{i}")).collect();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut stats = ReconStats::default();
+        reconcile(&col(&refs), &col(&refs), &mut stats);
+        assert_eq!(stats.visited, 1);
+        assert_eq!(stats.unchanged, 1);
+    }
+
+    #[test]
+    fn safe_area_children_are_reconciled_and_counted() {
+        use crate::widgets::SafeArea;
+        let old = SafeArea::new(Text::new("a")).build();
+        let new = SafeArea::new(col(&["a", "b"])).build();
+        let mut stats = ReconStats::default();
+        reconcile(&old, &new, &mut stats);
+        assert_eq!(stats.replaced, 1, "SafeArea subtree must be visited: {stats:?}");
+        assert_eq!(stats.visited, 2, "SafeArea child pair must be reconciled: {stats:?}");
+        assert_eq!(count_nodes(&new), 4, "SafeArea child nodes must count");
     }
 
     #[test]

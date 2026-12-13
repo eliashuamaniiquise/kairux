@@ -210,13 +210,18 @@ impl FocusManager {
         self.destinations = destinations;
         // Leaving every overlay scope: restore the saved
         // base destination when it is registered again.
+        // RT-20: the saved destination is consumed only when
+        // the restore actually happens — if it is temporarily
+        // absent or disabled, it stays saved for a later build
+        // instead of being silently dropped.
         if new_max == 0
-            && let Some(saved) = self.return_focus.take()
+            && let Some(saved) = self.return_focus.clone()
             && self
                 .destinations
                 .iter()
                 .any(|d| d.key == saved && d.enabled)
         {
+            self.return_focus = None;
             return self.set_focused(Some(saved));
         }
         match &self.focused {
@@ -296,13 +301,80 @@ impl FocusManager {
     }
 
     /// Destino asociado a un botón (para solicitud por puntero).
+    /// RT-20: a duplicated `button_id` across destinations is
+    /// an app ambiguity; resolution prefers the deepest
+    /// overlay scope (modal trap consistency), then the first
+    /// registration at that depth.
     pub(super) fn destination_for_button(&self, id: ButtonId) -> Option<&FocusDestination> {
         self.destinations
             .iter()
-            .find(|d| d.button_id == Some(id) && d.enabled)
+            .filter(|destination| destination.button_id == Some(id) && destination.enabled)
+            .fold(None, |best, candidate| match best {
+                None => Some(candidate),
+                Some(current) if candidate.overlay_depth > current.overlay_depth => {
+                    Some(candidate)
+                }
+                Some(current) => Some(current),
+            })
     }
 
     pub(super) fn clear_focus(&mut self) {
         let _ = self.set_focused(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn destination(name: &str, depth: usize, button: Option<ButtonId>) -> FocusDestination {
+        FocusDestination {
+            key: WidgetKey::new("focus-test", name),
+            enabled: true,
+            button_id: button,
+            overlay_depth: depth,
+        }
+    }
+
+    #[test]
+    fn return_focus_survives_builds_where_saved_destination_is_absent() {
+        let base = destination("base", 0, None);
+        let overlay = destination("overlay", 1, None);
+        let mut manager = FocusManager::new();
+        manager.apply_registry(vec![base.clone()]);
+        assert!(manager.request(&base.key).unwrap());
+        // Entering the overlay saves the base destination.
+        manager.apply_registry(vec![base.clone(), overlay.clone()]);
+        // Overlay builds without the base destination: the
+        // saved return target must not be consumed here.
+        manager.apply_registry(vec![overlay]);
+        manager.apply_registry(vec![]);
+        // When the base destination reappears, focus returns.
+        manager.apply_registry(vec![base.clone()]);
+        assert_eq!(manager.focused(), Some(&base.key));
+    }
+
+    #[test]
+    fn duplicate_button_prefers_deepest_then_first() {
+        let button = ButtonId(9);
+        let mut manager = FocusManager::new();
+        manager.apply_registry(vec![
+            destination("base", 0, Some(button)),
+            destination("sheet-a", 1, Some(button)),
+            destination("sheet-b", 1, Some(button)),
+        ]);
+        let found = manager
+            .destination_for_button(button)
+            .expect("destination for button");
+        assert_eq!(found.key, WidgetKey::new("focus-test", "sheet-a"));
+
+        manager.apply_registry(vec![
+            destination("first", 0, Some(button)),
+            destination("second", 0, Some(button)),
+        ]);
+        let found = manager
+            .destination_for_button(button)
+            .expect("destination for button");
+        assert_eq!(found.key, WidgetKey::new("focus-test", "first"));
     }
 }

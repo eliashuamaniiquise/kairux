@@ -1187,7 +1187,9 @@ impl<A: Application> Runtime<A> {
     /// handles (Phase 07E). Called at tick/flush/dispatch
     /// boundaries on the UI thread; returns delivered count.
     pub fn drain_async(&mut self) -> usize {
-        if self.lifecycle == LifecycleState::Suspended {
+        // RT-18: after termination nothing is delivered (the
+        // hub is shut down; completions stay queued/dropped).
+        if self.lifecycle != LifecycleState::Active {
             return 0;
         }
         let delivered = self.hub.deliver_all();
@@ -1445,13 +1447,16 @@ impl<A: Application> Runtime<A> {
             return Ok(());
         }
         self.ensure_active("aplicar invalidaciones")?;
-        self.flush_inner(None)?;
+        let _ = self.flush_inner(None)?;
         Ok(())
     }
 
     /// Como `flush`, registrando el frame en `at` si renderiza.
-    /// Devuelve si realmente renderizó.
-    fn flush_inner(&mut self, at: Option<Instant>) -> io::Result<bool> {
+    /// Returns `(rendered, rebuilt)` sampled inside the flush
+    /// after the async drain (RT-18): a completion drained here
+    /// that merges `Rebuild` counts as rebuilt even when the
+    /// pending rank was only `Paint` before the drain.
+    fn flush_inner(&mut self, at: Option<Instant>) -> io::Result<(bool, bool)> {
         self.drain_async();
         // Snapshot after draining: merges from completions
         // are part of this flush's work; merges during the
@@ -1459,17 +1464,17 @@ impl<A: Application> Runtime<A> {
         // (RT-01) instead of being erased by the clear.
         let epoch = self.pending_epoch();
         match self.pending_now() {
-            Invalidation::None => Ok(false),
+            Invalidation::None => Ok((false, false)),
             Invalidation::Paint => {
                 self.render_at(at)?;
                 self.clear_pending(epoch);
-                Ok(true)
+                Ok((true, false))
             }
             Invalidation::Rebuild => {
                 self.rebuild_root().map_err(state_io)?;
                 self.render_at(at)?;
                 self.clear_pending(epoch);
-                Ok(true)
+                Ok((true, true))
             }
         }
     }
@@ -1635,11 +1640,12 @@ impl<A: Application> Runtime<A> {
             }
         });
         self.merge_pending(scroll_invalidation);
-        let was_rebuild = self.pending_now() == Invalidation::Rebuild;
-        let rendered = self.flush_inner(Some(now))?;
+        // RT-18: rebuilt is sampled inside the flush (after
+        // its async drain), not before it.
+        let (rendered, rebuilt) = self.flush_inner(Some(now))?;
         Ok(FrameOutcome::new(
             rendered,
-            rendered && was_rebuild,
+            rebuilt,
             step.needs_next_frame
                 || animations_active
                 || self.keyboard_scroll.is_active()
@@ -3058,7 +3064,15 @@ impl<A: Application> Runtime<A> {
             }
             Event::Resumed => {
                 self.resume()?;
-                EventOutcome::new(self.pending_now() != Invalidation::None, false)
+                // RT-18: completions queued while suspended are
+                // drained right after resuming so the outcome
+                // accounts for them (entry drain is skipped
+                // while suspended).
+                let delivered = self.drain_async();
+                EventOutcome::new(
+                    delivered > 0 || self.pending_now() != Invalidation::None,
+                    false,
+                )
             }
             Event::CloseRequested => {
                 self.terminate()?;
