@@ -50,6 +50,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         pans: Signal<u32>,
         scale: Signal<f32>,
         rotation: Signal<f32>,
+        detector_visible: Signal<bool>,
+        detector_taps: Signal<u32>,
     }
     let arena_key = WidgetKey::new("gallery-scrolling", "arena");
     let arena = ctx
@@ -63,6 +65,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             pans: Signal::new(0),
             scale: Signal::new(1.0),
             rotation: Signal::new(0.0),
+            detector_visible: Signal::new(true),
+            detector_taps: Signal::new(0),
         })
         .clone();
     if !arena.observed {
@@ -237,6 +241,53 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                                 let controller = arena.controller.clone();
                                 move || controller.stop()
                             }),
+                        ),
+                ),
+        ))
+        .child(section(
+            theme,
+            "Removal during interaction",
+            "Tap the target, then remove it within the double-tap window and restore it: the deferred tap belongs to the removed mounting and must not reach the replacement (counter stays put).",
+            Column::new()
+                .spacing(8)
+                .child(
+                    Text::new(format!(
+                        "Detector taps: {}",
+                        ctx.observe(&arena.detector_taps)
+                    ))
+                    .color(theme.colors.on_surface),
+                )
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(
+                            Button::new("Remove / restore").callback(ctx, "detector-toggle", {
+                                let visible = arena.detector_visible.clone();
+                                move || { visible.set(!visible.get()); }
+                            }),
+                        )
+                        .child(
+                            if ctx.observe(&arena.detector_visible) {
+                                GestureDetector::new()
+                                    .key(WidgetKey::new("gallery-scrolling", "detector"))
+                                    .on_tap({
+                                        let taps = arena.detector_taps.clone();
+                                        move |_| { taps.set(taps.get() + 1); }
+                                    })
+                                    .on_double_tap({
+                                        let taps = arena.detector_taps.clone();
+                                        move |_| { taps.set(taps.get() + 10); }
+                                    })
+                                    .child(
+                                        SizedBox::new()
+                                            .size(220, 64)
+                                            .child(Text::new("Tap target").color(theme.colors.on_surface)),
+                                    )
+                                    .build(ctx)
+                            } else {
+                                Text::new("(detector removed)").color(theme.colors.on_surface)
+                                    .build()
+                            },
                         ),
                 ),
         ))
