@@ -88,6 +88,9 @@ pub(super) const AMOTION_ACTION_POINTER_DOWN: c_int = 5;
 pub(super) const AMOTION_ACTION_POINTER_UP: c_int = 6;
 pub(super) const AMOTION_ACTION_MASK: c_int = 0xff;
 pub(super) const AMOTION_ACTION_HOVER_MOVE: c_int = 7;
+pub(super) const AMOTION_ACTION_SCROLL: c_int = 8;
+pub(super) const AMOTION_AXIS_HSCROLL: c_int = 9;
+pub(super) const AMOTION_AXIS_VSCROLL: c_int = 10;
 pub(super) const AMOTION_ACTION_HOVER_ENTER: c_int = 9;
 pub(super) const AMOTION_ACTION_HOVER_EXIT: c_int = 10;
 pub(super) const AKEY_EVENT_ACTION_DOWN: c_int = 0;
@@ -136,6 +139,7 @@ unsafe extern "C" {
     pub(super) fn AMotionEvent_getX(event: *const c_void, index: usize) -> f32;
     pub(super) fn AMotionEvent_getY(event: *const c_void, index: usize) -> f32;
     pub(super) fn AMotionEvent_getToolType(event: *const c_void, index: usize) -> c_int;
+    pub(super) fn AMotionEvent_getAxisValue(event: *const c_void, index: usize, axis: c_int) -> f32;
     pub(super) fn AMotionEvent_getEventTime(event: *const c_void) -> i64;
     pub(super) fn AMotionEvent_getMetaState(event: *const c_void) -> c_int;
     pub(super) fn AKeyEvent_getAction(event: *const c_void) -> c_int;

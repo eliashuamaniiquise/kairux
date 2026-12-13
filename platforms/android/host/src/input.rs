@@ -419,6 +419,27 @@ fn process_one<A: kairux::app::Application>(
         );
         return (true, outcome);
     }
+    if masked == AMOTION_ACTION_SCROLL {
+        // Mouse wheel (M05.3): axis values pass through as logical
+        // px steps (rounded); no precision is invented beyond what
+        // the platform reports for this pointer.
+        let (cx, cy) = content_xy(event, 0, left, top, right, bottom, &in_bounds);
+        if cx.is_nan() || cy.is_nan() {
+            return (false, None);
+        }
+        let vertical = unsafe { AMotionEvent_getAxisValue(event, 0, AMOTION_AXIS_VSCROLL) };
+        let horizontal = unsafe { AMotionEvent_getAxisValue(event, 0, AMOTION_AXIS_HSCROLL) };
+        let outcome = dispatch(
+            state,
+            Event::Scroll {
+                x: physical_to_logical(cx, state.density),
+                y: physical_to_logical(cy, state.density),
+                delta: vertical.round() as isize,
+                horizontal_delta: horizontal.round() as isize,
+            },
+        );
+        return (true, outcome);
+    }
     match masked {
         AMOTION_ACTION_DOWN | AMOTION_ACTION_POINTER_DOWN => {
             let index = action_index(action);

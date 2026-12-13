@@ -28,6 +28,8 @@ pub(super) const CLIENT_MESSAGE: c_int = 33;
 pub(super) const PRIMARY_BUTTON: c_uint = 1;
 pub(super) const WHEEL_UP: c_uint = 4;
 pub(super) const WHEEL_DOWN: c_uint = 5;
+pub(super) const WHEEL_LEFT: c_uint = 6;
+pub(super) const WHEEL_RIGHT: c_uint = 7;
 pub(super) const Z_PIXMAP: c_int = 2;
 pub(super) const TRUE_COLOR: c_int = 4;
 /// KeyPressMask (1<<0) habilita la entrada de teclado del

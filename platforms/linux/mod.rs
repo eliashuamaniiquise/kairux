@@ -504,12 +504,43 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                         })
                     }
                     (BUTTON_PRESS, WHEEL_UP | WHEEL_DOWN) => {
-                        let delta = if pointer.button == WHEEL_UP {
+                        let step = if pointer.button == WHEEL_UP {
                             -WHEEL_STEP
                         } else {
                             WHEEL_STEP
                         };
-                        runtime.dispatch(Event::Scroll { x, y, delta })
+                        // Shift swaps axes at the host boundary (M05.3).
+                        let (delta, horizontal_delta) =
+                            if x_modifiers(pointer.state).shift {
+                                (0, step)
+                            } else {
+                                (step, 0)
+                            };
+                        runtime.dispatch(Event::Scroll {
+                            x,
+                            y,
+                            delta,
+                            horizontal_delta,
+                        })
+                    }
+                    (BUTTON_PRESS, WHEEL_LEFT | WHEEL_RIGHT) => {
+                        let step = if pointer.button == WHEEL_LEFT {
+                            -WHEEL_STEP
+                        } else {
+                            WHEEL_STEP
+                        };
+                        let (delta, horizontal_delta) =
+                            if x_modifiers(pointer.state).shift {
+                                (step, 0)
+                            } else {
+                                (0, step)
+                            };
+                        runtime.dispatch(Event::Scroll {
+                            x,
+                            y,
+                            delta,
+                            horizontal_delta,
+                        })
                     }
                     _ => Ok(Default::default()),
                 }?;
