@@ -14,8 +14,8 @@
 //! reports zero occlusion, so the bottom side is not
 //! reduced twice. Works identically in debug and release.
 
-use super::Widget;
 use super::modifiers::{ViewModifiers, box_modifiers};
+use super::{BuildContext, CtxWidget, Widget};
 use crate::{Content, EdgePadding, View};
 
 /// Pads its child by the unconsumed window insets on the
@@ -48,6 +48,14 @@ impl SafeArea {
             minimum: EdgePadding::ZERO,
             modifiers: ViewModifiers::default(),
         }
+    }
+
+    /// Sets a context-built (stateful) child, replacing
+    /// the constructor child (Phase M01 single-child
+    /// semantics).
+    pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        self.child = Some(child.build_with_context(ctx));
+        self
     }
 
     /// Enables or disables the top inset protection.

@@ -11,8 +11,8 @@
 //! but never bleed past the near ones — use
 //! `OverflowPolicy::Allow` for intentional overflow).
 
-use super::Widget;
 use super::modifiers::{ViewModifiers, box_modifiers};
+use super::{BuildContext, CtxWidget, Widget};
 use crate::core::{Flow, StackPosition};
 use crate::{Content, View};
 
@@ -49,6 +49,23 @@ impl Stack {
         self
     }
 
+    /// Adds a context-built layer (Phase M01).
+    pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        self.children.push(child.build_with_context(ctx));
+        self
+    }
+
+    /// Adds a collection of context-built layers.
+    pub fn children_ctx<W: CtxWidget>(
+        mut self,
+        ctx: &mut BuildContext,
+        children: impl IntoIterator<Item = W>,
+    ) -> Self {
+        self.children
+            .extend(children.into_iter().map(|c| c.build_with_context(ctx)));
+        self
+    }
+
     box_modifiers!();
 
     pub fn build(self) -> View {
@@ -79,6 +96,17 @@ impl Positioned {
     pub fn new(child: impl Widget) -> Self {
         Self {
             child: child.build(),
+            left: None,
+            top: None,
+            right: None,
+            bottom: None,
+        }
+    }
+
+    /// Anchors a context-built (stateful) child (Phase M01).
+    pub fn new_ctx(ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        Self {
+            child: child.build_with_context(ctx),
             left: None,
             top: None,
             right: None,

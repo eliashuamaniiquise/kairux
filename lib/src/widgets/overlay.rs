@@ -24,7 +24,7 @@
 //! viewport instead of overflowing.
 
 use crate::core::{Content, Flow};
-use crate::{BoxConstraints, ButtonId, Color, HorizontalAlignment, View};
+use crate::{BoxConstraints, ButtonId, Color, HorizontalAlignment, View, Widget};
 
 use super::animation::{AnimationSpec, SwitchTransition};
 use super::constrained::ConstrainedBox;
@@ -213,7 +213,7 @@ pub struct OverlayView {
 }
 
 impl OverlayView {
-    pub fn new(kind: OverlayKind, content: View) -> Self {
+    pub fn new(kind: OverlayKind, content: impl Widget) -> Self {
         Self {
             kind,
             modal: kind.modal_by_default(),
@@ -223,7 +223,7 @@ impl OverlayView {
             anim_spec: None,
             transition: SwitchTransition::Fade,
             closing: false,
-            content,
+            content: content.build(),
         }
     }
 

@@ -73,6 +73,17 @@ impl Button {
         self
     }
 
+    /// Alias of [`Button::id`] named for event syntax
+    /// (Phase M01, §8 of the spec): `Button::new("Start").on_click(START)`
+    /// is the const-id routing form the future `ui!` macro
+    /// expands to. State-bound closures go through
+    /// `BuildContext::bind_button` instead; there is one
+    /// dispatch architecture, not two.
+    pub fn on_click(mut self, id: ButtonId) -> Self {
+        self.id = Some(id);
+        self
+    }
+
     /// Custom content; replaces the text label.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.custom = Some(child.build());
@@ -308,5 +319,12 @@ impl Button {
 impl Widget for Button {
     fn build(self) -> View {
         Button::build(self)
+    }
+
+    fn build_with_context(self, ctx: &mut BuildContext) -> View {
+        // The inherent snapshot build (hover/focus state
+        // merging, Phase 07G) is the context-aware path;
+        // the pure build() above remains for ctx-free use.
+        Button::build_with_context(self, ctx)
     }
 }

@@ -1,5 +1,5 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
-use super::{Widget, sized_box};
+use super::{BuildContext, CtxWidget, Widget, sized_box};
 use crate::View;
 
 /// Caja con dimensiones explícitas opcionales: el eje con
@@ -50,10 +50,18 @@ impl SizedBox {
         self
     }
 
+    /// Sets a context-built (stateful) child, replacing
+    /// any previous one (Phase M01 single-child semantics).
+    pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        self.child = Some(child.build_with_context(ctx));
+        self
+    }
+
     box_modifiers!();
 
     pub fn build(self) -> View {
-        self.modifiers.apply(sized_box(self.width, self.height, self.child))
+        self.modifiers
+            .apply(sized_box(self.width, self.height, self.child))
     }
 }
 

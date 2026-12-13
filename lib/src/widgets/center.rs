@@ -1,4 +1,4 @@
-use super::Widget;
+use super::{BuildContext, CtxWidget, Widget};
 use crate::{Content, HorizontalAlignment, VerticalAlignment, View};
 
 /// Centra un hijo dentro del espacio que le asigna su padre.
@@ -7,8 +7,17 @@ pub struct Center {
 }
 
 impl Center {
-    pub fn new(child: View) -> Self {
-        Self { child }
+    pub fn new(child: impl Widget) -> Self {
+        Self {
+            child: child.build(),
+        }
+    }
+
+    /// Centers a context-built (stateful) child (Phase M01).
+    pub fn child_ctx(ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        Self {
+            child: child.build_with_context(ctx),
+        }
     }
 
     pub fn build(self) -> View {

@@ -1,5 +1,5 @@
 use super::modifiers::{ViewModifiers, stack_modifiers};
-use super::Widget;
+use super::{BuildContext, CtxWidget, Widget};
 use crate::View;
 
 /// Columna declarativa: pila vertical de hijos heterogéneos.
@@ -36,6 +36,25 @@ impl Column {
     pub fn children<W: Widget>(mut self, children: impl IntoIterator<Item = W>) -> Self {
         self.children
             .extend(children.into_iter().map(Widget::build));
+        self
+    }
+
+    /// Adds a context-built child (Phase M01): stateful
+    /// widgets (Slider, TextField, Animated*, …) compose
+    /// here without manual pre-building with `ctx`.
+    pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        self.children.push(child.build_with_context(ctx));
+        self
+    }
+
+    /// Adds a collection of context-built children.
+    pub fn children_ctx<W: CtxWidget>(
+        mut self,
+        ctx: &mut BuildContext,
+        children: impl IntoIterator<Item = W>,
+    ) -> Self {
+        self.children
+            .extend(children.into_iter().map(|c| c.build_with_context(ctx)));
         self
     }
 
@@ -82,6 +101,25 @@ impl Row {
     pub fn children<W: Widget>(mut self, children: impl IntoIterator<Item = W>) -> Self {
         self.children
             .extend(children.into_iter().map(Widget::build));
+        self
+    }
+
+    /// Adds a context-built child (Phase M01): stateful
+    /// widgets (Slider, TextField, Animated*, …) compose
+    /// here without manual pre-building with `ctx`.
+    pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        self.children.push(child.build_with_context(ctx));
+        self
+    }
+
+    /// Adds a collection of context-built children.
+    pub fn children_ctx<W: CtxWidget>(
+        mut self,
+        ctx: &mut BuildContext,
+        children: impl IntoIterator<Item = W>,
+    ) -> Self {
+        self.children
+            .extend(children.into_iter().map(|c| c.build_with_context(ctx)));
         self
     }
 

@@ -1,5 +1,5 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
-use super::Widget;
+use super::{BuildContext, CtxWidget, Widget};
 use crate::View;
 
 /// Rellena su hijo con un inset uniforme en píxeles lógicos.
@@ -23,6 +23,13 @@ impl Padding {
     /// Fija el hijo; un segundo `child` lo sustituye.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.child = Some(child.build());
+        self
+    }
+
+    /// Sets a context-built (stateful) child, replacing
+    /// any previous one (Phase M01 single-child semantics).
+    pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        self.child = Some(child.build_with_context(ctx));
         self
     }
 

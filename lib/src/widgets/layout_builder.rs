@@ -72,4 +72,8 @@ impl Widget for LayoutBuilder {
     fn build(self) -> View {
         LayoutBuilder::build(self)
     }
+
+    fn build_with_context(self, ctx: &mut BuildContext) -> View {
+        LayoutBuilder::build_with_context(self, ctx)
+    }
 }

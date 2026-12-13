@@ -1,5 +1,5 @@
 use crate::{
-    Color, View,
+    Color, View, Widget,
     widgets::{column, container, expanded, sized_box},
 };
 
@@ -32,16 +32,26 @@ pub struct Scaffold {
 }
 
 impl Scaffold {
-    pub fn new(body: View) -> Self {
+    pub fn new(body: impl Widget) -> Self {
         Self {
-            body,
+            body: body.build(),
             app_bar: None,
             background: None,
         }
     }
 
-    pub fn app_bar(mut self, bar: View) -> Self {
-        self.app_bar = Some(bar);
+    /// Context-built body (Phase M01): stateful subtrees
+    /// compose into a Scaffold without manual pre-building.
+    pub fn new_ctx(body: impl crate::CtxWidget, ctx: &mut crate::BuildContext) -> Self {
+        Self {
+            body: body.build_with_context(ctx),
+            app_bar: None,
+            background: None,
+        }
+    }
+
+    pub fn app_bar(mut self, bar: impl Widget) -> Self {
+        self.app_bar = Some(bar.build());
         self
     }
 

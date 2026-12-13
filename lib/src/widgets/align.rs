@@ -1,5 +1,5 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
-use super::Widget;
+use super::{BuildContext, CtxWidget, Widget};
 use crate::{Content, HorizontalAlignment, VerticalAlignment, View};
 
 /// Coloca un único hijo dentro del espacio que le asigna su
@@ -25,6 +25,13 @@ impl Align {
             vertical: VerticalAlignment::Start,
             modifiers: ViewModifiers::default(),
         }
+    }
+
+    /// Replaces the child with a context-built (stateful)
+    /// one (Phase M01 single-child semantics).
+    pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        self.child = Some(child.build_with_context(ctx));
+        self
     }
 
     /// Atajo equivalente a centrar en ambos ejes.

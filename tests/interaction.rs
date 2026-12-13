@@ -15,8 +15,8 @@ use kairux::runtime::{
     CursorKind, Event, KeyChord, KeyCode, KeyModifiers, PointerButton, PointerDevice, Runtime,
 };
 use kairux::widgets::{
-    BuildContext, Button, Column, Focusable, PointerPhase, Slider, SliderState, Text, TextField,
-    TextFieldState, WidgetKey,
+    BuildContext, Button, Card, Column, Focusable, PointerPhase, Slider, SliderState, Text,
+    TextField, TextFieldState, WidgetKey,
 };
 use kairux::{ButtonId, View};
 
@@ -325,6 +325,105 @@ fn slider_pointer_capture_and_arrow_keys() {
         })
         .unwrap();
     assert_eq!(runtime.application().value(), 100.0);
+}
+
+/// Phase M01 contract: stateful widgets compose inside
+/// plain containers through `child_ctx` (no manual
+/// pre-building), mixed freely with pure children, and
+/// keep identity/state across rebuilds.
+struct CtxComposeApp;
+
+impl Application for CtxComposeApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        ctx.set_theme(theme.clone());
+        Column::new()
+            .spacing(8)
+            .child(Text::new("level").color(theme.colors.on_surface))
+            .child_ctx(
+                ctx,
+                Slider::new(key("ctx-slider"), ButtonId(20))
+                    .range(0.0, 100.0)
+                    .initial(40.0),
+            )
+            .child(Card::new().child_ctx(
+                ctx,
+                TextField::new(key("ctx-field"), ButtonId(21)).initial("hola"),
+            ))
+            .build()
+    }
+}
+
+#[test]
+fn stateful_widgets_compose_via_child_ctx_and_keep_state() {
+    let mut runtime = Runtime::new(config(), CtxComposeApp).unwrap();
+    let (sx, sy) = find_button(&mut runtime, ButtonId(20));
+    runtime.pointer_down(sx, sy);
+    runtime
+        .dispatch(Event::PointerMove {
+            button: PointerButton::Primary,
+            x: sx + 200,
+            y: sy,
+        })
+        .unwrap();
+    runtime.pointer_up(sx + 200, sy);
+    runtime.render().unwrap();
+
+    let slider_value = |runtime: &Runtime<CtxComposeApp>| {
+        runtime
+            .semantics_tree()
+            .iter()
+            .find(|n| n.role == kairux::AccessibilityRole::Slider)
+            .and_then(|n| match &n.value {
+                Some(kairux::SemanticsValue::Number(v)) => Some(*v),
+                _ => None,
+            })
+    };
+    let after_drag = slider_value(&runtime).expect("slider semantics value");
+    assert!(after_drag > 40.0, "drag moved the slider: {after_drag}");
+
+    // Identity: a rebuild keeps the claimed slider state
+    // (same key), and the nested text field kept its text.
+    runtime.rebuild().unwrap();
+    runtime.render().unwrap();
+    assert_eq!(slider_value(&runtime), Some(after_drag));
+    let field_text = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| n.role == kairux::AccessibilityRole::TextField)
+        .and_then(|n| match &n.value {
+            Some(kairux::SemanticsValue::Text(t)) => Some(t.clone()),
+            _ => None,
+        });
+    assert_eq!(field_text.as_deref(), Some("hola"));
+}
+
+struct DupKeyApp;
+
+impl Application for DupKeyApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        ctx.set_theme(theme.clone());
+        let dup = || Slider::new(key("dup"), ButtonId(30)).range(0.0, 1.0);
+        Column::new()
+            .child_ctx(ctx, dup())
+            .child_ctx(ctx, dup())
+            .build()
+    }
+}
+
+#[test]
+fn duplicate_key_via_child_ctx_is_rejected() {
+    // Identity contract (UI-05): two stateful widgets with
+    // the same explicit key in one build is a build error,
+    // never a silent merge.
+    assert!(Runtime::new(config(), DupKeyApp).is_err());
 }
 
 struct KeyboardApp {

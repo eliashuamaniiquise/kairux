@@ -41,6 +41,18 @@ pub use crate::{button, column, row, row_or_column, vertical_scroll};
 /// función que devuelva `View`, insertable directamente.
 pub trait Widget {
     fn build(self) -> View;
+
+    /// Context-aware build (Phase M01, ADR-001): defaults
+    /// to the pure `build`. Widgets that read build-time
+    /// snapshots (hover/focus, local constraints) override
+    /// this instead of growing a second entry point, and
+    /// containers reach it through `CtxWidget`.
+    fn build_with_context(self, _ctx: &mut BuildContext) -> View
+    where
+        Self: Sized,
+    {
+        self.build()
+    }
 }
 
 /// Un `View` ya construido es un widget trivial: permite mezclar
@@ -50,6 +62,78 @@ impl Widget for View {
         self
     }
 }
+
+/// A widget that builds against the live `BuildContext`
+/// (Phase M01 component contract, API-13/UI-04).
+///
+/// Pure widgets ([`Widget`]) build through the blanket
+/// impl below; stateful widgets build through their
+/// existing `build(ctx)` entry points. Containers accept
+/// both through `child()` (pure) and `child_ctx(ctx, …)`
+/// (context-aware), so stateful controls compose inside
+/// any container without manual pre-building:
+///
+/// ```ignore
+/// fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+///     Column::new()
+///         .child(Text::new("Level"))
+///         .child_ctx(ctx, Slider::new(key, ButtonId(1)))
+///         .build()
+/// }
+/// ```
+///
+/// The context is threaded explicitly at the insertion
+/// point — no type erasure, no deferred thunks, no second
+/// tree: `build_with_context` runs exactly when the
+/// inherent/trait `build(ctx)` would have run in the old
+/// manual pattern. See `docs/modernization/component-contract.md`
+/// (ADR-001) for the rejected alternatives.
+pub trait CtxWidget {
+    fn build_with_context(self, ctx: &mut BuildContext) -> View;
+}
+
+impl<T: Widget> CtxWidget for T {
+    fn build_with_context(self, ctx: &mut BuildContext) -> View {
+        Widget::build_with_context(self, ctx)
+    }
+}
+
+/// Manual `CtxWidget` impls for widgets with inherent
+/// `build(ctx)` entry points (stateful controls and the
+/// animated family): each delegates to its existing
+/// build, preserving state-claiming order exactly. A
+/// blanket impl over `StatefulWidget` was rejected by
+/// coherence (E0119 against the `Widget` blanket above);
+/// see ADR-001 in `docs/modernization/component-contract.md`.
+macro_rules! ctx_widget {
+    ($($t:ty),+ $(,)?) => {
+        $(impl CtxWidget for $t {
+            fn build_with_context(self, ctx: &mut BuildContext) -> View {
+                self.build(ctx)
+            }
+        })+
+    };
+}
+
+ctx_widget!(
+    Slider,
+    TextField,
+    Checkbox,
+    Switch,
+    RadioGroup,
+    SelectableChip,
+    ExpandableTile,
+    CounterWidget,
+    VirtualList,
+    AnimatedContainer,
+    AnimatedOpacity,
+    AnimatedSize,
+    AnimatedPadding,
+    AnimatedTranslation,
+    AnimatedSwitcher,
+    Focusable,
+    Tooltip
+);
 
 /// Texto proporcional con estilo explícito; alias de `crate::typography`.
 pub fn text(value: impl Into<String>, style: TextStyle, color: Color) -> View {

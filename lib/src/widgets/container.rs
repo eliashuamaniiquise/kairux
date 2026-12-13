@@ -1,5 +1,5 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
-use super::{Widget, container};
+use super::{BuildContext, CtxWidget, Widget, container};
 use crate::View;
 
 /// Contenedor declarativo de un solo hijo, con los modificadores
@@ -52,6 +52,13 @@ impl Container {
     /// Fija el hijo; un segundo `child` lo sustituye.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.child = Some(child.build());
+        self
+    }
+
+    /// Sets a context-built (stateful) child, replacing
+    /// any previous one (Phase M01 single-child semantics).
+    pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl CtxWidget) -> Self {
+        self.child = Some(child.build_with_context(ctx));
         self
     }
 
