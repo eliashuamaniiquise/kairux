@@ -8,7 +8,7 @@ use kairux::{
         TickOutcome,
     },
     text, typography, vertical_scroll,
-    widgets::{BuildContext, Column, Signal, Text, WidgetKey, reveal, sized_box},
+    widgets::{BuildContext, Button, Column, Signal, Text, WidgetKey, reveal, sized_box},
 };
 
 const INCREMENT: ButtonId = ButtonId(1);
@@ -1267,5 +1267,180 @@ fn mid_build_signal_set_survives_the_flush_clear() {
         label(&runtime),
         "v=1",
         "mid-build invalidation must not be erased by the consuming flush"
+    );
+}
+
+/// RT-17: a failing second rebuild pass must leave the
+/// previously applied root (and registries) untouched, and
+/// the diagnostics snapshot must report the real retained
+/// state count (the store is no longer emptied before the
+/// snapshot is taken).
+#[test]
+fn failing_second_pass_leaves_applied_root() {
+    use std::sync::{Arc, Mutex};
+
+    struct StagedApp {
+        retained_seen: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl Application for StagedApp {
+        fn build(&self, _theme: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+
+        fn build_with_context(
+            &self,
+            _theme: &MaterialTheme,
+            ctx: &mut BuildContext,
+        ) -> View {
+            self.retained_seen
+                .lock()
+                .unwrap()
+                .push(ctx.diagnostics().retained_states);
+            let counter_key = WidgetKey::new("rt17", "counter");
+            let build_no = {
+                let counter = ctx.state::<u32>(&counter_key, || 0);
+                *counter += 1;
+                *counter
+            };
+            if build_no == 1 {
+                // Initial applied build: a focus destination
+                // the test focuses, plus an ordinary label.
+                ctx.register_focus(
+                    &WidgetKey::new("rt17", "victim"),
+                    true,
+                    None,
+                );
+                Text::new("root-v1").build()
+            } else if build_no == 2 {
+                // First pass of the manual rebuild: the victim
+                // destination disappears, releasing focus and
+                // forcing a second pass.
+                Text::new("root-v2").build()
+            } else {
+                // Second pass fails the whole build with a
+                // duplicate claim.
+                let dup = WidgetKey::new("rt17", "dup");
+                ctx.state::<u32>(&dup, || 0);
+                ctx.state::<u32>(&dup, || 0);
+                Text::new("root-v3").build()
+            }
+        }
+    }
+
+    let retained_seen = Arc::new(Mutex::new(Vec::new()));
+    let app_config: AppConfig =
+        "width = 160\nheight = 90\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse()
+            .unwrap();
+    let mut runtime = Runtime::new(
+        app_config,
+        StagedApp {
+            retained_seen: retained_seen.clone(),
+        },
+    )
+    .unwrap();
+    let victim = WidgetKey::new("rt17", "victim");
+    assert!(runtime.request_focus(&victim).unwrap());
+    let result = runtime.rebuild();
+    assert!(result.is_err(), "second pass must fail the rebuild: {result:?}");
+    runtime.render().unwrap();
+    let labels: Vec<String> = runtime
+        .semantics_tree()
+        .iter()
+        .filter_map(|node| node.label.clone())
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "root-v1"),
+        "applied root must survive the failed second pass: {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label == "root-v2"),
+        "staged first pass must not leak into the applied root: {labels:?}"
+    );
+    let seen = retained_seen.lock().unwrap();
+    assert!(
+        seen.iter().skip(1).all(|count| *count >= 1),
+        "retained_states must report claimed states after the first build: {seen:?}"
+    );
+}
+
+/// RT-10: one PointerDown that both invokes a pointer
+/// binding and focuses its associated destination must
+/// coalesce into exactly one root rebuild.
+#[test]
+fn pointer_down_coalesces_to_one_rebuild() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct CoalesceApp {
+        builds: Arc<AtomicUsize>,
+    }
+
+    impl Application for CoalesceApp {
+        fn build(&self, _theme: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+
+        fn build_with_context(
+            &self,
+            _theme: &MaterialTheme,
+            ctx: &mut BuildContext,
+        ) -> View {
+            self.builds.fetch_add(1, Ordering::SeqCst);
+            let pointer_key = WidgetKey::new("rt10", "pointer-state");
+            ctx.state::<u32>(&pointer_key, || 0);
+            ctx.bind_pointer(
+                ButtonId(7),
+                pointer_key,
+                |state: &mut u32, _sample: &kairux::widgets::PointerSample| {
+                    *state += 1;
+                    true
+                },
+            );
+            ctx.register_focus(
+                &WidgetKey::new("rt10", "dest"),
+                true,
+                Some(ButtonId(7)),
+            );
+            Column::new()
+                .child(Button::new("target").id(ButtonId(7)))
+                .build()
+        }
+    }
+
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app_config: AppConfig =
+        "width = 320\nheight = 240\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse()
+            .unwrap();
+    let mut runtime = Runtime::new(
+        app_config,
+        CoalesceApp {
+            builds: builds.clone(),
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    let node = runtime
+        .semantics_tree()
+        .iter()
+        .find(|node| node.button_id == Some(ButtonId(7)))
+        .expect("target button");
+    let (cx, cy) = (
+        (node.bounds.0 + node.bounds.2 / 2.0) as usize,
+        (node.bounds.1 + node.bounds.3 / 2.0) as usize,
+    );
+    builds.store(0, Ordering::SeqCst);
+    assert!(runtime.pointer_down(cx, cy));
+    assert_eq!(
+        builds.load(Ordering::SeqCst),
+        1,
+        "one PointerDown must rebuild exactly once"
+    );
+    assert_eq!(
+        runtime.focused_widget(),
+        Some(&WidgetKey::new("rt10", "dest")),
+        "focus association still applied"
     );
 }

@@ -90,7 +90,7 @@ impl std::fmt::Display for FocusError {
 impl std::error::Error for FocusError {}
 
 /// Gestor de foco del runtime.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FocusManager {
     focused: Option<WidgetKey>,
     destinations: Vec<FocusDestination>,

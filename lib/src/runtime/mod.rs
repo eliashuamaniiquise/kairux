@@ -1860,16 +1860,17 @@ impl<A: Application> Runtime<A> {
     /// context (Phase 07G): hover/press targets, the
     /// focused destination's button, and hover age
     /// against the last known clock.
-    fn pointer_snapshot(
+    fn pointer_snapshot_with(
         &self,
+        focus: &focus::FocusManager,
     ) -> (
         Option<ButtonId>,
         Option<ButtonId>,
         Option<ButtonId>,
         Duration,
     ) {
-        let focused_button = self.focus.focused().and_then(|key| {
-            self.focus
+        let focused_button = focus.focused().and_then(|key| {
+            focus
                 .destinations()
                 .iter()
                 .find(|d| &d.key == key)
@@ -1899,26 +1900,46 @@ impl<A: Application> Runtime<A> {
             self.hover_since = None;
             self.hover_tooltip_announced = None;
         }
+        // RT-17: multi-pass rebuilds are staged. Passes build
+        // into local state (root, registries, focus shadow,
+        // builder constraints); nothing is committed to `self`
+        // until a pass completes without triggering another,
+        // so a failing later pass leaves the previously
+        // applied root and registries untouched. The store is
+        // the exception: it is taken once and restored on both
+        // success and failure (claims made by a failed build
+        // stay claimed, as before — only the applied root and
+        // registries are transactional).
+        //
+        // The diagnostics snapshot is taken before the store
+        // is taken out, so `retained_states` reports the real
+        // retained count instead of the emptied store (RT-17).
+        let diagnostics = self.diagnostics_snapshot();
+        let scroll_offsets = self.frame.scroll_offsets_snapshot();
+        let mut store = std::mem::take(&mut self.store);
+        let mut staged_focus = self.focus.clone();
+        let mut staged_constraints = self.builder_constraints.clone();
+        let mut staged_unconverged_warned = self.builder_unconverged_warned;
+        let mut staged_root: Option<View> = None;
+        let mut staged_outcome: Option<BuildOutcome> = None;
+        let mut builder_corrections = 0u8;
         // Como máximo tres pasadas: si la validación del foco
         // libera el destino (ya no existe o está deshabilitado),
         // se reconstruye una vez más para que la raíz aplicada
         // ya refleje el foco liberado en este mismo frame; y una
         // pasada extra cuando los LayoutBuilder (07H.2) cambian
         // sus constraints locales tras la medición.
-        let mut builder_corrections = 0u8;
         for _pass in 0..3 {
-            let mut store = std::mem::take(&mut self.store);
-            let diagnostics = self.diagnostics_snapshot();
-            let scroll_offsets = self.frame.scroll_offsets_snapshot();
-            let focused = self.focus.focused().cloned();
+            let focused = staged_focus.focused().cloned();
             let build_started = Instant::now();
-            let (hovered, pressed, focused_button, hover_age) = self.pointer_snapshot();
+            let (hovered, pressed, focused_button, hover_age) =
+                self.pointer_snapshot_with(&staged_focus);
             let built = build_with_store(
                 &self.application,
                 self.config.theme(),
                 &mut store,
-                diagnostics,
-                scroll_offsets,
+                diagnostics.clone(),
+                scroll_offsets.clone(),
                 focused,
                 &BuildShared {
                     pending: self.pending.clone(),
@@ -1928,82 +1949,76 @@ impl<A: Application> Runtime<A> {
                     pressed,
                     focused_button,
                     hover_age,
-                    builder_constraints: self.builder_constraints.clone(),
+                    builder_constraints: staged_constraints.clone(),
                 },
             );
             self.last_build_duration = build_started.elapsed();
-            self.store = store;
-            let (root, outcome) = built?;
+            let (mut root, outcome) = match built {
+                Ok(pair) => pair,
+                Err(error) => {
+                    // Discard every staged pass result; restore
+                    // the (mutated) store and keep the applied
+                    // root/registries/focus as they were.
+                    self.store = store;
+                    return Err(error);
+                }
+            };
             {
                 let mut stats = history::ReconStats::default();
-                history::reconcile(&self.root, &root, &mut stats);
+                let previous = staged_root.as_ref().unwrap_or(&self.root);
+                history::reconcile(previous, &root, &mut stats);
                 self.recon_last = stats;
             }
-            self.root = root;
             for (name, layout) in &self.live_layouts {
-                if let Some(region) = self.root.find_live_region(name) {
+                if let Some(region) = root.find_live_region(name) {
                     *region = layout
                         .build(self.config.theme(), |key| self.application.live_value(key))
                         .live_region(name);
                 }
             }
             for (before, after) in &self.live_text {
-                self.root.replace_live_text(before, after);
+                root.replace_live_text(before, after);
             }
-            self.bindings = outcome.bindings;
-            self.pointer_bindings = outcome.pointer_bindings;
-            self.back_bindings = outcome.back_bindings;
-            self.signal_subscriptions = outcome.signal_subscriptions;
-            self.animation_registry = outcome.animation_handles.into_iter().collect();
-            self.key_bindings = outcome.key_bindings;
-            self.cursors = outcome.cursors;
-            self.value_bindings = outcome.value_bindings;
-            self.tooltip_anchors = outcome.tooltip_anchors;
-            self.text_bindings = outcome.text_bindings;
-            self.virtual_windows = outcome.windows;
-            if let Some(config) = outcome.layout_debug {
-                self.layout_debug_config = config;
-                self.frame.set_layout_debug(config);
-            }
-            let focus_released = self.focus.apply_registry(outcome.destinations);
+            let focus_released = staged_focus.apply_registry(outcome.destinations.clone());
             // LayoutBuilder pass (Phase 07H.2/M03, RT-12/13):
-            // measure the applied tree; while allotments keep
+            // measure the staged tree; while allotments keep
             // changing, rebuild with them (at most 2
             // corrections, then warn once and render with the
             // last measured set). Measure errors keep the
             // previous constraints (warned once) instead of
             // silently storing an empty map. Builders that
             // disappeared prune their stale constraints.
+            let mut builder_continue = false;
             if outcome.layout_builders.is_empty() {
-                if !self.builder_constraints.is_empty() {
-                    self.builder_constraints =
+                if !staged_constraints.is_empty() {
+                    staged_constraints =
                         std::sync::Arc::new(std::collections::HashMap::new());
                 }
-                self.builder_unconverged_warned = false;
+                staged_unconverged_warned = false;
             } else {
                 self.sync_frame_layout_inputs();
-                match self.frame.measure_layout_builders(&self.root) {
+                match self.frame.measure_layout_builders(&root) {
                     Ok(measured) => {
-                        if measured != *self.builder_constraints {
+                        if measured != *staged_constraints {
                             if builder_corrections < 2 {
                                 builder_corrections += 1;
-                                self.builder_constraints = std::sync::Arc::new(measured);
-                                continue;
-                            }
-                            if !self.builder_unconverged_warned {
-                                self.builder_unconverged_warned = true;
+                                staged_constraints =
+                                    std::sync::Arc::new(measured);
+                                builder_continue = true;
+                            } else if !staged_unconverged_warned {
+                                staged_unconverged_warned = true;
                                 #[cfg(debug_assertions)]
                                 eprintln!(
                                     "[kairux layout] LayoutBuilder constraints did not converge after 2 corrections; rendering with the last measured allotments"
                                 );
                             }
                         } else {
-                            self.builder_unconverged_warned = false;
+                            staged_unconverged_warned = false;
                         }
                     }
                     Err(error) => {
-                        if !self.builder_unconverged_warned {
-                            self.builder_unconverged_warned = true;
+                        if !staged_unconverged_warned {
+                            staged_unconverged_warned = true;
                             eprintln!(
                                 "[kairux layout] LayoutBuilder measure failed ({error}); keeping previous constraints"
                             );
@@ -2011,10 +2026,40 @@ impl<A: Application> Runtime<A> {
                     }
                 }
             }
+            staged_root = Some(root);
+            staged_outcome = Some(outcome);
+            if builder_continue {
+                continue;
+            }
             if !focus_released {
-                return Ok(());
+                break;
             }
         }
+        // Commit the last staged pass atomically.
+        let (root, outcome) = (
+            staged_root.expect("rebuild loop runs at least one pass"),
+            staged_outcome.expect("rebuild loop runs at least one pass"),
+        );
+        self.root = root;
+        self.bindings = outcome.bindings;
+        self.pointer_bindings = outcome.pointer_bindings;
+        self.back_bindings = outcome.back_bindings;
+        self.signal_subscriptions = outcome.signal_subscriptions;
+        self.animation_registry = outcome.animation_handles.into_iter().collect();
+        self.key_bindings = outcome.key_bindings;
+        self.cursors = outcome.cursors;
+        self.value_bindings = outcome.value_bindings;
+        self.tooltip_anchors = outcome.tooltip_anchors;
+        self.text_bindings = outcome.text_bindings;
+        self.virtual_windows = outcome.windows;
+        if let Some(config) = outcome.layout_debug {
+            self.layout_debug_config = config;
+            self.frame.set_layout_debug(config);
+        }
+        self.focus = staged_focus;
+        self.builder_constraints = staged_constraints;
+        self.builder_unconverged_warned = staged_unconverged_warned;
+        self.store = store;
         Ok(())
     }
 
@@ -2810,6 +2855,14 @@ impl<A: Application> Runtime<A> {
         let mut render_needed = changed;
         let mut rebuilt = false;
         if let Some(id) = self.frame.pressed_button() {
+            // RT-10: coalesce into at most one rebuild per
+            // PointerDown. The pointer binding and the
+            // pointer→focus association both run first (the
+            // association reads the registry of the last
+            // applied build, which is where the pressed button
+            // came from); a single rebuild afterwards observes
+            // both changes.
+            let mut needs_rebuild = false;
             if let Some(position) = self
                 .pointer_bindings
                 .iter()
@@ -2820,8 +2873,7 @@ impl<A: Application> Runtime<A> {
                 // botón, el gesto se cancelará, no se transferirá.
                 self.capture_session = Some((id, self.pointer_bindings[position].key().clone()));
                 if self.invoke_pointer(position, PointerPhase::Down, x, y) {
-                    rebuilt = self.rebuild_after_click();
-                    render_needed = true;
+                    needs_rebuild = true;
                 }
             } else {
                 self.capture_session = None;
@@ -2835,6 +2887,9 @@ impl<A: Application> Runtime<A> {
                 && !self.focus.is_focused(&destination.key)
                 && let Ok(true) = self.request_focus(&destination.key)
             {
+                needs_rebuild = true;
+            }
+            if needs_rebuild {
                 rebuilt = self.rebuild_after_click();
                 render_needed = true;
             }
