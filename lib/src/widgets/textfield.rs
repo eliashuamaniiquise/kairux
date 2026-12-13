@@ -545,14 +545,14 @@ fn pointer_edit(
     }
     if changed {
         state.last_action = Some(match sample.phase {
-            PointerPhase::Down => "cursor con puntero",
-            PointerPhase::Move => "selección con puntero",
-            PointerPhase::Up | PointerPhase::Cancel => "cursor con puntero",
-            PointerPhase::Enter | PointerPhase::Leave => "cursor con puntero",
+            PointerPhase::Down => "pointer cursor",
+            PointerPhase::Move => "pointer selection",
+            PointerPhase::Up | PointerPhase::Cancel => "pointer cursor",
+            PointerPhase::Enter | PointerPhase::Leave => "pointer cursor",
         });
         adjust_scroll(state, sample, padding);
     }
-    let _ = readonly; // la selección/cursor sí se permiten en solo lectura
+    let _ = readonly; // selection/cursor are allowed read-only
     changed
 }
 
