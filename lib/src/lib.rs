@@ -1,3 +1,9 @@
+// So `ui!` expansions (`::kairux::widgets::...`) also
+// resolve when used inside this crate itself (Phase M02
+// hygiene). Renamed external dependencies remain a
+// documented limitation of the absolute-path emission.
+extern crate self as kairux;
+
 pub mod app;
 pub mod core;
 pub mod engine;
@@ -30,6 +36,10 @@ pub mod windows;
 
 pub use app::launch as run_app;
 pub use app::{App, AppError};
+/// The `ui!` declarative syntax compiler (Phase M02,
+/// std-only proc-macro in `kairux-macros`). Also available
+/// through the prelude.
+pub use kairux_macros::ui;
 pub use core::{
     BlendMode, BoxConstraints, Bounds, Brush, ButtonId, Color, ColorA, CrossAxisAlignment,
     CustomPaint, EdgePadding,
@@ -104,6 +114,7 @@ pub mod prelude {
         Runtime,
     };
     pub use crate::BackendPreference;
+    pub use crate::ui;
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
     pub use crate::widgets::{
         Align, Breakpoints, BuildContext, Button, Card, Center, Column, Computed, Container,

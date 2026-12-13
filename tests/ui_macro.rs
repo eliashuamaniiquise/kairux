@@ -1,0 +1,350 @@
+//! Phase M02: `ui!` declarative compiler — valid
+//! expansions render identically to the builder API,
+//! control flow and custom components work, and invalid
+//! declarations fail compilation with targeted diagnostics
+//! (nested-cargo harness, no extra dependencies).
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use kairux::app::{AppConfig, Application};
+use kairux::material::MaterialTheme;
+use kairux::prelude::*;
+use kairux::runtime::Runtime;
+use kairux::widgets::BuildContext;
+use kairux::Frame;
+
+const START: ButtonId = ButtonId(1);
+
+fn config() -> AppConfig {
+    "width = 320\nheight = 240\ntheme = light\nfont = roboto\nbackend = cpu"
+        .parse()
+        .unwrap()
+}
+
+struct SketchApp {
+    clicks: Arc<AtomicUsize>,
+}
+
+impl Application for SketchApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, _ctx: &mut BuildContext) -> View {
+        // The canonical sketch from the phase spec.
+        ui! {
+            Column {
+                spacing: 12.0,
+                padding: 16.0,
+
+                Text("Bienvenido") {
+                    font_size: 28.0
+                }
+
+                Button("Comenzar") {
+                    on_click: START
+                }
+            }
+        }
+    }
+
+    fn on_click(&mut self, id: ButtonId) {
+        if id == START {
+            self.clicks.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+fn canonical_sketch_compiles_and_routes_clicks() {
+    let clicks = Arc::new(AtomicUsize::new(0));
+    let mut runtime = Runtime::new(
+        config(),
+        SketchApp {
+            clicks: clicks.clone(),
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    let node = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| n.button_id == Some(START))
+        .expect("button semantics node");
+    let (cx, cy) = (
+        (node.bounds.0 + node.bounds.2 / 2.0) as usize,
+        (node.bounds.1 + node.bounds.3 / 2.0) as usize,
+    );
+    runtime.pointer_down(cx, cy);
+    runtime.pointer_up(cx, cy);
+    assert_eq!(clicks.load(Ordering::SeqCst), 1, "on_click const routing works");
+}
+
+#[test]
+fn ui_expansion_matches_builder_pixels() {
+    let via_ui = ui! {
+        Column {
+            spacing: 6.0,
+            padding: 8.0,
+            Text("Hola mundo") { font_size: 18.0 }
+            Row {
+                spacing: 4.0,
+                Button("Uno") { on_click: START }
+                Button("Dos") {}
+            }
+            SafeArea {
+                minimum_all: 6.0,
+                Text("seguro") {}
+            }
+        }
+    };
+    let via_builders = Column::new()
+        .spacing(6)
+        .padding(8)
+        .child(Text::new("Hola mundo").size(18.0))
+        .child(
+            Row::new()
+                .spacing(4)
+                .child(Button::new("Uno").on_click(START))
+                .child(Button::new("Dos")),
+        )
+        .child(
+            SafeArea::new(Text::new("seguro")).minimum_all(6),
+        )
+        .build();
+    let mut a = Frame::new(240, 200, Color(0, 0, 0)).unwrap();
+    let mut b = Frame::new(240, 200, Color(0, 0, 0)).unwrap();
+    a.render(&via_ui).unwrap();
+    b.render(&via_builders).unwrap();
+    assert_eq!(a.pixels(), b.pixels(), "ui! must expand to identical rendering");
+}
+
+struct CtxApp;
+
+impl Application for CtxApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        ui!(ctx;
+            Column {
+                spacing: 8.0,
+                Text("Nivel") {}
+                Slider(WidgetKey::new("ui-test", "s1"), ButtonId(9)) {
+                    range: (0.0, 100.0),
+                    initial: 25.0,
+                    step: 5.0,
+                }
+                if true {
+                    Text("siempre") {}
+                } else {
+                    Text("nunca") {}
+                }
+                for i in 0..3 {
+                    Text(format!("item {i}")) {}
+                }
+            }
+        )
+    }
+}
+
+#[test]
+fn ctx_form_stateful_and_control_flow() {
+    let mut runtime = Runtime::new(config(), CtxApp).unwrap();
+    runtime.render().unwrap();
+    // Slider (stateful, composed via child_ctx internally) present with initial value.
+    let slider = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| n.role == kairux::AccessibilityRole::Slider)
+        .expect("slider node");
+    assert_eq!(slider.value, Some(kairux::SemanticsValue::Number(25.0)));
+    // Conditional + iteration children exist with stable labels.
+    let labels: Vec<String> = runtime
+        .semantics_tree()
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    assert!(labels.iter().any(|l| l == "siempre"));
+    assert!(!labels.iter().any(|l| l == "nunca"));
+    for i in 0..3 {
+        assert!(labels.iter().any(|l| l == &format!("item {i}")));
+    }
+    // State identity survives a rebuild (slider still 25).
+    runtime.rebuild().unwrap();
+    runtime.render().unwrap();
+    let slider = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| n.role == kairux::AccessibilityRole::Slider)
+        .unwrap();
+    assert_eq!(slider.value, Some(kairux::SemanticsValue::Number(25.0)));
+}
+
+/// Custom component by builder convention (PascalCase →
+/// `Name::new(args)` + `Widget`).
+struct Badge2 {
+    text: String,
+}
+
+impl Badge2 {
+    fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into() }
+    }
+}
+
+impl Widget for Badge2 {
+    fn build(self) -> View {
+        Text::new(self.text).color(Color(255, 255, 255)).build()
+    }
+}
+
+/// Custom component by function convention (lowercase path
+/// called directly, must return a builder or a View).
+fn chip2(label: &str) -> View {
+    Button::new(label).build()
+}
+
+#[test]
+fn custom_components_participate_in_ui() {
+    let tree = ui! {
+        Column {
+            Badge2("hola") {}
+            chip2("vale") {}
+        }
+    };
+    let mut frame = Frame::new(200, 120, Color(0, 0, 0)).unwrap();
+    frame.render(&tree).unwrap();
+    let labels: Vec<String> = frame
+        .semantics_nodes()
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    assert!(labels.iter().any(|l| l == "hola"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "vale"), "{labels:?}");
+}
+
+#[test]
+fn length_keywords_resolve_in_ui() {
+    // `Container` is the `Length`-typed component (M03):
+    // Percent(50.0) in ui! means 50% (fraction 0.5), Fill
+    // and Auto map to the keywords. Equivalence is checked
+    // against the exact builder form, pixel for pixel.
+    let via_ui = ui! {
+        Container {
+            width: Percent(50.0),
+            height: Fill,
+            background: Color(30, 90, 160),
+            Text("x") {}
+        }
+    };
+    let via_builders = Container::new()
+        .width(Length::percent(0.5))
+        .height(Length::Fill)
+        .background(Color(30, 90, 160))
+        .child(Text::new("x"))
+        .build();
+    let mut a = Frame::new(200, 100, Color(0, 0, 0)).unwrap();
+    let mut b = Frame::new(200, 100, Color(0, 0, 0)).unwrap();
+    a.render(&via_ui).unwrap();
+    b.render(&via_builders).unwrap();
+    assert_eq!(a.pixels(), b.pixels(), "Length keywords must match the builder form");
+
+    // Whole-pixel dimensions keep the historical coercion.
+    let tree = ui! {
+        SizedBox {
+            width: 120.0,
+            height: 40.0,
+        }
+    };
+    let mut a = Frame::new(200, 100, Color(0, 0, 0)).unwrap();
+    let mut b = Frame::new(200, 100, Color(0, 0, 0)).unwrap();
+    a.render(&tree).unwrap();
+    b.render(&SizedBox::new().size(120, 40).build()).unwrap();
+    assert_eq!(a.pixels(), b.pixels());
+}
+
+/// Compile-failure diagnostics (nested cargo check on a
+/// temp crate depending on kairux by path; std only).
+#[test]
+fn invalid_declarations_fail_with_targeted_diagnostics() {
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("kairux-ui-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let manifest = format!(
+        "[package]\nname = \"ui-fail-probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\nkairux = {{ path = {:?} }}\n",
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).display().to_string()
+    );
+    std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    let target_dir = root.join("target");
+
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "unknown prop",
+            "fn f() -> kairux::View { ui! { Column { bogus_prop: 1 } } }",
+            "unknown property `bogus_prop`",
+        ),
+        (
+            "duplicate prop",
+            "fn f() -> kairux::View { ui! { Column { spacing: 1.0, spacing: 2.0 } } }",
+            "duplicate property `spacing`",
+        ),
+        (
+            "missing identity",
+            "fn f(ctx: &mut kairux::BuildContext) -> kairux::View { ui!(ctx; Slider { range: (0.0, 1.0) }) }",
+            "requires identity",
+        ),
+        (
+            "negative length",
+            "fn f() -> kairux::View { ui! { Container { width: -5.0 } } }",
+            "negative length",
+        ),
+        (
+            "stateful without context",
+            "fn f() -> kairux::View { ui! { Slider(key: kairux::WidgetKey::root(\"s\"), id: kairux::ButtonId(3)) {} } }",
+            "requires a build context",
+        ),
+        (
+            "closure handler",
+            "fn f() -> kairux::View { ui! { Button(\"x\") { on_click: |id| {} } } }",
+            "closure handlers are not supported yet",
+        ),
+        (
+            "prop inside if block",
+            "fn f() -> kairux::View { ui! { Column { if true { spacing: 1.0 } } } }",
+            "is not allowed inside a `if` block",
+        ),
+    ];
+
+    for (label, body, expect) in cases {
+        std::fs::write(
+            src.join("lib.rs"),
+            format!(
+                "use kairux::prelude::*;\nuse kairux::ui;\n{body}\n"
+            ),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO"))
+            .args(["check", "--quiet"])
+            .current_dir(&root)
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .output()
+            .expect("cargo check runs");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "case {label}: expected compile failure\n{stderr}"
+        );
+        assert!(
+            stderr.contains(expect),
+            "case {label}: expected diagnostic containing {expect:?}\n---\n{stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

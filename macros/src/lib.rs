@@ -1,0 +1,62 @@
+//! `ui!` — the declarative UI compiler for Kairux
+//! (Phase M02). Std-only procedural macro: hand-written
+//! tokenizer/parser over `proc_macro` token trees, no
+//! syn/quote/proc-macro2 dependencies.
+//!
+//! Grammar, contracts and limitations:
+//! `docs/modernization/declarative-ui-spec.md`.
+//!
+//! ```ignore
+//! ui! {
+//!     Column {
+//!         spacing: 12.0,
+//!         padding: 16.0,
+//!         Text("Bienvenido") { font_size: 28.0 }
+//!         Button("Comenzar") { on_click: START }
+//!     }
+//! }
+//! ```
+
+mod ast;
+mod expand;
+mod parser;
+mod registry;
+
+use proc_macro::{Delimiter, Ident, Literal, Punct, Spacing, TokenStream};
+
+#[proc_macro]
+pub fn ui(input: TokenStream) -> TokenStream {
+    match expand::expand_ui(input) {
+        Ok(ts) => ts,
+        Err(errors) => {
+            // One `compile_error!` carrying every diagnostic
+            // (joined): several in expression position make
+            // rustc warn that it ignores the trailing ones.
+            let joined = errors
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let span = errors.first().map(|d| d.span).unwrap_or_else(proc_macro::Span::call_site);
+            let mut bang = Punct::new('!', Spacing::Alone);
+            bang.set_span(span);
+            let mut lit = Literal::string(&joined);
+            lit.set_span(span);
+            let mut out: Vec<proc_macro::TokenTree> = vec![
+                proc_macro::TokenTree::Ident(Ident::new("compile_error", span)),
+                proc_macro::TokenTree::Punct(bang),
+            ];
+            let mut g = proc_macro::Group::new(
+                Delimiter::Parenthesis,
+                {
+                    let mut s = TokenStream::new();
+                    s.extend(std::iter::once(proc_macro::TokenTree::Literal(lit)));
+                    s
+                },
+            );
+            g.set_span(span);
+            out.push(proc_macro::TokenTree::Group(g));
+            out.into_iter().collect()
+        }
+    }
+}

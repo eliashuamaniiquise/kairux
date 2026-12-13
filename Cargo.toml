@@ -10,6 +10,13 @@ gpu = ["vulkan"]
 vulkan = []
 
 [dependencies]
+kairux-macros = { path = "macros" }
+
+[workspace]
+members = ["macros"]
+# Standalone Android crates (own build scripts/target dirs);
+# excluding them keeps their historical independent builds.
+exclude = ["platforms/android/host", "platforms/android/probe"]
 
 [lib]
 path = "lib/src/lib.rs"
