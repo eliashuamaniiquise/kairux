@@ -55,8 +55,7 @@ impl Application for CounterApp {
 }
 
 fn counter_runtime() -> Runtime<CounterApp> {
-    let config: AppConfig =
-        "width = 160\nheight = 90\ntheme = light\nfont = roboto\nbackend = cpu"
+    let config: AppConfig = "width = 160\nheight = 90\ntheme = light\nfont = roboto\nbackend = cpu"
         .parse()
         .unwrap();
     Runtime::new(
@@ -237,15 +236,15 @@ impl Application for MissingGlyphApp {
 }
 
 #[test]
-fn rasterization_errors_propagate_from_initialization() {
+fn missing_glyph_falls_back_to_notdef_instead_of_failing() {
+    // TYP-01 (M00.1) supersedes the previous contract
+    // (hard initialization error): an emoji missing from
+    // Roboto now renders as .notdef and the frame presents.
     let config: AppConfig = "width = 80\nheight = 40".parse().unwrap();
-    let Err(error) = Runtime::new(config, MissingGlyphApp) else {
-        panic!("missing glyph must fail initialization");
-    };
-    assert!(
-        error.to_string().contains("Missing glyph"),
-        "unexpected error: {error}"
-    );
+    let mut runtime =
+        Runtime::new(config, MissingGlyphApp).expect("missing glyph must not fail startup");
+    runtime.render().unwrap();
+    assert!(runtime.frame().frame_stats().draw_commands > 0);
 }
 
 struct FailingConfigApp;
@@ -948,8 +947,8 @@ impl Application for AnimatedApp {
 fn animated_runtime() -> Runtime<AnimatedApp> {
     let config: AppConfig =
         "width = 200\nheight = 120\ntheme = light\nfont = roboto\nbackend = cpu"
-        .parse()
-        .unwrap();
+            .parse()
+            .unwrap();
     Runtime::new(
         config,
         AnimatedApp {
@@ -1103,7 +1102,6 @@ fn config_errors_propagate_from_application() {
     };
     assert!(error.to_string().contains("boom de configuración"));
 }
-
 
 #[test]
 fn frame_interval_setter_governs_pacing() {

@@ -395,9 +395,12 @@ impl FontManager {
         character: char,
         size: f32,
     ) -> Result<Glyph, FontManagerError> {
+        // Same .notdef policy as text layout (TYP-01):
+        // unmapped characters render glyph 0 instead of
+        // failing the caller.
         let id = self
             .glyph_id(font_id, character)?
-            .ok_or(FontManagerError::GlyphNotFound(character))?;
+            .unwrap_or(crate::typography::GlyphId(0));
 
         self.glyph(font_id, id, size)
     }
@@ -412,7 +415,7 @@ impl FontManager {
     ) -> Result<Glyph, FontManagerError> {
         let id = self
             .glyph_id(font_id, character)?
-            .ok_or(FontManagerError::GlyphNotFound(character))?;
+            .unwrap_or(crate::typography::GlyphId(0));
         self.glyph_at(font_id, id, size, offset)
     }
 
