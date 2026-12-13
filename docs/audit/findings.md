@@ -34,7 +34,10 @@ is marked *suspicion* and says what would settle it.
 
 No P0 was *confirmed by execution*; SEC-01 is confirmed by code path (a
 data race whose trigger needs a worker completion during destroy).
-REN-04 is a suspicion that would escalate to P0 if reproduced.
+REN-04 was a suspicion at audit time; M00.1 confirmed it by construction
+(shared upload buffers + single-slot fence wait), elevated it to P0, and
+fixed it — see §M00.1 resolutions. The severity counts above describe the
+register as audited; resolution status lives in the table's Status column.
 
 ## Register (compact)
 
@@ -43,15 +46,15 @@ REN-04 is a suspicion that would escalate to P0 if reproduced.
 | ARQ-01 | Architecture | P3 | Confirmed | M06 | `gpu/mod.rs` 8541-line monolith |
 | ARQ-02 | Architecture | P3 | Confirmed | M04 | `runtime/mod.rs` 3241-line monolith |
 | ARQ-03 | Architecture | P3 | Confirmed | M01 | core↔widgets layering inversion |
-| RT-01 | Runtime | P2 | Confirmed | M04 | Pending slot has no epoch; mid-build invalidations erased |
-| RT-02 | Runtime | P1 | Confirmed | M04 | `Signal::set` from worker threads never wakes the host |
+| RT-01 | Runtime | P2 | **Fixed in M00.1** (`2f0c72c`) | M04 | Pending slot has no epoch; mid-build invalidations erased |
+| RT-02 | Runtime | P1 | **Fixed in M00.1** (`2f0c72c`) | M04 | `Signal::set` from worker threads never wakes the host |
 | RT-03 | Runtime/Android | P2 | Suspicion | M10 | Android dropped-wake residual paths |
 | RT-04 | Runtime | P2 | Confirmed | M04 | `TaskHub.controls` entries never removed |
 | RT-05 | Runtime | P3 | Confirmed | M04 | `TaskHub.generations` keyed by raw address, never evicted |
 | RT-06 | Runtime | P3 | Confirmed | M04 | Worker/sink panics lose tasks forever |
 | RT-07 | Runtime | P3 | By-design risk | M04 | Unbounded thread-per-task, queue and no shutdown |
 | RT-08 | Runtime | P3 | Suspicion | M04 | Cancel race: last-wins, cancel-after-delivery no-op |
-| RT-09 | Runtime | P2 | Confirmed | M04 | `Repeat::Times(n)` never completes under per-build claim |
+| RT-09 | Runtime | P2 | **Fixed in M00.1** (`38dcf2d`) | M04 | `Repeat::Times(n)` never completes under per-build claim |
 | RT-10 | Runtime | P3 | Confirmed | M04 | One PointerDown can rebuild root twice (semantics ×3) |
 | RT-11 | Runtime | P2 | Confirmed | M04 | Reconciliation is O(n·m·subtree) and misclassifies paint-only changes |
 | RT-12 | Runtime/Layout | P3 | Confirmed | M03 | LayoutBuilder measures every rebuild; one-shot correction |
@@ -86,10 +89,10 @@ REN-04 is a suspicion that would escalate to P0 if reproduced.
 | LAY-20 | Layout | P3 | Suspicion | M03 | SafeArea host-default footguns (Scaffold/AppBar/overlay) |
 | LAY-21 | Layout | P3 | Confirmed | M03 | Box min wins over explicit; explicit size is content-box |
 | LAY-22 | Layout | P4 | Confirmed | M03 | No Grid; dead/duplicate constraint helpers and size APIs |
-| REN-01 | Rendering | P1 | Confirmed | M06 | Image opacity in no fingerprint → stale reused frame |
-| REN-02 | Rendering | P1 | Confirmed | M06 | `hash_commands` omits Paint fields → retained-layer false hits |
-| REN-03 | Rendering | P1 | Confirmed | M06 | GPU execute/finish swallow all errors; no device-lost path |
-| REN-04 | Rendering | P1 | Suspicion | M06 | Present-mode shared buffers race the other frame slot |
+| REN-01 | Rendering | P1 | **Fixed in M00.1** (`a770d23`) | M06 | Image opacity in no fingerprint → stale reused frame |
+| REN-02 | Rendering | P1 | **Fixed in M00.1** (`a770d23`) | M06 | `hash_commands` omits Paint fields → retained-layer false hits |
+| REN-03 | Rendering | P1 | **Fixed in M00.1** (`1a55cf3`, propagation; recovery partial) | M06 | GPU execute/finish swallow all errors; no device-lost path |
+| REN-04 | Rendering | **P0** | **Confirmed by construction; fixed in M00.1** (`1a55cf3`) | M06 | Present-mode shared buffers race the other frame slot |
 | REN-05 | Rendering | P2 | Confirmed | M06 | CPU text ignores exact transformed-clip test |
 | REN-06 | Rendering | P2 | Confirmed | M06 | Retained OwnedDrawCommand is write-only, byte-uncapped |
 | REN-07 | Rendering | P2 | Confirmed | M06 | "Partial" does not skip execution; metric hides it |
@@ -101,8 +104,8 @@ REN-04 is a suspicion that would escalate to P0 if reproduced.
 | REN-13 | Rendering | P3 | Confirmed | M06 | Dead code, duplicated command scans, stale docs, env gate |
 | REN-14 | Rendering | P3 | Suspicion | M06 | Damage bounds can under-cover large effects/overflow |
 | REN-15 | Rendering | P3 | By-design | M06 | CPU approximations and cross-backend parity tolerances |
-| REN-16 | Rendering | P2 | Confirmed | M06 | CPU layer nesting has no depth cap (GPU caps at 8) |
-| TYP-01 | Typography | P1 | Confirmed | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
+| REN-16 | Rendering | P2 | **Fixed in M00.1** (`98377c4`) | M06 | CPU layer nesting has no depth cap (GPU caps at 8) |
+| TYP-01 | Typography | P1 | **Partially fixed in M00.1** (`994bd17`; cross-font fallback pending M06) | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
 | TYP-02 | Typography | P2 | By-design absent | M06 | No shaping engine (GSUB absent) |
 | TYP-03 | Typography | P3 | Confirmed partial | M06 | Kerning subset rescanned per pair |
 | TYP-04 | Editing | P2 | By-design | M07 | Scalar-only cursor movement (no UAX #29) |
@@ -122,8 +125,8 @@ REN-04 is a suspicion that would escalate to P0 if reproduced.
 | TYP-18 | Editing | P4 | Confirmed | M07 | Density footguns in geometry helpers |
 | TYP-19 | Controls | P4 | Confirmed | M07 | `Text::align` without wrap is a no-op |
 | TYP-20 | Tests | P3 | Confirmed gaps | M09 | Typography test-shape gaps (stub suite, manual visual) |
-| SEC-01 | Android FFI | **P0** | Confirmed code path | M10 | Destroy races worker wake → use-after-free |
-| SEC-02 | Android FFI | P2 | Confirmed | M10 | Dangling `HOST_STATE` on install-failure path |
+| SEC-01 | Android FFI | **P0** | **Fixed in M00.1** (`fe4aca5`) | M10 | Destroy races worker wake → use-after-free |
+| SEC-02 | Android FFI | P2 | **Fixed in M00.1** (`fe4aca5`) | M10 | Dangling `HOST_STATE` on install-failure path |
 | SEC-03 | JNI | P2 | Potential | M10 | JNI exceptions never checked |
 | SEC-04 | JNI | P2 | Potential | M10 | Panics unwind across JNI entries |
 | SEC-05 | Engine API | P2 | Confirmed design | M10 | Safe `NativeSurface` exposes raw pointers to GPU |
@@ -180,7 +183,7 @@ REN-04 is a suspicion that would escalate to P0 if reproduced.
 | GST-01 | Gestures | P2 | By-design absent | M05 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
 | GST-02 | Gestures | P2 | Confirmed structural | M05 | Pointer envelope lacks id/device/time |
 | GST-03 | Gestures | P2 | Confirmed | M05 | Drag-scroll/wheel parity is single-host |
-| GST-04 | Gestures | P2 | Confirmed bug | M05 | Nested scroll: remainder discarded; doc contradicted code |
+| GST-04 | Gestures | P2 | **Fixed in M00.1** (`6282d01`) | M05 | Nested scroll: remainder discarded; doc contradicted code |
 | GST-05 | Gestures | P3 | Confirmed | M05 | Scroll/resize clear press bypassing session cleanup |
 | GST-06 | Gestures | P3 | Confirmed | M05 | `hover_age` two-clocks staleness |
 | GST-07 | Gestures | P4 | By-design | M05 | Slider press does not focus (opposite of TextField) |
@@ -1352,4 +1355,138 @@ Fix: track tool; re-render on API changes; gate via web tests.
 
 **ECO-12 — Translation-only dirty READMEs (P4, confirmed, M11).**
 cli/ejemplos README diffs are ES→EN only. Bundle with ECO-01/03 content fixes.
+
+---
+
+## M00.1 resolutions (Critical Stabilization)
+
+Intervened findings only; each closes when its acceptance criteria above are
+met by the cited commit. Full suites after M00.1: default features
+**697 passed / 0 failed**, `--features vulkan` **740 passed / 0 failed**
+(includes the 16-test GPU suite on a Vulkan-capable RADV host), release
+`layout_debug` 17/17, Android host unit tests 17/17, clippy at the
+9-warning baseline in dev/release/vulkan profiles.
+
+### SEC-01 — **Fixed** (`fe4aca5`)
+- Previous: `cb_on_destroy` cleared `HOST_STATE` and freed `HostState`
+  without `HOST_LOCK`; `wake_from_worker` dereferences the pointer under
+  the lock — destroy could free memory an in-flight wake was using.
+- Root cause: missing lock discipline on exactly one lifecycle path; the
+  wake side's comment claimed symmetry that did not exist.
+- Correction: `detach_host_state_for_destroy` unregisters the global and
+  swaps `activity.instance` to null under `HOST_LOCK` (short critical
+  section), returns the raw pointer; the `Box` drop (including
+  `runtime.terminate()`) happens outside the lock, so app `Drop`
+  reentrancy through JNI entries sees null state instead of deadlocking.
+  Every accessor loads the pointer only under the lock, so after detach
+  no thread can obtain it; in-flight closures finished before detach
+  acquired the lock.
+- Evidence: cross-compile via `platforms/android/build.sh host`; physical
+  Adreno 619: Reactive-screen background tasks completing via worker wake
+  (`Estado async: ok: hecho`), three destroy/recreate cycles through
+  Recents with tasks in flight, zero crash/Vulkan-error lines in logcat,
+  process healthy afterwards.
+- Residual risk: ASan/UBSan device run not performed (no sanitizer build
+  available here); the argument above is construction-proof plus device
+  stress, not a sanitizer report. SEC-03/04 (JNI exceptions, panics across
+  JNI) remain open in M10.
+
+### SEC-02 — **Fixed** (`fe4aca5`)
+Install-failure branch now calls `clear_host_state()` before freeing the
+state. Evidence: code path + device lifecycle above (repeated installs).
+
+### REN-01 — **Fixed** (`a770d23`, test wiring `fb9088f`)
+Opacity mixed into `layout_hash`, `paint_hash` and shallow fingerprint.
+Test: `image_opacity_change_invalidates_reuse` (opacity-only change →
+`!reused_frame` and blended pixels differ). Residual: none known.
+
+### REN-02 — **Fixed** (`a770d23`)
+`hash_commands` now mixes `Paint.opacity/blend_mode/fill_rule/cap/join/
+miter_limit` and the full mask linear transform. Tests: per-field hash
+inequality + mask-transform inequality (`engine/commands.rs`).
+Residual: font generation/raster-config absent from retained-layer key
+(suspicion noted in finding) remains for M06.
+
+### REN-03 — **Fixed (propagation); recovery partial** (`1a55cf3`)
+- Previous: GPU `execute`/`execute_partial`/`finish_frame` swallowed all
+  errors and returned `Ok`.
+- Correction: explicit error-class contract (documented at
+  `gpu_error_fallback_eligible`): scene-unsupported still rejects
+  pre-execution; device-lost/OOM/surface-lost/pool-exhaustion are
+  fallback-eligible — under `Auto` the Frame transitions permanently to
+  CPU and re-executes the same list once; strict `Gpu` propagates the
+  error; font/loader/symbol/other codes propagate in all modes.
+  Present/readback failures in `finish_frame` defer to the next
+  `execute` instead of vanishing; `OUT_OF_DATE`/`SUBOPTIMAL` keep their
+  internal recreate path.
+- Evidence: classification unit test (all classes); full Vulkan suite
+  (740) green on RADV; no device-lost fault injection exists (no harness)
+  — the Auto re-execution path is code-reviewed + unit-classification
+  tested, not fault-injected.
+- Residual (M06/M10): swapchain recreation on surface-lost (currently
+  fallback instead if eligible), fault-injection harness, REN-09 pool
+  exhaustion surfacing (errors now propagate, planner estimators remain).
+
+### REN-04 — **Confirmed by construction, elevated to P0, fixed** (`1a55cf3`)
+- Previous: suspicion. Construction proof: `execute_present` waited only
+  the current slot's fence before `prepare_vertices`/`upload_vertices`
+  host-wrote shared vertex/text buffers and buffer replacement could
+  destroy them, while the other slot's submission could still be in
+  flight reading them.
+- Correction: all slot fences are waited before prepare in present mode.
+  Recording/submit/present still pipeline after upload; the upload phase
+  serializes (throughput cost accepted for correctness).
+- Evidence: code-path proof (shared buffers + single-slot wait) plus
+  sustained present-mode animation on physical Adreno 619 (Performance
+  Lab Animation scenario, 1000-count scene, ~35 s across captures, zero
+  Vulkan-error/crash log lines). Vulkan validation layers were not run
+  (unavailable here); the original corruption was therefore not
+  reproduced — closure rests on construction proof + fix + clean stress.
+- Residual (M06): per-slot upload buffers to restore pipelining; first
+  reproduce-check with validation layers when available.
+
+### RT-01 — **Fixed** (`2f0c72c`)
+Pending slot is now `PendingSlot { rank, epoch }`; clears/downgrade are
+epoch-guarded at every call site (flush, render, viewport/keyboard
+rebuilds, click rebuild). Batching/merge semantics unchanged; the 07G
+downgrade contract intact. Test: mid-build signal set survives the
+consuming flush and renders on the next one. Residual: none for the
+single-slot model; granular rebuild remains RT-22/M04.
+
+### RT-02 — **Fixed** (`2f0c72c`)
+The signal invalidation notifier now also calls `TaskHub::wake()` (made
+`pub(crate)`) after merging, so idle hosts (Linux `select`, Android frame
+requests) wake for worker-thread sets. Test: counting wake callback +
+worker-thread `Signal::set` → wake received, pending = Rebuild.
+Residual: hosts without an installed wake callback still rely on their
+tick cadence (documented host contract).
+
+### TYP-01 — **Partially fixed** (`994bd17`)
+- Previous: unmapped char → `MissingGlyph`/`GlyphNotFound` → whole frame
+  failed (codified by test).
+- Correction: same-font `.notdef` (gid 0) substitution in text layout and
+  `glyph_for_char{,_at}`; original scalar retained for byte offsets/
+  selection/cursor, so measure/paint stay continuous. No emoji/CJK/
+  shaping/bidi support is claimed.
+- Evidence: layout unit test (A😀B → middle glyph id 0, char preserved);
+  runtime contract test updated (startup+render succeed, commands
+  emitted); typography/editing/textfield suites green.
+- Residual (M06): per-glyph cross-font fallback chain (needs shaping
+  infrastructure, TYP-02); `.notdef` outline quality is font-dependent.
+
+### GST-04 — **Fixed** (`6282d01`)
+`scroll_vertical_id` consumes clamped portions innermost-first and chains
+the remainder outward; returns innermost moved id. Test: nested regions
+(100px delta → inner 70 + outer 30). The inaccurate "do not chain" doc in
+`widgets/scroll.rs` was corrected in M00 (code always chained at-limit;
+remainder was lost).
+
+### RT-09 — **Fixed** (`38dcf2d`)
+`configure()` resets `cycles_left` only when the repeat spec changes.
+Test: `Times(2)` completes under per-frame re-configure.
+
+### REN-16 — **Fixed** (`98377c4`)
+CPU `begin_layer` degrades to empty layers at depth ≥ 8 (mirrors GPU
+planner). Test: depth-12 magenta fill never reaches the framebuffer,
+depth-1 fill does.
 

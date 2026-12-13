@@ -10,20 +10,25 @@ at milestones, evidence before claims). Finding IDs refer to
 
 Spec order M01→M12 is retained, with two audit-driven adjustments:
 
-1. **Optional fast-track M00.1 (stabilization patch)** before M01 for
-   confirmed one-line correctness fixes that should not wait for
-   architecture work: REN-01, REN-02, SEC-01 (with device stress),
-   SEC-02, GST-04 remainder, RT-09. Each lands with its finding's
-   acceptance test. This is a suggestion, not started by M00.
-2. **M02 depends on M03's type decisions.** The `ui!` grammar's literal
-   policy (API-22) cannot finalize before `Length`/`Insets` exist, so M03's
-   type decisions are an entry criterion for M02 implementation (M02 design
-   research may start earlier; code lands after).
+1. **M00.1 Critical Stabilization (mandatory, completed).** The fast-track
+   patch became a required phase before modernizing the public API.
+   Completed in commits `a770d23` (REN-01/02), `994bd17` (TYP-01),
+   `6282d01` (GST-04), `38dcf2d` (RT-09), `98377c4` (REN-16),
+   `2f0c72c` (RT-01/02), `1a55cf3` (REN-03, REN-04 elevated to P0 and
+   fixed), `fe4aca5` (SEC-01/02), `fb9088f` (test wiring). Per-finding
+   resolutions, evidence and residuals: `../audit/findings.md` §M00.1.
+   Validation: full suites green (697 default / 740 Vulkan / 17 release
+   layout_debug / 17 Android host), clippy at the 9-warning baseline in
+   all profiles, physical Adreno 619 lifecycle + present-mode stress.
+2. **M03 before M02.** The `ui!` grammar's literal policy (API-22) cannot
+   finalize before `Length`/`Insets` exist, so M03's type decisions are a
+   hard entry criterion for M02 implementation (M02 design research may
+   start earlier; code lands after). **M01 is the next phase after M00.1.**
 
 Dependency graph (edges = "must precede"):
 
 ```
-M00.1 (optional) ──► M01 ──► M03 ──► M02
+M00.1 (done) ──► M01 ──► M03 ──► M02
                       │       │       │
                       ├────► M07      ├────► M11
                       │       │       │
@@ -33,12 +38,17 @@ M04 ──► M05        M09 (parallelizable from M01; gates M12)
 M03 ──► M05 (scroll/layout contracts)   M12 depends on all
 ```
 
-## M00.1 — Stabilization patch (optional fast-track)
+## M00.1 — Critical Stabilization (mandatory — completed)
 
-Goal: land confirmed correctness fixes with small blast radius.
-Findings: REN-01, REN-02, SEC-01, SEC-02, GST-04, RT-09, REN-16.
-Entry: none. Exit: each finding's acceptance test green; SEC-01 device
-stress clean; full debug suite + Android install smoke.
+Goal: land confirmed correctness fixes with small blast radius before any
+public-API modernization.
+Findings closed: REN-01, REN-02, SEC-01, SEC-02, GST-04, RT-09, REN-16,
+RT-01, RT-02, REN-03 (propagation; recovery residuals in M06/M10),
+REN-04 (confirmed by construction, elevated to P0, fixed), TYP-01
+(partial: same-font `.notdef`; cross-font fallback pending M06).
+Exit evidence (all met): each finding's acceptance test green; SEC-01
+device lifecycle stress clean; full suites CPU+Vulkan green; clippy at
+baseline. Details in `../audit/findings.md` §M00.1 resolutions.
 
 ## M01 — Public API Architecture
 
@@ -200,7 +210,7 @@ blocks the preview; P2s carry explicit waivers).
 
 | Phase | Findings |
 |---|---|
-| M00.1 optional | REN-01, REN-02, SEC-01, SEC-02, GST-04, RT-09, REN-16 |
+| M00.1 (done) | REN-01, REN-02, REN-03, REN-04, SEC-01, SEC-02, GST-04, RT-01, RT-02, RT-09, REN-16, TYP-01 (partial) |
 | M01 | API-01…06, API-08…18, API-21, API-25, API-26, API-28, API-29, API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05, LAY-19 |
 | M02 | UI-01…06, ECO-07 |
 | M03 | LAY-01, LAY-02, LAY-03, LAY-06, LAY-08, LAY-09, LAY-10, LAY-11, LAY-15, LAY-16, LAY-17, LAY-18, LAY-20, LAY-21, LAY-22, API-22, API-27, RT-12, RT-13 |
