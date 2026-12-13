@@ -213,6 +213,10 @@ impl<A: Application> Runtime<A> {
     /// that merges `Rebuild` counts as rebuilt even when the
     /// pending rank was only `Paint` before the drain.
     fn flush_inner(&mut self, at: Option<Instant>) -> io::Result<(bool, bool)> {
+        // GST-06: builds snapshot hover age against the runtime
+        // clock, so a flush after idle must observe the current
+        // instant instead of the last dispatch/tick hint.
+        self.advance_runtime_clock(at.unwrap_or_else(Instant::now));
         self.drain_async();
         // Snapshot after draining: merges from completions
         // are part of this flush's work; merges during the
@@ -317,9 +321,7 @@ impl<A: Application> Runtime<A> {
     /// and errors if terminated.
     pub fn tick(&mut self, now: Instant) -> io::Result<FrameOutcome> {
         self.ensure_not_terminated("run a tick")?;
-        if now > self.now_hint {
-            self.now_hint = now;
-        }
+        self.advance_runtime_clock(now);
         if self.lifecycle == LifecycleState::Suspended {
             self.scheduler.reset_reference(now);
             return Ok(FrameOutcome::new(

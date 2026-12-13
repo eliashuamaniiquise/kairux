@@ -897,6 +897,18 @@ impl<A: Application> Runtime<A> {
     /// captured (RT-01): invalidations raised during the
     /// build/render this clear follows survive to the next
     /// flush instead of being erased.
+    /// Advances the single runtime clock (GST-06 contract): the
+    /// monotonic maximum of every instant observed through
+    /// dispatch, tick and flush. Hover age, tooltip waits and
+    /// build snapshots all read this one clock; host event
+    /// timestamps (`time_us`) feed gesture deadlines through the
+    /// separate ADR-016 anchor and are never compared against it.
+    pub(super) fn advance_runtime_clock(&mut self, now: Instant) {
+        if now > self.now_hint {
+            self.now_hint = now;
+        }
+    }
+
     fn clear_pending(&self, epoch: u64) {
         self.pending
             .lock()
@@ -1484,9 +1496,7 @@ impl<A: Application> Runtime<A> {
     /// `last_build_duration` separately).
     pub fn dispatch(&mut self, event: Event) -> io::Result<EventOutcome> {
         let started = Instant::now();
-        if started > self.now_hint {
-            self.now_hint = started;
-        }
+        self.advance_runtime_clock(started);
         let result = self.dispatch_inner(event);
         self.last_event_duration = started.elapsed();
         result
@@ -1702,13 +1712,17 @@ impl<A: Application> Runtime<A> {
                 delta,
                 horizontal_delta,
             } if !suspended => {
-                let (changed, rebuilt, _scrolled) =
+                let (changed, mut rebuilt, _scrolled) =
                     self.apply_scroll_at(x, y, horizontal_delta as f32, delta as f32);
                 if changed {
                     // GST-05: a wheel takeover ends any captured
                     // gesture cleanly; tap/drag participants of the
-                    // primary contact lose arbitration (M05.1).
-                    self.capture_session = None;
+                    // primary contact lose arbitration (M05.1). The
+                    // captured binding receives Cancel so provisional
+                    // control state can be restored (M05.4 §6).
+                    if self.cancel_capture_binding(x, y) {
+                        rebuilt = self.rebuild_after_click() || rebuilt;
+                    }
                     if let Some(sequence) = self.sequences.get_mut(&PointerId::PRIMARY) {
                         let newly_rejected = sequence.arena.reject_tap_and_drag();
                         self.rejected_gestures += newly_rejected as u64;
