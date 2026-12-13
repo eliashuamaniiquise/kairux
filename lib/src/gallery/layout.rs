@@ -1,11 +1,34 @@
 use super::GalleryApp;
-use super::section;
+use super::{responsive_row, section, wrapped_text};
 use crate::material::MaterialTheme;
-use crate::widgets::{Align, Center, Container, Padding, Text};
-use crate::{
-    BoxConstraints, Color, Column, ConstrainedBox, CrossAxisAlignment, Expanded,
-    HorizontalAlignment, MainAxisAlignment, Row, SizedBox, Spacer, VerticalAlignment, View,
+use crate::widgets::{
+    Align, BuildContext, Button, Center, Container, LayoutBuilder, Padding, Positioned, SafeArea,
+    Stack, Text, WidgetKey, Wrap,
 };
+use crate::{
+    BoxConstraints, ButtonId, Color, Column, ConstrainedBox, CrossAxisAlignment, EdgePadding,
+    Expanded, Flexible, HorizontalAlignment, LayoutDebugConfig, MainAxisAlignment, OverflowPolicy,
+    Row, SizedBox, Spacer, VerticalAlignment, View,
+};
+
+/// Phase 07H.2 diagnostics demo state (buttons 1700..).
+struct LayoutDiagState {
+    inspector: bool,
+}
+
+impl LayoutDiagState {
+    fn new() -> Self {
+        Self { inspector: false }
+    }
+}
+
+fn diag_key() -> WidgetKey {
+    WidgetKey::new("gallery-layout", "diag")
+}
+
+fn lb_key() -> WidgetKey {
+    WidgetKey::new("gallery-layout", "builder")
+}
 
 const RED: Color = Color(200, 30, 30);
 const GREEN: Color = Color(30, 200, 30);
@@ -15,6 +38,33 @@ const INK: Color = Color(255, 255, 255);
 
 fn bx(color: Color, w: usize, h: usize) -> View {
     SizedBox::new().size(w, h).background(color).build()
+}
+
+/// LayoutBuilder demo child (Phase 07H.2): stacks when
+/// the local allotment is narrow, rows when it is wide,
+/// and shows the maximum width it was handed.
+fn lb_child(c: BoxConstraints) -> View {
+    // Dark text: readable both on the TRACK box and on
+    // the page background (the page-context builder has
+    // no backdrop of its own).
+    let label = Text::new(format!("max={:?}", c.max_width))
+        .color(Color(35, 40, 35))
+        .build();
+    if c.max_width.is_some_and(|w| w < 260) {
+        Column::new()
+            .spacing(4)
+            .child(label)
+            .child(bx(RED, 40, 14))
+            .child(bx(GREEN, 40, 14))
+            .build()
+    } else {
+        Row::new()
+            .spacing(4)
+            .child(label)
+            .child(bx(RED, 40, 14))
+            .child(bx(GREEN, 40, 14))
+            .build()
+    }
 }
 
 fn main_row(alignment: MainAxisAlignment) -> View {
@@ -32,9 +82,29 @@ fn main_row(alignment: MainAxisAlignment) -> View {
         .build()
 }
 
-pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let _ = app;
+    ctx.set_theme(theme.clone());
     let ink = theme.colors.on_surface;
+
+    // Phase 07H.2 diagnostics: the toggle claims the
+    // inspector config for the frame built from this
+    // build (debug builds only; release ignores it).
+    let inspector_on = {
+        let key = diag_key();
+        let state = ctx.state::<LayoutDiagState>(&key, LayoutDiagState::new);
+        state.inspector
+    };
+    ctx.bind_button(ButtonId(1701), diag_key(), |state: &mut LayoutDiagState| {
+        state.inspector = !state.inspector;
+        true
+    });
+    ctx.set_layout_debug_config(if inspector_on {
+        LayoutDebugConfig::full()
+    } else {
+        LayoutDebugConfig::none()
+    });
+    let overflow_count = ctx.diagnostics().overflow_reports;
 
     let column_row = Column::new()
         .spacing(6)
@@ -210,6 +280,118 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         .padding(6)
         .build();
 
+    // Phase 07H.2 diagnostics demos.
+    let overflow_box = |policy: OverflowPolicy, label: &'static str| {
+        Column::new()
+            .spacing(2)
+            .child(
+                ConstrainedBox::new(BoxConstraints::max(90, 26))
+                    .background(TRACK)
+                    .overflow(policy)
+                    .child(
+                        Column::new()
+                            .child(bx(RED, 40, 14))
+                            .child(bx(GREEN, 40, 14))
+                            .child(bx(BLUE, 40, 14)),
+                    ),
+            )
+            .child(Text::new(label).color(ink))
+            .build()
+    };
+    let inspector_demo = Column::new()
+        .spacing(6)
+        .child(
+            Button::new(if inspector_on {
+                "Inspector de layout: ON"
+            } else {
+                "Inspector de layout: OFF"
+            })
+            .id(ButtonId(1701)),
+        )
+        .child(wrapped_text(
+            theme,
+            format!(
+                "Con el inspector activo (solo compilaciones debug) los desbordes muestran franjas amarillas/negras y se reportan aqui: {overflow_count} reporte(s) en el ultimo frame."
+            ),
+        ))
+        .child(responsive_row(
+            ctx,
+            vec![
+                overflow_box(OverflowPolicy::Visible, "Visible"),
+                overflow_box(OverflowPolicy::Clip, "Clip"),
+                overflow_box(OverflowPolicy::Allow, "Allow"),
+            ],
+        ))
+        .build();
+
+    let safe_demo = responsive_row(
+        ctx,
+        vec![
+            SafeArea::new(bx(GREEN, 54, 26))
+                .minimum(EdgePadding::new(16, 20, 16, 8))
+                .background(TRACK)
+                .build(),
+            SafeArea::new(bx(BLUE, 54, 26))
+                .minimum_all(10)
+                .top(false)
+                .background(TRACK)
+                .build(),
+        ],
+    );
+
+    let lb_demo = Column::new()
+        .spacing(6)
+        .child(
+            ConstrainedBox::new(BoxConstraints::max(190, 90))
+                .background(TRACK)
+                .padding(6)
+                .child(LayoutBuilder::new(lb_key(), lb_child).build_with_context(ctx)),
+        )
+        .child(
+            LayoutBuilder::new(WidgetKey::new("gallery-layout", "builder-page"), lb_child)
+                .build_with_context(ctx),
+        )
+        .build();
+
+    let wrap_demo = Wrap::new()
+        .spacing(6)
+        .child(bx(RED, 70, 18))
+        .child(bx(GREEN, 50, 18))
+        .child(bx(BLUE, 90, 18))
+        .child(bx(RED, 40, 18))
+        .child(bx(GREEN, 80, 18))
+        .child(bx(BLUE, 60, 18))
+        .build();
+
+    // Align-Start inside the SizedBox pins the stack to
+    // its base size (a stretched section would anchor
+    // `right` at the page edge instead).
+    let stack_demo = SizedBox::new()
+        .size(170, 64)
+        .child(
+            Align::new(
+                Stack::new()
+                    .child(bx(TRACK, 150, 64))
+                    .child(Positioned::new(bx(RED, 26, 18)).right(8).top(6))
+                    .child(Positioned::new(bx(GREEN, 26, 18)).left(8).bottom(6)),
+            )
+            .horizontal(HorizontalAlignment::Start)
+            .vertical(VerticalAlignment::Start),
+        )
+        .build();
+
+    let flexible_demo = SizedBox::new()
+        .width(200)
+        .height(20)
+        .background(TRACK)
+        .child(
+            Row::new()
+                .child(Flexible::new(bx(RED, 12, 12)).loose())
+                .child(bx(GREEN, 24, 12))
+                .child(Flexible::new(bx(BLUE, 12, 12))),
+        )
+        .build();
+
     Column::new()
         .spacing(16)
         .stretch()
@@ -266,6 +448,42 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
             "Composición anidada",
             "Fila flexible dentro de caja con restricciones.",
             nested,
+        ))
+        .child(section(
+            theme,
+            "Diagnóstico de overflow (07H.2)",
+            "Franjas en el borde desbordado y politicas Visible/Clip/Allow por nodo.",
+            inspector_demo,
+        ))
+        .child(section(
+            theme,
+            "SafeArea",
+            "Minimos por lado; los insets no consumidos se aplican una sola vez al anidar.",
+            safe_demo,
+        ))
+        .child(section(
+            theme,
+            "LayoutBuilder",
+            "Constraints locales medidos: en caja estrecha apila, en pagina hace fila.",
+            lb_demo,
+        ))
+        .child(section(
+            theme,
+            "Wrap",
+            "Empaque voraz en lineas dentro del ancho disponible.",
+            wrap_demo,
+        ))
+        .child(section(
+            theme,
+            "Stack y Positioned",
+            "Capas solapadas ancladas por bordes sobre la base.",
+            stack_demo,
+        ))
+        .child(section(
+            theme,
+            "Flexible (tight/loose)",
+            "Loose conserva su tamano medido dentro del espacio reservado; tight lo rellena.",
+            flexible_demo,
         ))
         .build()
 }

@@ -316,24 +316,28 @@ stacks them in order when width shrinks.
 
 `View` modifiers (and builders') are `background`, `gradient`,
 `outline`, `elevation`, `pressed_overlay`, `rounded`,
-`content_max_width`, `padding`, `flex`, `stretch` and, in
-row/column, `gap`/`spacing`, `main_alignment` and
-`cross_alignment`. Shadows are clipped by the scroll area and
-relief is not part of the click area.
+`content_max_width`, `padding`, `flex`, `stretch`, `overflow`
+(per-node overflow policy) and the dimension modifiers
+`width`/`height`/`size`/`min_width`/`max_width`/`min_height`/
+`max_height`/`constrained`, and, in row/column, `gap`/`spacing`,
+`main_alignment` and `cross_alignment`. Shadows are clipped by
+the scroll area and relief is not part of the click area.
 
 ## Widget catalog
 
 The living reference is the **Widget Gallery**
-(`lib/src/gallery/`): 91 demos inventoried in
+(`lib/src/gallery/`): 170 demos inventoried in
 `lib/src/gallery/registry.rs` (`GALLERY_REGISTRY`), grouped as:
 
 - **Typography:** `Text`, `widgets::text`, `typography`,
   `FontFamily`.
 - **Layout:** `Column`, `Row`, `Container`, `Center`, `Align`,
   `Padding`, `SizedBox`, `ConstrainedBox`, `Spacer`, `Expanded`,
-  `BoxConstraints`, `MainAxisAlignment`, `CrossAxisAlignment`
-  and the `column`/`row`, `sized_box`/`container`/`expanded`,
-  `center` functions.
+  `Flexible`, `BoxConstraints`, `MainAxisAlignment`,
+  `CrossAxisAlignment`, `SafeArea`, `LayoutBuilder`, `Wrap`,
+  `Stack`, `Positioned`, `EdgePadding`, `OverflowPolicy`,
+  `LayoutDebugConfig`, `OverflowReport` and the `column`/`row`,
+  `sized_box`/`container`/`expanded`, `center` functions.
 - **Basic Components:** `Image` (over `RgbImage`), `Card`,
   `AppBar`, `ListTile`, `Divider`, `Chip`, `Badge`, `Avatar`,
   `LinearProgressIndicator`.
@@ -844,6 +848,26 @@ host-reported preference (animations land on their final
 state instantly). It also fixes the 07E dispatcher
 regression. The Gallery gained an *Accessibility &
 Interaction* screen (160 demos total).
+Phase 07H.2 hardens UI construction and layout debugging:
+`SafeArea` pads by the unconsumed window insets per side
+(nested safe areas consume once; overlay-keyboard occlusion
+adds at the bottom while resized hosts never shrink twice),
+`LayoutBuilder` builds from measured local constraints in a
+bounded two-pass build (about 2% steady-state overhead on a
+minimal screen), `Wrap` packs greedy lines, `Stack` stack with
+`Positioned` edge anchoring, `Flexible` adds loose/tight fit,
+and `Container` gains exact dimensions. Per-node
+`OverflowPolicy` (Visible/Clip/Allow) defines overflow
+behavior, and a debug-only layout inspector
+(`LayoutDebugConfig`, compiled out in release) paints hazard
+stripes and collects `OverflowReport`s without touching
+hit-testing or semantics; the phase also fixed a latent
+layout-cache collision between `Column` and `Row`. The Gallery
+Layout screen gained a diagnostics section (170 demos total);
+validated on desktop (renders with the inspector on/off in
+debug and release) and on a physical Adreno 619 (the demos and
+the release toggle: the Android host ships in release, so
+stripes themselves were verified on desktop renders).
 
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/
@@ -1036,13 +1060,22 @@ done
   physical validation (rotating the phone) is still pending
   manual work. The pipeline is direct on purpose (cargo +
   aapt2 + zipalign + d8 for the IME glue + apksigner), no Gradle.
-- **Accessibility and editing:** no roles/names exposed to
-  screen readers; editing by Unicode scalars (not UAX #29
+- **Accessibility and editing:** screen-reader exposure
+  exists on Android (virtual nodes over the internal
+  semantics tree; TalkBack validation pending a device with
+  the service installed) but not yet on Linux (AT-SPI
+  deferred); editing by Unicode scalars (not UAX #29
   graphemes); form validation is the app's job.
 - **Fonts:** only Roboto with 5 embedded variants by default;
   the repo's other `.ttf` files are not auto-embedded.
-- **Navigation and persistence:** no navigation stack or
-  storage included; both are the app's responsibility.
+- **Navigation and persistence:** navigation, overlays and
+  Back handling are built in (Phase 07D); persistence is the
+  app's job.
+- **Scrolling and layout debugging:** vertical scroll only
+  (no horizontal container; nested regions do not chain
+  deltas to outer regions, and there is no inertia/fling);
+  the debug layout inspector is compiled out of release
+  builds entirely.
 
 ## License
 

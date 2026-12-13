@@ -271,7 +271,7 @@ impl GalleryApp {
                 content_width,
                 theme,
                 GalleryScreen::Layout,
-                layout::build(self, theme),
+                layout::build(self, theme, ctx),
             ),
             GalleryScreen::BasicComponents => self.with_header(
                 content_width,

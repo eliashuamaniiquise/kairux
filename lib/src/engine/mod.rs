@@ -27,9 +27,11 @@ mod effects;
 mod frame;
 mod layout;
 mod layout_cache;
+mod layout_debug;
 mod painter;
 mod raster;
 mod surface;
 
 pub use backend::{BackendPreference, NativeSurface, PresentMode, VectorRasterMode};
 pub use frame::{Frame, FrameStats, GpuInfo};
+pub use layout_debug::{LayoutDebugConfig, OverflowAxis, OverflowReport};

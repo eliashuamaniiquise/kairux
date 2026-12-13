@@ -197,6 +197,13 @@ pub(crate) struct BuildOutcome {
     /// Tooltip anchors claimed in this build (Phase 07G):
     /// only these hover targets arm the delay reveal.
     pub(crate) tooltip_anchors: Vec<crate::ButtonId>,
+    /// LayoutBuilder keys claimed in this build (Phase
+    /// 07H.2): the Runtime measures the applied tree and
+    /// rebuilds once with their local constraints.
+    pub(crate) layout_builders: Vec<WidgetKey>,
+    /// Layout debug configuration claimed in this build
+    /// (Phase 07H.2), if any.
+    pub(crate) layout_debug: Option<crate::LayoutDebugConfig>,
 }
 
 /// Asociación editor→estado para eventos de edición dirigidos
@@ -377,6 +384,14 @@ pub struct DiagnosticsInfo {
     /// Reduced motion is in effect (Phase 07G): from the
     /// theme tokens or the host-reported preference.
     pub reduced_motion: bool,
+    /// Layout debug inspector configuration in effect
+    /// (Phase 07H.2): host/Runtime-installed, or claimed
+    /// by the previous build. Displayed, never applied
+    /// from here (use `set_layout_debug_config`).
+    pub layout_debug: crate::LayoutDebugConfig,
+    /// Overflow reports collected by the last render
+    /// (Phase 07H.2; debug inspector only, else 0).
+    pub overflow_reports: usize,
     /// Commands in the last rendered frame's DisplayList.
     pub draw_commands: usize,
     /// Bytes retained by the last frame's command Vec.
@@ -762,6 +777,14 @@ pub struct BuildContext<'store> {
     value_bindings: Vec<ValueBinding>,
     /// Tooltip anchors claimed in this build (07G).
     tooltip_anchors: Vec<crate::ButtonId>,
+    /// Local constraints per LayoutBuilder key from the
+    /// previous measure pass (Phase 07H.2); empty on the
+    /// first build and in manual previews.
+    builder_constraints: Arc<HashMap<WidgetKey, crate::BoxConstraints>>,
+    /// LayoutBuilder keys claimed in this build (07H.2).
+    layout_builders: Vec<WidgetKey>,
+    /// Layout debug configuration claimed in this build.
+    layout_debug: Option<crate::LayoutDebugConfig>,
     /// Pointer snapshot installed by the Runtime (07G):
     /// hovered/pressed button and focused destination's
     /// button, plus how long the current hover has lasted.
@@ -805,6 +828,9 @@ impl<'store> BuildContext<'store> {
             cursors: Vec::new(),
             value_bindings: Vec::new(),
             tooltip_anchors: Vec::new(),
+            builder_constraints: Arc::new(HashMap::new()),
+            layout_builders: Vec::new(),
+            layout_debug: None,
             pointer_hovered: None,
             pointer_pressed: None,
             pointer_focused_button: None,
@@ -1229,6 +1255,64 @@ impl<'store> BuildContext<'store> {
         }
     }
 
+    /// Claims a layout debug inspector configuration for
+    /// the frame built from this build (Phase 07H.2).
+    /// Last call per build wins; the Runtime applies it
+    /// to the frame before the next render.
+    pub fn set_layout_debug_config(&mut self, config: crate::LayoutDebugConfig) {
+        self.layout_debug = Some(config);
+    }
+
+    /// Installs LayoutBuilder local constraints from the
+    /// previous measure pass (Phase 07H.2). Runtime-only.
+    pub(crate) fn set_builder_constraints(
+        &mut self,
+        constraints: Arc<HashMap<WidgetKey, crate::BoxConstraints>>,
+    ) {
+        self.builder_constraints = constraints;
+    }
+
+    /// Local constraints measured for LayoutBuilder
+    /// `key` in the previous pass, if any (07H.2).
+    pub fn layout_constraints(&self, key: &WidgetKey) -> Option<crate::BoxConstraints> {
+        self.builder_constraints.get(key).copied()
+    }
+
+    /// Viewport-derived fallback constraints (Phase
+    /// 07H.2): the drawable area as upper bounds. Used by
+    /// `LayoutBuilder` on the first build, before any
+    /// measure pass has recorded its local allotment;
+    /// afterwards the recorded local constraints rule.
+    pub fn viewport_constraints(&self) -> crate::BoxConstraints {
+        let viewport = self.viewport();
+        let width = viewport.available_width();
+        let height = viewport.available_height();
+        crate::BoxConstraints::new(
+            0,
+            Some(if width.is_finite() {
+                width.ceil().max(0.0) as usize
+            } else {
+                0
+            }),
+            0,
+            Some(if height.is_finite() {
+                height.ceil().max(0.0) as usize
+            } else {
+                0
+            }),
+        )
+    }
+
+    /// Registers `key` as a LayoutBuilder claimed by
+    /// this build (Phase 07H.2): the Runtime measures
+    /// the applied tree and rebuilds once with the
+    /// recorded local constraints when they changed.
+    pub fn register_layout_builder(&mut self, key: WidgetKey) {
+        if !self.layout_builders.contains(&key) {
+            self.layout_builders.push(key);
+        }
+    }
+
     /// Registers the system cursor shown while `id` is
     /// hovered (Phase 07G). Last registration per id wins.
     pub fn set_cursor(&mut self, id: crate::ButtonId, kind: CursorKind) {
@@ -1598,6 +1682,8 @@ impl<'store> BuildContext<'store> {
             cursors: std::mem::take(&mut self.cursors),
             value_bindings: std::mem::take(&mut self.value_bindings),
             tooltip_anchors: std::mem::take(&mut self.tooltip_anchors),
+            layout_builders: std::mem::take(&mut self.layout_builders),
+            layout_debug: self.layout_debug,
         })
     }
 }

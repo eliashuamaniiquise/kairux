@@ -146,6 +146,109 @@ impl BoxConstraints {
     pub fn is_height_exact(&self) -> bool {
         self.max_height == Some(self.min_height)
     }
+
+    /// Removes fixed padding from both axes (saturating,
+    /// ranges re-normalized so `min <= max` still holds and
+    /// an exact size stays exact at the reduced value).
+    pub fn deflate(self, horizontal: usize, vertical: usize) -> Self {
+        Self::new(
+            self.min_width.saturating_sub(horizontal),
+            self.max_width.map(|max| {
+                max.saturating_sub(horizontal)
+                    .max(self.min_width.saturating_sub(horizontal))
+            }),
+            self.min_height.saturating_sub(vertical),
+            self.max_height.map(|max| {
+                max.saturating_sub(vertical)
+                    .max(self.min_height.saturating_sub(vertical))
+            }),
+        )
+    }
+}
+
+/// Per-side padding in logical pixels (Phase 07H.2).
+///
+/// Used as the minimum padding of `SafeArea` sides and as a
+/// general asymmetric-inset value. Unlike `WindowInsets`
+/// (host-reported, fractional), these are app-chosen minimums
+/// in whole logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EdgePadding {
+    pub left: usize,
+    pub top: usize,
+    pub right: usize,
+    pub bottom: usize,
+}
+
+impl EdgePadding {
+    pub const ZERO: Self = Self {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+
+    pub const fn new(left: usize, top: usize, right: usize, bottom: usize) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    pub const fn all(value: usize) -> Self {
+        Self {
+            left: value,
+            top: value,
+            right: value,
+            bottom: value,
+        }
+    }
+
+    pub const fn symmetric(horizontal: usize, vertical: usize) -> Self {
+        Self {
+            left: horizontal,
+            top: vertical,
+            right: horizontal,
+            bottom: vertical,
+        }
+    }
+
+    pub fn horizontal_total(&self) -> usize {
+        self.left.saturating_add(self.right)
+    }
+
+    pub fn vertical_total(&self) -> usize {
+        self.top.saturating_add(self.bottom)
+    }
+
+    pub fn is_zero(&self) -> bool {
+        *self == Self::ZERO
+    }
+}
+
+/// What happens when a node's content exceeds the rect the
+/// layout allocated for it (Phase 07H.2 overflow policies).
+///
+/// - `Visible` (default, historical behavior): overflow
+///   paints outside the allocated rect, subject only to
+///   ancestor clips (Box/Scroll/Reveal/viewport). The debug
+///   overflow inspector reports it.
+/// - `Clip`: the subtree is clipped to the allocated rect;
+///   the inspector still reports the clipped amount.
+/// - `Allow`: overflow paints outside and is never reported
+///   (intentional bleed, badges, caret/extensions).
+///
+/// Scrollable content is not overflow: nodes inside a
+/// `VerticalScroll` are exempt from reporting, as are
+/// overlay-stack layers above the base.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverflowPolicy {
+    #[default]
+    Visible,
+    Clip,
+    Allow,
 }
 
 /// Eje principal a lo largo del cual se disponen los hijos.

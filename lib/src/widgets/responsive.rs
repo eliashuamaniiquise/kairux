@@ -82,6 +82,20 @@ impl WindowInsets {
     pub fn is_empty(&self) -> bool {
         self.horizontal() == 0.0 && self.vertical() == 0.0
     }
+
+    /// Per-side saturating subtraction (Phase 07H.2):
+    /// the part of these insets *not* already consumed by
+    /// a host frame rect or an ancestor `SafeArea`, so
+    /// nested safe areas never pad twice for the same
+    /// system-bar area.
+    pub fn saturating_sub(&self, consumed: WindowInsets) -> Self {
+        Self {
+            top: (clean(self.top) - clean(consumed.top)).max(0.0),
+            left: (clean(self.left) - clean(consumed.left)).max(0.0),
+            bottom: (clean(self.bottom) - clean(consumed.bottom)).max(0.0),
+            right: (clean(self.right) - clean(consumed.right)).max(0.0),
+        }
+    }
 }
 
 /// Configurable width breakpoints for [`SizeClass`].

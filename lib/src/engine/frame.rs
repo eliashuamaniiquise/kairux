@@ -10,6 +10,7 @@ use super::commands::DrawCommand;
 use super::compositor::Compositor;
 use super::display_list::DisplayList;
 use super::layout::Layout;
+use super::layout_debug::{LayoutDebugConfig, OverflowReport};
 use super::surface::{Clip, Surface};
 
 /// Axis-aligned damage rectangle `(x0, y0, x1, y1)`.
@@ -407,8 +408,38 @@ pub struct Frame {
     /// (layout hash, paint hash, font generation,
     /// pressed hash, scroll hash) of the last executed frame.
     prev_owned: Vec<super::commands::OwnedDrawCommand>,
-    prev_paint_key: Option<(u64, u64, u64, u64, u64)>,
+    prev_paint_key: Option<(u64, u64, u64, u64, u64, u8)>,
     prev_scroll_offsets: HashMap<ScrollId, usize>,
+    /// Layout debug inspector configuration (Phase
+    /// 07H.2); acted on only in debug builds.
+    layout_debug: LayoutDebugConfig,
+    /// Unconsumed window insets for `SafeArea` nodes
+    /// (Phase 07H.2): set by the Runtime from window
+    /// insets minus host-consumed area, plus overlay
+    /// keyboard occlusion. Zero in direct Frame use
+    /// unless installed via `set_safe_insets`.
+    safe_insets: crate::widgets::WindowInsets,
+    /// Overflow reports of the last render (debug builds
+    /// with the overflow inspector on; empty otherwise).
+    overflow_reports: Vec<OverflowReport>,
+    /// Previous render's reports, for once-per distinct
+    /// change logging (never per-frame spam).
+    last_overflow_reports: Vec<OverflowReport>,
+}
+
+/// Walks a measured layout collecting `LayoutBuilder`
+/// markers and the local constraints each marked node
+/// was measured with (Phase 07H.2).
+fn collect_layout_builder_constraints(
+    layout: &Layout<'_>,
+    collected: &mut HashMap<crate::widgets::WidgetKey, crate::BoxConstraints>,
+) {
+    if let Some(key) = &layout.view.layout_builder_key {
+        collected.insert(key.clone(), layout.local_constraints);
+    }
+    for (_, _, child) in &layout.children {
+        collect_layout_builder_constraints(child, collected);
+    }
 }
 
 impl Frame {
@@ -546,6 +577,10 @@ impl Frame {
             prev_owned: Vec::new(),
             prev_paint_key: None,
             prev_scroll_offsets: HashMap::new(),
+            layout_debug: LayoutDebugConfig::default(),
+            safe_insets: crate::widgets::WindowInsets::ZERO,
+            overflow_reports: Vec::new(),
+            last_overflow_reports: Vec::new(),
         })
     }
 
@@ -557,6 +592,65 @@ impl Frame {
     /// Acceso mutable al administrador tipográfico persistente.
     pub fn typography_mut(&mut self) -> &mut FontManager {
         &mut self.typography
+    }
+
+    /// Installs the layout debug inspector configuration
+    /// (Phase 07H.2). In release builds the value is
+    /// stored but never acted on: no drawing, collection
+    /// or allocation happens for it.
+    pub fn set_layout_debug(&mut self, config: LayoutDebugConfig) {
+        self.layout_debug = config;
+    }
+
+    /// Current layout debug inspector configuration.
+    pub fn layout_debug(&self) -> LayoutDebugConfig {
+        self.layout_debug
+    }
+
+    /// Installs the unconsumed window insets `SafeArea`
+    /// nodes pad against (Phase 07H.2), in logical px.
+    /// The Runtime derives these from host window insets
+    /// minus the area the host frame already excludes,
+    /// plus overlay-keyboard occlusion.
+    pub fn set_safe_insets(&mut self, insets: crate::widgets::WindowInsets) {
+        self.safe_insets = insets;
+    }
+
+    /// Unconsumed safe insets currently installed.
+    pub fn safe_insets(&self) -> crate::widgets::WindowInsets {
+        self.safe_insets
+    }
+
+    /// Overflow reports from the last render (Phase
+    /// 07H.2). Populated only in debug builds with the
+    /// overflow inspector enabled; empty otherwise.
+    pub fn overflow_reports(&self) -> &[OverflowReport] {
+        &self.overflow_reports
+    }
+
+    /// Measures `root` at the frame size (no painting)
+    /// and collects the local constraints each
+    /// `LayoutBuilder`-marked node was measured with, by
+    /// builder key (Phase 07H.2 two-pass build support).
+    pub(crate) fn measure_layout_builders(
+        &mut self,
+        root: &View,
+    ) -> HashMap<crate::widgets::WidgetKey, crate::BoxConstraints> {
+        let (width, height) = self.backend.dimensions();
+        let layout = Layout::measure_sized(
+            root,
+            width,
+            Some(height),
+            self.safe_insets,
+            &self.typography,
+            self.density(),
+            self.layout_cache_enabled.then_some(&mut self.layout_cache),
+        );
+        let mut collected = HashMap::new();
+        if let Ok(layout) = layout {
+            collect_layout_builder_constraints(&layout, &mut collected);
+        }
+        collected
     }
 
     /// Cambia el tamaño de la superficie. Renderiza de nuevo antes de leerla.
@@ -790,21 +884,20 @@ impl Frame {
         self.semantics_nodes.clear();
         self.scroll_areas.clear();
         self.text_areas.clear();
+        self.overflow_reports.clear();
         let (width, height) = self.backend.dimensions();
         let layout_started = Instant::now();
         let cache_hits_before = self.layout_cache.hits;
         let cache_misses_before = self.layout_cache.misses;
-        let mut layout = if self.layout_cache_enabled {
-            Layout::measure_with_cache(
-                root,
-                width,
-                &self.typography,
-                self.density(),
-                &mut self.layout_cache,
-            )?
-        } else {
-            Layout::measure(root, width, &self.typography, self.density())?
-        };
+        let mut layout = Layout::measure_sized(
+            root,
+            width,
+            Some(height),
+            self.safe_insets,
+            &self.typography,
+            self.density(),
+            self.layout_cache_enabled.then_some(&mut self.layout_cache),
+        )?;
         let layout_cache_hits = self.layout_cache.hits - cache_hits_before;
         let layout_cache_misses = self.layout_cache.misses - cache_misses_before;
         layout.arrange_root(width, height);
@@ -836,11 +929,37 @@ impl Frame {
                 scroll_offsets: &mut self.scroll_offsets,
                 text_areas: &mut self.text_areas,
                 pressed: self.pressed,
+                debug_config: self.layout_debug,
+                overflow_reports: &mut self.overflow_reports,
+                damage: &damage_rects,
             };
-            compositor.paint(&layout, 0, 0, clip);
+            let mut debug_path: Vec<usize> = Vec::new();
+            compositor.paint(&layout, 0, 0, clip, false, &mut debug_path);
+            #[cfg(debug_assertions)]
+            compositor.debug_root_overlays();
         }
         list.push(DrawCommand::PopClip);
         let composition_duration = composition_started.elapsed();
+        // Log each *new* overflow report once (Phase
+        // 07H.2): identical consecutive reports stay
+        // silent, so steady-state frames never spam.
+        if self.overflow_reports != self.last_overflow_reports {
+            for report in &self.overflow_reports {
+                if !self.last_overflow_reports.contains(report) {
+                    eprintln!(
+                        "[kairux layout] overflow of {} logical px on {:?} of {} ({:?}) at path {:?}: allocated {:?}, measured {:?}",
+                        report.amount,
+                        report.axis,
+                        report.kind,
+                        report.label,
+                        report.path,
+                        report.allocated,
+                        report.measured,
+                    );
+                }
+            }
+            self.last_overflow_reports = self.overflow_reports.clone();
+        }
         if self.backend_preference == crate::BackendPreference::Auto
             && !self.auto_resolved_cpu
             && self.backend.is_gpu_backend()
@@ -890,6 +1009,13 @@ impl Frame {
                 folded ^= h.finish();
             }
             folded.hash(&mut scroll_hasher);
+            // Inspector overlays change the emitted
+            // commands without changing any fingerprint;
+            // their config must key the plan (debug only).
+            #[cfg(debug_assertions)]
+            let debug_key = self.layout_debug.bits();
+            #[cfg(not(debug_assertions))]
+            let debug_key = 0u8;
             (
                 (
                     layout_hash,
@@ -897,6 +1023,7 @@ impl Frame {
                     self.typography.generation(),
                     self.pressed.map(|b| b.0).unwrap_or(0),
                     scroll_hasher.finish(),
+                    debug_key,
                 ),
                 has_custom,
             )
@@ -924,6 +1051,10 @@ impl Frame {
             && !has_backdrop
             && !has_transformed_clip
             && self.backend.supports_partial();
+        // Inspector overlays are not damage-tracked;
+        // repaint in full while any is on (debug only).
+        #[cfg(debug_assertions)]
+        let can_partial = can_partial && !self.layout_debug.any();
         let mut reused_frame = false;
         let mut partial_raster = false;
         let mut commands_executed = list.len();

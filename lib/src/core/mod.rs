@@ -19,7 +19,8 @@ mod view;
 pub use color::{BlendMode, Color, ColorA, Premultiplied};
 pub use effects::{ImageFilter, LayerOptions, OpacityMask};
 pub use geometry::{
-    BoxConstraints, CrossAxisAlignment, HorizontalAlignment, MainAxisAlignment, VerticalAlignment,
+    BoxConstraints, CrossAxisAlignment, EdgePadding, HorizontalAlignment, MainAxisAlignment,
+    OverflowPolicy, VerticalAlignment,
 };
 pub use paint::{
     Brush, CustomPaint, FillRule, GradientStop, Paint, PaintSink, PaintStyle, StrokeCap, StrokeJoin,
@@ -29,4 +30,4 @@ pub use view::{ButtonId, ScrollId, View, button, column, row, row_or_column, ver
 
 pub(crate) use geometry::Axis;
 pub(crate) use vector::PathVerb;
-pub(crate) use view::{Content, Flow};
+pub(crate) use view::{Content, Flow, StackPosition};

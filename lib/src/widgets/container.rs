@@ -7,6 +7,8 @@ use crate::View;
 /// `container` (columna estirada con un hijo) más modificadores.
 pub struct Container {
     child: Option<View>,
+    width: Option<usize>,
+    height: Option<usize>,
     modifiers: ViewModifiers,
 }
 
@@ -20,8 +22,31 @@ impl Container {
     pub fn new() -> Self {
         Self {
             child: None,
+            width: None,
+            height: None,
             modifiers: ViewModifiers::default(),
         }
+    }
+
+    /// Exact outer width in logical px (Phase 07H.2,
+    /// parity with `SizedBox::width`).
+    pub fn width(mut self, width: usize) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Exact outer height in logical px (Phase 07H.2,
+    /// parity with `SizedBox::height`).
+    pub fn height(mut self, height: usize) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// Exact outer size in logical px.
+    pub fn size(mut self, width: usize, height: usize) -> Self {
+        self.width = Some(width);
+        self.height = Some(height);
+        self
     }
 
     /// Fija el hijo; un segundo `child` lo sustituye.
@@ -34,7 +59,18 @@ impl Container {
 
     pub fn build(self) -> View {
         let child = self.child.unwrap_or_else(|| crate::column([]));
-        self.modifiers.apply(container(child))
+        let view = container(child);
+        let view = if self.width.is_some() || self.height.is_some() {
+            view.constrained(crate::BoxConstraints::new(
+                self.width.unwrap_or(0),
+                self.width,
+                self.height.unwrap_or(0),
+                self.height,
+            ))
+        } else {
+            view
+        };
+        self.modifiers.apply(view)
     }
 }
 

@@ -11,9 +11,10 @@ use std::collections::HashMap;
 use crate::typography::{FontManager, FontManagerError, LayoutConfig, TextWrap};
 
 use super::layout_cache::{CachedLayout, LayoutCache};
+use crate::widgets::WindowInsets;
 use crate::{
-    Axis, ButtonId, Content, CrossAxisAlignment, Flow, HorizontalAlignment, MainAxisAlignment,
-    ScrollId, VerticalAlignment, View,
+    Axis, BoxConstraints, ButtonId, Content, CrossAxisAlignment, Flow, HorizontalAlignment,
+    MainAxisAlignment, ScrollId, VerticalAlignment, View,
 };
 
 pub(super) struct Layout<'a> {
@@ -25,6 +26,20 @@ pub(super) struct Layout<'a> {
     /// Posiciones de inserción `(byte_offset, x)` de un campo
     /// de texto (vacío en el resto de vistas).
     pub(super) text_positions: Vec<(usize, f32)>,
+    /// Natural measured size, before any parent allocation
+    /// overwrote `width`/`height` in arrange (Phase 07H.2
+    /// overflow inspector).
+    pub(super) measured_width: usize,
+    pub(super) measured_height: usize,
+    /// Resolved safe-area padding `(left, top, right,
+    /// bottom)` in logical px (zero outside `SafeArea`).
+    pub(super) safe_pad: (usize, usize, usize, usize),
+    /// Baseline offset from the node's top edge in logical
+    /// px (text nodes only; 0 = none).
+    pub(super) baseline: usize,
+    /// Local constraints this node was measured with
+    /// (Phase 07H.2 `LayoutBuilder` measure pass).
+    pub(super) local_constraints: BoxConstraints,
 }
 
 impl<'a> Layout<'a> {
@@ -74,27 +89,47 @@ impl<'a> Layout<'a> {
         fonts: &FontManager,
         density: f32,
     ) -> Result<Self, FontManagerError> {
-        Self::measure_entry(view, available_width, fonts, density, &mut None)
+        // Intrinsic/compat entry: no height bound, no
+        // unconsumed insets (width 0 = unbounded probe).
+        Self::measure_entry(
+            view,
+            BoxConstraints::new(0, Some(available_width), 0, None),
+            WindowInsets::ZERO,
+            fonts,
+            density,
+            &mut None,
+        )
     }
 
-    /// Measure with the incremental layout cache (06B):
-    /// hits restore the cached skeleton bound to the new
-    /// tree; misses measure (recursively, also cached)
-    /// and store. Subtrees containing Custom paint are
-    /// never stored (their measure cannot be hashed).
-    pub(super) fn measure_with_cache(
+    /// Sized root entry (Phase 07H.2): measures with a
+    /// height bound and the frame's unconsumed safe
+    /// insets, optionally through the incremental cache.
+    /// `safe` is threaded down the tree by value; each
+    /// `SafeArea` consumes its enabled sides for its
+    /// subtree only (siblings keep the full remainder).
+    pub(super) fn measure_sized(
         view: &'a View,
-        available_width: usize,
+        width: usize,
+        height: Option<usize>,
+        safe: WindowInsets,
         fonts: &FontManager,
         density: f32,
-        cache: &mut LayoutCache,
+        cache: Option<&mut LayoutCache>,
     ) -> Result<Self, FontManagerError> {
-        Self::measure_entry(view, available_width, fonts, density, &mut Some(cache))
+        Self::measure_entry(
+            view,
+            BoxConstraints::new(0, Some(width), 0, height),
+            safe,
+            fonts,
+            density,
+            &mut cache.map(|cache| cache as &mut LayoutCache),
+        )
     }
 
     fn measure_entry(
         view: &'a View,
-        available_width: usize,
+        constraints: BoxConstraints,
+        safe: WindowInsets,
         fonts: &FontManager,
         density: f32,
         cache: &mut Option<&mut LayoutCache>,
@@ -106,13 +141,39 @@ impl<'a> Layout<'a> {
         };
         if let Some(cache) = cache.as_deref_mut() {
             let (hash, has_custom) = view.layout_hash();
-            let key = (hash, available_width, fonts.generation(), density.to_bits());
+            // Key includes the height bound and the safe
+            // insets: both can change measured sizes
+            // (LayoutBuilder subtrees are never cached;
+            // SafeArea padding depends on the insets).
+            fn safe_key(safe: WindowInsets) -> u64 {
+                let q = |v: f32| -> u64 {
+                    if v.is_finite() && v > 0.0 {
+                        (v * 4.0).round() as u64
+                    } else {
+                        0
+                    }
+                };
+                let mut h = q(safe.top).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                h ^= q(safe.left).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+                h ^= q(safe.right).wrapping_mul(0x1656_67B1_9E37_79F9);
+                h ^= q(safe.bottom).wrapping_mul(0x85EB_CA77_C2B2_AE63);
+                h
+            }
+            let key = (
+                hash,
+                constraints.max_width.unwrap_or(0),
+                fonts.generation(),
+                density.to_bits(),
+                constraints.max_height.unwrap_or(usize::MAX) as u64,
+                safe_key(safe),
+            );
             if !has_custom && let Some(cached) = cache.get(key) {
                 return Ok(cached.restore(view));
             }
             let layout = Self::measure_inner(
                 view,
-                available_width,
+                constraints,
+                safe,
                 fonts,
                 density,
                 &mut Some(&mut *cache),
@@ -122,20 +183,27 @@ impl<'a> Layout<'a> {
             }
             return Ok(layout);
         }
-        Self::measure_inner(view, available_width, fonts, density, cache)
+        Self::measure_inner(view, constraints, safe, fonts, density, cache)
     }
 
     fn measure_inner(
         view: &'a View,
-        available_width: usize,
+        constraints: BoxConstraints,
+        safe: WindowInsets,
         fonts: &FontManager,
         density: f32,
         cache: &mut Option<&mut LayoutCache>,
     ) -> Result<Self, FontManagerError> {
+        // Width 0 (or no maximum) is the historical
+        // unbounded/intrinsic probe for leaf measurement.
+        let available_width = constraints.max_width.unwrap_or(0);
+        let height_bound = constraints.max_height;
         let inset = view.padding.saturating_mul(2);
         let mut axis = None;
         let mut children = Vec::new();
         let mut text_positions: Vec<(usize, f32)> = Vec::new();
+        let mut safe_pad = (0usize, 0usize, 0usize, 0usize);
+        let mut baseline = 0usize;
         let (width, height) = match &view.content {
             Content::Image(_, width, height, _) => (
                 if available_width == 0 {
@@ -201,6 +269,10 @@ impl<'a> Layout<'a> {
                 } else {
                     natural
                 };
+                if managed.layout.ascender.is_finite() {
+                    baseline =
+                        view.padding + (managed.layout.ascender / density).max(0.0).ceil() as usize;
+                }
                 (
                     width,
                     managed.layout.logical_height().ceil().max(0.0) as usize,
@@ -231,10 +303,75 @@ impl<'a> Layout<'a> {
                     config = config.max_width(inner as f32);
                 }
                 let managed = fonts.layout(family, value, style, &config)?;
+                if managed.layout.ascender.is_finite() {
+                    baseline =
+                        view.padding + (managed.layout.ascender / density).max(0.0).ceil() as usize;
+                }
                 (
                     managed.layout.logical_width().ceil().max(0.0) as usize,
                     managed.layout.logical_height().ceil().max(0.0) as usize,
                 )
+            }
+            Content::SafeArea {
+                child,
+                left,
+                top,
+                right,
+                bottom,
+                minimum,
+            } => {
+                // Each enabled side pads by the larger of
+                // the unconsumed inset and the configured
+                // minimum, and consumes the inset portion
+                // for the subtree: a nested SafeArea then
+                // only adds its own minimums. Disabled
+                // sides pass their remainder through.
+                fn applied(enabled: bool, remaining: f32, minimum: usize) -> (usize, f32) {
+                    let remaining = if remaining.is_finite() && remaining > 0.0 {
+                        remaining
+                    } else {
+                        0.0
+                    };
+                    if !enabled {
+                        return (0, remaining);
+                    }
+                    let want = remaining.max(minimum as f32);
+                    let pad = if want.is_finite() {
+                        want.ceil().max(0.0) as usize
+                    } else {
+                        minimum
+                    };
+                    (pad, remaining - remaining.min(want))
+                }
+                let (pad_l, rem_l) = applied(*left, safe.left, minimum.left);
+                let (pad_t, rem_t) = applied(*top, safe.top, minimum.top);
+                let (pad_r, rem_r) = applied(*right, safe.right, minimum.right);
+                let (pad_b, rem_b) = applied(*bottom, safe.bottom, minimum.bottom);
+                safe_pad = (pad_l, pad_t, pad_r, pad_b);
+                let h_pad = pad_l.saturating_add(pad_r);
+                let v_pad = pad_t.saturating_add(pad_b);
+                let child_avail = available_width.saturating_sub(inset).saturating_sub(h_pad);
+                let child_max_h =
+                    height_bound.map(|h| h.saturating_sub(inset).saturating_sub(v_pad));
+                let child = Self::measure_entry(
+                    child,
+                    BoxConstraints::new(0, Some(child_avail), 0, child_max_h),
+                    WindowInsets {
+                        left: rem_l,
+                        top: rem_t,
+                        right: rem_r,
+                        bottom: rem_b,
+                    },
+                    fonts,
+                    density,
+                    cache,
+                )?;
+                let size = (
+                    child.width.saturating_add(h_pad),
+                    child.height.saturating_add(v_pad),
+                );
+                children.push((0, 0, child));
+                size
             }
             Content::Box {
                 child,
@@ -260,7 +397,25 @@ impl<'a> Layout<'a> {
                 if let Some(m) = min_width {
                     child_avail = child_avail.max(*m);
                 }
-                let child = Self::measure_entry(child, child_avail, fonts, density, cache)?;
+                // Height bound for the child mirrors the
+                // width logic: incoming bound (deflated by
+                // own padding), tightened by explicit
+                // height/max, raised by min.
+                let mut child_max_h = height_bound.map(|h| h.saturating_sub(inset));
+                for bound in [height, max_height].into_iter().flatten() {
+                    child_max_h = Some(child_max_h.map_or(*bound, |v| v.min(*bound)));
+                }
+                if let Some(m) = min_height {
+                    child_max_h = Some(child_max_h.map_or(*m, |v| v.max(*m)));
+                }
+                let child = Self::measure_entry(
+                    child,
+                    BoxConstraints::new(0, Some(child_avail), 0, child_max_h),
+                    safe,
+                    fonts,
+                    density,
+                    cache,
+                )?;
                 let mut size_w = width.unwrap_or(child.width);
                 if let Some(m) = max_width {
                     size_w = size_w.min(*m);
@@ -281,7 +436,13 @@ impl<'a> Layout<'a> {
             Content::Reveal(progress, child) => {
                 let child = Self::measure_entry(
                     child,
-                    available_width.saturating_sub(inset),
+                    BoxConstraints::new(
+                        0,
+                        Some(available_width.saturating_sub(inset)),
+                        0,
+                        height_bound.map(|h| h.saturating_sub(inset)),
+                    ),
+                    safe,
                     fonts,
                     density,
                     cache,
@@ -296,18 +457,36 @@ impl<'a> Layout<'a> {
             Content::Scroll(_, child) => {
                 let inner_width = available_width.saturating_sub(inset);
                 let width = inner_width.min(view.content_max_width.unwrap_or(usize::MAX));
-                let child = Self::measure_entry(child, width, fonts, density, cache)?;
+                // Scrollable axis is unbounded for the
+                // child: its natural height defines the
+                // scrollable extent.
+                let child = Self::measure_entry(
+                    child,
+                    BoxConstraints::new(0, Some(width), 0, None),
+                    safe,
+                    fonts,
+                    density,
+                    cache,
+                )?;
                 let width = child.width;
                 children.push((0, 0, child));
                 (width, 0)
             }
             Content::Stack(flow, views) => {
                 let inner_width = available_width.saturating_sub(inset);
+                let child_h = height_bound.map(|h| h.saturating_sub(inset));
                 for child in views {
                     children.push((
                         0,
                         0,
-                        Self::measure_entry(child, inner_width, fonts, density, cache)?,
+                        Self::measure_entry(
+                            child,
+                            BoxConstraints::new(0, Some(inner_width), 0, child_h),
+                            safe,
+                            fonts,
+                            density,
+                            cache,
+                        )?,
                     ));
                 }
                 let gaps = view.gap.saturating_mul(views.len().saturating_sub(1));
@@ -324,6 +503,7 @@ impl<'a> Layout<'a> {
                             Axis::Vertical
                         }
                     }
+                    Flow::Wrap => Axis::Horizontal,
                 };
                 if matches!(flow, Flow::Overlay) {
                     // Overlapping stack: the node takes the
@@ -333,6 +513,46 @@ impl<'a> Layout<'a> {
                         .first()
                         .map(|(_, _, child)| (child.width, child.height))
                         .unwrap_or((0, 0))
+                } else if matches!(flow, Flow::Wrap) {
+                    // Greedy line packing at the measured
+                    // width (arrange() re-packs at the
+                    // allocated width, identical in bounded
+                    // contexts). A child wider than the
+                    // inner width gets a line of its own.
+                    let mut total_h = 0usize;
+                    let mut line_w = 0usize;
+                    let mut line_h = 0usize;
+                    let mut max_line_w = 0usize;
+                    let mut first_in_line = true;
+                    for (_, _, child) in &children {
+                        let needed = if first_in_line {
+                            child.width
+                        } else {
+                            line_w.saturating_add(view.gap).saturating_add(child.width)
+                        };
+                        if !first_in_line && needed > inner_width {
+                            total_h = total_h.saturating_add(line_h).saturating_add(view.gap);
+                            line_w = child.width;
+                            line_h = child.height;
+                            first_in_line = false;
+                        } else {
+                            line_w = needed;
+                            line_h = line_h.max(child.height);
+                            first_in_line = false;
+                        }
+                        max_line_w = max_line_w.max(line_w);
+                    }
+                    if !children.is_empty() {
+                        total_h = total_h.saturating_add(line_h);
+                    }
+                    // Bounded contexts treat Wrap as a
+                    // block: it takes the available width.
+                    let width = if inner_width > 0 {
+                        inner_width
+                    } else {
+                        max_line_w
+                    };
+                    (width, total_h)
                 } else {
                     axis = Some(direction);
                     // Flex children in a row must be measured
@@ -364,7 +584,8 @@ impl<'a> Layout<'a> {
                                 weight_left -= u128::from(weight);
                                 children[index].2 = Self::measure_entry(
                                     &views[index],
-                                    share,
+                                    BoxConstraints::new(0, Some(share), 0, child_h),
+                                    safe,
                                     fonts,
                                     density,
                                     cache,
@@ -390,6 +611,11 @@ impl<'a> Layout<'a> {
             height: height.saturating_add(inset),
             children,
             text_positions,
+            measured_width: width.saturating_add(inset),
+            measured_height: height.saturating_add(inset),
+            safe_pad,
+            baseline,
+            local_constraints: constraints,
         })
     }
 
@@ -404,7 +630,16 @@ impl<'a> Layout<'a> {
             &self.view.content,
             Content::Stack(crate::core::Flow::Overlay, _)
         );
-        if matches!(self.view.content, Content::Scroll(..)) || box_aligned || is_overlay {
+        let is_wrap = matches!(
+            &self.view.content,
+            Content::Stack(crate::core::Flow::Wrap, _)
+        );
+        if matches!(self.view.content, Content::Scroll(..))
+            || box_aligned
+            || is_overlay
+            || is_wrap
+            || matches!(self.view.content, Content::SafeArea { .. })
+        {
             self.arrange(width, height);
         } else if matches!(self.view.content, Content::Box { .. }) {
             // Conserva la caja medida, pero dispone al hijo incluso
@@ -500,13 +735,79 @@ impl<'a> Layout<'a> {
         ) {
             // Every layer arranges over the full node rect;
             // overlays position their own content inside.
+            // A `Positioned` child instead anchors at its
+            // configured edges with its measured size
+            // (right/bottom anchor from the far edge).
             for (x, y, child) in &mut self.children {
-                *x = 0;
-                *y = 0;
-                // arrange_root (not arrange) so layers keep
-                // their measured size: the base expands like
-                // a root, wrappers keep their viewport size.
-                child.arrange_root(width, height);
+                if let Some(position) = child.view.stack_position {
+                    let child_w = child.measured_width;
+                    let child_h = child.measured_height;
+                    *x = position.left.unwrap_or_else(|| {
+                        position.right.map_or(0, |right| {
+                            width.saturating_sub(child_w).saturating_sub(right)
+                        })
+                    });
+                    *y = position.top.unwrap_or_else(|| {
+                        position.bottom.map_or(0, |bottom| {
+                            height.saturating_sub(child_h).saturating_sub(bottom)
+                        })
+                    });
+                    child.arrange(child_w, child_h);
+                } else {
+                    *x = 0;
+                    *y = 0;
+                    // arrange_root (not arrange) so layers keep
+                    // their measured size: the base expands like
+                    // a root, wrappers keep their viewport size.
+                    child.arrange_root(width, height);
+                }
+            }
+            return;
+        }
+        if matches!(self.view.content, Content::SafeArea { .. }) {
+            let (x, y, child) = &mut self.children[0];
+            let inset = self.view.padding.saturating_mul(2);
+            let (pad_l, pad_t, pad_r, pad_b) = self.safe_pad;
+            *x = pad_l;
+            *y = pad_t;
+            let inner_w = width
+                .saturating_sub(inset)
+                .saturating_sub(pad_l.saturating_add(pad_r));
+            let inner_h = height
+                .saturating_sub(inset)
+                .saturating_sub(pad_t.saturating_add(pad_b));
+            child.arrange_root(inner_w, inner_h);
+            return;
+        }
+        if matches!(
+            &self.view.content,
+            Content::Stack(crate::core::Flow::Wrap, _)
+        ) {
+            // Re-pack at the allocated width (the same
+            // greedy rule as measure); children keep their
+            // measured sizes, flex is ignored inside Wrap.
+            let inset = self.view.padding.saturating_mul(2);
+            let inner_w = width.saturating_sub(inset);
+            let gap = self.view.gap;
+            let (mut cx, mut cy, mut line_h, mut first) = (0usize, 0usize, 0usize, true);
+            for (x, y, child) in &mut self.children {
+                let child_w = child.measured_width;
+                let child_h = child.measured_height;
+                if !first && cx.saturating_add(gap).saturating_add(child_w) > inner_w {
+                    cx = 0;
+                    cy = cy.saturating_add(line_h).saturating_add(gap);
+                    line_h = 0;
+                    first = true;
+                }
+                if !first {
+                    cx = cx.saturating_add(gap);
+                }
+                *x = cx;
+                *y = cy;
+                child.arrange(child_w, child_h);
+                cx = cx.saturating_add(child_w);
+                line_h = line_h.max(child_h);
+                first = false;
             }
             return;
         }
@@ -609,6 +910,15 @@ impl<'a> Layout<'a> {
             };
             (*x, *y) = axis.orient(offset, cross_pos);
             let (width, height) = axis.orient(advance, breadth);
+            // Loose flex fit: the share stays reserved in
+            // `advance`/`offset` for siblings, but the
+            // child itself keeps its measured main size.
+            let (width, height) = if child.view.flex_loose && child.view.flex != 0 {
+                let (measured_along, _) = axis.orient(child.measured_width, child.measured_height);
+                axis.orient(measured_along, breadth)
+            } else {
+                (width, height)
+            };
             child.arrange(width, height);
             offset = offset.saturating_add(advance);
             if index + 1 < count {

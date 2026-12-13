@@ -22,6 +22,9 @@ use super::commands::DrawCommand;
 use super::display_list::DisplayList;
 use super::frame::{HitArea, ScrollArea, TextHitArea};
 use super::layout::Layout;
+#[cfg(debug_assertions)]
+use super::layout_debug::OverflowAxis;
+use super::layout_debug::{LayoutDebugConfig, OverflowReport};
 use super::painter::RoundedRect;
 use super::surface::Clip;
 
@@ -35,10 +38,29 @@ pub(super) struct Compositor<'list> {
     pub(super) scroll_offsets: &'list mut HashMap<ScrollId, usize>,
     pub(super) text_areas: &'list mut Vec<TextHitArea>,
     pub(super) pressed: Option<crate::ButtonId>,
+    /// Layout debug inspector configuration (Phase 07H.2).
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(super) debug_config: LayoutDebugConfig,
+    /// Overflow reports collected this walk (debug only;
+    /// always empty in release).
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(super) overflow_reports: &'list mut Vec<OverflowReport>,
+    /// This frame's damage rects `(x0, y0, x1, y1)` logical,
+    /// for the damage inspector overlay.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(super) damage: &'list [(i32, i32, i32, i32)],
 }
 
 impl<'list> Compositor<'list> {
-    pub(super) fn paint(&mut self, layout: &Layout<'_>, x: i128, y: i128, clip: Clip) {
+    pub(super) fn paint(
+        &mut self,
+        layout: &Layout<'_>,
+        x: i128,
+        y: i128,
+        clip: Clip,
+        suppress_overflow: bool,
+        path: &mut Vec<usize>,
+    ) {
         let Some(bounds) = clip.intersect(x, y, layout.width, layout.height) else {
             return;
         };
@@ -164,6 +186,26 @@ impl<'list> Compositor<'list> {
         if let Some(id) = layout.view.button {
             self.hit_areas.push(HitArea { id, clip: bounds });
         }
+        // OverflowPolicy::Clip (Phase 07H.2): clip the
+        // content paint to this node's rect. Kinds that
+        // already clip to bounds (Box/Reveal/SafeArea/
+        // Custom/TextField/Image and Scroll's viewport)
+        // need no extra clip. Hit areas above are
+        // registered from `bounds` either way.
+        let clip_for_content = layout.view.overflow_policy == crate::OverflowPolicy::Clip
+            && !matches!(
+                layout.view.content,
+                Content::Box { .. }
+                    | Content::Reveal(..)
+                    | Content::SafeArea { .. }
+                    | Content::Custom(_)
+                    | Content::TextField { .. }
+                    | Content::Image(..)
+                    | Content::Scroll(..)
+            );
+        if clip_for_content {
+            self.list.push(DrawCommand::PushClip(bounds));
+        }
         let content_x = x + layout.view.padding as i128;
         let content_y = y + layout.view.padding as i128;
         match &layout.view.content {
@@ -236,7 +278,25 @@ impl<'list> Compositor<'list> {
                         viewport.intersect(child_x, content_y, visible_width, height)
                     {
                         self.list.push(DrawCommand::PushClip(content_clip));
-                        self.paint(child, child_x, content_y - offset as i128, content_clip);
+                        self.push_debug_path(path, 0);
+                        // The Scroll node itself is exempt
+                        // (its content extent is the scrollable
+                        // range), but descendants are not: an
+                        // inner box overflowing its own
+                        // constraints inside scrolled content
+                        // is still a layout bug worth flagging.
+                        // The scrolled child is arranged at its
+                        // natural height, so no false positives
+                        // arise at the top of the subtree.
+                        self.paint(
+                            child,
+                            child_x,
+                            content_y - offset as i128,
+                            content_clip,
+                            suppress_overflow,
+                            path,
+                        );
+                        self.pop_debug_path(path);
                         self.list.push(DrawCommand::PopClip);
                     }
                 }
@@ -362,30 +422,375 @@ impl<'list> Compositor<'list> {
                 }
                 self.list.push(DrawCommand::PopClip);
             }
-            Content::Box { .. } | Content::Reveal(..) => {
+            Content::Box { .. } | Content::Reveal(..) | Content::SafeArea { .. } => {
                 let (dx, dy, child) = &layout.children[0];
                 self.list.push(DrawCommand::PushClip(bounds));
+                self.push_debug_path(path, 0);
+                // OverflowPolicy::Allow is inherited: an
+                // allowing container opts its whole subtree
+                // out of reporting (Phase 07H.2).
+                let child_suppress = suppress_overflow
+                    || layout.view.overflow_policy == crate::OverflowPolicy::Allow;
                 self.paint(
                     child,
                     content_x + *dx as i128,
                     content_y + *dy as i128,
                     bounds,
+                    child_suppress,
+                    path,
                 );
+                self.pop_debug_path(path);
                 self.list.push(DrawCommand::PopClip);
             }
             Content::Stack(..) => {
-                for (dx, dy, child) in &layout.children {
+                let overlays = matches!(
+                    layout.view.content,
+                    Content::Stack(crate::core::Flow::Overlay, _)
+                );
+                let child_suppress = suppress_overflow
+                    || layout.view.overflow_policy == crate::OverflowPolicy::Allow;
+                for (index, (dx, dy, child)) in layout.children.iter().enumerate() {
+                    self.push_debug_path(path, index);
+                    // Overlay layers above the base may
+                    // legitimately extend past the base
+                    // rect: they are exempt from overflow
+                    // reporting (bounds overlays still draw).
+                    let suppress = child_suppress || (overlays && index > 0);
                     self.paint(
                         child,
                         content_x + *dx as i128,
                         content_y + *dy as i128,
                         clip,
+                        suppress,
+                        path,
                     );
+                    self.pop_debug_path(path);
                 }
             }
         }
+        if clip_for_content {
+            self.list.push(DrawCommand::PopClip);
+        }
+        // Layout debug inspector (Phase 07H.2): compiled
+        // out entirely in release builds.
+        #[cfg(debug_assertions)]
+        self.debug_overlay(layout, x, y, suppress_overflow, path);
         if layer_options.is_some() {
             self.list.push(DrawCommand::EndLayer);
         }
+    }
+
+    #[cfg(debug_assertions)]
+    fn push_debug_path(&self, path: &mut Vec<usize>, index: usize) {
+        if self.debug_config.overflow {
+            path.push(index);
+        }
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn push_debug_path(&self, _path: &mut Vec<usize>, _index: usize) {}
+
+    #[cfg(debug_assertions)]
+    fn pop_debug_path(&self, path: &mut Vec<usize>) {
+        if self.debug_config.overflow {
+            path.pop();
+        }
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn pop_debug_path(&self, _path: &mut Vec<usize>) {}
+
+    /// Root-level inspector overlays drawn after the whole
+    /// tree painted (Phase 07H.2): hit-test regions and
+    /// damage rects. Debug builds only.
+    #[cfg(debug_assertions)]
+    pub(super) fn debug_root_overlays(&mut self) {
+        if self.debug_config.hit_regions {
+            let clips: Vec<Clip> = self.hit_areas.iter().map(|area| area.clip).collect();
+            for clip in clips {
+                let (w, h) = (
+                    clip.right.saturating_sub(clip.left),
+                    clip.bottom.saturating_sub(clip.top),
+                );
+                self.debug_outline(
+                    clip.left as i128,
+                    clip.top as i128,
+                    w,
+                    h,
+                    Color(120, 255, 140),
+                );
+            }
+        }
+        if self.debug_config.damage {
+            let rects: Vec<(i32, i32, i32, i32)> = self.damage.to_vec();
+            for (x0, y0, x1, y1) in rects {
+                self.debug_outline(
+                    x0 as i128,
+                    y0 as i128,
+                    (x1 - x0).max(0) as usize,
+                    (y1 - y0).max(0) as usize,
+                    Color(255, 120, 255),
+                );
+            }
+        }
+    }
+
+    /// Per-node inspector overlays (Phase 07H.2), drawn
+    /// over the node's painted subtree. Debug builds only;
+    /// never registers hit areas, semantics or damage.
+    #[cfg(debug_assertions)]
+    fn debug_overlay(
+        &mut self,
+        layout: &Layout<'_>,
+        x: i128,
+        y: i128,
+        suppress_overflow: bool,
+        path: &[usize],
+    ) {
+        let config = self.debug_config;
+        if !config.any() {
+            return;
+        }
+        let (w, h) = (layout.width, layout.height);
+        if config.overflow
+            && !suppress_overflow
+            && layout.view.overflow_policy != crate::OverflowPolicy::Allow
+            && !matches!(layout.view.content, Content::Scroll(..))
+        {
+            let (left, top, right, bottom) = overflow_amounts(layout);
+            let amounts = [
+                (OverflowAxis::Left, left),
+                (OverflowAxis::Top, top),
+                (OverflowAxis::Right, right),
+                (OverflowAxis::Bottom, bottom),
+            ];
+            let mut any = false;
+            for (axis, amount) in amounts {
+                if amount == 0 {
+                    continue;
+                }
+                any = true;
+                self.overflow_reports.push(OverflowReport {
+                    kind: overflow_kind_name(layout),
+                    label: layout
+                        .view
+                        .live_region_name()
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            layout
+                                .view
+                                .semantics
+                                .as_ref()
+                                .and_then(|desc| desc.label.clone())
+                        }),
+                    path: path.to_vec(),
+                    axis,
+                    amount,
+                    allocated: (w, h),
+                    measured: (layout.measured_width, layout.measured_height),
+                    bounds: (x as f32, y as f32, w as f32, h as f32),
+                });
+                let band = (6 + amount / 8).min(20) as i128;
+                let (bx, by, bw, bh) = match axis {
+                    OverflowAxis::Right => (x + w as i128 - band, y, band, h as i128),
+                    OverflowAxis::Left => (x, y, band, h as i128),
+                    OverflowAxis::Bottom => (x, y + h as i128 - band, w as i128, band),
+                    OverflowAxis::Top => (x, y, w as i128, band),
+                };
+                self.debug_hazard_band(bx, by, bw.max(0) as usize, bh.max(0) as usize);
+            }
+            let _ = any;
+        }
+        if config.bounds {
+            self.debug_outline(x, y, w, h, Color(0, 200, 255));
+        }
+        if config.padding {
+            let (pl, pt, pr, pb) = layout.safe_pad;
+            let inset = layout.view.padding;
+            if inset > 0 || pl + pt + pr + pb > 0 {
+                self.debug_outline(
+                    x + (inset + pl) as i128,
+                    y + (inset + pt) as i128,
+                    w.saturating_sub(2 * inset + pl + pr),
+                    h.saturating_sub(2 * inset + pt + pb),
+                    Color(255, 140, 0),
+                );
+            }
+        }
+        if config.safe_area && matches!(layout.view.content, Content::SafeArea { .. }) {
+            let (pl, pt, pr, pb) = layout.safe_pad;
+            if pl + pt + pr + pb > 0 {
+                let inset = layout.view.padding;
+                self.debug_outline(
+                    x + inset as i128,
+                    y + inset as i128,
+                    w.saturating_sub(2 * inset),
+                    h.saturating_sub(2 * inset),
+                    Color(255, 0, 255),
+                );
+            }
+        }
+        if config.constraints && (layout.measured_width != w || layout.measured_height != h) {
+            self.debug_outline(
+                x,
+                y,
+                layout.measured_width,
+                layout.measured_height,
+                Color(255, 60, 60),
+            );
+        }
+        if config.baselines && layout.baseline > 0 && w > 0 {
+            self.debug_fill(x, y + layout.baseline as i128, w, 1, Color(170, 120, 255));
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn debug_fill(&mut self, x: i128, y: i128, w: usize, h: usize, color: Color) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        self.list.push(DrawCommand::FillRoundedRect {
+            rect: RoundedRect {
+                x,
+                y,
+                width: w,
+                height: h,
+                radius: 0,
+            },
+            top: color,
+            bottom: color,
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    fn debug_outline(&mut self, x: i128, y: i128, w: usize, h: usize, color: Color) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        self.debug_fill(x, y, w, 1, color);
+        if h > 1 {
+            self.debug_fill(x, y + h as i128 - 1, w, 1, color);
+        }
+        if h > 2 {
+            self.debug_fill(x, y + 1, 1, h - 2, color);
+            if w > 1 {
+                self.debug_fill(x + w as i128 - 1, y + 1, 1, h - 2, color);
+            }
+        }
+    }
+
+    /// Yellow/black hazard checkerboard over a band rect.
+    #[cfg(debug_assertions)]
+    fn debug_hazard_band(&mut self, x: i128, y: i128, w: usize, h: usize) {
+        const CELL: i128 = 6;
+        let yellow = Color(255, 214, 0);
+        let black = Color(20, 20, 20);
+        let mut cy = 0i128;
+        while (cy as usize) < h {
+            let mut cx = 0i128;
+            while (cx as usize) < w {
+                let cell_w = (w as i128 - cx).clamp(0, CELL) as usize;
+                let cell_h = (h as i128 - cy).clamp(0, CELL) as usize;
+                let even = ((cx / CELL) + (cy / CELL)) % 2 == 0;
+                self.debug_fill(
+                    x + cx,
+                    y + cy,
+                    cell_w,
+                    cell_h,
+                    if even { yellow } else { black },
+                );
+                cx += CELL;
+            }
+            cy += CELL;
+        }
+    }
+}
+
+/// Spill amounts `(left, top, right, bottom)` in logical
+/// px for one node: how far its measured content extends
+/// past its allocated rect. Children contribute their
+/// measured sizes at their arranged offsets (offsets are
+/// unsigned, so far-edge spill is exact; near-edge spill
+/// is attributed for aligned single-child boxes whose
+/// oversized child saturates the offset to zero).
+#[cfg(debug_assertions)]
+fn overflow_amounts(layout: &Layout<'_>) -> (usize, usize, usize, usize) {
+    let padding = layout.view.padding;
+    let (mut extent_r, mut extent_b) = (0usize, 0usize);
+    for (dx, dy, child) in &layout.children {
+        extent_r = extent_r.max(
+            padding
+                .saturating_add(*dx)
+                .saturating_add(child.measured_width),
+        );
+        extent_b = extent_b.max(
+            padding
+                .saturating_add(*dy)
+                .saturating_add(child.measured_height),
+        );
+    }
+    if layout.children.is_empty() {
+        extent_r = layout.measured_width;
+        extent_b = layout.measured_height;
+    }
+    let mut right = extent_r.saturating_sub(layout.width);
+    let mut bottom = extent_b.saturating_sub(layout.height);
+    let (mut left, mut top) = (0usize, 0usize);
+    if let Some((_, _, child)) = layout.children.first() {
+        let (halign, valign) = match &layout.view.content {
+            Content::Box { halign, valign, .. } => (*halign, *valign),
+            _ => (
+                crate::HorizontalAlignment::Start,
+                crate::VerticalAlignment::Start,
+            ),
+        };
+        let excess_w = child.measured_width.saturating_sub(child.width);
+        let excess_h = child.measured_height.saturating_sub(child.height);
+        match halign {
+            crate::HorizontalAlignment::End => {
+                left = excess_w;
+                right = right.saturating_sub(excess_w);
+            }
+            crate::HorizontalAlignment::Center => {
+                left = excess_w / 2;
+                right = right.saturating_sub(excess_w / 2);
+            }
+            crate::HorizontalAlignment::Start => {}
+        }
+        match valign {
+            crate::VerticalAlignment::End => {
+                top = excess_h;
+                bottom = bottom.saturating_sub(excess_h);
+            }
+            crate::VerticalAlignment::Center => {
+                top = excess_h / 2;
+                bottom = bottom.saturating_sub(excess_h / 2);
+            }
+            crate::VerticalAlignment::Start => {}
+        }
+    }
+    (left, top, right, bottom)
+}
+
+/// Content kind name for overflow reports.
+#[cfg(debug_assertions)]
+fn overflow_kind_name(layout: &Layout<'_>) -> &'static str {
+    use crate::core::Flow;
+    match &layout.view.content {
+        Content::Image(..) => "Image",
+        Content::Stack(flow, _) => match flow {
+            Flow::Fixed(crate::core::Axis::Horizontal) => "Row",
+            Flow::Fixed(crate::core::Axis::Vertical) => "Column",
+            Flow::RowOrColumn => "RowOrColumn",
+            Flow::Overlay => "Stack",
+            Flow::Wrap => "Wrap",
+        },
+        Content::Scroll(..) => "VerticalScroll",
+        Content::Box { .. } => "Box",
+        Content::Typography { .. } => "Text",
+        Content::TextField { .. } => "TextField",
+        Content::Reveal(..) => "Reveal",
+        Content::Custom(_) => "Custom",
+        Content::SafeArea { .. } => "SafeArea",
     }
 }

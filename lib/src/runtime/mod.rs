@@ -368,6 +368,20 @@ pub struct Runtime<A: Application> {
     /// Host-reported window insets (Phase 07C, logical px),
     /// installed into every build's diagnostics snapshot.
     window_insets: crate::widgets::WindowInsets,
+    /// Window-inset area the host frame already excludes
+    /// (Phase 07H.2): `None` assumes the host sized the
+    /// frame inside the content rect, i.e. all reported
+    /// insets are already consumed and `SafeArea` starts
+    /// from zero (plus overlay-keyboard occlusion).
+    consumed_insets: Option<crate::widgets::WindowInsets>,
+    /// Layout debug inspector configuration in effect
+    /// (Phase 07H.2): host-installed or claimed per build.
+    layout_debug_config: crate::LayoutDebugConfig,
+    /// LayoutBuilder local constraints from the last
+    /// measure pass (Phase 07H.2), shared into builds.
+    builder_constraints: std::sync::Arc<
+        std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
+    >,
     /// Virtual keyboard open on a resized host (Phase 07C;
     /// set by `rebuild_for_keyboard`).
     keyboard_visible: bool,
@@ -430,6 +444,11 @@ struct BuildShared {
     pressed: Option<ButtonId>,
     focused_button: Option<ButtonId>,
     hover_age: Duration,
+    /// LayoutBuilder local constraints from the previous
+    /// measure pass (Phase 07H.2).
+    builder_constraints: std::sync::Arc<
+        std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
+    >,
 }
 
 fn build_with_store<A: Application>(
@@ -455,6 +474,7 @@ fn build_with_store<A: Application>(
         shared.focused_button,
         shared.hover_age,
     );
+    ctx.set_builder_constraints(shared.builder_constraints.clone());
     let root = application.build_with_context(theme, &mut ctx);
     let outcome = ctx.finish()?;
     Ok((root, outcome))
@@ -530,6 +550,8 @@ impl<A: Application> Runtime<A> {
                 last_focus_to: None,
                 window_focused: true,
                 reduced_motion: config.theme().tokens.motion.reduced_motion,
+                layout_debug: crate::LayoutDebugConfig::default(),
+                overflow_reports: 0,
                 retained_states: 0,
                 draw_commands: frame_stats.draw_commands,
                 display_list_bytes: frame_stats.display_list_bytes,
@@ -676,24 +698,56 @@ impl<A: Application> Runtime<A> {
         let mut services = ServiceRegistry::new();
         services.provide(hub.clone());
         application.services(&mut services);
-        let (root, outcome) = build_with_store(
+        // LayoutBuilder two-pass (Phase 07H.2): if the
+        // first build claimed builders, measure the tree
+        // and rebuild once with their local constraints
+        // before the first render.
+        let mut builder_constraints: std::sync::Arc<
+            std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
+        > = std::sync::Arc::new(std::collections::HashMap::new());
+        let shared = |builder_constraints: &std::sync::Arc<
+            std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
+        >| BuildShared {
+            pending: pending.clone(),
+            hub: hub.clone(),
+            services: services.clone(),
+            hovered: None,
+            pressed: None,
+            focused_button: None,
+            hover_age: Duration::ZERO,
+            builder_constraints: builder_constraints.clone(),
+        };
+        let mut built = build_with_store(
             &application,
             config.theme(),
             &mut store,
-            diagnostics,
-            scroll_offsets,
+            diagnostics.clone(),
+            scroll_offsets.clone(),
             None,
-            &BuildShared {
-                pending: pending.clone(),
-                hub: hub.clone(),
-                services: services.clone(),
-                hovered: None,
-                pressed: None,
-                focused_button: None,
-                hover_age: Duration::ZERO,
-            },
+            &shared(&builder_constraints),
         )
         .map_err(state_io)?;
+        if !built.1.layout_builders.is_empty() {
+            let measured = frame.measure_layout_builders(&built.0);
+            if measured != *builder_constraints {
+                builder_constraints = std::sync::Arc::new(measured);
+                built = build_with_store(
+                    &application,
+                    config.theme(),
+                    &mut store,
+                    diagnostics,
+                    scroll_offsets,
+                    None,
+                    &shared(&builder_constraints),
+                )
+                .map_err(state_io)?;
+            }
+        }
+        let (root, outcome) = built;
+        let layout_debug_config = outcome.layout_debug.unwrap_or_default();
+        if outcome.layout_debug.is_some() {
+            frame.set_layout_debug(layout_debug_config);
+        }
         frame.render(&root).map_err(io::Error::other)?;
         let mut focus = focus::FocusManager::new();
         focus.apply_registry(outcome.destinations);
@@ -732,6 +786,9 @@ impl<A: Application> Runtime<A> {
             live_layouts: Default::default(),
             keyboard_scroll: keyboard_scroll::KeyboardScroll::default(),
             window_insets: crate::widgets::WindowInsets::ZERO,
+            consumed_insets: None,
+            layout_debug_config,
+            builder_constraints,
             keyboard_visible: false,
             keyboard_height: 0.0,
             store,
@@ -858,6 +915,7 @@ impl<A: Application> Runtime<A> {
         target: Option<ButtonId>,
     ) -> io::Result<()> {
         self.ensure_active("renderizar")?;
+        self.sync_frame_layout_inputs();
         if let Some(mode) = self.application.vector_raster_mode() {
             self.frame.set_vector_raster_mode(mode);
         }
@@ -1112,6 +1170,81 @@ impl<A: Application> Runtime<A> {
             bottom: clean(insets.bottom),
             right: clean(insets.right),
         };
+    }
+
+    /// Installs the window-inset area the host frame
+    /// already excludes from the drawable area (Phase
+    /// 07H.2), so `SafeArea` only pads for the unconsumed
+    /// remainder. `None` semantics (never calling this)
+    /// assume the host consumed all reported insets —
+    /// correct for content-rect hosts like Android. A
+    /// full-bleed host (frame under the system bars)
+    /// passes `WindowInsets::ZERO` to let `SafeArea`
+    /// apply the insets itself. Does not schedule a
+    /// rebuild by itself.
+    pub fn set_consumed_insets(&mut self, insets: crate::widgets::WindowInsets) {
+        let clean = |value: f32| {
+            if value.is_finite() && value > 0.0 {
+                value
+            } else {
+                0.0
+            }
+        };
+        self.consumed_insets = Some(crate::widgets::WindowInsets {
+            top: clean(insets.top),
+            left: clean(insets.left),
+            bottom: clean(insets.bottom),
+            right: clean(insets.right),
+        });
+    }
+
+    /// Consumed insets in effect: the installed value, or
+    /// all window insets when none was installed.
+    pub fn consumed_insets(&self) -> crate::widgets::WindowInsets {
+        self.consumed_insets.unwrap_or(self.window_insets)
+    }
+
+    /// Installs the layout debug inspector configuration
+    /// (Phase 07H.2) for subsequent renders. In release
+    /// builds it is stored but never acted on. Builds
+    /// may instead claim one per build through
+    /// `BuildContext::set_layout_debug_config`.
+    pub fn set_layout_debug_config(&mut self, config: crate::LayoutDebugConfig) {
+        self.layout_debug_config = config;
+        self.frame.set_layout_debug(config);
+    }
+
+    /// Layout debug inspector configuration in effect.
+    pub fn layout_debug_config(&self) -> crate::LayoutDebugConfig {
+        self.layout_debug_config
+    }
+
+    /// Overflow reports from the last render (Phase
+    /// 07H.2; debug builds with the overflow inspector
+    /// on, empty otherwise).
+    pub fn overflow_reports(&self) -> &[crate::OverflowReport] {
+        self.frame.overflow_reports()
+    }
+
+    /// Unconsumed insets handed to `SafeArea` measurement:
+    /// window insets minus consumed area, plus overlay
+    /// keyboard occlusion at the bottom. Resized hosts
+    /// report zero occlusion, so the keyboard shrink is
+    /// never applied twice.
+    fn effective_safe_insets(&self) -> crate::widgets::WindowInsets {
+        let consumed = self.consumed_insets.unwrap_or(self.window_insets);
+        let mut safe = self.window_insets.saturating_sub(consumed);
+        if self.keyboard_height.is_finite() && self.keyboard_height > 0.0 {
+            safe.bottom += self.keyboard_height;
+        }
+        safe
+    }
+
+    /// Pushes the current safe insets + debug config
+    /// into the frame (before renders and measure passes).
+    fn sync_frame_layout_inputs(&mut self) {
+        self.frame.set_safe_insets(self.effective_safe_insets());
+        self.frame.set_layout_debug(self.layout_debug_config);
     }
 
     /// Reports overlay-keyboard occlusion in logical px
@@ -1487,6 +1620,8 @@ impl<A: Application> Runtime<A> {
             keyboard_visible: self.keyboard_visible || self.keyboard_height > 0.0,
             keyboard_height: self.keyboard_height,
             reduced_motion: self.reduced_motion(),
+            layout_debug: self.layout_debug_config,
+            overflow_reports: self.frame.overflow_reports().len(),
             framebuffer_bytes: physical_width
                 .saturating_mul(physical_height)
                 .saturating_mul(3),
@@ -1688,11 +1823,14 @@ impl<A: Application> Runtime<A> {
             self.hover_since = None;
             self.hover_tooltip_announced = None;
         }
-        // Como máximo dos pasadas: si la validación del foco
+        // Como máximo tres pasadas: si la validación del foco
         // libera el destino (ya no existe o está deshabilitado),
         // se reconstruye una vez más para que la raíz aplicada
-        // ya refleje el foco liberado en este mismo frame.
-        for _pass in 0..2 {
+        // ya refleje el foco liberado en este mismo frame; y una
+        // pasada extra cuando los LayoutBuilder (07H.2) cambian
+        // sus constraints locales tras la medición.
+        let mut builder_pass_done = false;
+        for _pass in 0..3 {
             let mut store = std::mem::take(&mut self.store);
             let diagnostics = self.diagnostics_snapshot();
             let scroll_offsets = self.frame.scroll_offsets_snapshot();
@@ -1714,6 +1852,7 @@ impl<A: Application> Runtime<A> {
                     pressed,
                     focused_button,
                     hover_age,
+                    builder_constraints: self.builder_constraints.clone(),
                 },
             );
             self.last_build_duration = build_started.elapsed();
@@ -1746,7 +1885,26 @@ impl<A: Application> Runtime<A> {
             self.tooltip_anchors = outcome.tooltip_anchors;
             self.text_bindings = outcome.text_bindings;
             self.virtual_windows = outcome.windows;
-            if !self.focus.apply_registry(outcome.destinations) {
+            if let Some(config) = outcome.layout_debug {
+                self.layout_debug_config = config;
+                self.frame.set_layout_debug(config);
+            }
+            let focus_released = self.focus.apply_registry(outcome.destinations);
+            // LayoutBuilder pass (Phase 07H.2): measure
+            // the applied tree; when the recorded local
+            // constraints changed, rebuild once with them
+            // so this same frame renders the corrected
+            // layout. Bounded by builder_pass_done.
+            if !outcome.layout_builders.is_empty() && !builder_pass_done {
+                builder_pass_done = true;
+                self.sync_frame_layout_inputs();
+                let measured = self.frame.measure_layout_builders(&self.root);
+                if measured != *self.builder_constraints {
+                    self.builder_constraints = std::sync::Arc::new(measured);
+                    continue;
+                }
+            }
+            if !focus_released {
                 return Ok(());
             }
         }

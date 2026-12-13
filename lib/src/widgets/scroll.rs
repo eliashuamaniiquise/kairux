@@ -1,13 +1,24 @@
-use super::modifiers::{ViewModifiers, box_modifiers};
 use super::Widget;
+use super::modifiers::{ViewModifiers, box_modifiers};
 use crate::{ScrollId, View};
 
-/// Región de desplazamiento vertical declarativa.
+/// Declarative vertical scroll region.
 ///
-/// La identidad es siempre explícita (`ScrollId` en el
-/// constructor): no se generan IDs automáticos. Equivale a la
-/// función `vertical_scroll` más modificadores; en una columna
-/// se le asigna altura con `flex(1)` como hasta ahora.
+/// Identity is always explicit (`ScrollId` in the
+/// constructor): no automatic ids are generated. Equivalent
+/// to the `vertical_scroll` function plus modifiers; inside a
+/// column it takes its height from `flex(1)` as before.
+///
+/// Gesture audit (Phase 07H.2; the full gesture system is
+/// Phase 07H.3): vertical only — there is no horizontal
+/// scroll container (use `Wrap`, clipping or
+/// `OverflowPolicy` horizontally). Nested regions consume
+/// wheel/drag deltas innermost-first and do not chain to
+/// outer regions at their limits. There is no inertia,
+/// fling physics or multitouch recognition; touch drags
+/// scroll through host `Scroll` events after the drag
+/// threshold cancels the press (buttons, sliders and text
+/// fields keep their capture until then).
 pub struct VerticalScroll {
     id: ScrollId,
     child: Option<View>,

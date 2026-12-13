@@ -1,22 +1,25 @@
-//! Representación declarativa de vistas.
+//! Declarative view representation.
 //!
-//! `View` describe estructura, modificadores y contenido sin
-//! implementar pintura ni medición: eso pertenece al motor
-//! (`frame`). La dependencia hacia `typography` es real y
-//! deliberada: el contenido de texto transporta `TextStyle` y
-//! `FontFamily` del motor tipográfico. Typography no depende
-//! del núcleo, así que la dirección es acíclica.
+//! `View` describes structure, modifiers and content without
+//! implementing painting or measurement: that belongs to the
+//! engine (`frame`). The dependency toward `typography` is
+//! real and deliberate: text content carries the typography
+//! engine's `TextStyle` and `FontFamily`. Typography does not
+//! depend on the core, so the direction is acyclic.
 //!
-//! No existe un tipo de restricciones dedicado: las
-//! restricciones de layout se expresan hoy como modificadores
-//! de `View` (`padding`, `gap`, `flex`, `stretch`,
-//! `content_max_width`) y como dimensiones opcionales de
-//! `Content::Box`. Crear un módulo de constraints sin un tipo
-//! que lo habite sería una abstracción vacía.
+//! Layout constraints are expressed as `BoxConstraints`
+//! (minimum/maximum sizes per axis) through `Content::Box`
+//! dimensions, the `constrained(..)`/`width(..)`/`height(..)`
+//! modifiers on `View`, and the local constraints handed to
+//! `LayoutBuilder` closures during measurement. `SafeArea`
+//! nodes consume the unconsumed window insets the frame was
+//! given, per enabled side, without double-counting nested
+//! safe areas.
 
 use super::{
-    Axis, BlendMode, Color, ColorA, CrossAxisAlignment, HorizontalAlignment, ImageFilter,
-    LayerOptions, MainAxisAlignment, Vector, VerticalAlignment,
+    Axis, BlendMode, BoxConstraints, Color, ColorA, CrossAxisAlignment, EdgePadding,
+    HorizontalAlignment, ImageFilter, LayerOptions, MainAxisAlignment, OverflowPolicy, Vector,
+    VerticalAlignment,
 };
 use crate::typography::{FontFamily, TextAlign, TextStyle, TextWrap};
 
@@ -37,6 +40,26 @@ pub(crate) enum Flow {
     /// paint and hit-test above it in order, each arranged
     /// over the full node rect.
     Overlay,
+    /// Greedy wrapping row (Phase 07H.2): children pack
+    /// into lines within the available width; a child wider
+    /// than the line gets a line of its own (and overflows,
+    /// reported by the debug inspector unless allowed).
+    Wrap,
+}
+
+/// Optional per-edge placement of a child inside an
+/// overlapping `Stack` (Phase 07H.2 `Positioned`). Edges
+/// left unset fall back to the start of the stack rect;
+/// an unset opposite edge pairs with a set one to anchor
+/// from the far side. Offsets are unsigned logical pixels,
+/// so positioned children can overflow the far edges but
+/// never bleed past the near ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StackPosition {
+    pub(crate) left: Option<usize>,
+    pub(crate) top: Option<usize>,
+    pub(crate) right: Option<usize>,
+    pub(crate) bottom: Option<usize>,
 }
 
 pub(crate) enum Content {
@@ -90,6 +113,18 @@ pub(crate) enum Content {
     /// through a `PaintSink` during composition (see
     /// `crate::core::CustomPaint`).
     Custom(std::sync::Arc<dyn super::CustomPaint>),
+    /// Safe area (Phase 07H.2): pads the child by the
+    /// unconsumed window insets on each enabled side (plus
+    /// the per-side minimums) and consumes them for its
+    /// subtree, so nested safe areas never double-pad.
+    SafeArea {
+        child: Box<View>,
+        left: bool,
+        top: bool,
+        right: bool,
+        bottom: bool,
+        minimum: EdgePadding,
+    },
 }
 
 /// Una vista que puede anidarse en cualquier contenedor.
@@ -125,6 +160,23 @@ pub struct View {
     /// the compositor into the semantics tree. `None` =
     /// not exposed (decorative).
     pub(crate) semantics: Option<crate::widgets::SemanticsDesc>,
+    /// Overflow policy (Phase 07H.2): what happens when
+    /// this node's content exceeds its allocated rect.
+    pub(crate) overflow_policy: OverflowPolicy,
+    /// Loose flex fit (Phase 07H.2 `FlexibleFit::Loose`):
+    /// this child's flex share reserves space among its
+    /// siblings, but the child itself keeps its measured
+    /// size (start-aligned inside the share).
+    pub(crate) flex_loose: bool,
+    /// Optional placement inside an overlapping stack
+    /// (Phase 07H.2 `Positioned`); ignored by other flows.
+    pub(crate) stack_position: Option<StackPosition>,
+    /// Marker installed by `LayoutBuilder` (Phase 07H.2):
+    /// the Runtime's measure pass records the local
+    /// constraints this node was measured with under this
+    /// key, and the next build hands them back to the
+    /// builder closure. Does not affect measure or paint.
+    pub(crate) layout_builder_key: Option<crate::widgets::WidgetKey>,
 }
 
 impl Clone for Content {
@@ -200,6 +252,21 @@ impl Clone for Content {
                 cursor_color: *cursor_color,
             },
             Content::Custom(paint) => Content::Custom(paint.clone()),
+            Content::SafeArea {
+                child,
+                left,
+                top,
+                right,
+                bottom,
+                minimum,
+            } => Content::SafeArea {
+                child: Box::new((**child).clone()),
+                left: *left,
+                top: *top,
+                right: *right,
+                bottom: *bottom,
+                minimum: *minimum,
+            },
         }
     }
 }
@@ -227,6 +294,10 @@ impl Clone for View {
             layer_options: self.layer_options,
             backdrop_blur: self.backdrop_blur,
             semantics: self.semantics.clone(),
+            overflow_policy: self.overflow_policy,
+            flex_loose: self.flex_loose,
+            stack_position: self.stack_position,
+            layout_builder_key: self.layout_builder_key.clone(),
         }
     }
 }
@@ -293,7 +364,18 @@ impl View {
                 }
                 Content::Stack(flow, children) => {
                     mix(hasher, 2u8);
-                    mix(hasher, disc(flow));
+                    // The flow *axis* must be hashed, not
+                    // just the variant: Column and Row with
+                    // identical children otherwise collide
+                    // in the layout cache (Phase 07H.2,
+                    // exposed by LayoutBuilder flow switches).
+                    match flow {
+                        Flow::Fixed(Axis::Horizontal) => mix(hasher, 0u8),
+                        Flow::Fixed(Axis::Vertical) => mix(hasher, 1u8),
+                        Flow::RowOrColumn => mix(hasher, 2u8),
+                        Flow::Overlay => mix(hasher, 3u8),
+                        Flow::Wrap => mix(hasher, 4u8),
+                    }
                     mix(hasher, children.len());
                     for child in children {
                         has_custom |= hash_node(child, hasher);
@@ -363,6 +445,25 @@ impl View {
                     mix(hasher, 8u8);
                     has_custom = true;
                 }
+                Content::SafeArea {
+                    child,
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    minimum,
+                } => {
+                    mix(hasher, 9u8);
+                    mix(hasher, *left);
+                    mix(hasher, *top);
+                    mix(hasher, *right);
+                    mix(hasher, *bottom);
+                    mix(hasher, minimum.left);
+                    mix(hasher, minimum.top);
+                    mix(hasher, minimum.right);
+                    mix(hasher, minimum.bottom);
+                    has_custom |= hash_node(child, hasher);
+                }
             }
             has_custom
         }
@@ -383,6 +484,7 @@ impl View {
             Content::TextField { .. } => 6,
             Content::Reveal(..) => 7,
             Content::Custom(_) => 8,
+            Content::SafeArea { .. } => 9,
         }
     }
 
@@ -410,9 +512,10 @@ impl View {
             Content::Stack(_, children) => children
                 .iter_mut()
                 .find_map(|child| child.find_live_region(name)),
-            Content::Scroll(_, child) | Content::Box { child, .. } | Content::Reveal(_, child) => {
-                child.find_live_region(name)
-            }
+            Content::Scroll(_, child)
+            | Content::Box { child, .. }
+            | Content::Reveal(_, child)
+            | Content::SafeArea { child, .. } => child.find_live_region(name),
             _ => None,
         }
     }
@@ -425,9 +528,10 @@ impl View {
             Content::Stack(_, children) => children.iter_mut().fold(false, |changed, child| {
                 child.replace_live_text(before, after) | changed
             }),
-            Content::Scroll(_, child) | Content::Box { child, .. } | Content::Reveal(_, child) => {
-                child.replace_live_text(before, after)
-            }
+            Content::Scroll(_, child)
+            | Content::Box { child, .. }
+            | Content::Reveal(_, child)
+            | Content::SafeArea { child, .. } => child.replace_live_text(before, after),
             _ => false,
         }
     }
@@ -439,9 +543,10 @@ impl View {
                 .iter()
                 .map(|child| child.count_live_text(text))
                 .sum(),
-            Content::Scroll(_, child) | Content::Box { child, .. } | Content::Reveal(_, child) => {
-                child.count_live_text(text)
-            }
+            Content::Scroll(_, child)
+            | Content::Box { child, .. }
+            | Content::Reveal(_, child)
+            | Content::SafeArea { child, .. } => child.count_live_text(text),
             _ => 0,
         }
     }
@@ -468,6 +573,10 @@ impl View {
             layer_options: None,
             backdrop_blur: None,
             semantics: None,
+            overflow_policy: OverflowPolicy::Visible,
+            flex_loose: false,
+            stack_position: None,
+            layout_builder_key: None,
         }
     }
 
@@ -488,6 +597,7 @@ impl View {
                 .any(|child| child.contains_virtual_scroll(id)),
             Content::Box { child, .. } => child.contains_virtual_scroll(id),
             Content::Reveal(_, child) => child.contains_virtual_scroll(id),
+            Content::SafeArea { child, .. } => child.contains_virtual_scroll(id),
             Content::Typography { .. }
             | Content::TextField { .. }
             | Content::Image(..)
@@ -636,6 +746,100 @@ impl View {
 
     pub fn gap(mut self, pixels: usize) -> Self {
         self.gap = pixels;
+        self
+    }
+
+    /// Overflow policy (Phase 07H.2): how this node's
+    /// content behaves when it exceeds its allocated rect.
+    /// Default `Visible` preserves the historical paint.
+    pub fn overflow(mut self, policy: OverflowPolicy) -> Self {
+        self.overflow_policy = policy;
+        self
+    }
+
+    /// Wraps this view in a size-constrained box
+    /// (Phase 07H.2): the measured size is clamped to
+    /// `constraints` per axis. The wrapper sits outside
+    /// this view's own padding/background.
+    pub fn constrained(self, constraints: BoxConstraints) -> Self {
+        View::new(Content::Box {
+            child: Box::new(self),
+            width: None,
+            height: None,
+            min_width: (constraints.min_width > 0).then_some(constraints.min_width),
+            max_width: constraints.max_width,
+            min_height: (constraints.min_height > 0).then_some(constraints.min_height),
+            max_height: constraints.max_height,
+            halign: HorizontalAlignment::Start,
+            valign: VerticalAlignment::Start,
+        })
+    }
+
+    /// Exact outer width in logical px (see `constrained`).
+    pub fn width(self, width: usize) -> Self {
+        self.constrained(BoxConstraints::new(width, Some(width), 0, None))
+    }
+
+    /// Exact outer height in logical px (see `constrained`).
+    pub fn height(self, height: usize) -> Self {
+        self.constrained(BoxConstraints::new(0, None, height, Some(height)))
+    }
+
+    /// Exact outer size in logical px (see `constrained`).
+    pub fn size(self, width: usize, height: usize) -> Self {
+        self.constrained(BoxConstraints::exact(width, height))
+    }
+
+    /// Minimum outer width in logical px.
+    pub fn min_width(self, width: usize) -> Self {
+        self.constrained(BoxConstraints::new(width, None, 0, None))
+    }
+
+    /// Maximum outer width in logical px.
+    pub fn max_width(self, width: usize) -> Self {
+        self.constrained(BoxConstraints {
+            min_width: 0,
+            max_width: Some(width),
+            min_height: 0,
+            max_height: None,
+        })
+    }
+
+    /// Minimum outer height in logical px.
+    pub fn min_height(self, height: usize) -> Self {
+        self.constrained(BoxConstraints::new(0, None, height, None))
+    }
+
+    /// Maximum outer height in logical px.
+    pub fn max_height(self, height: usize) -> Self {
+        self.constrained(BoxConstraints {
+            min_width: 0,
+            max_width: None,
+            min_height: 0,
+            max_height: Some(height),
+        })
+    }
+
+    /// Marks this view as loose-fitting flex content
+    /// (Phase 07H.2): its flex share reserves space among
+    /// siblings, but it keeps its measured size.
+    pub(crate) fn set_flex_loose(mut self, loose: bool) -> Self {
+        self.flex_loose = loose;
+        self
+    }
+
+    /// Installs stack positioning (Phase 07H.2).
+    pub(crate) fn set_stack_position(mut self, position: StackPosition) -> Self {
+        self.stack_position = Some(position);
+        self
+    }
+
+    /// Marks this subtree as the resolved output of the
+    /// `LayoutBuilder` registered under `key` (Phase
+    /// 07H.2), so the next measure pass can record the
+    /// local constraints it was measured with.
+    pub(crate) fn set_layout_builder_key(mut self, key: crate::widgets::WidgetKey) -> Self {
+        self.layout_builder_key = Some(key);
         self
     }
 }
@@ -870,7 +1074,9 @@ impl View {
             }
             Content::Reveal(..) => mix(&mut hasher, 7u8),
             Content::Custom(_) => mix(&mut hasher, 8u8),
+            Content::SafeArea { .. } => mix(&mut hasher, 9u8),
         }
+        mix(&mut hasher, std::mem::discriminant(&self.overflow_policy));
         hasher.finish()
     }
 
@@ -941,6 +1147,7 @@ impl View {
                     mix(hasher, sigma.to_bits());
                 }
             }
+            mix(hasher, std::mem::discriminant(&view.overflow_policy));
             match &view.content {
                 Content::Image(image, w, h, _) => {
                     mix(hasher, 1u8);
@@ -949,13 +1156,24 @@ impl View {
                     mix(hasher, *w);
                     mix(hasher, *h);
                 }
-                Content::Stack(_, children) => {
+                Content::Stack(flow, children) => {
                     mix(hasher, 2u8);
+                    match flow {
+                        Flow::Fixed(Axis::Horizontal) => mix(hasher, 0u8),
+                        Flow::Fixed(Axis::Vertical) => mix(hasher, 1u8),
+                        Flow::RowOrColumn => mix(hasher, 2u8),
+                        Flow::Overlay => mix(hasher, 3u8),
+                        Flow::Wrap => mix(hasher, 4u8),
+                    }
                     for child in children {
                         has_custom |= hash_node(child, hasher);
                     }
                 }
                 Content::Scroll(_, child) | Content::Reveal(_, child) => {
+                    mix(hasher, 3u8);
+                    has_custom |= hash_node(child, hasher);
+                }
+                Content::SafeArea { child, .. } => {
                     mix(hasher, 3u8);
                     has_custom |= hash_node(child, hasher);
                 }

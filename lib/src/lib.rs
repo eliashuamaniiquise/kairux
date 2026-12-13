@@ -31,16 +31,17 @@ pub mod windows;
 pub use app::launch as run_app;
 pub use core::{
     BlendMode, BoxConstraints, Bounds, Brush, ButtonId, Color, ColorA, CrossAxisAlignment,
-    CustomPaint,
+    CustomPaint, EdgePadding,
     FillRule, GradientStop, HorizontalAlignment, ImageFilter, LayerOptions, MainAxisAlignment,
-    OpacityMask, Paint, PaintSink, PaintStyle,
+    OpacityMask, OverflowPolicy, Paint, PaintSink, PaintStyle,
     Path, Point, Premultiplied, Rect, ScrollId, Size, StrokeCap, StrokeJoin, Transform2D, Vector,
     VerticalAlignment, View, button, column, row, row_or_column, vertical_scroll,
 };
 pub(crate) use core::{Axis, Content, Flow};
 pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{
-    BackendPreference, Frame, GpuInfo, NativeSurface, PresentMode, VectorRasterMode,
+    BackendPreference, Frame, GpuInfo, LayoutDebugConfig, NativeSurface, OverflowAxis,
+    OverflowReport, PresentMode, VectorRasterMode,
 };
 pub use runtime::{
     AsyncValue, CancellationToken, CursorKind, KeyChord, KeyCode, KeyModifiers, PointerDevice,
@@ -54,12 +55,14 @@ pub use widgets::{
     Computed, ConstrainedBox, Container, ControlState, CounterState, CounterWidget, Curve,
     DANGER_BACKGROUND,
     DANGER_CONTENT, DefaultButtonTemplate, DefaultCardTemplate, DefaultListTileTemplate,
-    DefaultTextFieldTemplate, DefaultToggleTemplate, Divider, ExpandableTile, Expanded,
-    LinearProgressIndicator, ListTile, ListTileParts, ListTileTemplate, NavKind, NavTransition,
-    Navigator, Orientation,
+    DefaultTextFieldTemplate, DefaultToggleTemplate, Divider, ExpandableTile, Expanded, Flexible,
+    FlexibleFit,
+    LinearProgressIndicator, ListTile, ListTileParts, ListTileTemplate, LayoutBuilder, NavKind,
+    NavTransition,
+    Navigator, Orientation, Positioned,
     AccessibilityRole, OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, Padding,
-    Repeat, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId, SemanticsNode,
-    SemanticsValue, Tooltip,
+    Repeat, SafeArea, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId, SemanticsNode,
+    SemanticsValue, Stack, Tooltip,
     RadioGroup, RadioState, ResolvedStyle, Row, SelectableChip, Signal, SignalSource, SizeClass,
     SizedBox, Slider, SliderState, Spacer,
     StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Subscription, Switch,
@@ -67,7 +70,7 @@ pub use widgets::{
     TextField, TextFieldParts, TextFieldState, TextFieldTemplate,
     StateStore,
     ToggleParts,
-    VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget, WidgetKey,
+    VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget, WidgetKey, Wrap,
     Tween, Interpolate, WindowInsets, component_gallery, overlay_host, overlay_host_animated,
     pick_size_class, resolve_control_style, state_style, token_style, transition_pair,
     variant_style,

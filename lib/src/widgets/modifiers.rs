@@ -40,6 +40,7 @@ pub(crate) struct ViewModifiers {
     main_alignment: Option<MainAxisAlignment>,
     cross_alignment: Option<CrossAxisAlignment>,
     stretch: bool,
+    overflow: Option<crate::OverflowPolicy>,
     layer_options: Option<LayerOptions>,
     backdrop_blur: Option<f32>,
     min_width: Option<usize>,
@@ -226,6 +227,10 @@ impl ViewModifiers {
         self.stretch = true;
     }
 
+    pub(crate) fn set_overflow(&mut self, policy: crate::OverflowPolicy) {
+        self.overflow = Some(policy);
+    }
+
     fn layer_options_or_default(&mut self) -> &mut LayerOptions {
         self.layer_options.get_or_insert_with(LayerOptions::default)
     }
@@ -311,6 +316,10 @@ impl ViewModifiers {
             None => view,
         };
         let view = if self.stretch { view.stretch() } else { view };
+        let view = match self.overflow {
+            Some(policy) => view.overflow(policy),
+            None => view,
+        };
         // Visual effects last (they wrap the finished subtree;
         // layout and hit-testing do not depend on them).
         let view = match self.layer_options {
@@ -470,6 +479,13 @@ macro_rules! box_modifiers {
             self.modifiers.set_stretch();
             self
         }
+
+        /// Overflow policy when content exceeds the
+        /// allocated rect (Phase 07H.2).
+        pub fn overflow(mut self, policy: $crate::OverflowPolicy) -> Self {
+            self.modifiers.set_overflow(policy);
+            self
+        }
     };
 }
 
@@ -593,6 +609,13 @@ macro_rules! stack_modifiers {
 
         pub fn cross_alignment(mut self, alignment: $crate::CrossAxisAlignment) -> Self {
             self.modifiers.set_cross_alignment(alignment);
+            self
+        }
+
+        /// Overflow policy when content exceeds the
+        /// allocated rect (Phase 07H.2).
+        pub fn overflow(mut self, policy: $crate::OverflowPolicy) -> Self {
+            self.modifiers.set_overflow(policy);
             self
         }
     };
