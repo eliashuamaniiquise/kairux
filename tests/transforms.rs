@@ -1,0 +1,549 @@
+//! M06.2 subtree transformation contracts: rendered geometry
+//! (translation/rotation/scale/mirror/singular), inverse-transform
+//! hit testing, scroll composition, CustomPaint local bounds,
+//! state preservation, `ui!` integration, and CPU/Vulkan parity.
+
+use kairux::prelude::*;
+use kairux::runtime::{Event, KeyModifiers, PointerButton, PointerDevice, PointerId};
+use kairux::widgets::{
+    Custom, ScrollController, ScrollView, Transform,
+};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const BG: Color = Color(241, 244, 240);
+const RED: Color = Color(255, 0, 0);
+
+fn config() -> AppConfig {
+    "width = 480\nheight = 640\ntheme = light\nfont = roboto\nbackend = cpu"
+        .parse()
+        .unwrap()
+}
+
+fn pixel(rt: &Runtime<impl Application>, x: usize, y: usize) -> Color {
+    let (w, _) = rt.dimensions();
+    rt.frame().pixels()[y * w + x]
+}
+
+fn down(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
+    rt.dispatch(Event::PointerDown {
+        button: PointerButton::Primary,
+        x,
+        y,
+        pointer: PointerId::PRIMARY,
+        device: PointerDevice::Touch,
+        time_us: t,
+        modifiers: KeyModifiers::default(),
+    })
+    .unwrap();
+}
+
+fn move_to(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
+    rt.dispatch(Event::PointerMove {
+        button: PointerButton::Primary,
+        x,
+        y,
+        pointer: PointerId::PRIMARY,
+        device: PointerDevice::Touch,
+        time_us: t,
+        modifiers: KeyModifiers::default(),
+    })
+    .unwrap();
+}
+
+fn up(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
+    rt.dispatch(Event::PointerUp {
+        button: PointerButton::Primary,
+        x,
+        y,
+        pointer: PointerId::PRIMARY,
+        device: PointerDevice::Touch,
+        time_us: t,
+        modifiers: KeyModifiers::default(),
+    })
+    .unwrap();
+}
+
+struct BoxApp {
+    transform: Transform,
+    box_size: (usize, usize),
+}
+
+impl Application for BoxApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _: &MaterialTheme, _ctx: &mut BuildContext) -> View {
+        Column::new()
+            .child(
+                self.transform
+                    .clone()
+                    .child(
+                        SizedBox::new()
+                            .size(self.box_size.0, self.box_size.1)
+                            .background(RED),
+                    )
+                    .build(),
+            )
+            .build()
+    }
+}
+
+fn box_runtime(transform: Transform, box_size: (usize, usize)) -> Runtime<BoxApp> {
+    Runtime::new(
+        config(),
+        BoxApp { transform, box_size },
+    )
+    .unwrap()
+}
+
+#[test]
+fn translation_moves_painted_geometry_only() {
+    let mut rt = box_runtime(Transform::new().translation(60.0, 40.0), (40, 40));
+    rt.render().unwrap();
+    assert_eq!(pixel(&rt, 80, 60), RED, "translated box painted at offset");
+    assert_eq!(pixel(&rt, 20, 20), BG, "original layout spot stays empty");
+    assert_eq!(pixel(&rt, 59, 60), BG);
+    assert_eq!(pixel(&rt, 100, 39), BG);
+}
+
+#[test]
+fn negative_translation_shifts_back() {
+    let mut rt = Runtime::new(config(), OffsetApp).unwrap();
+    rt.render().unwrap();
+    // Layout box at (100,80)-(140,120); translated by (-60,-40)
+    // it paints at (40,40)-(80,80).
+    assert_eq!(pixel(&rt, 60, 60), RED, "negative translation painted spot");
+    assert_eq!(pixel(&rt, 120, 100), BG, "layout spot vacated");
+}
+
+struct OffsetApp;
+
+impl Application for OffsetApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _: &MaterialTheme, _ctx: &mut BuildContext) -> View {
+        Column::new()
+            .child(SizedBox::new().height(80))
+            .child(
+                Row::new()
+                    .child(SizedBox::new().width(100))
+                    .child(
+                        Transform::new()
+                            .translation(-60.0, -40.0)
+                            .child(SizedBox::new().size(40, 40).background(RED)),
+                    ),
+            )
+            .build()
+    }
+}
+
+#[test]
+fn rotation_swaps_visual_extents_around_center() {
+    let mut rt = box_runtime(
+        Transform::new().rotation(std::f32::consts::FRAC_PI_2),
+        (80, 20),
+    );
+    rt.render().unwrap();
+    // Layout rect (0,0,80,20), center (40,10). Rotated 90° CW:
+    // occupies x in [30,50], y in [-30,50].
+    assert_eq!(pixel(&rt, 40, 40), RED, "rotated body extends downward");
+    assert_eq!(pixel(&rt, 10, 10), BG, "layout corner rotated away");
+    assert_eq!(pixel(&rt, 70, 10), BG, "layout far corner rotated away");
+    assert_eq!(pixel(&rt, 40, 5), RED, "center column painted");
+}
+
+#[test]
+fn scale_around_center_grows_painted_area() {
+    let mut rt = box_runtime(Transform::new().scale(2.0), (40, 40));
+    rt.render().unwrap();
+    assert_eq!(pixel(&rt, 55, 55), RED, "scaled coverage reaches (55,55)");
+    assert_eq!(pixel(&rt, 65, 65), BG, "outside scaled coverage");
+    assert_eq!(pixel(&rt, 5, 5), RED, "center-origin scale keeps middle");
+}
+
+#[test]
+fn mirror_scale_keeps_hit_and_paint_coherent() {
+    let mut rt = box_runtime(
+        Transform::new().scale_xy(-1.0, 1.0),
+        (40, 20),
+    );
+    rt.render().unwrap();
+    assert_eq!(pixel(&rt, 30, 10), RED, "mirrored box still covers its rect");
+}
+
+#[test]
+fn singular_transform_paints_nothing() {
+    let mut rt = box_runtime(Transform::new().scale(0.0), (40, 40));
+    rt.render().unwrap();
+    assert!(
+        rt.frame().pixels().iter().all(|p| *p == BG),
+        "zero-scale subtree is invisible"
+    );
+}
+
+#[test]
+fn nested_transforms_compose() {
+    struct NestedApp;
+    impl Application for NestedApp {
+        fn build(&self, _: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+        fn build_with_context(&self, _: &MaterialTheme, _ctx: &mut BuildContext) -> View {
+            Column::new()
+                .child(
+                    Transform::new()
+                        .translation(100.0, 100.0)
+                        .child(
+                            Transform::new()
+                                .rotation(std::f32::consts::FRAC_PI_2)
+                                .child(SizedBox::new().size(80, 20).background(RED)),
+                        )
+                        .build(),
+                )
+                .build()
+        }
+    }
+    let mut rt = Runtime::new(config(), NestedApp).unwrap();
+    rt.render().unwrap();
+    // Inner box center (40,10) rotated about itself, then translated:
+    // painted strip around (140,110) vertical: x in [130,150], y in [70,150].
+    assert_eq!(pixel(&rt, 140, 140), RED, "nested composed coverage");
+    assert_eq!(pixel(&rt, 105, 105), BG, "layout corner empty after nesting");
+}
+
+struct ClickApp {
+    clicks: Arc<AtomicUsize>,
+    rotate: Arc<AtomicBool>,
+}
+
+impl Application for ClickApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let mut t = Transform::new();
+        if self.rotate.load(Ordering::SeqCst) {
+            t = t.rotation(std::f32::consts::FRAC_PI_4);
+        }
+        let counter_key = WidgetKey::new("transforms", "counter");
+        let count = ctx
+            .state::<Signal<u32>>(&counter_key, || Signal::new(0u32))
+            .clone();
+        let label = format!("count {}", ctx.observe(&count));
+        let clicks = self.clicks.clone();
+        let counter = count.clone();
+        let button = Button::new(label)
+            .id(ButtonId(88))
+            .min_width(80)
+            .min_height(40)
+            .callback(ctx, "inc", move || {
+                clicks.fetch_add(1, Ordering::SeqCst);
+                counter.set(counter.get() + 1);
+            });
+        Column::new()
+            .child(t.child_ctx(ctx, button))
+            .build()
+            .background(theme.colors.surface)
+    }
+
+    fn on_click(&mut self, id: ButtonId) {
+        if id == ButtonId(88) {
+            self.clicks.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+fn rotated_button_hits_by_inverse_transform() {
+    let clicks = Arc::new(AtomicUsize::new(0));
+    let rotate = Arc::new(AtomicBool::new(true));
+    let mut rt = Runtime::new(
+        config(),
+        ClickApp {
+            clicks: clicks.clone(),
+            rotate,
+        },
+    )
+    .unwrap();
+    rt.render().unwrap();
+    // Button layout rect (0,0,80,40), center (40,20), rotated 45° CW.
+    // Point 30px along the rotated long axis: (61,41) must hit.
+    down(&mut rt, 61, 41, 1_000_000);
+    up(&mut rt, 61, 41, 1_050_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 1, "rotated-axis point hits");
+    // Device point (78,2) inverse-maps to layout (54,-20):
+    // outside the rect, must miss even though it sits near the
+    // layout bounding box.
+    down(&mut rt, 78, 2, 2_000_000);
+    up(&mut rt, 78, 2, 2_050_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 1, "layout-only corner misses");
+}
+
+#[test]
+fn transform_change_preserves_component_state() {
+    let clicks = Arc::new(AtomicUsize::new(0));
+    let rotate = Arc::new(AtomicBool::new(false));
+    let mut rt = Runtime::new(
+        config(),
+        ClickApp {
+            clicks: clicks.clone(),
+            rotate: rotate.clone(),
+        },
+    )
+    .unwrap();
+    rt.render().unwrap();
+    down(&mut rt, 40, 20, 1_000_000);
+    up(&mut rt, 40, 20, 1_050_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 1);
+    // Rotate the subtree: identity and state must survive, and
+    // the rotated target keeps working.
+    rotate.store(true, Ordering::SeqCst);
+    rt.rebuild().unwrap();
+    down(&mut rt, 61, 41, 2_000_000);
+    up(&mut rt, 61, 41, 2_050_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 2, "state + hits survive rotation change");
+}
+
+#[test]
+fn singular_transform_never_hits() {
+    struct SingularClickApp {
+        clicks: Arc<AtomicUsize>,
+    }
+    impl Application for SingularClickApp {
+        fn build(&self, _: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+        fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+            Transform::new()
+                .scale(0.0)
+                .child_ctx(
+                    ctx,
+                    SizedBox::new()
+                        .size(80, 40)
+                        .child(Button::new("x").id(ButtonId(89))),
+                )
+                .build()
+        }
+        fn on_click(&mut self, id: ButtonId) {
+            if id == ButtonId(89) {
+                self.clicks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    let clicks = Arc::new(AtomicUsize::new(0));
+    let mut rt = Runtime::new(
+        config(),
+        SingularClickApp {
+            clicks: clicks.clone(),
+        },
+    )
+    .unwrap();
+    rt.render().unwrap();
+    down(&mut rt, 40, 20, 1_000_000);
+    up(&mut rt, 40, 20, 1_050_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 0, "singular geometry never hits");
+}
+
+#[test]
+fn scroll_inside_transform_still_scrolls() {
+    struct App {
+        controller: ScrollController,
+    }
+    impl Application for App {
+        fn build(&self, _: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+        fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+            Transform::new()
+                .translation(30.0, 10.0)
+                .child_ctx(
+                    ctx,
+                    ScrollView::new(ScrollId(3))
+                        .controller(self.controller.clone())
+                        .child({
+                            let mut c = Column::new();
+                            for i in 0..40 {
+                                c = c.child(
+                                    SizedBox::new()
+                                        .height(40)
+                                        .child(Text::new(format!("row {i}"))),
+                                );
+                            }
+                            c
+                        }),
+                )
+                .build()
+        }
+    }
+    let controller = ScrollController::new(ScrollId(3));
+    let mut rt = Runtime::new(
+        config(),
+        App {
+            controller: controller.clone(),
+        },
+    )
+    .unwrap();
+    rt.render().unwrap();
+    controller.jump_to_xy(0.0, 500.0);
+    rt.tick(std::time::Instant::now() + Duration::from_millis(16)).unwrap();
+    // Drag upward inside the translated viewport (starts x=30).
+    down(&mut rt, 150, 300, 1_000_000);
+    move_to(&mut rt, 150, 260, 1_050_000);
+    move_to(&mut rt, 150, 200, 1_100_000);
+    up(&mut rt, 150, 200, 1_150_000);
+    assert!(
+        rt.scroll_metrics(ScrollId(3)).unwrap().offset.1 > 0.0,
+        "drag inside transformed ScrollView scrolls: {:?}",
+        rt.scroll_metrics(ScrollId(3))
+    );
+    controller.jump_to_xy(0.0, 0.0);
+    rt.tick(std::time::Instant::now() + Duration::from_millis(16))
+        .unwrap();
+    assert_eq!(rt.scroll_metrics(ScrollId(3)).unwrap().offset.1, 0.0);
+}
+
+#[test]
+fn custom_paint_receives_authoritative_local_bounds() {
+    #[derive(Clone)]
+    struct Recorder(Arc<Mutex<kairux::Rect>>);
+    impl kairux::CustomPaint for Recorder {
+        fn measure(&self) -> (usize, usize) {
+            (50, 30)
+        }
+        fn paint(&self, canvas: &mut dyn kairux::PaintSink) {
+            *self.0.lock().unwrap() = canvas.local_bounds();
+            canvas.draw_rect(
+                canvas.local_bounds(),
+                &kairux::Paint::solid(RED),
+            );
+        }
+    }
+    struct App {
+        seen: Arc<Mutex<kairux::Rect>>,
+    }
+    impl Application for App {
+        fn build(&self, _: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+        fn build_with_context(&self, _: &MaterialTheme, _ctx: &mut BuildContext) -> View {
+            Column::new()
+                .padding(5)
+                .child(
+                    Transform::new()
+                        .rotation(0.3)
+                        .child(Custom::from_paint(Recorder(self.seen.clone()))),
+                )
+                .build()
+        }
+    }
+    let seen = Arc::new(Mutex::new(kairux::Rect::new(0.0, 0.0, 0.0, 0.0)));
+    let mut rt = Runtime::new(
+        config(),
+        App {
+            seen: seen.clone(),
+        },
+    )
+    .unwrap();
+    rt.render().unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        kairux::Rect::new(0.0, 0.0, 50.0, 30.0),
+        "paint receives the resolved local bounds"
+    );
+}
+
+const GO: ButtonId = ButtonId(88);
+
+#[test]
+fn ui_macro_transform_compiles_and_hits() {
+    struct App {
+        clicks: Arc<AtomicUsize>,
+    }
+    impl Application for App {
+        fn build(&self, _: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+        fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+            ui!(ctx;
+                Transform {
+                    rotation: 0.0,
+                    scale: 1.0,
+                    origin: TransformOrigin::Center,
+                    Button("Go") {
+                        on_click: GO
+                    }
+                }
+            )
+        }
+        fn on_click(&mut self, id: ButtonId) {
+            if id == GO {
+                self.clicks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    let clicks = Arc::new(AtomicUsize::new(0));
+    let mut rt = Runtime::new(
+        config(),
+        App {
+            clicks: clicks.clone(),
+        },
+    )
+    .unwrap();
+    rt.render().unwrap();
+    down(&mut rt, 20, 10, 1_000_000);
+    up(&mut rt, 20, 10, 1_050_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 1, "ui! Transform subtree interactive");
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn transformed_scene_cpu_gpu_parity() {
+    let view = Transform::new()
+        .rotation(0.6)
+        .scale(1.3)
+        .child(
+            Column::new()
+                .child(
+                    SizedBox::new()
+                        .size(120, 60)
+                        .background(Color(200, 40, 40)),
+                )
+                .child(Text::new("parity text")),
+        )
+        .build();
+    let mut cpu = kairux::Frame::new(240, 180, BG).unwrap();
+    cpu.render(&view).unwrap();
+    let mut gpu = match kairux::Frame::with_backend_preference(
+        240,
+        180,
+        BG,
+        kairux::BackendPreference::Gpu,
+    ) {
+        Ok(frame) => frame,
+        Err(_) => return,
+    };
+    gpu.render(&view).expect("GPU transformed render");
+    let (mut sum, mut over, mut n) = (0u64, 0u64, 0u64);
+    for (a, b) in gpu.pixels().iter().zip(cpu.pixels().iter()) {
+        for (x, y) in [(a.0, b.0), (a.1, b.1), (a.2, b.2)] {
+            let d = (i32::from(x) - i32::from(y)).unsigned_abs() as u64;
+            sum += d;
+            n += 1;
+            if d > 24 {
+                over += 1;
+            }
+        }
+    }
+    assert!(
+        n > 0 && sum / n <= 3 && over * 100 / n.max(1) <= 2,
+        "transformed parity mean={} over24={over}/{n}",
+        sum / n.max(1)
+    );
+}
+

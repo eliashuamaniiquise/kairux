@@ -259,6 +259,20 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
                 p("trailing"),
             ],
         ),
+        "Transform" => spec(
+            CtorKind::Zero,
+            false,
+            ChildrenKind::SingleSetter,
+            vec![
+                p("rotation"),
+                p("scale"),
+                p("scale_xy"),
+                p("translation"),
+                p("skew"),
+                p("origin"),
+                p("matrix"),
+            ],
+        ),
         "Padding" => spec(
             CtorKind::PixelsArg,
             false,

@@ -46,9 +46,9 @@ pub use core::{
     FillRule, GradientStop, HorizontalAlignment, ImageFilter, Insets, LayerOptions, Length,
     MainAxisAlignment, OpacityMask, OverflowPolicy, Paint, PaintSink, PaintStyle,
     Path, Point, Premultiplied, Rect, ScrollDirection, ScrollId, ScrollPhysics, Size, StrokeCap,
-    StrokeJoin, Transform2D, Vector,
+    StrokeJoin, Transform2D, TransformOrigin, Vector,
     VerticalAlignment, View, button, column, horizontal_scroll, row, row_or_column,
-    scroll_view, vertical_scroll,
+    scroll_view, transform_view, vertical_scroll,
 };
 pub(crate) use core::{Axis, Content, Flow};
 pub use editing::{EditError, TextEditingController, TextSelection};
@@ -123,10 +123,10 @@ pub mod prelude {
         GestureDetector, GestureEvent, ScrollBar, ScrollController, ScrollMetrics, ScrollView,
         ConstrainedBox, CtxWidget, Expanded, Flexible, LayoutBuilder, Orientation, Padding,
         Positioned, Row, SafeArea, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription,
-        Text, VerticalScroll, ViewportInfo, Widget, WindowInsets, Wrap,
+        Text, Transform, VerticalScroll, ViewportInfo, Widget, WindowInsets, Wrap,
     };
     pub use crate::{
-        ButtonId, Color, ColorA, ScrollDirection, ScrollId, ScrollPhysics, SizeClass, View,
+        ButtonId, Color, ColorA, ScrollDirection, ScrollId, ScrollPhysics, SizeClass, TransformOrigin, View,
         WidgetKey,
     };
 }
@@ -138,7 +138,7 @@ pub mod ui {
     pub use crate::widgets::{
         Align, Button, Card, Center, Column, Container, ConstrainedBox, CtxWidget, Expanded,
         Flexible, LayoutBuilder, Padding, Positioned, Row, SafeArea, SizedBox, Spacer, Stack,
-        Text, VerticalScroll, Widget, Wrap,
+        Text, Transform, VerticalScroll, Widget, Wrap,
     };
     pub use crate::{ButtonId, Color, ColorA, ScrollId, View, WidgetKey};
 }

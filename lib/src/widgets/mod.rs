@@ -235,7 +235,9 @@ pub use padding::Padding;
 pub use scroll::VerticalScroll;
 mod scroll_bar;
 mod scroll_view;
+mod transform;
 pub use scroll_bar::ScrollBar;
+pub use transform::Transform;
 pub use scroll_view::{
     ScrollActivityState, ScrollController, ScrollMetrics, ScrollView,
 };
