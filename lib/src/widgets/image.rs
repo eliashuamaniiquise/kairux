@@ -2,26 +2,9 @@ use crate::{Content, View};
 
 use super::Widget;
 
-/// Imagen RGB de 8 bits por canal, empacada por filas y sin cabecera.
-#[derive(Clone, Copy)]
-pub struct RgbImage {
-    pub(crate) pixels: &'static [u8],
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-}
+pub use crate::core::RgbImage;
 
 impl RgbImage {
-    pub fn new(pixels: &'static [u8], width: usize, height: usize) -> Option<Self> {
-        if width == 0 || height == 0 || width.checked_mul(height)?.checked_mul(3)? != pixels.len() {
-            return None;
-        }
-        Some(Self {
-            pixels,
-            width,
-            height,
-        })
-    }
-
     /// Llena una región recortando el excedente desde el centro.
     pub fn cover(self, width: usize, height: usize) -> Image {
         Image {

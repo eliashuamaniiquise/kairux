@@ -13,6 +13,7 @@ mod color;
 mod effects;
 mod geometry;
 mod paint;
+mod semantics;
 mod vector;
 mod view;
 
@@ -20,14 +21,22 @@ pub use color::{BlendMode, Color, ColorA, Premultiplied};
 pub use effects::{ImageFilter, LayerOptions, OpacityMask};
 pub use geometry::{
     BoxConstraints, CrossAxisAlignment, EdgePadding, HorizontalAlignment, MainAxisAlignment,
-    OverflowPolicy, VerticalAlignment,
+    OverflowPolicy, VerticalAlignment, WindowInsets,
 };
 pub use paint::{
     Brush, CustomPaint, FillRule, GradientStop, Paint, PaintSink, PaintStyle, StrokeCap, StrokeJoin,
 };
+pub use semantics::{
+    AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
+    SemanticsNode, SemanticsValue,
+};
 pub use vector::{Bounds, Path, Point, Rect, Size, Transform2D, Vector};
-pub use view::{ButtonId, ScrollId, View, button, column, row, row_or_column, vertical_scroll};
+pub use view::{
+    ButtonId, RgbImage, ScrollId, View, WidgetKey, button, column, row, row_or_column,
+    vertical_scroll,
+};
 
 pub(crate) use geometry::Axis;
+pub(crate) use semantics::{SemanticsActionCall, semantics_id};
 pub(crate) use vector::PathVerb;
 pub(crate) use view::{Content, Flow, StackPosition};

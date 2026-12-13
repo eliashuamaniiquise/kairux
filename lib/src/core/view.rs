@@ -23,8 +23,89 @@ use super::{
 };
 use crate::typography::{FontFamily, TextAlign, TextStyle, TextWrap};
 
+/// Stable identity of a component with local state
+/// (Phase M01, moved from `widgets::key` per ARQ-03 so
+/// core no longer depends on widgets).
+///
+/// A key is an author-chosen `(scope, name)` pair: the
+/// scope documents who guarantees uniqueness (e.g. the
+/// component or screen name). No automatic path hierarchy
+/// is derived — the build system has no persistent
+/// element tree to derive it from, and faking it would
+/// introduce insertion-order dependence into identity.
+///
+/// Semantics:
+/// - Same key (equal scope and name) = same component:
+///   its local state survives rebuilds even if its
+///   properties or sibling position change.
+/// - Same `name` with a different `scope` = distinct,
+///   independent components.
+/// - Two components with the same key in one build =
+///   error (`StateError::DuplicateKey`).
+/// - Keys resolve by real equality (`Eq`), never by hash
+///   or memory address; the hash only picks a map bucket.
+/// - A key absent from a successfully applied build
+///   releases its state; if it reappears later, state
+///   re-initializes (transactional claim/GC in `StateStore`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WidgetKey {
+    scope: String,
+    name: String,
+}
+
+impl WidgetKey {
+    /// Key with explicit scope: `(scope, name)`.
+    pub fn new(scope: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            scope: scope.into(),
+            name: name.into(),
+        }
+    }
+
+    /// Scopeless key (empty scope); use only when the
+    /// name is unique across the whole application.
+    pub fn root(name: impl Into<String>) -> Self {
+        Self::new("", name)
+    }
+
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// Raw 8-bit-per-channel RGB image, row-packed, headerless
+/// (moved from `widgets::image` in Phase M01, ARQ-03, so
+/// `Content::Image` needs no widgets dependency; the
+/// `cover()` widget constructor stays in `widgets`).
+#[derive(Clone, Copy)]
+pub struct RgbImage {
+    pub(crate) pixels: &'static [u8],
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+}
+
+impl RgbImage {
+    /// Validates the buffer is exactly `width * height * 3`
+    /// bytes (saturating checked arithmetic; `None` on
+    /// any mismatch).
+    pub fn new(pixels: &'static [u8], width: usize, height: usize) -> Option<Self> {
+        if width == 0 || height == 0 || width.checked_mul(height)?.checked_mul(3)? != pixels.len() {
+            return None;
+        }
+        Some(Self {
+            pixels,
+            width,
+            height,
+        })
+    }
+}
+
 /// Identificador estable y único para cada botón dentro de una vista.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ButtonId(pub u64);
 
 /// Identificador estable para conservar el desplazamiento de un contenedor.
@@ -63,7 +144,7 @@ pub(crate) struct StackPosition {
 }
 
 pub(crate) enum Content {
-    Image(crate::widgets::RgbImage, usize, usize, u8),
+    Image(RgbImage, usize, usize, u8),
     Stack(Flow, Vec<View>),
     Scroll(ScrollId, Box<View>),
     Box {
@@ -159,7 +240,7 @@ pub struct View {
     /// Accessibility descriptor (Phase 07G): collected by
     /// the compositor into the semantics tree. `None` =
     /// not exposed (decorative).
-    pub(crate) semantics: Option<crate::widgets::SemanticsDesc>,
+    pub(crate) semantics: Option<super::SemanticsDesc>,
     /// Overflow policy (Phase 07H.2): what happens when
     /// this node's content exceeds its allocated rect.
     pub(crate) overflow_policy: OverflowPolicy,
@@ -176,7 +257,7 @@ pub struct View {
     /// constraints this node was measured with under this
     /// key, and the next build hands them back to the
     /// builder closure. Does not affect measure or paint.
-    pub(crate) layout_builder_key: Option<crate::widgets::WidgetKey>,
+    pub(crate) layout_builder_key: Option<WidgetKey>,
 }
 
 impl Clone for Content {
@@ -662,7 +743,7 @@ impl View {
     /// Attaches an accessibility descriptor (Phase 07G);
     /// the compositor collects it into the semantics tree
     /// with this node's logical bounds.
-    pub fn semantics(mut self, desc: crate::widgets::SemanticsDesc) -> Self {
+    pub fn semantics(mut self, desc: super::SemanticsDesc) -> Self {
         self.semantics = Some(desc);
         self
     }
@@ -843,7 +924,7 @@ impl View {
     /// `LayoutBuilder` registered under `key` (Phase
     /// 07H.2), so the next measure pass can record the
     /// local constraints it was measured with.
-    pub(crate) fn set_layout_builder_key(mut self, key: crate::widgets::WidgetKey) -> Self {
+    pub(crate) fn set_layout_builder_key(mut self, key: WidgetKey) -> Self {
         self.layout_builder_key = Some(key);
         self
     }
@@ -890,9 +971,9 @@ pub fn button(id: ButtonId, child: View) -> View {
     view.button = Some(id);
     if let Some(label) = text_label {
         view = view.semantics(
-            crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Button)
+            super::SemanticsDesc::new(super::AccessibilityRole::Button)
                 .label(label)
-                .actions(crate::widgets::SemanticsActions::ACTIVATE),
+                .actions(super::SemanticsActions::ACTIVATE),
         );
     }
     view

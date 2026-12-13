@@ -52,51 +52,10 @@ pub enum SizeClass {
     Expanded,
 }
 
-/// System-bar insets of the window, in logical pixels:
-/// areas of the window outside the frame's drawable area
-/// (status bar, navigation bar, ...).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct WindowInsets {
-    pub top: f32,
-    pub left: f32,
-    pub bottom: f32,
-    pub right: f32,
-}
-
-impl WindowInsets {
-    pub const ZERO: Self = Self {
-        top: 0.0,
-        left: 0.0,
-        bottom: 0.0,
-        right: 0.0,
-    };
-
-    pub fn horizontal(&self) -> f32 {
-        (clean(self.left) + clean(self.right)).max(0.0)
-    }
-
-    pub fn vertical(&self) -> f32 {
-        (clean(self.top) + clean(self.bottom)).max(0.0)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.horizontal() == 0.0 && self.vertical() == 0.0
-    }
-
-    /// Per-side saturating subtraction (Phase 07H.2):
-    /// the part of these insets *not* already consumed by
-    /// a host frame rect or an ancestor `SafeArea`, so
-    /// nested safe areas never pad twice for the same
-    /// system-bar area.
-    pub fn saturating_sub(&self, consumed: WindowInsets) -> Self {
-        Self {
-            top: (clean(self.top) - clean(consumed.top)).max(0.0),
-            left: (clean(self.left) - clean(consumed.left)).max(0.0),
-            bottom: (clean(self.bottom) - clean(consumed.bottom)).max(0.0),
-            right: (clean(self.right) - clean(consumed.right)).max(0.0),
-        }
-    }
-}
+/// Window insets live in `core` since Phase M01 (ARQ-03)
+/// so the engine can thread them without depending on
+/// widgets; this re-export keeps the historical path.
+pub use crate::core::WindowInsets;
 
 /// Configurable width breakpoints for [`SizeClass`].
 ///

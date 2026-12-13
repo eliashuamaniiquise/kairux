@@ -228,6 +228,65 @@ impl EdgePadding {
     }
 }
 
+/// System-bar insets of the window, in logical pixels:
+/// areas of the window outside the frame's drawable area
+/// (status bar, navigation bar, ...).
+///
+/// Moved here from `widgets::responsive` in Phase M01
+/// (ARQ-03) so the engine can thread unconsumed insets
+/// through measurement without depending on widgets; the
+/// old path remains as a re-export shim.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowInsets {
+    pub top: f32,
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+}
+
+fn clean_inset(value: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+impl WindowInsets {
+    pub const ZERO: Self = Self {
+        top: 0.0,
+        left: 0.0,
+        bottom: 0.0,
+        right: 0.0,
+    };
+
+    pub fn horizontal(&self) -> f32 {
+        (clean_inset(self.left) + clean_inset(self.right)).max(0.0)
+    }
+
+    pub fn vertical(&self) -> f32 {
+        (clean_inset(self.top) + clean_inset(self.bottom)).max(0.0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.horizontal() == 0.0 && self.vertical() == 0.0
+    }
+
+    /// Per-side saturating subtraction (Phase 07H.2):
+    /// the part of these insets *not* already consumed by
+    /// a host frame rect or an ancestor `SafeArea`, so
+    /// nested safe areas never pad twice for the same
+    /// system-bar area.
+    pub fn saturating_sub(&self, consumed: WindowInsets) -> Self {
+        Self {
+            top: (clean_inset(self.top) - clean_inset(consumed.top)).max(0.0),
+            left: (clean_inset(self.left) - clean_inset(consumed.left)).max(0.0),
+            bottom: (clean_inset(self.bottom) - clean_inset(consumed.bottom)).max(0.0),
+            right: (clean_inset(self.right) - clean_inset(consumed.right)).max(0.0),
+        }
+    }
+}
+
 /// What happens when a node's content exceeds the rect the
 /// layout allocated for it (Phase 07H.2 overflow policies).
 ///

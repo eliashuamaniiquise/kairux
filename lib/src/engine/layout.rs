@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crate::typography::{FontManager, FontManagerError, LayoutConfig, TextWrap};
 
 use super::layout_cache::{CachedLayout, LayoutCache};
-use crate::widgets::WindowInsets;
+use crate::core::WindowInsets;
 use crate::{
     Axis, BoxConstraints, ButtonId, Content, CrossAxisAlignment, Flow, HorizontalAlignment,
     MainAxisAlignment, ScrollId, VerticalAlignment, View,
