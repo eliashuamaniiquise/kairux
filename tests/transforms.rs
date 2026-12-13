@@ -574,3 +574,61 @@ fn animated_translation_supports_negative_offsets_without_layout_growth() {
     assert_eq!(pixel(&rt, 60, 30), RED, "negative animated translation paints shifted");
     assert_eq!(pixel(&rt, 120, 20), BG, "layout spot not painted");
 }
+
+#[test]
+fn gesture_pan_drives_transform_scale() {
+    #[derive(Clone)]
+    struct St {
+        scale: Signal<f32>,
+    }
+    struct App {
+        seen: Arc<Mutex<f32>>,
+    }
+    impl Application for App {
+        fn build(&self, _: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+        fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+            let st = ctx
+                .state::<St>(&WidgetKey::new("t", "pan"), || St {
+                    scale: Signal::new(1.0),
+                })
+                .clone();
+            let seen = self.seen.clone();
+            let scale_signal = st.scale.clone();
+            let scale_now = ctx.observe(&st.scale);
+            let scaled = Transform::new()
+                .scale(scale_now)
+                .child(SizedBox::new().size(40, 40).background(RED));
+            let detector = GestureDetector::new()
+                .key(WidgetKey::new("t", "pan-det"))
+                .on_pan_update(move |event| {
+                    let next = (scale_signal.get() + event.delta.1 * 0.01).clamp(0.4, 3.0);
+                    scale_signal.set(next);
+                    *seen.lock().unwrap() = next;
+                })
+                .child_ctx(ctx, scaled)
+                .build(ctx);
+            Column::new().child(detector).build()
+        }
+    }
+    let seen = Arc::new(Mutex::new(1.0f32));
+    let mut rt = Runtime::new(
+        config(),
+        App {
+            seen: seen.clone(),
+        },
+    )
+    .unwrap();
+    rt.render().unwrap();
+    down(&mut rt, 20, 20, 1_000_000);
+    move_to(&mut rt, 20, 60, 1_050_000);
+    move_to(&mut rt, 20, 120, 1_100_000);
+    up(&mut rt, 20, 120, 1_150_000);
+    rt.render().unwrap();
+    let scale = *seen.lock().unwrap();
+    assert!(scale > 1.3, "pan updates drove scale to {scale}");
+    // Box 40x40 at (0,0) scaled >1.3 about center (20,20):
+    // painted coverage extends past (45,45).
+    assert_eq!(pixel(&rt, 45, 45), RED, "gesture-scaled box painted larger");
+}

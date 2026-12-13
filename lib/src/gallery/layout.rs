@@ -598,6 +598,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let scaled_box = Transform::new()
                     .scale(scale_now)
                     .child(bx(RED, 48, 32));
+                let gesture_detector = GestureDetector::new()
+                    .key(WidgetKey::new("gallery-layout", "transform-gesture"))
+                    .on_pan_update(move |event| {
+                        let next = (gesture_scale.get() + event.delta.1 * 0.005).clamp(0.4, 2.5);
+                        gesture_scale.set(next);
+                    })
+                    .child_ctx(ctx, scaled_box)
+                    .build(ctx);
                 Column::new()
                     .spacing(10)
                     .child(
@@ -629,17 +637,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                             )
                             .child(Text::new("button rotated -0.25 rad").color(ink)),
                     )
-                    .child(
-                        GestureDetector::new()
-                            .key(WidgetKey::new("gallery-layout", "transform-gesture"))
-                            .on_pan_update(move |event| {
-                                let next = (gesture_scale.get()
-                                    + event.delta.1 * 0.005)
-                                    .clamp(0.4, 2.5);
-                                gesture_scale.set(next);
-                            })
-                            .child_ctx(ctx, scaled_box),
-                    )
+                    .child(gesture_detector)
                     .child(
                         Text::new(format!(
                             "drag the red box vertically: scale {:.2} (pinch needs two fingers)",
