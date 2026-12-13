@@ -97,18 +97,18 @@ pub(super) struct ButtonEvent {
     window: Window,
     root: Window,
     subwindow: Window,
-    time: c_ulong,
+    pub time: c_ulong,
     pub x: c_int,
     pub y: c_int,
     x_root: c_int,
     y_root: c_int,
-    state: c_uint,
+    pub state: c_uint,
     pub button: c_uint,
     same_screen: c_int,
 }
 
-/// `XKeyEvent` de Xlib.h (96 bytes; offsets verificados con
-/// sonda C: state en 80, keycode en 84).
+/// `XKeyEvent` from Xlib.h (96 bytes; offsets verified with a
+/// C probe: state at 80, keycode at 84).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct KeyEvent {

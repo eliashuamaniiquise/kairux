@@ -254,6 +254,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 let (x, y) = pointer_position(message.lparam, scale);
                 runtime.dispatch(Event::PointerDown {
                     button: PointerButton::Primary,
+                    pointer: kairux::runtime::PointerId::PRIMARY,
+                    device: kairux::runtime::PointerDevice::Mouse,
+                    time_us: 0,
+                    modifiers: Default::default(),
                     x,
                     y,
                 })
@@ -268,6 +272,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 };
                 runtime.dispatch(Event::PointerUp {
                     button: PointerButton::Primary,
+                    pointer: kairux::runtime::PointerId::PRIMARY,
+                    device: kairux::runtime::PointerDevice::Mouse,
+                    time_us: 0,
+                    modifiers: Default::default(),
                     x,
                     y,
                 })

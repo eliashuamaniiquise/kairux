@@ -555,7 +555,7 @@ unsafe extern "C" fn cb_on_window_focus_changed<A: Application>(
             // Losing focus cancels the press; it neither
             // suspends the app nor releases logical focus.
             state.touch.reset();
-            if let Ok(outcome) = state.runtime.dispatch(Event::PointerCancel) {
+            if let Ok(outcome) = state.runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }) {
                 state.after_outcome(outcome);
             }
         }

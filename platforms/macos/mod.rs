@@ -220,6 +220,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         let repaint = if kind == LEFT_MOUSE_DOWN {
             runtime.dispatch(Event::PointerDown {
                 button: PointerButton::Primary,
+                pointer: kairux::runtime::PointerId::PRIMARY,
+                device: kairux::runtime::PointerDevice::Mouse,
+                time_us: 0,
+                modifiers: Default::default(),
                 x,
                 y,
             })?
@@ -227,6 +231,10 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         } else {
             runtime.dispatch(Event::PointerUp {
                 button: PointerButton::Primary,
+                pointer: kairux::runtime::PointerId::PRIMARY,
+                device: kairux::runtime::PointerDevice::Mouse,
+                time_us: 0,
+                modifiers: Default::default(),
                 x,
                 y,
             })?

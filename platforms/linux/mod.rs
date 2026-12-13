@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use std::{io, ptr};
 
 use crate::runtime::{
-    Application, CursorKind, Event, EventOutcome, PointerButton, PointerDevice, Runtime,
+    Application, CursorKind, Event, EventOutcome, KeyModifiers, PointerButton, PointerDevice,
+    PointerId, Runtime,
 };
 use crate::{Color, Frame};
 use keyboard::{KeyAction, KeyboardInput};
@@ -227,6 +228,19 @@ fn wait_for_x_input(
 /// Muestra un búfer en una ventana X11 y ejecuta el bucle de eventos hasta su cierre.
 /// Redimensionar vuelve a componer el árbol actual con el nuevo espacio disponible.
 /// Tras un clic, la aplicación puede actualizar su estado y devolver una nueva vista.
+/// X11 modifier mask to logical modifiers (M05.1 normalization):
+/// Shift bit 0, Control bit 2, Mod1 (Alt) bit 3, Mod4 (Meta) bit 6,
+/// Mod5 (AltGr) bit 7 of the X event `state` field.
+fn x_modifiers(state: u32) -> KeyModifiers {
+    KeyModifiers {
+        shift: state & (1 << 0) != 0,
+        control: state & (1 << 2) != 0,
+        alt: state & (1 << 3) != 0,
+        meta: state & (1 << 6) != 0,
+        alt_gr: state & (1 << 7) != 0,
+    }
+}
+
 pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<()> {
     let (width, height) = runtime.dimensions();
     let width = scaled_extent(width, scale)?;
@@ -356,6 +370,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
     let wake_fd = std::os::fd::AsRawFd::as_raw_fd(&wake_reader);
 
     let mut event = XEvent { pad: [0; 24] };
+    let mut primary_down = false;
     let mut cursor_cache: std::collections::HashMap<CursorKind, c_ulong> =
         std::collections::HashMap::new();
     let mut last_cursor: Option<CursorKind> = None;
@@ -463,16 +478,31 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 let x = logical(pointer.x, image.width);
                 let y = logical(pointer.y, image.height);
                 let outcome = match (kind, pointer.button) {
-                    (BUTTON_PRESS, PRIMARY_BUTTON) => runtime.dispatch(Event::PointerDown {
-                        button: PointerButton::Primary,
-                        x,
-                        y,
-                    }),
-                    (BUTTON_RELEASE, PRIMARY_BUTTON) => runtime.dispatch(Event::PointerUp {
-                        button: PointerButton::Primary,
-                        x,
-                        y,
-                    }),
+                    (BUTTON_PRESS, PRIMARY_BUTTON) => {
+                        primary_down = true;
+                        runtime.dispatch(Event::PointerDown {
+                            button: PointerButton::Primary,
+                            pointer: PointerId::PRIMARY,
+                            device: PointerDevice::Mouse,
+                            // X11 event time is a millisecond timestamp.
+                            time_us: pointer.time.saturating_mul(1_000),
+                            modifiers: x_modifiers(pointer.state),
+                            x,
+                            y,
+                        })
+                    }
+                    (BUTTON_RELEASE, PRIMARY_BUTTON) => {
+                        primary_down = false;
+                        runtime.dispatch(Event::PointerUp {
+                            button: PointerButton::Primary,
+                            pointer: PointerId::PRIMARY,
+                            device: PointerDevice::Mouse,
+                            time_us: pointer.time.saturating_mul(1_000),
+                            modifiers: x_modifiers(pointer.state),
+                            x,
+                            y,
+                        })
+                    }
                     (BUTTON_PRESS, WHEEL_UP | WHEEL_DOWN) => {
                         let delta = if pointer.button == WHEEL_UP {
                             -WHEEL_STEP
@@ -506,12 +536,16 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 };
                 let x = logical(pointer.x, image.width);
                 let y = logical(pointer.y, image.height);
-                // Capture drags keep PointerMove; free
-                // motion is Hover (Phase 07G) — the Runtime
-                // only invalidates on target changes.
-                let outcome = if runtime.pointer_capture_active() {
+                // Motion while the primary button is down is a
+                // tracked contact move (M05.1 arena), never hover
+                // (GST-10); free motion is Hover (Phase 07G).
+                let outcome = if primary_down {
                     runtime.dispatch(Event::PointerMove {
                         button: PointerButton::Primary,
+                        pointer: PointerId::PRIMARY,
+                        device: PointerDevice::Mouse,
+                        time_us: pointer.time.saturating_mul(1_000),
+                        modifiers: x_modifiers(pointer.state),
                         x,
                         y,
                     })?
@@ -520,6 +554,8 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                         x,
                         y,
                         device: PointerDevice::Mouse,
+                        pointer: PointerId::PRIMARY,
+                        time_us: pointer.time.saturating_mul(1_000),
                     })?
                 };
                 if outcome.render_needed {
@@ -535,6 +571,8 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 if runtime
                     .dispatch(Event::PointerLeave {
                         device: PointerDevice::Mouse,
+                        pointer: PointerId::PRIMARY,
+                        time_us: unsafe { event.button }.time.saturating_mul(1_000),
                     })?
                     .render_needed
                 {
@@ -555,7 +593,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 runtime.set_window_focused(false);
                 // Sin foco, la liberación puede perderse en otra
                 // ventana: la pulsación se cancela de verdad.
-                if runtime.dispatch(Event::PointerCancel)?.render_needed {
+                if runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 })?.render_needed {
                     runtime.render()?;
                     if !runtime.frame().presents_natively() {
                         image.update(runtime.frame(), scale, visual);

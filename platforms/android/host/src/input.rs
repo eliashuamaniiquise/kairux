@@ -1,11 +1,10 @@
-//! Entrada táctil: máquina de estados pura y, solo en Android,
-//! el puente con `AInputQueue`/`ALooper`.
+//! Touch input: pure translation plus, on Android, the
+//! `AInputQueue`/`ALooper` bridge.
 //!
-//! Política multitouch: se sigue únicamente el primer puntero;
-//! los demás dedos se ignoran sin generar eventos. Un arrastre
-//! vertical que supera el umbral cancela la pulsación (nunca
-//! produce click) y emite `Scroll` con las diferencias lógicas
-//! acumuladas (los restos subpíxel se conservan entre moves).
+//! Multi-touch policy (M05.1): every contact is translated with its
+//! stable Android pointer id; the runtime arena arbitrates tap vs
+//! drag vs scroll. The host no longer decides slop, synthesizes
+//! scrolls, or bypasses captured controls.
 
 #[cfg(target_os = "android")]
 use std::ffi::{c_int, c_void};
@@ -14,17 +13,13 @@ use std::ffi::{c_int, c_void};
 use std::panic::AssertUnwindSafe;
 
 use kairux::runtime::{
-    Event, KeyChord, KeyCode, KeyModifiers, PointerButton, PointerDevice,
+    Event, KeyChord, KeyCode, KeyModifiers, PointerButton, PointerDevice, PointerId,
 };
 
 use super::activity::HostState;
 use super::ffi::*;
 
 pub(super) const INPUT_IDENT: i32 = 1001;
-
-/// Desplazamiento vertical (en píxeles lógicos) que separa un
-/// tap de un arrastre.
-pub(super) const TOUCH_SLOP_LOGICAL_PX: f32 = 14.0;
 
 pub(super) fn physical_to_logical(value: f32, density: f32) -> usize {
     if !value.is_finite() || value < 0.0 || !density.is_finite() || density <= 0.0 {
@@ -44,193 +39,118 @@ pub(super) fn content_offset(physical: f32, offset: i32) -> f32 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum TouchState {
-    Idle,
-    Pressed {
-        pointer_id: i32,
-        start_x: f32,
-        start_y: f32,
-    },
-    Dragging {
-        pointer_id: i32,
-        /// Punto físico (en contenido) donde empezó el gesto:
-        /// las emisiones de Scroll se anclan ahí para preservar
-        /// la región seleccionada aunque el dedo salga de ella
-        /// (el contrato de Scroll exige el punto en el clip).
-        anchor_x: f32,
-        anchor_y: f32,
-        last_y: f32,
-        /// Residuo subpíxel en unidades físicas sin emitir aún.
-        accum_y: f32,
-    },
-}
+/// Maximum simultaneously tracked contacts (host translation bound;
+/// the runtime arena applies its own active-contact cap).
+pub(super) const MAX_TRACKED_CONTACTS: usize = 10;
 
-/// Traductor con estado de gestos de un solo puntero primario.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Pure per-contact translation state (M05.1): remembers which
+/// Android pointer ids are down and where each started. All gesture
+/// decisions (slop, arbitration, scroll synthesis) live in the
+/// runtime arena; this type only tracks contact identity.
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct TouchTranslator {
-    state: TouchState,
+    /// (Android pointer id, start x, start y) in physical content px.
+    contacts: Vec<(i32, f32, f32)>,
 }
 
 impl TouchTranslator {
     pub(super) fn new() -> Self {
         Self {
-            state: TouchState::Idle,
+            contacts: Vec::new(),
         }
     }
 
+    /// First tracked contact (the primary), if any.
     pub(super) fn active_pointer(&self) -> Option<i32> {
-        match self.state {
-            TouchState::Idle => None,
-            TouchState::Pressed { pointer_id, .. } => Some(pointer_id),
-            TouchState::Dragging { pointer_id, .. } => Some(pointer_id),
-        }
+        self.contacts.first().map(|(id, _, _)| *id)
     }
 
     pub(super) fn is_active(&self) -> bool {
-        self.active_pointer().is_some()
+        !self.contacts.is_empty()
     }
 
-    /// Descarta el gesto en curso sin emitir evento (p. ej. al
-    /// suspender o perder la ventana/foco): quien llama ya
-    /// canceló la pulsación en el runtime.
+    pub(super) fn tracked(&self, pointer_id: i32) -> bool {
+        self.contacts.iter().any(|(id, _, _)| *id == pointer_id)
+    }
+
+    /// Discards all contacts without emitting (suspension/window
+    /// loss): the caller already cancelled in the runtime.
     pub(super) fn reset(&mut self) {
-        self.state = TouchState::Idle;
+        self.contacts.clear();
     }
 
-    /// Traduce una acción ya extraída del evento (coordenadas
-    /// físicas dentro del contenido). Devuelve
-    /// (evento, handled): `handled` marca el flujo del primario.
-    pub(super) fn on_motion(
-        &mut self,
-        action: i32,
-        pointer_id: i32,
-        x: f32,
-        y: f32,
-        density: f32,
-    ) -> (Option<Event>, bool) {
-        let logical = |value: f32| physical_to_logical(value, density);
-        match action & AMOTION_ACTION_MASK {
-            AMOTION_ACTION_DOWN => {
-                if self.is_active() {
-                    (None, true)
-                } else {
-                    self.state = TouchState::Pressed {
-                        pointer_id,
-                        start_x: x,
-                        start_y: y,
-                    };
-                    (
-                        Some(Event::PointerDown {
-                            button: PointerButton::Primary,
-                            x: logical(x),
-                            y: logical(y),
-                        }),
-                        true,
-                    )
-                }
-            }
-            AMOTION_ACTION_MOVE => match self.state {
-                TouchState::Idle => (None, false),
-                TouchState::Pressed {
-                    pointer_id: id,
-                    start_x,
-                    start_y,
-                } if id == pointer_id => {
-                    let slop = TOUCH_SLOP_LOGICAL_PX * density;
-                    if y.is_finite() && slop.is_finite() && (y - start_y).abs() > slop {
-                        self.state = TouchState::Dragging {
-                            pointer_id: id,
-                            anchor_x: start_x,
-                            anchor_y: start_y,
-                            last_y: y,
-                            accum_y: 0.0,
-                        };
-                        (Some(Event::PointerCancel), true)
-                    } else {
-                        (None, true)
-                    }
-                }
-                TouchState::Dragging {
-                    pointer_id: id,
-                    anchor_x,
-                    anchor_y,
-                    last_y,
-                    accum_y,
-                } if id == pointer_id => {
-                    if !y.is_finite() || !last_y.is_finite() {
-                        return (None, true);
-                    }
-                    let mut accum = accum_y + (y - last_y);
-                    let whole = if density.is_finite() && density > 0.0 {
-                        (accum / density).trunc() as i32
-                    } else {
-                        0
-                    };
-                    accum -= whole as f32 * density;
-                    self.state = TouchState::Dragging {
-                        pointer_id: id,
-                        anchor_x,
-                        anchor_y,
-                        last_y: y,
-                        accum_y: accum,
-                    };
-                    if whole == 0 {
-                        (None, true)
-                    } else {
-                        // Arrastrar hacia arriba (dy<0) baja el
-                        // contenido: delta positivo como la rueda.
-                        // El punto se ancla donde empezó el gesto
-                        // (captura de la región), no donde está el
-                        // dedo: puede haber salido del viewport.
-                        (
-                            Some(Event::Scroll {
-                                x: logical(anchor_x),
-                                y: logical(anchor_y),
-                                delta: -(whole as isize),
-                            }),
-                            true,
-                        )
-                    }
-                }
-                _ => (None, false),
-            },
-            AMOTION_ACTION_UP | AMOTION_ACTION_POINTER_UP => match self.state {
-                TouchState::Pressed {
-                    pointer_id: id, ..
-                } if id == pointer_id => {
-                    self.state = TouchState::Idle;
-                    (
-                        Some(Event::PointerUp {
-                            button: PointerButton::Primary,
-                            x: logical(x),
-                            y: logical(y),
-                        }),
-                        true,
-                    )
-                }
-                TouchState::Dragging {
-                    pointer_id: id, ..
-                } if id == pointer_id => {
-                    self.state = TouchState::Idle;
-                    (None, true)
-                }
-                _ => (None, false),
-            },
-            AMOTION_ACTION_CANCEL => match self.state {
-                TouchState::Idle => (None, false),
-                TouchState::Pressed { .. } => {
-                    self.state = TouchState::Idle;
-                    (Some(Event::PointerCancel), true)
-                }
-                TouchState::Dragging { .. } => {
-                    self.state = TouchState::Idle;
-                    (None, true)
-                }
-            },
-            AMOTION_ACTION_POINTER_DOWN => (None, false),
-        _ => (None, self.active_pointer() == Some(pointer_id)),
+    /// Tracks a new contact (or restarts an existing id's start).
+    /// Returns false when the tracking cap is reached.
+    pub(super) fn on_down(&mut self, pointer_id: i32, x: f32, y: f32) -> bool {
+        if let Some(contact) = self
+            .contacts
+            .iter_mut()
+            .find(|(id, _, _)| *id == pointer_id)
+        {
+            contact.1 = x;
+            contact.2 = y;
+            return true;
         }
+        if self.contacts.len() >= MAX_TRACKED_CONTACTS {
+            return false;
+        }
+        self.contacts.push((pointer_id, x, y));
+        true
+    }
+
+    /// Whether moves for this id should be translated.
+    pub(super) fn on_move(&self, pointer_id: i32) -> bool {
+        self.tracked(pointer_id)
+    }
+
+    /// Ends one contact. Returns whether it was tracked.
+    pub(super) fn on_up(&mut self, pointer_id: i32) -> bool {
+        let before = self.contacts.len();
+        self.contacts.retain(|(id, _, _)| *id != pointer_id);
+        self.contacts.len() != before
+    }
+
+    /// Ends every contact (ACTION_CANCEL): returns their ids.
+    pub(super) fn on_cancel_all(&mut self) -> Vec<i32> {
+        self.contacts.drain(..).map(|(id, _, _)| id).collect()
+    }
+}
+
+/// Maps an Android tool type to the normalized device kind.
+fn tool_device(tool: i32) -> PointerDevice {
+    match tool {
+        AMOTION_TOOL_TYPE_STYLUS | AMOTION_TOOL_TYPE_ERASER => PointerDevice::Pen,
+        AMOTION_TOOL_TYPE_MOUSE => PointerDevice::Mouse,
+        AMOTION_TOOL_TYPE_FINGER => PointerDevice::Touch,
+        _ => PointerDevice::Unknown,
+    }
+}
+
+/// Stable Android pointer id -> runtime identity. Negative ids are
+/// not produced by Android; clamp defensively to the primary id.
+fn to_pointer_id(pointer_id: i32) -> PointerId {
+    PointerId(u32::try_from(pointer_id).unwrap_or(0))
+}
+
+/// Event monotonic timestamp (uptimeMillis) in microseconds.
+fn motion_time_us(event: *mut c_void) -> u64 {
+    // SAFETY: event is valid until finishEvent (caller contract).
+    let ms = unsafe { AMotionEvent_getEventTime(event) };
+    if ms <= 0 {
+        0
+    } else {
+        (ms as u64).saturating_mul(1_000)
+    }
+}
+
+/// Android meta-state bits -> logical modifiers (shared with keys).
+fn meta_modifiers(meta: i32) -> KeyModifiers {
+    KeyModifiers {
+        shift: meta & 0x01 != 0,
+        alt: meta & 0x02 != 0,
+        control: meta & 0x1000 != 0,
+        meta: meta & 0x10000 != 0,
+        alt_gr: meta & 0x20 != 0,
     }
 }
 
@@ -342,14 +262,34 @@ fn android_key_char(key_code: i32, shift: bool) -> Option<char> {
     let ch = match key_code {
         29..=54 => {
             let lower = (b'a' + (key_code - 29) as u8) as char;
-            if shift { lower.to_ascii_uppercase() } else { lower }
+            if shift {
+                lower.to_ascii_uppercase()
+            } else {
+                lower
+            }
         }
         7..=16 => match key_code - 7 {
-            0 => '0', 1 => '1', 2 => '2', 3 => '3', 4 => '4',
-            5 => '5', 6 => '6', 7 => '7', 8 => '8', _ => '9',
+            0 => '0',
+            1 => '1',
+            2 => '2',
+            3 => '3',
+            4 => '4',
+            5 => '5',
+            6 => '6',
+            7 => '7',
+            8 => '8',
+            _ => '9',
         },
-        55 => ',', 56 => '.', 69 => '-', 70 => '=', 71 => '[',
-        72 => ']', 73 => '\\', 74 => ';', 75 => '\'', 76 => '/',
+        55 => ',',
+        56 => '.',
+        69 => '-',
+        70 => '=',
+        71 => '[',
+        72 => ']',
+        73 => '\\',
+        74 => ';',
+        75 => '\'',
+        76 => '/',
         68 => '`',
         144..=153 => (b'0' + (key_code - 144) as u8) as char,
         _ => return None,
@@ -373,13 +313,7 @@ fn process_key_event<A: kairux::app::Application>(
     }
     let key_code = unsafe { AKeyEvent_getKeyCode(event) };
     let meta = unsafe { AKeyEvent_getMetaState(event) };
-    let modifiers = KeyModifiers {
-        shift: meta & 0x01 != 0,
-        alt: meta & 0x02 != 0,
-        control: meta & 0x1000 != 0,
-        meta: meta & 0x10000 != 0,
-        alt_gr: meta & 0x20 != 0,
-    };
+    let modifiers = meta_modifiers(meta);
     let code = match key_code {
         61 => KeyCode::Tab,
         111 => KeyCode::Escape,
@@ -427,129 +361,195 @@ fn process_one<A: kairux::app::Application>(
         return (false, None);
     }
     let action = unsafe { AMotionEvent_getAction(event) };
+    let masked = action & AMOTION_ACTION_MASK;
     let count = unsafe { AMotionEvent_getPointerCount(event) };
     if count == 0 {
         return (false, None);
     }
-    let mut index = 0usize;
-    if let Some(tracked_id) = state.touch.active_pointer() {
-        for i in 0..count {
-            if unsafe { AMotionEvent_getPointerId(event, i) } == tracked_id {
-                index = i;
-                break;
-            }
-        }
-    }
-    // SAFETY: índices dentro de pointer_count de este evento.
-    let pointer_id = unsafe { AMotionEvent_getPointerId(event, index) };
-    let x = unsafe { AMotionEvent_getX(event, index) };
-    let y = unsafe { AMotionEvent_getY(event, index) };
-    // Rectángulo físico de contenido efectivo (recortado a la
-    // ventana si existe); fuera de él todo es NaN → centinela.
     let (left, top, right, bottom) = match &state.window {
         Some(window) => state.effective_rect(window.width(), window.height()),
-        None => state
-            .content_rect
-            .unwrap_or((0, 0, i32::MAX, i32::MAX)),
+        None => state.content_rect.unwrap_or((0, 0, i32::MAX, i32::MAX)),
     };
     let in_bounds = |value: f32, min: i32, max: i32| {
         value.is_finite() && value >= min as f32 && value < max as f32
     };
-    let content_x = if in_bounds(x, left, right) {
+    let time_us = motion_time_us(event);
+    let modifiers = meta_modifiers(unsafe { AMotionEvent_getMetaState(event) });
+    let dispatch = |state: &mut HostState<A>, event: Event| match state.runtime.dispatch(event) {
+        Ok(outcome) => Some(outcome),
+        Err(error) => {
+            super::ffi::log_info(&format!("touch dispatch failed: {error}"));
+            None
+        }
+    };
+    // Hover-capable pointers (mouse/stylus, Phase 07G): ENTER/MOVE
+    // track the hover target; EXIT clears it. Finger motion never
+    // arrives as hover. The action index is 0 for hover events.
+    if masked == AMOTION_ACTION_HOVER_ENTER || masked == AMOTION_ACTION_HOVER_MOVE {
+        let (cx, cy) = content_xy(event, 0, left, top, right, bottom, &in_bounds);
+        let device = tool_device(unsafe { AMotionEvent_getToolType(event, 0) });
+        let outcome = dispatch(
+            state,
+            Event::Hover {
+                x: physical_to_logical(cx, state.density),
+                y: physical_to_logical(cy, state.density),
+                device,
+                pointer: to_pointer_id(unsafe { AMotionEvent_getPointerId(event, 0) }),
+                time_us,
+            },
+        );
+        return (true, outcome);
+    }
+    if masked == AMOTION_ACTION_HOVER_EXIT {
+        let device = tool_device(unsafe { AMotionEvent_getToolType(event, 0) });
+        let outcome = dispatch(
+            state,
+            Event::PointerLeave {
+                device,
+                pointer: to_pointer_id(unsafe { AMotionEvent_getPointerId(event, 0) }),
+                time_us,
+            },
+        );
+        return (true, outcome);
+    }
+    match masked {
+        AMOTION_ACTION_DOWN | AMOTION_ACTION_POINTER_DOWN => {
+            let index = unsafe { AMotionEvent_getActionIndex(event) };
+            if index >= count {
+                return (false, None);
+            }
+            let (cx, cy) = content_xy(event, index, left, top, right, bottom, &in_bounds);
+            // A press starting outside the content never enters
+            // tracking: no later up can become a click.
+            if cx.is_nan() || cy.is_nan() {
+                return (false, None);
+            }
+            let pointer_id = unsafe { AMotionEvent_getPointerId(event, index) };
+            if !state.touch.on_down(pointer_id, cx, cy) {
+                return (false, None);
+            }
+            let outcome = dispatch(
+                state,
+                Event::PointerDown {
+                    button: PointerButton::Primary,
+                    x: physical_to_logical(cx, state.density),
+                    y: physical_to_logical(cy, state.density),
+                    pointer: to_pointer_id(pointer_id),
+                    device: tool_device(unsafe { AMotionEvent_getToolType(event, index) }),
+                    time_us,
+                    modifiers,
+                },
+            );
+            (true, outcome)
+        }
+        AMOTION_ACTION_MOVE => {
+            let mut handled = false;
+            let mut combined: Option<kairux::runtime::EventOutcome> = None;
+            for index in 0..count {
+                let pointer_id = unsafe { AMotionEvent_getPointerId(event, index) };
+                if !state.touch.on_move(pointer_id) {
+                    continue;
+                }
+                let (cx, cy) = content_xy(event, index, left, top, right, bottom, &in_bounds);
+                let outcome = dispatch(
+                    state,
+                    Event::PointerMove {
+                        button: PointerButton::Primary,
+                        x: physical_to_logical(cx, state.density),
+                        y: physical_to_logical(cy, state.density),
+                        pointer: to_pointer_id(pointer_id),
+                        device: tool_device(unsafe { AMotionEvent_getToolType(event, index) }),
+                        time_us,
+                        modifiers,
+                    },
+                );
+                handled = true;
+                combine(&mut combined, outcome);
+            }
+            (handled, combined)
+        }
+        AMOTION_ACTION_UP | AMOTION_ACTION_POINTER_UP => {
+            let index = unsafe { AMotionEvent_getActionIndex(event) };
+            if index >= count {
+                return (false, None);
+            }
+            let pointer_id = unsafe { AMotionEvent_getPointerId(event, index) };
+            if !state.touch.on_up(pointer_id) {
+                return (false, None);
+            }
+            let (cx, cy) = content_xy(event, index, left, top, right, bottom, &in_bounds);
+            let outcome = dispatch(
+                state,
+                Event::PointerUp {
+                    button: PointerButton::Primary,
+                    x: physical_to_logical(cx, state.density),
+                    y: physical_to_logical(cy, state.density),
+                    pointer: to_pointer_id(pointer_id),
+                    device: tool_device(unsafe { AMotionEvent_getToolType(event, index) }),
+                    time_us,
+                    modifiers,
+                },
+            );
+            (true, outcome)
+        }
+        AMOTION_ACTION_CANCEL => {
+            let ids = state.touch.on_cancel_all();
+            if ids.is_empty() {
+                return (false, None);
+            }
+            let mut combined: Option<kairux::runtime::EventOutcome> = None;
+            for pointer_id in ids {
+                let outcome = dispatch(
+                    state,
+                    Event::PointerCancel {
+                        pointer: to_pointer_id(pointer_id),
+                        time_us,
+                    },
+                );
+                combine(&mut combined, outcome);
+            }
+            (true, combined)
+        }
+        _ => (false, None),
+    }
+}
+
+/// Physical content coordinates for one pointer index; NaN outside
+/// the effective content rect (translated onward as the sentinel).
+fn content_xy(
+    event: *mut c_void,
+    index: usize,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    in_bounds: &dyn Fn(f32, i32, i32) -> bool,
+) -> (f32, f32) {
+    // SAFETY: index is within pointer_count of this event.
+    let x = unsafe { AMotionEvent_getX(event, index) };
+    let y = unsafe { AMotionEvent_getY(event, index) };
+    let cx = if in_bounds(x, left, right) {
         content_offset(x, left)
     } else {
         f32::NAN
     };
-    let content_y = if in_bounds(y, top, bottom) {
+    let cy = if in_bounds(y, top, bottom) {
         content_offset(y, top)
     } else {
         f32::NAN
     };
-    // Una pulsación que empieza fuera del contenido nunca entra
-    // en la máquina: así ningún UP posterior puede ser click.
-    if action & AMOTION_ACTION_MASK == AMOTION_ACTION_DOWN
-        && (content_x.is_nan() || content_y.is_nan())
-    {
-        return (false, None);
-    }
+    (cx, cy)
+}
 
-    // Hover-capable pointers (mouse/stylus, Phase 07G):
-    // ENTER/MOVE track the hover target; EXIT clears it.
-    // Finger motion never reaches here as hover.
-    let masked = action & AMOTION_ACTION_MASK;
-    if masked == AMOTION_ACTION_HOVER_ENTER || masked == AMOTION_ACTION_HOVER_MOVE {
-        let tool = unsafe { AMotionEvent_getToolType(event, index) };
-        let device = match tool {
-            AMOTION_TOOL_TYPE_STYLUS | AMOTION_TOOL_TYPE_ERASER => PointerDevice:: Pen,
-            AMOTION_TOOL_TYPE_MOUSE => PointerDevice::Mouse,
-            AMOTION_TOOL_TYPE_FINGER => PointerDevice::Touch,
-            _ => PointerDevice::Unknown,
-        };
-        let hover = Event::Hover {
-            x: physical_to_logical(content_x, state.density),
-            y: physical_to_logical(content_y, state.density),
-            device,
-        };
-        let outcome = match state.runtime.dispatch(hover) {
-            Ok(outcome) => Some(outcome),
-            Err(error) => {
-                super::ffi::log_info(&format!("dispatch Hover falló: {error}"));
-                None
-            }
-        };
-        return (true, outcome);
+fn combine(
+    slot: &mut Option<kairux::runtime::EventOutcome>,
+    outcome: Option<kairux::runtime::EventOutcome>,
+) {
+    if let Some(outcome) = outcome {
+        let entry = slot.get_or_insert_with(Default::default);
+        entry.render_needed |= outcome.render_needed;
+        entry.rebuilt |= outcome.rebuilt;
     }
-    if masked == AMOTION_ACTION_HOVER_EXIT {
-        let outcome = match state.runtime.dispatch(Event::PointerLeave {
-            device: PointerDevice::Mouse,
-        }) {
-            Ok(outcome) => Some(outcome),
-            Err(error) => {
-                super::ffi::log_info(&format!("dispatch PointerLeave falló: {error}"));
-                None
-            }
-        };
-        return (true, outcome);
-    }
-
-    // Con captura de puntero activa (control deslizante), los
-    // MOVE van al Runtime como PointerMove y no pasan por la
-    // máquina de gestos: ni cancelan la pulsación al superar el
-    // umbral ni generan scroll. El DOWN previo ya registró la
-    // pulsación en el traductor (su Pressed sigue vivo para el UP).
-    if action & AMOTION_ACTION_MASK == AMOTION_ACTION_MOVE
-        && state.runtime.pointer_capture_active()
-    {
-        let event = Event::PointerMove {
-            button: PointerButton::Primary,
-            x: physical_to_logical(content_x, state.density),
-            y: physical_to_logical(content_y, state.density),
-        };
-        let outcome = match state.runtime.dispatch(event) {
-            Ok(outcome) => Some(outcome),
-            Err(error) => {
-                super::ffi::log_info(&format!("dispatch PointerMove falló: {error}"));
-                None
-            }
-        };
-        return (true, outcome);
-    }
-
-    let (translated, handled) =
-        state
-            .touch
-            .on_motion(action, pointer_id, content_x, content_y, state.density);
-    let outcome = match translated {
-        Some(event) => match state.runtime.dispatch(event) {
-            Ok(outcome) => Some(outcome),
-            Err(error) => {
-                super::ffi::log_info(&format!("dispatch táctil falló: {error}"));
-                None
-            }
-        },
-        None => None,
-    };
-    (handled, outcome)
 }
 
 #[cfg(test)]
@@ -576,128 +576,58 @@ mod tests {
     }
 
     #[test]
-    fn tap_cycle_tracks_primary_only() {
+    fn contacts_are_tracked_independently_by_stable_id() {
         let mut touch = TouchTranslator::new();
-        let (event, handled) = touch.on_motion(AMOTION_ACTION_DOWN, 7, 110.0, 55.0, 2.75);
-        assert_eq!(
-            event,
-            Some(Event::PointerDown {
-                button: PointerButton::Primary,
-                x: 40,
-                y: 20
-            })
-        );
-        assert!(handled);
-
-        let (event, handled) =
-            touch.on_motion(AMOTION_ACTION_POINTER_DOWN, 9, 0.0, 0.0, 2.75);
-        assert_eq!(event, None);
-        assert!(!handled);
+        assert!(touch.on_down(7, 110.0, 55.0));
         assert_eq!(touch.active_pointer(), Some(7));
-
-        let (event, handled) = touch.on_motion(AMOTION_ACTION_MOVE, 7, 110.0, 60.0, 2.75);
-        assert_eq!(event, None);
-        assert!(handled);
-
-        let (event, handled) =
-            touch.on_motion(AMOTION_ACTION_POINTER_UP, 9, 0.0, 0.0, 2.75);
-        assert_eq!(event, None);
-        assert!(!handled);
-        assert_eq!(touch.active_pointer(), Some(7));
-
-        let (event, handled) = touch.on_motion(AMOTION_ACTION_UP, 7, 110.0, 55.0, 2.75);
+        // A second simultaneous contact tracks beside the primary.
+        assert!(touch.on_down(9, 200.0, 60.0));
         assert_eq!(
-            event,
-            Some(Event::PointerUp {
-                button: PointerButton::Primary,
-                x: 40,
-                y: 20
-            })
+            touch.active_pointer(),
+            Some(7),
+            "first contact stays primary"
         );
-        assert!(handled);
+        assert!(touch.on_move(9));
+        assert!(touch.on_move(7));
+        assert!(!touch.on_move(3), "untracked ids are not translated");
+        // Ending the secondary contact leaves the primary untouched.
+        assert!(touch.on_up(9));
+        assert_eq!(touch.active_pointer(), Some(7));
+        assert!(!touch.on_up(9), "already-ended contact is not tracked");
+        assert!(touch.on_up(7));
         assert_eq!(touch.active_pointer(), None);
     }
 
     #[test]
-    fn drag_cancels_press_then_scrolls_without_click() {
+    fn tracking_cap_and_cancel_all() {
         let mut touch = TouchTranslator::new();
-        let density = 2.75;
-        let (event, _) = touch.on_motion(AMOTION_ACTION_DOWN, 0, 100.0, 1000.0, density);
-        assert!(matches!(event, Some(Event::PointerDown { .. })));
-
-        // Movimiento pequeño (10 lógicos < umbral 14): sin arrastre.
-        let (event, handled) =
-            touch.on_motion(AMOTION_ACTION_MOVE, 0, 100.0, 1000.0 - 27.5, density);
-        assert_eq!(event, None);
-        assert!(handled);
-
-        // Supera el umbral (18 lógicos): cancela la pulsación.
-        let (event, handled) =
-            touch.on_motion(AMOTION_ACTION_MOVE, 0, 100.0, 1000.0 - 49.5, density);
-        assert_eq!(event, Some(Event::PointerCancel));
-        assert!(handled);
-
-        // Arrastrar hacia arriba emite Scroll positivo (baja),
-        // anclado al punto donde empezó el gesto (100,1000),
-        // aunque el dedo ya esté en y=947.75.
-        let (event, handled) =
-            touch.on_motion(AMOTION_ACTION_MOVE, 0, 100.0, 950.5 - 2.75, density);
-        assert_eq!(
-            event,
-            Some(Event::Scroll {
-                x: 36,
-                y: 363,
-                delta: 1
-            })
-        );
-        assert!(handled);
-
-        // Residuo subpíxel conservado: medio lógico no emite,
-        // el siguiente medio completa otro entero.
-        let (event, _) = touch.on_motion(AMOTION_ACTION_MOVE, 0, 100.0, 947.75 - 1.375, density);
-        assert_eq!(event, None);
-        let (event, _) = touch.on_motion(AMOTION_ACTION_MOVE, 0, 100.0, 946.375 - 1.375, density);
-        assert!(matches!(event, Some(Event::Scroll { delta: 1, .. })));
-
-        // Levantar tras arrastrar: sin PointerUp (nunca click).
-        let (event, handled) = touch.on_motion(AMOTION_ACTION_UP, 0, 100.0, 940.0, density);
-        assert_eq!(event, None);
-        assert!(handled);
+        for id in 0..MAX_TRACKED_CONTACTS {
+            assert!(touch.on_down(id as i32, 0.0, 0.0));
+        }
+        assert!(!touch.on_down(99, 0.0, 0.0), "cap reached");
+        let cancelled = touch.on_cancel_all();
+        assert_eq!(cancelled.len(), MAX_TRACKED_CONTACTS);
         assert_eq!(touch.active_pointer(), None);
+        assert!(touch.on_cancel_all().is_empty());
     }
 
     #[test]
-    fn reset_discards_gesture_without_up() {
+    fn reset_discards_contacts_without_up() {
         let mut touch = TouchTranslator::new();
-        let _ = touch.on_motion(AMOTION_ACTION_DOWN, 3, 100.0, 100.0, 2.0);
+        assert!(touch.on_down(3, 100.0, 100.0));
         assert_eq!(touch.active_pointer(), Some(3));
         touch.reset();
         assert_eq!(touch.active_pointer(), None);
-        // El UP posterior a la suspensión no revive la pulsación.
-        let (event, handled) = touch.on_motion(AMOTION_ACTION_UP, 3, 100.0, 100.0, 2.0);
-        assert_eq!(event, None);
-        assert!(!handled);
+        assert!(!touch.on_up(3), "a post-suspension up must not revive");
+        assert!(!touch.on_move(3));
     }
 
     #[test]
-    fn cancel_and_invalid_coordinates() {
+    fn duplicate_down_restarts_the_same_contact() {
         let mut touch = TouchTranslator::new();
-        let (event, handled) = touch.on_motion(AMOTION_ACTION_CANCEL, 0, 0.0, 0.0, 1.0);
-        assert_eq!(event, None);
-        assert!(!handled);
-
-        let (event, _) = touch.on_motion(AMOTION_ACTION_DOWN, 0, f32::NAN, f32::NAN, 2.75);
-        assert_eq!(
-            event,
-            Some(Event::PointerDown {
-                button: PointerButton::Primary,
-                x: usize::MAX,
-                y: usize::MAX
-            })
-        );
-        let (event, handled) = touch.on_motion(AMOTION_ACTION_CANCEL, 0, 0.0, 0.0, 2.75);
-        assert_eq!(event, Some(Event::PointerCancel));
-        assert!(handled);
-        assert_eq!(touch.active_pointer(), None);
+        assert!(touch.on_down(4, 10.0, 10.0));
+        assert!(touch.on_down(4, 20.0, 20.0));
+        assert_eq!(touch.contacts.len(), 1);
+        assert_eq!(touch.active_pointer(), Some(4));
     }
 }
