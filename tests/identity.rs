@@ -488,6 +488,10 @@ fn handler_without_change_does_not_rebuild() {
     let down = runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -496,6 +500,10 @@ fn handler_without_change_does_not_rebuild() {
     let up = runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -507,6 +515,10 @@ fn handler_without_change_does_not_rebuild() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -514,6 +526,10 @@ fn handler_without_change_does_not_rebuild() {
     let up = runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })

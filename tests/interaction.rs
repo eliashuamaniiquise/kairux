@@ -160,6 +160,8 @@ fn hover_enter_leave_and_steady_move_does_not_invalidate() {
             x: ax,
             y: ay,
             device: PointerDevice::Mouse,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
         })
         .unwrap();
     assert!(outcome.render_needed && outcome.rebuilt, "enter rebuilds");
@@ -173,6 +175,8 @@ fn hover_enter_leave_and_steady_move_does_not_invalidate() {
             x: ax + 3,
             y: ay,
             device: PointerDevice::Mouse,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
         })
         .unwrap();
     assert_eq!(outcome, Default::default(), "steady hover is free");
@@ -184,6 +188,8 @@ fn hover_enter_leave_and_steady_move_does_not_invalidate() {
             x: bx,
             y: by,
             device: PointerDevice::Touch,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
         })
         .unwrap();
     assert_eq!(outcome, Default::default());
@@ -195,6 +201,8 @@ fn hover_enter_leave_and_steady_move_does_not_invalidate() {
             x: bx,
             y: by,
             device: PointerDevice::Mouse,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
         })
         .unwrap();
     assert!(outcome.render_needed);
@@ -209,6 +217,8 @@ fn hover_enter_leave_and_steady_move_does_not_invalidate() {
     runtime
         .dispatch(Event::PointerLeave {
             device: PointerDevice::Mouse,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
         })
         .unwrap();
     assert_eq!(runtime.hovered_button(), None);
@@ -225,12 +235,16 @@ fn cursor_resolution_follows_registration_and_press() {
             x: ax,
             y: ay,
             device: PointerDevice::Mouse,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
         })
         .unwrap();
     assert_eq!(runtime.current_cursor(), CursorKind::Crosshair);
     runtime
         .dispatch(Event::PointerLeave {
             device: PointerDevice::Mouse,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
         })
         .unwrap();
     assert_eq!(runtime.current_cursor(), CursorKind::Default);
@@ -290,6 +304,10 @@ fn slider_pointer_capture_and_arrow_keys() {
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: sx + 200,
             y: sy,
         })
@@ -366,6 +384,10 @@ fn stateful_widgets_compose_via_child_ctx_and_keep_state() {
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: sx + 200,
             y: sy,
         })
@@ -768,6 +790,10 @@ fn dispatch_click_satisfies_pending_rebuild_regression() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -775,6 +801,10 @@ fn dispatch_click_satisfies_pending_rebuild_regression() {
     runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })

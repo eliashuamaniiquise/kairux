@@ -265,6 +265,10 @@ impl Application for FailingConfigApp {
 fn primary_down(x: usize, y: usize) -> Event {
     Event::PointerDown {
         button: PointerButton::Primary,
+        pointer: kairux::runtime::PointerId::PRIMARY,
+        device: kairux::runtime::PointerDevice::Mouse,
+        time_us: 0,
+        modifiers: Default::default(),
         x,
         y,
     }
@@ -273,6 +277,10 @@ fn primary_down(x: usize, y: usize) -> Event {
 fn primary_up(x: usize, y: usize) -> Event {
     Event::PointerUp {
         button: PointerButton::Primary,
+        pointer: kairux::runtime::PointerId::PRIMARY,
+        device: kairux::runtime::PointerDevice::Mouse,
+        time_us: 0,
+        modifiers: Default::default(),
         x,
         y,
     }
@@ -332,7 +340,7 @@ fn dispatch_cancel_and_inactive_events() {
 
     // Sin interacción activa no hay nada que repintar ni reconstruir.
     assert_eq!(
-        runtime.dispatch(Event::PointerCancel).unwrap(),
+        runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }).unwrap(),
         EventOutcome::new(false, false)
     );
     assert_eq!(
@@ -347,7 +355,7 @@ fn dispatch_cancel_and_inactive_events() {
 
     runtime.dispatch(primary_down(20, 35)).unwrap();
     assert_eq!(
-        runtime.dispatch(Event::PointerCancel).unwrap(),
+        runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }).unwrap(),
         EventOutcome::new(true, false)
     );
     assert_eq!(runtime.pressed_button(), None);

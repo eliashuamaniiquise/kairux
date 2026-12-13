@@ -416,6 +416,10 @@ fn slider_capture_is_independent_from_focus() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -424,6 +428,10 @@ fn slider_capture_is_independent_from_focus() {
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rect.0 + rect.2 - 1,
             y,
         })
@@ -440,6 +448,10 @@ fn slider_capture_is_independent_from_focus() {
     runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rect.0 + rect.2 - 1,
             y,
         })

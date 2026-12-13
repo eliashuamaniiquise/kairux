@@ -417,6 +417,10 @@ fn declarative_demo_clicks_updates_state_and_animates() {
     let down = runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: 20,
             y: 35,
         })
@@ -427,6 +431,10 @@ fn declarative_demo_clicks_updates_state_and_animates() {
     let up = runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: 20,
             y: 35,
         })

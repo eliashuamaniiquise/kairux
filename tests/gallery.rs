@@ -422,7 +422,10 @@ fn layers_opacity_slider_drag_changes_value() {
     runtime
         .dispatch(kairux::runtime::Event::PointerDown {
             button: kairux::runtime::PointerButton::Primary,
-            x,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),            x,
             y,
         })
         .unwrap();
@@ -430,7 +433,10 @@ fn layers_opacity_slider_drag_changes_value() {
     runtime
         .dispatch(kairux::runtime::Event::PointerMove {
             button: kairux::runtime::PointerButton::Primary,
-            x: x.saturating_sub(150),
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),            x: x.saturating_sub(150),
             y,
         })
         .unwrap();
@@ -438,7 +444,10 @@ fn layers_opacity_slider_drag_changes_value() {
     runtime
         .dispatch(kairux::runtime::Event::PointerUp {
             button: kairux::runtime::PointerButton::Primary,
-            x: x.saturating_sub(150),
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),            x: x.saturating_sub(150),
             y,
         })
         .unwrap();

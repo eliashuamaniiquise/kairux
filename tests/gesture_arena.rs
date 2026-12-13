@@ -1,0 +1,408 @@
+//! M05.1 gesture arena contracts: synthetic normalized pointer
+//! sequences (stable ids, devices, monotonic timestamps) arbitrated
+//! by the runtime between tap, axis-drag and scroll participants.
+
+use kairux::prelude::*;
+use kairux::runtime::{Event, PointerButton, PointerDevice, PointerId};
+use kairux::widgets::{Slider, SliderState, VerticalScroll};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+fn config() -> AppConfig {
+    "width = 480\nheight = 640\ntheme = light\nfont = roboto\nbackend = cpu"
+        .parse()
+        .unwrap()
+}
+
+fn center<A: Application>(rt: &Runtime<A>, label: &str) -> (usize, usize) {
+    let node = rt
+        .semantics_tree()
+        .iter()
+        .find(|n| n.label.as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("missing {label}"))
+        .clone();
+    let (x, y, w, h) = node.bounds;
+    ((x + w / 2.0) as usize, (y + h / 2.0) as usize)
+}
+
+fn down(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
+    rt.dispatch(Event::PointerDown {
+        button: PointerButton::Primary,
+        x,
+        y,
+        pointer: PointerId(pointer),
+        device: PointerDevice::Touch,
+        time_us: t,
+        modifiers: KeyModifiers::default(),
+    })
+    .unwrap();
+}
+
+fn move_to(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
+    rt.dispatch(Event::PointerMove {
+        button: PointerButton::Primary,
+        x,
+        y,
+        pointer: PointerId(pointer),
+        device: PointerDevice::Touch,
+        time_us: t,
+        modifiers: KeyModifiers::default(),
+    })
+    .unwrap();
+}
+
+fn up(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
+    rt.dispatch(Event::PointerUp {
+        button: PointerButton::Primary,
+        x,
+        y,
+        pointer: PointerId(pointer),
+        device: PointerDevice::Touch,
+        time_us: t,
+        modifiers: KeyModifiers::default(),
+    })
+    .unwrap();
+}
+
+fn tall_rows(count: usize) -> View {
+    let mut column = Column::new();
+    for i in 0..count {
+        column = column.child(Text::new(format!("row {i}")));
+    }
+    column.build()
+}
+
+struct ScrollTapApp {
+    clicks: Arc<AtomicUsize>,
+}
+
+impl Application for ScrollTapApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _: &MaterialTheme, _ctx: &mut BuildContext) -> View {
+        VerticalScroll::new(ScrollId(1))
+            .child(
+                Column::new()
+                    .child(Button::new("Tap me").id(ButtonId(10)))
+                    .child(tall_rows(60)),
+            )
+            .build()
+    }
+
+    fn on_click(&mut self, id: ButtonId) {
+        if id == ButtonId(10) {
+            self.clicks.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+fn tap_inside_scroll_still_clicks_without_movement() {
+    let clicks = Arc::new(AtomicUsize::new(0));
+    let mut rt = Runtime::new(
+        config(),
+        ScrollTapApp {
+            clicks: clicks.clone(),
+        },
+    )
+    .unwrap();
+    let (x, y) = center(&rt, "Tap me");
+    down(&mut rt, 1, x, y, 1_000_000);
+    up(&mut rt, 1, x, y, 1_100_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 1);
+    assert_eq!(rt.active_pointer_contacts(), 0);
+    assert!(rt.accepted_gestures() >= 1, "tap accepted on release");
+}
+
+#[test]
+fn vertical_drag_scrolls_and_cancels_the_tap() {
+    let clicks = Arc::new(AtomicUsize::new(0));
+    let mut rt = Runtime::new(
+        config(),
+        ScrollTapApp {
+            clicks: clicks.clone(),
+        },
+    )
+    .unwrap();
+    let (x, y) = center(&rt, "Tap me");
+    down(&mut rt, 1, x, y, 1_000_000);
+    move_to(&mut rt, 1, x, y + 80, 1_050_000); // crosses slop: scroll claims
+    move_to(&mut rt, 1, x, y + 160, 1_100_000); // drag continues
+    up(&mut rt, 1, x, y + 160, 1_150_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 0, "rejected tap never clicks");
+    assert!(
+        rt.frame().scroll_offset(ScrollId(1)) > 0,
+        "scroll participant applied the drag"
+    );
+    assert!(rt.rejected_gestures() >= 1, "tap rejection is counted");
+    assert_eq!(rt.active_pointer_contacts(), 0);
+}
+
+struct SliderScrollApp;
+
+impl Application for SliderScrollApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let slider = Slider::new(
+            WidgetKey::new("arena", "slider"),
+            ButtonId(20),
+        )
+        .range(0.0, 100.0)
+        .initial(25.0)
+        .step(5.0)
+        .build(ctx);
+        VerticalScroll::new(ScrollId(2))
+            .child(Column::new().child(slider).child(tall_rows(60)))
+            .build()
+    }
+}
+
+fn find_press_point<A: Application>(rt: &mut Runtime<A>, id: ButtonId) -> (usize, usize) {
+    let (width, height) = rt.dimensions();
+    for y in 0..height {
+        for x in 0..width {
+            rt.pointer_down(x, y);
+            if rt.pressed_button() == Some(id) {
+                rt.pointer_cancel();
+                return (x, y);
+            }
+        }
+    }
+    panic!("button {id:?} not found");
+}
+
+fn slider_value(rt: &Runtime<impl Application>) -> f32 {
+    rt.widget_state::<SliderState>(&WidgetKey::new("arena", "slider"))
+        .expect("slider state claimed")
+        .value()
+}
+
+#[test]
+fn horizontal_drag_keeps_slider_capture_outside_bounds() {
+    let mut rt = Runtime::new(config(), SliderScrollApp).unwrap();
+    let (start_x, start_y) = find_press_point(&mut rt, ButtonId(20));
+    down(&mut rt, 1, start_x, start_y, 1_000_000);
+    // Far beyond the slider's own bounds: capture keeps delivering.
+    move_to(&mut rt, 1, start_x + 400, start_y, 1_050_000);
+    up(&mut rt, 1, start_x + 400, start_y, 1_100_000);
+    assert_eq!(slider_value(&rt), 100.0);
+    assert_eq!(rt.frame().scroll_offset(ScrollId(2)), 0);
+}
+
+#[test]
+fn vertical_drag_wins_over_slider_capture() {
+    let mut rt = Runtime::new(config(), SliderScrollApp).unwrap();
+    let (start_x, start_y) = find_press_point(&mut rt, ButtonId(20));
+    down(&mut rt, 1, start_x, start_y, 1_000_000);
+    let value_at_down = slider_value(&rt);
+    move_to(&mut rt, 1, start_x, start_y + 80, 1_050_000);
+    move_to(&mut rt, 1, start_x, start_y + 200, 1_100_000);
+    up(&mut rt, 1, start_x, start_y + 200, 1_150_000);
+    assert_eq!(
+        slider_value(&rt),
+        value_at_down,
+        "vertical acceptance revokes slider capture (GST-08 policy)"
+    );
+    assert!(rt.frame().scroll_offset(ScrollId(2)) > 0);
+}
+
+struct PlainButtonApp {
+    clicks: Arc<AtomicUsize>,
+}
+
+impl Application for PlainButtonApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new()
+            .child(Button::new("Plain").id(ButtonId(30)))
+            .build()
+    }
+
+    fn on_click(&mut self, id: ButtonId) {
+        if id == ButtonId(30) {
+            self.clicks.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+fn excursion_beyond_slop_rejects_tap_even_when_returning() {
+    let clicks = Arc::new(AtomicUsize::new(0));
+    let mut rt = Runtime::new(
+        config(),
+        PlainButtonApp {
+            clicks: clicks.clone(),
+        },
+    )
+    .unwrap();
+    let (x, y) = center(&rt, "Plain");
+    down(&mut rt, 1, x, y, 1_000_000);
+    move_to(&mut rt, 1, x + 60, y, 1_050_000);
+    move_to(&mut rt, 1, x, y, 1_100_000);
+    up(&mut rt, 1, x, y, 1_150_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 0);
+    assert!(rt.rejected_gestures() >= 1);
+}
+
+#[test]
+fn cancel_ends_the_sequence_without_a_click() {
+    let clicks = Arc::new(AtomicUsize::new(0));
+    let mut rt = Runtime::new(
+        config(),
+        PlainButtonApp {
+            clicks: clicks.clone(),
+        },
+    )
+    .unwrap();
+    let (x, y) = center(&rt, "Plain");
+    down(&mut rt, 3, x, y, 1_000_000);
+    rt.dispatch(Event::PointerCancel {
+        pointer: PointerId(3),
+        time_us: 1_050_000,
+    })
+    .unwrap();
+    up(&mut rt, 3, x, y, 1_100_000);
+    assert_eq!(clicks.load(Ordering::SeqCst), 0);
+    assert_eq!(rt.cancelled_pointer_sequences(), 1);
+    assert_eq!(rt.active_pointer_contacts(), 0);
+    assert_eq!(rt.pressed_button(), None);
+}
+
+struct TwoButtonsApp {
+    a_clicks: Arc<AtomicUsize>,
+    b_clicks: Arc<AtomicUsize>,
+}
+
+impl Application for TwoButtonsApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new()
+            .child(Button::new("A").id(ButtonId(40)))
+            .child(Button::new("B").id(ButtonId(41)))
+            .build()
+    }
+
+    fn on_click(&mut self, id: ButtonId) {
+        if id == ButtonId(40) {
+            self.a_clicks.fetch_add(1, Ordering::SeqCst);
+        }
+        if id == ButtonId(41) {
+            self.b_clicks.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+fn simultaneous_contacts_keep_independent_sequences() {
+    let (a_clicks, b_clicks) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut rt = Runtime::new(
+        config(),
+        TwoButtonsApp {
+            a_clicks: a_clicks.clone(),
+            b_clicks: b_clicks.clone(),
+        },
+    )
+    .unwrap();
+    let (ax, ay) = center(&rt, "A");
+    let (bx, by) = center(&rt, "B");
+    down(&mut rt, 1, ax, ay, 1_000_000);
+    down(&mut rt, 2, bx, by, 1_010_000);
+    assert_eq!(rt.active_pointer_contacts(), 2);
+    assert_eq!(
+        rt.pressed_button(),
+        Some(ButtonId(40)),
+        "secondary contact never steals the single Frame press"
+    );
+    up(&mut rt, 2, bx, by, 1_050_000);
+    assert_eq!(b_clicks.load(Ordering::SeqCst), 0, "non-primary tap never clicks");
+    assert_eq!(rt.active_pointer_contacts(), 1);
+    up(&mut rt, 1, ax, ay, 1_100_000);
+    assert_eq!(a_clicks.load(Ordering::SeqCst), 1);
+    assert_eq!(rt.active_pointer_contacts(), 0);
+}
+
+#[test]
+fn hover_never_moves_while_a_contact_is_active() {
+    let mut rt = Runtime::new(
+        config(),
+        PlainButtonApp {
+            clicks: Arc::new(AtomicUsize::new(0)),
+        },
+    )
+    .unwrap();
+    let (x, y) = center(&rt, "Plain");
+    down(&mut rt, 1, x, y, 1_000_000);
+    assert_eq!(rt.hovered_button(), Some(ButtonId(30)));
+    rt.dispatch(Event::Hover {
+        x: 5,
+        y: 5,
+        device: PointerDevice::Mouse,
+        pointer: PointerId::PRIMARY,
+        time_us: 1_050_000,
+    })
+    .unwrap();
+    assert_eq!(
+        rt.hovered_button(),
+        Some(ButtonId(30)),
+        "GST-10: motion during a press is not hover"
+    );
+    up(&mut rt, 1, x, y, 1_100_000);
+}
+
+struct NestedScrollApp;
+
+impl Application for NestedScrollApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        VerticalScroll::new(ScrollId(1))
+            .child(
+                Column::new()
+                    .child(
+                        kairux::widgets::SizedBox::new()
+                            .size(400, 200)
+                            .child(
+                                VerticalScroll::new(ScrollId(2))
+                                    .child(tall_rows(30)),
+                            ),
+                    )
+                    .child(tall_rows(60)),
+            )
+            .build()
+    }
+}
+
+#[test]
+fn nested_drag_chains_remainder_to_the_outer_scroll() {
+    let mut rt = Runtime::new(config(), NestedScrollApp).unwrap();
+    // Start inside the inner region (top of the outer column).
+    down(&mut rt, 1, 200, 100, 1_000_000);
+    move_to(&mut rt, 1, 200, 200, 1_050_000); // claims scroll; delta skipped
+    move_to(&mut rt, 1, 200, 1000, 1_100_000); // 800 logical px applied
+    up(&mut rt, 1, 200, 1000, 1_150_000);
+    let inner = rt.frame().scroll_offset(ScrollId(2));
+    let outer = rt.frame().scroll_offset(ScrollId(1));
+    assert!(inner > 0 && outer > 0, "inner {inner} outer {outer}");
+    assert_eq!(inner + outer, 800, "GST-04 remainder chaining keeps the total");
+}
+
+#[test]
+fn touch_slop_is_configurable_and_sanitized() {
+    let mut rt = Runtime::new(
+        config(),
+        PlainButtonApp {
+            clicks: Arc::new(AtomicUsize::new(0)),
+        },
+    )
+    .unwrap();
+    assert_eq!(rt.touch_slop(), 14.0);
+    rt.set_touch_slop(-1.0);
+    assert_eq!(rt.touch_slop(), 14.0, "negative values are ignored");
+    rt.set_touch_slop(f32::NAN);
+    assert_eq!(rt.touch_slop(), 14.0, "non-finite values are ignored");
+    rt.set_touch_slop(2.0);
+    assert_eq!(rt.touch_slop(), 2.0);
+}

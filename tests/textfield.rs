@@ -191,6 +191,10 @@ fn tap_focuses_and_positions_cursor() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rect.0 + 1,
             y: rect.1 + rect.3 / 2,
         })
@@ -198,6 +202,10 @@ fn tap_focuses_and_positions_cursor() {
     runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rect.0 + 1,
             y: rect.1 + rect.3 / 2,
         })
@@ -322,6 +330,10 @@ fn drag_selects_and_does_not_click_other_buttons() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rect.0 + 2,
             y,
         })
@@ -329,6 +341,10 @@ fn drag_selects_and_does_not_click_other_buttons() {
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rect.0 + rect.2 - 2,
             y,
         })
@@ -336,6 +352,10 @@ fn drag_selects_and_does_not_click_other_buttons() {
     runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rect.0 + rect.2 - 2,
             y,
         })
@@ -640,6 +660,10 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -647,6 +671,10 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y: y + 180,
         })
@@ -654,6 +682,10 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
     runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y: y + 180,
         })
@@ -677,11 +709,15 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
         .unwrap();
-    runtime.dispatch(Event::PointerCancel).unwrap();
+    runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }).unwrap();
     assert_eq!(runtime.focused_widget(), Some(&key("scrolled")));
 
     // La rueda sobre el campo sí desplaza la región exterior.

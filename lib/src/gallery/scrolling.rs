@@ -2,7 +2,8 @@ use super::GalleryApp;
 use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    BuildContext, Column, ExpandableTile, ListTile, Text, VerticalScroll, WidgetKey,
+    BuildContext, Column, ExpandableTile, ListTile, Signal, Slider, Text, VerticalScroll,
+    WidgetKey,
 };
 use crate::{Button, ButtonId, ScrollId, SizedBox, View};
 
@@ -12,78 +13,122 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     for i in 1..=10 {
         tiles = tiles.child(
             ListTile::new()
-                .title(Text::new(format!("Elemento {i}")).color(theme.colors.on_surface))
+                .title(Text::new(format!("Element {i}")).color(theme.colors.on_surface))
                 .subtitle(
-                    Text::new("Fila dentro de la región desplazable")
+                    Text::new("Row inside the scroll region")
                         .color(theme.colors.on_surface_variant),
                 ),
         );
     }
-    // Un botón real dentro de la lista (id 61): tras desplazar, sigue siendo clicable.
+    // A real button inside the list (id 61): still clickable after scrolling.
     let with_button = tiles.child(
         ListTile::new()
             .id(ButtonId(61))
-            .title(Text::new("Botón dentro del scroll").color(theme.colors.on_surface))
+            .title(Text::new("Button inside the scroll").color(theme.colors.on_surface))
             .subtitle(
-                Text::new("Arrastra la lista: no debe activarse por accidente")
+                Text::new("Drag the list: it must not activate by accident")
                     .color(theme.colors.on_surface_variant),
             ),
     );
 
     let long_lines =
         Column::new().spacing(4).children((1..=24).map(|i| {
-            Text::new(format!("Línea desplazable {i:02}")).color(theme.colors.on_surface)
+            Text::new(format!("Scrollable line {i:02}")).color(theme.colors.on_surface)
         }));
+
+    struct ArenaDemo {
+        clicks: Signal<u32>,
+    }
+    let arena_clicks_signal = ctx
+        .state::<ArenaDemo>(
+            &WidgetKey::new("gallery-scrolling", "arena"),
+            || ArenaDemo {
+                clicks: Signal::new(0),
+            },
+        )
+        .clicks
+        .clone();
+    let arena_clicks = ctx.observe(&arena_clicks_signal);
 
     Column::new()
         .spacing(16)
         .stretch()
         .child(section(
             theme,
-            "Lista con ListTile y botón",
-            "Región de 140 de alto: desplaza y toca la última fila.",
+            "List with ListTile and button",
+            "140-high region: scroll and tap the last row.",
             SizedBox::new()
                 .height(140)
                 .child(VerticalScroll::new(ScrollId(60)).child(with_button)),
         ))
         .child(section(
             theme,
-            "Contenido largo",
-            "24 líneas en 100 de alto, con clipping en los bordes.",
+            "Long content",
+            "24 lines in 100 of height, clipped at the edges.",
             SizedBox::new()
                 .height(100)
                 .child(VerticalScroll::new(ScrollId(62)).child(long_lines)),
         ))
         .child(section(
             theme,
-            "Scroll anidado",
-            "Interior de 80 dentro del exterior: cada arrastre desplaza la región donde empezó.",
+            "Nested scroll",
+            "Inner 80 inside the outer: each drag scrolls the region where it started.",
             SizedBox::new().height(150).child(
                 VerticalScroll::new(ScrollId(63)).child(
                     Column::new()
                         .spacing(6)
-                        .child(Text::new("Exterior 1").color(theme.colors.on_surface))
+                        .child(Text::new("Outer 1").color(theme.colors.on_surface))
                         .child(SizedBox::new().height(80).child(
                             VerticalScroll::new(ScrollId(64)).child(
                                 Column::new().spacing(4).children((1..=12).map(|i| {
-                                    Text::new(format!("Interior {i:02}"))
+                                    Text::new(format!("Inner {i:02}"))
                                         .color(theme.colors.on_surface)
                                 })),
                             ),
                         ))
-                        .child(Text::new("Exterior 2").color(theme.colors.on_surface))
-                        .child(Button::new("Botón tras el scroll anidado").id(ButtonId(67))),
+                        .child(Text::new("Outer 2").color(theme.colors.on_surface))
+                        .child(Button::new("Button after the nested scroll").id(ButtonId(67))),
                 ),
             ),
         ))
         .child(section(
             theme,
-            "Expandible dentro de scroll",
-            "Desplaza la pantalla y expande el panel: su contenido ocupa layout real.",
+            "Gesture arena: tap, slider and scroll",
+            "Tap the button to count a click. Drag vertically to scroll (the tap is cancelled); drag the slider horizontally to move it, vertically to scroll instead.",
+            SizedBox::new().height(190).child(
+                VerticalScroll::new(ScrollId(66)).child(
+                    Column::new()
+                        .spacing(8)
+                        .child(Text::new(format!("Arena clicks: {arena_clicks}")).color(theme.colors.on_surface))
+                        .child(
+                            Button::new("Tap in scroll")
+                                .callback(ctx, "arena-tap", move || {
+                                    arena_clicks_signal.update(|n| *n += 1)
+                                }),
+                        )
+                        .child(
+                            Slider::new(
+                                WidgetKey::new("gallery-scrolling", "arena-slider"),
+                                ButtonId(68),
+                            )
+                            .range(0.0, 100.0)
+                            .initial(40.0)
+                            .build(ctx),
+                        )
+                        .children((1..=20).map(|i| {
+                            Text::new(format!("Arena row {i:02}")).color(theme.colors.on_surface)
+                        })),
+                ),
+            ),
+        ))
+        .child(section(
+            theme,
+            "Expandable inside scroll",
+            "Scroll the screen and expand the panel: its content takes real layout space.",
             ExpandableTile::new(WidgetKey::new("gallery-scrolling", "exp"), ButtonId(232))
-                .title(Text::new("Panel en scroll").color(theme.colors.on_surface))
+                .title(Text::new("Panel in scroll").color(theme.colors.on_surface))
                 .content(Column::new().spacing(4).children((1..=6).map(|i| {
-                    Text::new(format!("Contenido expandido {i}")).color(theme.colors.on_surface)
+                    Text::new(format!("Expanded content {i}")).color(theme.colors.on_surface)
                 })))
                 .build(ctx),
         ))

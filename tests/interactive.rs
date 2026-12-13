@@ -205,6 +205,10 @@ fn radio_group_is_exclusive_and_disabled_is_inert() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -212,6 +216,10 @@ fn radio_group_is_exclusive_and_disabled_is_inert() {
     let up = runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -224,6 +232,10 @@ fn radio_group_is_exclusive_and_disabled_is_inert() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -231,6 +243,10 @@ fn radio_group_is_exclusive_and_disabled_is_inert() {
     let up = runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -388,6 +404,10 @@ fn slider_tap_drag_clamp_and_release() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -398,6 +418,10 @@ fn slider_tap_drag_clamp_and_release() {
     let outcome = runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rx + rw + 40,
             y,
         })
@@ -408,6 +432,10 @@ fn slider_tap_drag_clamp_and_release() {
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: 0,
             y,
         })
@@ -417,6 +445,10 @@ fn slider_tap_drag_clamp_and_release() {
     runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: 0,
             y,
         })
@@ -430,6 +462,10 @@ fn slider_tap_drag_clamp_and_release() {
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rx + rw,
             y,
         })
@@ -451,6 +487,10 @@ fn slider_cancel_keeps_last_value_and_releases() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -459,6 +499,10 @@ fn slider_cancel_keeps_last_value_and_releases() {
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rx + rw / 2,
             y,
         })
@@ -468,7 +512,7 @@ fn slider_cancel_keeps_last_value_and_releases() {
         (45.0..=55.0).contains(&at_half),
         "valor central ~50: {at_half}"
     );
-    runtime.dispatch(Event::PointerCancel).unwrap();
+    runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }).unwrap();
     assert_eq!(
         slider_value(&runtime),
         at_half,
@@ -601,6 +645,10 @@ fn gallery_interactive_screen_drives_real_controls() {
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x,
             y,
         })
@@ -609,6 +657,10 @@ fn gallery_interactive_screen_drives_real_controls() {
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rect.0 + rect.2,
             y,
         })
@@ -616,6 +668,10 @@ fn gallery_interactive_screen_drives_real_controls() {
     runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),
             x: rect.0 + rect.2,
             y,
         })
@@ -675,6 +731,10 @@ fn slider_drag_wins_over_scroll_and_scroll_wins_outside() {
         runtime
             .dispatch(Event::PointerDown {
                 button: PointerButton::Primary,
+                pointer: kairux::runtime::PointerId::PRIMARY,
+                device: kairux::runtime::PointerDevice::Mouse,
+                time_us: 0,
+                modifiers: Default::default(),
                 x,
                 y,
             })
@@ -684,6 +744,10 @@ fn slider_drag_wins_over_scroll_and_scroll_wins_outside() {
         runtime
             .dispatch(Event::PointerMove {
                 button: PointerButton::Primary,
+                pointer: kairux::runtime::PointerId::PRIMARY,
+                device: kairux::runtime::PointerDevice::Mouse,
+                time_us: 0,
+                modifiers: Default::default(),
                 x,
                 y,
             })
@@ -693,6 +757,10 @@ fn slider_drag_wins_over_scroll_and_scroll_wins_outside() {
         runtime
             .dispatch(Event::PointerUp {
                 button: PointerButton::Primary,
+                pointer: kairux::runtime::PointerId::PRIMARY,
+                device: kairux::runtime::PointerDevice::Mouse,
+                time_us: 0,
+                modifiers: Default::default(),
                 x,
                 y,
             })

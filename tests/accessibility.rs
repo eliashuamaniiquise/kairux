@@ -681,6 +681,8 @@ fn tooltip_appears_after_hover_delay_and_rests() {
             x,
             y,
             device: PointerDevice::Mouse,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
         })
         .unwrap();
     // Too early: no bubble yet on the next tick.

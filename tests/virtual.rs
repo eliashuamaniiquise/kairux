@@ -510,7 +510,10 @@ fn capture_is_not_transferred_when_row_identity_changes() {
     runtime
         .dispatch(Event::PointerDown {
             button: kairux::runtime::PointerButton::Primary,
-            x,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),            x,
             y,
         })
         .unwrap();
@@ -518,7 +521,10 @@ fn capture_is_not_transferred_when_row_identity_changes() {
     runtime
         .dispatch(Event::PointerMove {
             button: kairux::runtime::PointerButton::Primary,
-            x: rect.0 + rect.2 - 1,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),            x: rect.0 + rect.2 - 1,
             y,
         })
         .unwrap();
@@ -538,7 +544,10 @@ fn capture_is_not_transferred_when_row_identity_changes() {
     runtime
         .dispatch(Event::PointerMove {
             button: kairux::runtime::PointerButton::Primary,
-            x: rect.0,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),            x: rect.0,
             y,
         })
         .unwrap();
@@ -547,7 +556,10 @@ fn capture_is_not_transferred_when_row_identity_changes() {
     runtime
         .dispatch(Event::PointerUp {
             button: kairux::runtime::PointerButton::Primary,
-            x: rect.0,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),            x: rect.0,
             y,
         })
         .unwrap();
@@ -565,7 +577,10 @@ fn pause_during_capture_releases_without_transfer() {
     runtime
         .dispatch(Event::PointerDown {
             button: kairux::runtime::PointerButton::Primary,
-            x,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),            x,
             y,
         })
         .unwrap();
@@ -575,7 +590,10 @@ fn pause_during_capture_releases_without_transfer() {
     runtime
         .dispatch(Event::PointerMove {
             button: kairux::runtime::PointerButton::Primary,
-            x: 0,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: 0,
+            modifiers: Default::default(),            x: 0,
             y,
         })
         .unwrap();
