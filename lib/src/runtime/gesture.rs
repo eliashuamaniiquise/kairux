@@ -615,7 +615,7 @@ impl VelocityTracker {
             s_tx += dt * (x - mean_x);
             s_ty += dt * (y - mean_y);
         }
-        if !(s_tt > 0.0) {
+        if s_tt.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             return (0.0, 0.0);
         }
         let sanitize = |v: f64| {

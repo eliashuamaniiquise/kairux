@@ -240,8 +240,10 @@ fn long_press_is_cancelled_by_movement_beyond_slop() {
     assert!(log.lock().unwrap().is_empty(), "rejected long press and tap stay silent");
 }
 
+type PanLog = Arc<Mutex<Vec<(String, (f32, f32), (f32, f32), (f32, f32))>>>;
+
 struct PanApp {
-    events: Arc<Mutex<Vec<(String, (f32, f32), (f32, f32), (f32, f32))>>>,
+    events: PanLog,
 }
 
 impl Application for PanApp {

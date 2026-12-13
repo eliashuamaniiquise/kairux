@@ -102,6 +102,7 @@ pub(crate) struct DetectorKinds {
 ///         .build(ctx)
 /// }
 /// ```
+#[derive(Default)]
 pub struct GestureDetector {
     key: Option<WidgetKey>,
     child: Option<View>,
@@ -128,27 +129,7 @@ const DEFAULT_KEY_NAME: &str = "gesture-detector";
 
 impl GestureDetector {
     pub fn new() -> Self {
-        Self {
-            key: None,
-            child: None,
-            on_tap: None,
-            on_double_tap: None,
-            on_long_press: None,
-            on_drag_start: None,
-            on_drag_update: None,
-            on_drag_end: None,
-            on_pan_start: None,
-            on_pan_update: None,
-            on_pan_end: None,
-            on_scale_start: None,
-            on_scale_update: None,
-            on_scale_end: None,
-            on_rotation_start: None,
-            on_rotation_update: None,
-            on_rotation_end: None,
-            on_cancel: None,
-            long_press_duration: None,
-        }
+        Self::default()
     }
 
     /// Explicit detector identity (required for several instances

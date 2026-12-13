@@ -6,6 +6,9 @@
 use super::gesture;
 use super::*;
 
+/// Sequence data copied out of the arena borrow during a move.
+type CopiedSequence = (bool, (usize, usize), (usize, usize), (f32, f32));
+
 impl<A: Application> Runtime<A> {
     fn execute_focus_command(&mut self, command: FocusCommand) -> Result<bool, FocusError> {
         match command {
@@ -958,7 +961,7 @@ impl<A: Application> Runtime<A> {
             Ignore,
         }
         // Copies needed after the sequence borrow ends.
-        let copied: (bool, (usize, usize), (usize, usize), (f32, f32));
+        let copied: CopiedSequence;
         let action = {
             let Some(sequence) = self.sequences.get_mut(&pointer) else {
                 return if pointer == PointerId::PRIMARY {
