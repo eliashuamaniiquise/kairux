@@ -322,8 +322,9 @@ pub type Insets = WindowInsets;
 /// directly. The macro parser will *reject* negative/NaN
 /// literals at compile time; the clamping here is the
 /// programmatic-API defense.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Length {
+    #[default]
     Auto,
     Fixed(f32),
     Fill,
@@ -374,12 +375,6 @@ impl Length {
                 None => intrinsic,
             },
         }
-    }
-}
-
-impl Default for Length {
-    fn default() -> Self {
-        Self::Auto
     }
 }
 

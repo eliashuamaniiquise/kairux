@@ -220,7 +220,7 @@ impl VirtualList {
         )
     }
 
-    pub fn build(mut self, ctx: &mut BuildContext) -> View {
+    pub fn build(self, ctx: &mut BuildContext) -> View {
         // LAY-16 (Phase M03): explicit height wins; flex
         // lists take their measured allotment through the
         // LayoutBuilder constraint pass (probe key derives
