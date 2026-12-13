@@ -279,6 +279,34 @@ impl BuildContext<'_> {
         view
     }
 
+    /// Every declared gesture detector must be mounted exactly once
+    /// in the built subtree, and no stale detector marker may appear
+    /// (M05.2).
+    pub(super) fn validate_detectors_mounted(&self, root: &View) -> Result<(), StateError> {
+        let mut markers = Vec::new();
+        root.collect_gesture_detectors(&mut markers);
+        for registration in &self.staged_detectors {
+            if markers
+                .iter()
+                .filter(|marker| *marker == &registration.key)
+                .count()
+                != 1
+            {
+                return Err(StateError::DetectorNotMounted(registration.key.clone()));
+            }
+        }
+        for marker in &markers {
+            if !self
+                .staged_detectors
+                .iter()
+                .any(|registration| &registration.key == marker)
+            {
+                return Err(StateError::DetectorNotMounted(marker.clone()));
+            }
+        }
+        Ok(())
+    }
+
     /// Every declared boundary must be mounted exactly once in the built
     /// subtree, and no stale boundary marker may appear (M04.3).
     pub(super) fn validate_retained_mounted(&self, root: &View) -> Result<(), StateError> {

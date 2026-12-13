@@ -720,6 +720,7 @@ impl<A: Application> Runtime<A> {
         if !self.is_active() {
             return (false, false);
         }
+        let host_now = self.note_host_time(time_us);
         // A duplicate down for a live id restarts that contact
         // (legacy press-at-point callers rely on re-pressing):
         // drop the stale sequence without touching Frame state.
@@ -727,7 +728,8 @@ impl<A: Application> Runtime<A> {
         if self.sequences.len() >= gesture::MAX_ACTIVE_CONTACTS {
             return (false, false);
         }
-        let is_primary = !self.sequences.values().any(|sequence| sequence.is_primary);
+        let is_primary =
+            !self.sequences.values().any(|sequence| sequence.is_primary);
         let pressed_button = self.frame.button_at(x, y);
         let has_binding = pressed_button.is_some_and(|id| {
             self.pointer_bindings
@@ -735,20 +737,59 @@ impl<A: Application> Runtime<A> {
                 .any(|binding| binding.id() == id)
         });
         let has_scroll = !self.frame.scroll_areas_at(x, y).is_empty();
+        let detector_keys = self.frame.detectors_at(x, y);
         let mut participants: Vec<Box<dyn gesture::GestureRecognizer>> = Vec::new();
         if let Some(id) = pressed_button
             && has_binding
         {
             participants.push(Box::new(gesture::AxisDragRecognizer::new(id)));
         }
-        if has_scroll {
-            participants.push(Box::new(gesture::VerticalScrollRecognizer::new()));
-        }
         if let Some(id) = pressed_button
             && !has_binding
         {
             participants.push(Box::new(gesture::TapRecognizer::new(id)));
         }
+        // Detector participants, innermost detector first (M05.2).
+        for key in &detector_keys {
+            let Some(registration) = self.detectors.get(key) else {
+                continue;
+            };
+            let kinds = registration.kinds;
+            if kinds.long_press {
+                let duration_us = kinds
+                    .long_press_duration
+                    .map(|duration| duration.as_micros() as u64)
+                    .unwrap_or(gesture::DEFAULT_LONG_PRESS_US);
+                participants.push(Box::new(gesture::LongPressRecognizer::new(
+                    key.clone(),
+                    host_now.saturating_add(duration_us),
+                )));
+            }
+            if kinds.pan {
+                participants.push(Box::new(gesture::PanRecognizer::new(key.clone())));
+            }
+            if kinds.drag {
+                participants.push(Box::new(gesture::DetectorDragRecognizer::new(
+                    key.clone(),
+                    gesture::DragAxis::Both,
+                )));
+            }
+            if kinds.scale || kinds.rotation {
+                participants.push(Box::new(gesture::CollectiveProbeRecognizer::new(
+                    key.clone(),
+                )));
+            }
+            if kinds.tap || kinds.double_tap {
+                participants.push(Box::new(gesture::TapRecognizer::for_detector(
+                    key.clone(),
+                )));
+            }
+        }
+        if has_scroll {
+            participants.push(Box::new(gesture::VerticalScrollRecognizer::new()));
+        }
+        let mut velocity = gesture::VelocityTracker::new();
+        velocity.push(host_now, x as f64, y as f64);
         self.sequences.insert(
             pointer,
             gesture::PointerSequence {
@@ -756,12 +797,54 @@ impl<A: Application> Runtime<A> {
                 device,
                 is_primary,
                 start: (x, y),
-                start_time_us: time_us,
+                start_time_us: host_now,
                 last: (x, y),
                 arena: gesture::GestureArena::new(participants),
                 winner_counted: false,
+                detectors: detector_keys,
+                velocity,
             },
         );
+        // Collective formation (ADR-017): a second pending contact
+        // sharing a scale/rotation detector rejects both arenas.
+        if !is_primary
+            && let Some((other, detector_key)) = self.find_collective_partner(pointer)
+        {
+            let positions = [
+                self.sequences[&other].last,
+                self.sequences[&pointer].last,
+            ];
+            let (span, angle) = gesture::span_and_angle(
+                (positions[0].0 as f64, positions[0].1 as f64),
+                (positions[1].0 as f64, positions[1].1 as f64),
+            );
+            let focal = (
+                (positions[0].0 as f64 + positions[1].0 as f64) / 2.0,
+                (positions[0].1 as f64 + positions[1].1 as f64) / 2.0,
+            );
+            self.collective = Some(gesture::CollectiveGesture {
+                detector: detector_key,
+                contacts: [other, pointer],
+                start_focal: focal,
+                last_focal: focal,
+                initial_span: span,
+                initial_angle: angle,
+                last_angle: angle,
+                accumulated_rotation: 0.0,
+                // Starts fire on the first collective move (ADR-017).
+                started: false,
+            });
+            let mut newly_rejected = 0usize;
+            for id in [other, pointer] {
+                if let Some(sequence) = self.sequences.get_mut(&id) {
+                    newly_rejected += sequence.arena.reject_all();
+                }
+            }
+            self.rejected_gestures += newly_rejected as u64;
+            self.capture_session = None;
+            let cleared = self.frame.pointer_cancel();
+            return (cleared, false);
+        }
         if !is_primary {
             return (false, false);
         }
@@ -846,21 +929,36 @@ impl<A: Application> Runtime<A> {
         x: usize,
         y: usize,
         pointer: PointerId,
-        _device: PointerDevice,
-        _time_us: u64,
+        device: PointerDevice,
+        time_us: u64,
         _modifiers: KeyModifiers,
     ) -> (bool, bool) {
         if !self.is_active() {
             return (false, false);
+        }
+        let host_now = self.note_host_time(time_us);
+        if self
+            .collective
+            .as_ref()
+            .is_some_and(|collective| collective.contains(pointer))
+        {
+            return self.handle_collective_move(x, y, pointer, device, host_now);
         }
         enum Action {
             ScrollFirst,
             ScrollDelta(i64),
             Drag,
             ProvisionalDrag,
+            DetectorFire {
+                detector: WidgetKey,
+                kind: gesture::RecognizerKind,
+                first: bool,
+            },
             RejectAll,
             Ignore,
         }
+        // Copies needed after the sequence borrow ends.
+        let copied: (bool, (usize, usize), (usize, usize), (f32, f32));
         let action = {
             let Some(sequence) = self.sequences.get_mut(&pointer) else {
                 return if pointer == PointerId::PRIMARY {
@@ -876,6 +974,9 @@ impl<A: Application> Runtime<A> {
                 slop_logical_px: self.touch_slop_logical_px,
             };
             let dy = y as i64 - snapshot.last.1 as i64;
+            sequence.velocity.push(host_now, x as f64, y as f64);
+            let velocity = sequence.velocity.estimate();
+            copied = (sequence.is_primary, sequence.start, sequence.last, velocity);
             let (outcome, newly_rejected) = sequence.arena.on_move(&snapshot);
             sequence.last = (x, y);
             self.rejected_gestures += newly_rejected as u64;
@@ -895,7 +996,18 @@ impl<A: Application> Runtime<A> {
                             }
                         }
                         gesture::RecognizerKind::AxisDrag => Action::Drag,
-                        gesture::RecognizerKind::Tap => Action::Ignore,
+                        gesture::RecognizerKind::DetectorDrag
+                        | gesture::RecognizerKind::Pan => {
+                            match sequence.arena.detector_at(index) {
+                                Some(detector) => Action::DetectorFire {
+                                    detector,
+                                    kind: sequence.arena.kind_at(index),
+                                    first,
+                                },
+                                None => Action::Ignore,
+                            }
+                        }
+                        _ => Action::Ignore,
                     }
                 }
                 gesture::ArenaMove::RejectedAll => Action::RejectAll,
@@ -908,10 +1020,7 @@ impl<A: Application> Runtime<A> {
                 }
             }
         };
-        let is_primary = self
-            .sequences
-            .get(&pointer)
-            .is_some_and(|sequence| sequence.is_primary);
+        let (is_primary, start, last_before, velocity) = copied;
         match action {
             Action::ScrollFirst => {
                 if !is_primary {
@@ -924,11 +1033,10 @@ impl<A: Application> Runtime<A> {
                 if !is_primary || dy == 0 {
                     return (false, false);
                 }
-                let anchor = self.sequences[&pointer].start;
                 // Finger-follow sign: dragging up (dy < 0) increases
                 // the offset, exactly like the pre-arena Android
                 // translator's negated delta.
-                self.apply_scroll_at(anchor.0, anchor.1, dy.saturating_neg() as isize)
+                self.apply_scroll_at(start.0, start.1, dy.saturating_neg() as isize)
             }
             Action::Drag | Action::ProvisionalDrag => {
                 if is_primary {
@@ -937,13 +1045,60 @@ impl<A: Application> Runtime<A> {
                     (false, false)
                 }
             }
+            Action::DetectorFire {
+                detector,
+                kind,
+                first,
+            } => {
+                if !is_primary {
+                    return (false, false);
+                }
+                let event = self.make_gesture_event(
+                    pointer,
+                    device,
+                    start,
+                    (x, y),
+                    last_before,
+                    velocity,
+                    host_now,
+                    1.0,
+                    0.0,
+                    0.0,
+                    1,
+                );
+                let callback_kind = match (kind, first) {
+                    (gesture::RecognizerKind::DetectorDrag, true) => {
+                        GestureCallbackKind::DragStart
+                    }
+                    (gesture::RecognizerKind::DetectorDrag, false) => {
+                        GestureCallbackKind::DragUpdate
+                    }
+                    (_, true) => GestureCallbackKind::PanStart,
+                    (_, false) => GestureCallbackKind::PanUpdate,
+                };
+                self.fire_gesture_callback(&detector, callback_kind, &event);
+                let (render, rebuilt) = self.after_gesture_callbacks();
+                (render, rebuilt)
+            }
             Action::RejectAll => {
+                let detectors = self
+                    .sequences
+                    .get(&pointer)
+                    .map(|sequence| sequence.detectors.clone())
+                    .unwrap_or_default();
+                let mut render = false;
                 if is_primary {
                     self.capture_session = None;
-                    (self.frame.pointer_cancel(), false)
-                } else {
-                    (false, false)
+                    render = self.frame.pointer_cancel();
                 }
+                // A failed second tap releases the deferred single tap.
+                if is_primary
+                    && self.fire_deferred_single_tap_if_matches(&detectors)
+                {
+                    let (callback_render, rebuilt) = self.after_gesture_callbacks();
+                    return (render || callback_render, rebuilt);
+                }
+                (render, false)
             }
             Action::Ignore => (false, false),
         }
@@ -1022,12 +1177,13 @@ impl<A: Application> Runtime<A> {
         y: usize,
         pointer: PointerId,
         _device: PointerDevice,
-        _time_us: u64,
+        time_us: u64,
         _modifiers: KeyModifiers,
     ) -> (bool, bool) {
         if !self.is_active() {
             return (false, false);
         }
+        let host_now = self.note_host_time(time_us);
         let Some(sequence) = self.sequences.remove(&pointer) else {
             return if pointer == PointerId::PRIMARY {
                 self.pointer_up_legacy(x, y)
@@ -1035,16 +1191,74 @@ impl<A: Application> Runtime<A> {
                 (false, false)
             };
         };
+        if self
+            .collective
+            .as_ref()
+            .is_some_and(|collective| collective.contains(pointer))
+        {
+            return self.end_collective_at(x, y, host_now, false);
+        }
         if !sequence.is_primary {
             return (false, false);
         }
+        let start = sequence.start;
+        let last_before = sequence.last;
+        let velocity = sequence.velocity.estimate();
+        let device = sequence.device;
         let mut sequence = sequence;
-        if sequence.arena.on_up().is_some() {
+        if let Some(index) = sequence.arena.on_up() {
             self.accepted_gestures += 1;
+            if let Some(gesture::TapTarget::Detector(detector)) =
+                sequence.arena.tap_target_at(index)
+            {
+                return self.finish_detector_tap(
+                    &detector,
+                    pointer,
+                    device,
+                    start,
+                    last_before,
+                    (x, y),
+                    velocity,
+                    host_now,
+                );
+            }
             return self.pointer_up_legacy(x, y);
         }
         match sequence.arena.winner_kind() {
             Some(gesture::RecognizerKind::AxisDrag) => self.pointer_up_captured(x, y),
+            Some(
+                kind @ (gesture::RecognizerKind::DetectorDrag
+                | gesture::RecognizerKind::Pan),
+            ) => {
+                let winner = sequence.arena.winner().expect("winner kind implies index");
+                let detector = sequence.arena.detector_at(winner);
+                self.capture_session = None;
+                let was_pressed = self.frame.pressed_button().is_some();
+                self.frame.pointer_up(x, y);
+                if let Some(detector) = detector {
+                    let event = self.make_gesture_event(
+                        pointer,
+                        device,
+                        start,
+                        (x, y),
+                        last_before,
+                        velocity,
+                        host_now,
+                        1.0,
+                        0.0,
+                        0.0,
+                        1,
+                    );
+                    let callback_kind = if kind == gesture::RecognizerKind::DetectorDrag {
+                        GestureCallbackKind::DragEnd
+                    } else {
+                        GestureCallbackKind::PanEnd
+                    };
+                    self.fire_gesture_callback(&detector, callback_kind, &event);
+                }
+                let (render, rebuilt) = self.after_gesture_callbacks();
+                (was_pressed || render, rebuilt)
+            }
             _ => {
                 self.capture_session = None;
                 let was_pressed = self.frame.pressed_button().is_some();
@@ -1169,11 +1383,63 @@ impl<A: Application> Runtime<A> {
                 false
             };
         };
+        let cancel_fire = if sequence.is_primary {
+            match sequence.arena.winner_kind() {
+                Some(
+                    kind @ (gesture::RecognizerKind::DetectorDrag
+                    | gesture::RecognizerKind::Pan),
+                ) => sequence
+                    .arena
+                    .winner()
+                    .and_then(|index| sequence.arena.detector_at(index))
+                    .map(|detector| (detector, kind)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (cancel_start, cancel_last, cancel_velocity, cancel_device) = (
+            sequence.start,
+            sequence.last,
+            sequence.velocity.estimate(),
+            sequence.device,
+        );
         sequence.arena.on_cancel();
         self.cancelled_pointer_sequences += 1;
+        if let Some((detector, _kind)) = cancel_fire {
+            let event = self.make_gesture_event(
+                pointer,
+                cancel_device,
+                cancel_start,
+                cancel_last,
+                cancel_last,
+                cancel_velocity,
+                self.host_now_us(self.now_hint),
+                1.0,
+                0.0,
+                0.0,
+                1,
+            );
+            self.fire_gesture_callback(&detector, GestureCallbackKind::Cancel, &event);
+        }
+        if self
+            .collective
+            .as_ref()
+            .is_some_and(|collective| collective.contains(pointer))
+        {
+            let (x, y) = sequence.last;
+            let host_now = self.host_now_us(self.now_hint);
+            let _ = self.end_collective_at(x, y, host_now, true);
+        }
         if sequence.is_primary {
             self.capture_session = None;
-            self.frame.pointer_cancel()
+            let cleared = self.frame.pointer_cancel();
+            // A cancelled second tap releases the deferred single tap.
+            let fired = self.fire_deferred_single_tap_if_matches(&sequence.detectors);
+            if fired {
+                let _ = self.after_gesture_callbacks();
+            }
+            cleared
         } else {
             false
         }
@@ -1266,5 +1532,508 @@ impl<A: Application> Runtime<A> {
     /// Cumulative cancelled pointer sequences (M05.1 diagnostics).
     pub fn cancelled_pointer_sequences(&self) -> u64 {
         self.cancelled_pointer_sequences
+    }
+}
+
+impl<A: Application> Runtime<A> {
+    /// Anchors the host monotonic clock (M05.2 ADR-016): returns the
+    /// unwrapped host time in microseconds for this event. X11-scale
+    /// 32-bit millisecond wraparound is unwrapped by the half-range
+    /// rule; `time_us = 0` (legacy constructors) never moves the anchor.
+    pub(super) fn note_host_time(&mut self, raw_us: u64) -> u64 {
+        if raw_us == 0 {
+            return self.host_now_us(Instant::now());
+        }
+        if let Some(last_raw) = self.host_last_raw_us
+            && raw_us < last_raw
+            && last_raw.saturating_sub(raw_us) > (1u64 << 31) * 1_000
+        {
+            self.host_wrap_epoch_us = self
+                .host_wrap_epoch_us
+                .saturating_add((1u64 << 32) * 1_000);
+        }
+        let unwrapped = self.host_wrap_epoch_us.saturating_add(raw_us);
+        self.host_last_raw_us = Some(raw_us);
+        self.host_anchor = Some((unwrapped, Instant::now()));
+        unwrapped
+    }
+
+    /// Current host-clock estimate in unwrapped microseconds.
+    pub(super) fn host_now_us(&self, now: Instant) -> u64 {
+        match self.host_anchor {
+            Some((host_at_anchor, anchor_instant)) => host_at_anchor
+                .saturating_add(now.saturating_duration_since(anchor_instant).as_micros() as u64),
+            None => now.duration_since(self.clock_epoch).as_micros() as u64,
+        }
+    }
+
+    /// Builds the typed event delivered to gesture callbacks.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn make_gesture_event(
+        &self,
+        pointer: PointerId,
+        device: PointerDevice,
+        start: (usize, usize),
+        position: (usize, usize),
+        last_before: (usize, usize),
+        velocity: (f32, f32),
+        time_us: u64,
+        scale: f32,
+        rotation: f32,
+        rotation_delta: f32,
+        contact_count: usize,
+    ) -> GestureEvent {
+        GestureEvent {
+            pointer,
+            device,
+            position: (position.0 as f32, position.1 as f32),
+            start_position: (start.0 as f32, start.1 as f32),
+            delta: (
+                position.0 as f32 - last_before.0 as f32,
+                position.1 as f32 - last_before.1 as f32,
+            ),
+            total_displacement: (
+                position.0 as f32 - start.0 as f32,
+                position.1 as f32 - start.1 as f32,
+            ),
+            velocity,
+            time_us,
+            scale,
+            rotation,
+            rotation_delta,
+            contact_count,
+        }
+    }
+
+    /// Fires one detector callback if its binding is still registered.
+    pub(super) fn fire_gesture_callback(
+        &mut self,
+        detector: &WidgetKey,
+        kind: GestureCallbackKind,
+        event: &GestureEvent,
+    ) -> bool {
+        let Some(position) = self
+            .gesture_bindings
+            .iter()
+            .position(|binding| &binding.detector == detector && binding.kind == kind)
+        else {
+            return false;
+        };
+        self.gesture_bindings[position].invoke(event)
+    }
+
+    /// After firing callbacks: a pending rebuild request runs the
+    /// coalesced rebuild exactly like a changed click does.
+    pub(super) fn after_gesture_callbacks(&mut self) -> (bool, bool) {
+        match self.pending_now() {
+            Invalidation::Rebuild => {
+                let rebuilt = self.rebuild_after_click();
+                (true, rebuilt)
+            }
+            Invalidation::Paint => (true, false),
+            Invalidation::None => (false, false),
+        }
+    }
+
+    /// Fires a parked single tap when this sequence belonged to its
+    /// detector (failed second attempt, ADR-015).
+    pub(super) fn fire_deferred_single_tap_if_matches(&mut self, detectors: &[WidgetKey]) -> bool {
+        let Some(pending) = &self.pending_double_tap else {
+            return false;
+        };
+        if !detectors.contains(&pending.detector) {
+            return false;
+        }
+        let pending = self.pending_double_tap.take().expect("checked above");
+        self.fire_gesture_callback(&pending.detector, GestureCallbackKind::Tap, &pending.event)
+    }
+
+    /// Detector-tap release resolution (ADR-015): immediate single
+    /// tap, parked first tap, or accepted double tap.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_detector_tap(
+        &mut self,
+        detector: &WidgetKey,
+        pointer: PointerId,
+        device: PointerDevice,
+        start: (usize, usize),
+        last_before: (usize, usize),
+        position: (usize, usize),
+        velocity: (f32, f32),
+        host_now: u64,
+    ) -> (bool, bool) {
+        self.capture_session = None;
+        self.frame.pointer_up(position.0, position.1);
+        let event = self.make_gesture_event(
+            pointer,
+            device,
+            start,
+            position,
+            last_before,
+            velocity,
+            host_now,
+            1.0,
+            0.0,
+            0.0,
+            1,
+        );
+        let registration = self.detectors.get(detector).cloned();
+        let Some(registration) = registration else {
+            return (true, false);
+        };
+        if registration.kinds.double_tap {
+            let slop = self.touch_slop_logical_px.max(0.0) * 2.0;
+            let matched = self.pending_double_tap.as_ref().is_some_and(|pending| {
+                pending.detector == *detector
+                    && host_now <= pending.expires_us
+                    && {
+                        let dx = position.0 as f32 - pending.position.0 as f32;
+                        let dy = position.1 as f32 - pending.position.1 as f32;
+                        dx * dx + dy * dy <= slop * slop
+                    }
+            });
+            if matched {
+                self.pending_double_tap = None;
+                self.fire_gesture_callback(detector, GestureCallbackKind::DoubleTap, &event);
+                let (render, rebuilt) = self.after_gesture_callbacks();
+                return (true || render, rebuilt);
+            }
+            if let Some(old) = self.pending_double_tap.take() {
+                let old_event = old.event.clone();
+                self.fire_gesture_callback(detector, GestureCallbackKind::Tap, &old_event);
+            }
+            self.pending_double_tap = Some(gesture::PendingDoubleTap {
+                detector: detector.clone(),
+                position,
+                expires_us: host_now.saturating_add(self.double_tap_interval_us),
+                event,
+            });
+            let (render, rebuilt) = self.after_gesture_callbacks();
+            return (true || render, rebuilt);
+        }
+        if registration.kinds.tap {
+            self.fire_gesture_callback(detector, GestureCallbackKind::Tap, &event);
+        }
+        let (render, rebuilt) = self.after_gesture_callbacks();
+        (true || render, rebuilt)
+    }
+
+    /// Collective move (ADR-017): updates member geometry and fires
+    /// scale/rotation callbacks. Returns the dispatch outcome.
+    pub(super) fn handle_collective_move(
+        &mut self,
+        x: usize,
+        y: usize,
+        pointer: PointerId,
+        _device: PointerDevice,
+        host_now: u64,
+    ) -> (bool, bool) {
+        // Record the new position and velocity sample for this contact.
+        let velocity = {
+            let Some(sequence) = self.sequences.get_mut(&pointer) else {
+                return (false, false);
+            };
+            sequence.velocity.push(host_now, x as f64, y as f64);
+            sequence.last = (x, y);
+            sequence.velocity.estimate()
+        };
+        let (detector, contacts) = match &self.collective {
+            Some(collective) => (collective.detector.clone(), collective.contacts),
+            None => return (false, false),
+        };
+        let (a, b) = (
+            self.sequences[&contacts[0]].last,
+            self.sequences[&contacts[1]].last,
+        );
+        let (span, angle) = gesture::span_and_angle(
+            (a.0 as f64, a.1 as f64),
+            (b.0 as f64, b.1 as f64),
+        );
+        let focal = ((a.0 as f64 + b.0 as f64) / 2.0, (a.1 as f64 + b.1 as f64) / 2.0);
+        let registration = self.detectors.get(&detector).cloned();
+        let Some(registration) = registration else {
+            self.collective = None;
+            return (false, false);
+        };
+        let primary_device = self.sequences[&contacts[0]].device;
+        let (just_started, scale, rotation, rotation_delta, last_focal, start_focal) = {
+            let collective = self.collective.as_mut().expect("checked above");
+            if !collective.started {
+                if span <= 0.0 {
+                    return (false, false);
+                }
+                // Rebase only a degenerate (zero-span) formation; a
+                // normal formation keeps its initial geometry so the
+                // first update reports true relative scale/rotation.
+                if collective.initial_span <= 0.0 {
+                    collective.initial_span = span;
+                    collective.initial_angle = angle;
+                    collective.last_angle = angle;
+                    collective.accumulated_rotation = 0.0;
+                }
+                collective.started = true;
+                // Rotation travelled since formation belongs to the
+                // start event's accumulated value.
+                let first_delta = gesture::wrapped_angle_delta(collective.last_angle, angle);
+                collective.last_angle = angle;
+                collective.accumulated_rotation += first_delta;
+                let start_scale = (span / collective.initial_span) as f32;
+                let start_rotation = collective.accumulated_rotation as f32;
+                (
+                    true,
+                    start_scale,
+                    start_rotation,
+                    0.0f32,
+                    collective.last_focal,
+                    collective.start_focal,
+                )
+            } else {
+                let delta = gesture::wrapped_angle_delta(collective.last_angle, angle);
+                collective.last_angle = angle;
+                collective.accumulated_rotation += delta;
+                let previous_focal = collective.last_focal;
+                collective.last_focal = focal;
+                (
+                    false,
+                    (span / collective.initial_span) as f32,
+                    collective.accumulated_rotation as f32,
+                    delta as f32,
+                    previous_focal,
+                    collective.start_focal,
+                )
+            }
+        };
+        let event = GestureEvent {
+            pointer: contacts[0],
+            device: primary_device,
+            position: (focal.0 as f32, focal.1 as f32),
+            start_position: (start_focal.0 as f32, start_focal.1 as f32),
+            delta: (
+                focal.0 as f32 - last_focal.0 as f32,
+                focal.1 as f32 - last_focal.1 as f32,
+            ),
+            total_displacement: (
+                focal.0 as f32 - start_focal.0 as f32,
+                focal.1 as f32 - start_focal.1 as f32,
+            ),
+            velocity,
+            time_us: host_now,
+            scale,
+            rotation,
+            rotation_delta,
+            contact_count: 2,
+        };
+        if just_started {
+            if registration.kinds.scale {
+                self.fire_gesture_callback(&detector, GestureCallbackKind::ScaleStart, &event);
+            }
+            if registration.kinds.rotation {
+                self.fire_gesture_callback(&detector, GestureCallbackKind::RotationStart, &event);
+            }
+        } else {
+            if registration.kinds.scale {
+                self.fire_gesture_callback(&detector, GestureCallbackKind::ScaleUpdate, &event);
+            }
+            if registration.kinds.rotation {
+                self.fire_gesture_callback(&detector, GestureCallbackKind::RotationUpdate, &event);
+            }
+        }
+        self.after_gesture_callbacks()
+    }
+
+    /// Ends the collective gesture (member up or cancel): fires end
+    /// callbacks once when started, or the cancel callback instead.
+    pub(super) fn end_collective_at(
+        &mut self,
+        x: usize,
+        y: usize,
+        host_now: u64,
+        cancelled: bool,
+    ) -> (bool, bool) {
+        let Some(collective) = self.collective.take() else {
+            return (false, false);
+        };
+        if !collective.started {
+            return (false, false);
+        }
+        let detector = collective.detector.clone();
+        let registration = self.detectors.get(&detector).cloned();
+        let Some(registration) = registration else {
+            return (false, false);
+        };
+        let a = self
+            .sequences
+            .get(&collective.contacts[0])
+            .map(|sequence| sequence.last)
+            .unwrap_or((x, y));
+        let b = self
+            .sequences
+            .get(&collective.contacts[1])
+            .map(|sequence| sequence.last)
+            .unwrap_or((x, y));
+        let (span, _angle) = gesture::span_and_angle(
+            (a.0 as f64, a.1 as f64),
+            (b.0 as f64, b.1 as f64),
+        );
+        let scale = if collective.initial_span > 0.0 {
+            (span / collective.initial_span) as f32
+        } else {
+            1.0
+        };
+        let event = GestureEvent {
+            pointer: collective.contacts[0],
+            device: self
+                .sequences
+                .get(&collective.contacts[0])
+                .map(|sequence| sequence.device)
+                .unwrap_or(PointerDevice::Unknown),
+            position: (x as f32, y as f32),
+            start_position: (collective.start_focal.0 as f32, collective.start_focal.1 as f32),
+            delta: (0.0, 0.0),
+            total_displacement: (
+                collective.last_focal.0 as f32 - collective.start_focal.0 as f32,
+                collective.last_focal.1 as f32 - collective.start_focal.1 as f32,
+            ),
+            velocity: (0.0, 0.0),
+            time_us: host_now,
+            scale,
+            rotation: collective.accumulated_rotation as f32,
+            rotation_delta: 0.0,
+            contact_count: 2,
+        };
+        if cancelled {
+            self.fire_gesture_callback(&detector, GestureCallbackKind::Cancel, &event);
+        } else {
+            if registration.kinds.scale {
+                self.fire_gesture_callback(&detector, GestureCallbackKind::ScaleEnd, &event);
+            }
+            if registration.kinds.rotation {
+                self.fire_gesture_callback(&detector, GestureCallbackKind::RotationEnd, &event);
+            }
+        }
+        self.after_gesture_callbacks()
+    }
+
+    /// Finds a collective partner for a freshly-down contact:
+    /// another pending contact sharing a scale/rotation detector.
+    pub(super) fn find_collective_partner(
+        &self,
+        new_pointer: PointerId,
+    ) -> Option<(PointerId, WidgetKey)> {
+        let new_sequence = self.sequences.get(&new_pointer)?;
+        if new_sequence.arena.winner().is_some() {
+            return None;
+        }
+        for (other_id, other) in &self.sequences {
+            if *other_id == new_pointer || other.arena.winner().is_some() {
+                continue;
+            }
+            for key in &new_sequence.detectors {
+                if other.detectors.contains(key)
+                    && self
+                        .detectors
+                        .get(key)
+                        .is_some_and(|registration| {
+                            registration.kinds.scale || registration.kinds.rotation
+                        })
+                {
+                    return Some((*other_id, key.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    /// Nearest gesture deadline wait from `now` (double-tap expiry
+    /// and long-press deadlines), for `frame_wait` (ADR-016).
+    pub(super) fn next_gesture_deadline_wait(&self, now: Instant) -> Option<Duration> {
+        let host_now = self.host_now_us(now);
+        let mut nearest: Option<u64> = None;
+        if let Some(pending) = &self.pending_double_tap {
+            nearest = Some(pending.expires_us);
+        }
+        for sequence in self.sequences.values() {
+            for key in &sequence.detectors {
+                if let Some(deadline) = sequence.arena.pending_long_press(key) {
+                    nearest = Some(nearest.map_or(deadline, |current| current.min(deadline)));
+                }
+            }
+        }
+        let deadline = nearest?;
+        Some(Duration::from_micros(deadline.saturating_sub(host_now)))
+    }
+
+    /// Fires due gesture deadlines at `tick` (ADR-015/016): expired
+    /// double-tap windows release their deferred single tap, and due
+    /// long presses claim their arena and fire once.
+    pub(super) fn process_gesture_deadlines(&mut self, now: Instant) {
+        let host_now = self.host_now_us(now);
+        if let Some(pending) = &self.pending_double_tap
+            && host_now >= pending.expires_us
+        {
+            let pending = self.pending_double_tap.take().expect("checked above");
+            self.fire_gesture_callback(
+                &pending.detector,
+                GestureCallbackKind::Tap,
+                &pending.event,
+            );
+        }
+        let pointer_ids: Vec<PointerId> = self.sequences.keys().copied().collect();
+        for pointer_id in pointer_ids {
+            // Copy everything needed, then claim in a second borrow.
+            let snapshot = {
+                let Some(sequence) = self.sequences.get(&pointer_id) else {
+                    continue;
+                };
+                let (dx, dy) = (
+                    sequence.last.0 as i32 - sequence.start.0 as i32,
+                    sequence.last.1 as i32 - sequence.start.1 as i32,
+                );
+                let slop = self.touch_slop_logical_px.max(0.0);
+                if (dx.unsigned_abs() as f32) > slop || (dy.unsigned_abs() as f32) > slop {
+                    continue;
+                }
+                let pending = sequence.detectors.iter().find(|key| {
+                    sequence
+                        .arena
+                        .pending_long_press(key)
+                        .is_some_and(|deadline| host_now >= deadline)
+                }).cloned();
+                let Some(detector) = pending else {
+                    continue;
+                };
+                (
+                    detector,
+                    sequence.start,
+                    sequence.last,
+                    sequence.velocity.estimate(),
+                    sequence.device,
+                )
+            };
+            let (detector, start, last, velocity, device) = snapshot;
+            let Some(sequence) = self.sequences.get_mut(&pointer_id) else {
+                continue;
+            };
+            let Some((_index, newly_rejected)) = sequence.arena.claim_long_press(&detector) else {
+                continue;
+            };
+            sequence.winner_counted = true;
+            self.accepted_gestures += 1;
+            self.rejected_gestures += newly_rejected as u64;
+            let event = self.make_gesture_event(
+                pointer_id,
+                device,
+                start,
+                last,
+                last,
+                velocity,
+                host_now,
+                1.0,
+                0.0,
+                0.0,
+                1,
+            );
+            self.fire_gesture_callback(&detector, GestureCallbackKind::LongPress, &event);
+        }
     }
 }

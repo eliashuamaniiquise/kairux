@@ -33,6 +33,11 @@ pub(super) struct TextHitArea {
     pub(super) positions: Vec<(usize, i128)>,
 }
 
+pub(super) struct DetectorArea {
+    pub(super) key: crate::widgets::WidgetKey,
+    pub(super) clip: Clip,
+}
+
 pub(super) struct ScrollArea {
     pub(super) id: ScrollId,
     pub(super) clip: Clip,
@@ -375,6 +380,9 @@ pub struct GpuInfo {
 pub struct Frame {
     backend: Box<dyn RenderBackend>,
     hit_areas: Vec<HitArea>,
+    /// Gesture detector hit areas from the last render (M05.2);
+    /// cleared with the button hit areas.
+    detector_areas: Vec<DetectorArea>,
     /// Semantics nodes collected by the last render
     /// (Phase 07G); cleared with the hit areas.
     semantics_nodes: Vec<crate::widgets::SemanticsNode>,
@@ -559,6 +567,7 @@ impl Frame {
         Ok(Self {
             backend,
             hit_areas: Vec::new(),
+            detector_areas: Vec::new(),
             semantics_nodes: Vec::new(),
             scroll_areas: Vec::new(),
             scroll_offsets: HashMap::new(),
@@ -720,6 +729,7 @@ impl Frame {
         if before != after {
             self.invalidate_incremental_caches();
             self.hit_areas.clear();
+            self.detector_areas.clear();
             self.scroll_areas.clear();
             self.text_areas.clear();
             self.pressed = None;
@@ -879,6 +889,7 @@ impl Frame {
         self.frame_counter += 1;
         let frame_id = self.frame_counter;
         self.hit_areas.clear();
+        self.detector_areas.clear();
         self.semantics_nodes.clear();
         self.scroll_areas.clear();
         self.text_areas.clear();
@@ -923,6 +934,7 @@ impl Frame {
                 semantics: &mut self.semantics_nodes,
                 list: &mut list,
                 hit_areas: &mut self.hit_areas,
+                detector_areas: &mut self.detector_areas,
                 scroll_areas: &mut self.scroll_areas,
                 scroll_offsets: &mut self.scroll_offsets,
                 text_areas: &mut self.text_areas,
@@ -1192,6 +1204,17 @@ impl Frame {
         result
     }
 
+    /// Gesture detector keys whose areas contain a logical point,
+    /// innermost (last painted) first (M05.2 arena registration).
+    pub(crate) fn detectors_at(&self, x: usize, y: usize) -> Vec<crate::widgets::WidgetKey> {
+        self.detector_areas
+            .iter()
+            .rev()
+            .filter(|area| area.clip.contains(x, y))
+            .map(|area| area.key.clone())
+            .collect()
+    }
+
     /// Topmost button hit area at a logical point
     /// (Phase 07G hover tracking shares click hit-testing,
     /// including clipping, scroll offsets and overlap
@@ -1398,6 +1421,7 @@ impl Frame {
         }
         if first_moved.is_some() {
             self.hit_areas.clear();
+            self.detector_areas.clear();
             self.pressed = None;
         }
         first_moved

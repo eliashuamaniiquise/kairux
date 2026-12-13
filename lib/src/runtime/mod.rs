@@ -43,7 +43,8 @@ use std::{
 
 use crate::typography::FontManagerError;
 use crate::widgets::{
-    BackBinding, BuildContext, BuildOutcome, ButtonBinding, DiagnosticsInfo, KeyBinding,
+    BackBinding, BuildContext, BuildOutcome, ButtonBinding, DetectorRegistration,
+    DiagnosticsInfo, GestureBinding, GestureCallbackKind, GestureEvent, KeyBinding,
     OwnedSubscription, PointerBinding, PointerPhase, PointerSample, RetainedRegion, StateError,
     StateStore, ValueBinding, VirtualWindow, WidgetKey, dependency_owners_from,
     regions_from_outcome, visible_range,
@@ -479,6 +480,22 @@ pub struct Runtime<A: Application> {
     accepted_gestures: u64,
     rejected_gestures: u64,
     cancelled_pointer_sequences: u64,
+    /// Committed gesture detectors by key (M05.2).
+    detectors: std::collections::HashMap<WidgetKey, DetectorRegistration>,
+    /// Owned gesture callbacks of the last applied build (M05.2).
+    gesture_bindings: Vec<GestureBinding>,
+    /// Parked first tap awaiting double-tap resolution (M05.2).
+    pending_double_tap: Option<gesture::PendingDoubleTap>,
+    /// Active two-contact collective gesture, if any (M05.2).
+    collective: Option<gesture::CollectiveGesture>,
+    /// Double-tap window in host microseconds (M05.2).
+    double_tap_interval_us: u64,
+    /// Last (unwrapped host time, runtime instant) anchor (M05.2).
+    host_anchor: Option<(u64, Instant)>,
+    host_last_raw_us: Option<u64>,
+    host_wrap_epoch_us: u64,
+    /// Runtime clock epoch for unanchored host-time estimates (M05.2).
+    clock_epoch: Instant,
 }
 
 /// Dropping the runtime shuts its task hub down (M04.4): tokens are
@@ -1341,6 +1358,11 @@ impl<A: Application> Runtime<A> {
         self.root = root;
         // Retained-boundary bookkeeping for the planner (M04.3), computed
         // before outcome fields move into the runtime registries.
+        let detector_map: std::collections::HashMap<WidgetKey, DetectorRegistration> = outcome
+            .detectors
+            .iter()
+            .map(|registration| (registration.key.clone(), registration.clone()))
+            .collect();
         let retained_regions = regions_from_outcome(&outcome);
         let dependency_owners = dependency_owners_from(&outcome);
         let root_claimed = outcome
@@ -1372,6 +1394,8 @@ impl<A: Application> Runtime<A> {
         self.tooltip_anchors = outcome.tooltip_anchors;
         self.text_bindings = outcome.text_bindings;
         self.virtual_windows = outcome.windows;
+        self.detectors = detector_map;
+        self.gesture_bindings = outcome.gesture_bindings;
         self.last_observed = outcome.observed;
         if let Some(config) = outcome.layout_debug {
             self.layout_debug_config = config;

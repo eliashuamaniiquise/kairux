@@ -111,13 +111,14 @@ pub mod prelude {
     pub use crate::Theme;
     pub use crate::runtime::{
         AppConfig, Application, CursorKind, KeyChord, KeyCode, KeyModifiers, PointerDevice,
-        Runtime,
+        PointerId, Runtime,
     };
     pub use crate::BackendPreference;
     pub use crate::ui;
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
     pub use crate::widgets::{
         Align, Breakpoints, BuildContext, Button, Card, Center, Column, Computed, Container,
+        GestureDetector, GestureEvent,
         ConstrainedBox, CtxWidget, Expanded, Flexible, LayoutBuilder, Orientation, Padding,
         Positioned, Row, SafeArea, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription,
         Text, VerticalScroll, ViewportInfo, Widget, WindowInsets, Wrap,

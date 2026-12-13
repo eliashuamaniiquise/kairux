@@ -276,6 +276,11 @@ impl<A: Application> Runtime<A> {
             }
         }
         let (root, outcome) = built;
+        let detector_map: std::collections::HashMap<WidgetKey, DetectorRegistration> = outcome
+            .detectors
+            .iter()
+            .map(|registration| (registration.key.clone(), registration.clone()))
+            .collect();
         let retained_regions = regions_from_outcome(&outcome);
         let dependency_owners = dependency_owners_from(&outcome);
         let root_claimed = outcome
@@ -367,6 +372,15 @@ impl<A: Application> Runtime<A> {
             accepted_gestures: 0,
             rejected_gestures: 0,
             cancelled_pointer_sequences: 0,
+            detectors: detector_map,
+            gesture_bindings: outcome.gesture_bindings,
+            pending_double_tap: None,
+            collective: None,
+            double_tap_interval_us: 300_000,
+            host_anchor: None,
+            host_last_raw_us: None,
+            host_wrap_epoch_us: 0,
+            clock_epoch: Instant::now(),
             last_build_error: None,
             ime_session: 1,
             ime_target_generation: 0,

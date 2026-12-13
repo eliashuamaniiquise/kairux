@@ -283,17 +283,22 @@ impl<A: Application> Runtime<A> {
             return Some(Duration::ZERO);
         }
         let tooltip_wait = self.tooltip_wait(now);
+        let gesture_wait = self.next_gesture_deadline_wait(now);
         if !self.scheduler.animation_active()
             && !self.keyboard_scroll.is_active()
             && self.pending_now() == Invalidation::None
             && !self.application.wants_periodic_ticks()
             && !self.animation_registry.values().any(|c| c.is_active())
             && tooltip_wait.is_none()
+            && gesture_wait.is_none()
         {
             return None;
         }
         let mut wait = self.scheduler.time_until_due(now);
         if let Some(remaining) = tooltip_wait {
+            wait = wait.min(remaining);
+        }
+        if let Some(remaining) = gesture_wait {
             wait = wait.min(remaining);
         }
         Some(wait)
@@ -322,6 +327,9 @@ impl<A: Application> Runtime<A> {
         // Async completions land before the app tick so
         // results are visible to it in the same frame.
         let delivered = self.drain_async();
+        // Gesture deadlines (M05.2): expired double-tap windows and
+        // due long presses resolve before the app tick.
+        self.process_gesture_deadlines(now);
         let elapsed = self.scheduler.begin_tick(now);
         let step = self.application.tick(elapsed);
         if step.changed {

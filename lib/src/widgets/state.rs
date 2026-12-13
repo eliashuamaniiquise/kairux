@@ -52,6 +52,9 @@ pub enum StateError {
     /// A retained boundary was not mounted exactly once in the built
     /// subtree, or a stale boundary marker reached the build (M04.3).
     RetainedNotMounted(WidgetKey),
+    /// A gesture detector was not mounted exactly once in the built
+    /// subtree, or a stale detector marker reached the build (M05.2).
+    DetectorNotMounted(WidgetKey),
 }
 
 impl fmt::Display for StateError {
@@ -89,6 +92,12 @@ impl fmt::Display for StateError {
                     key.name()
                 )
             }
+            Self::DetectorNotMounted(key) => write!(
+                f,
+                "gesture detector {}:{} is not mounted exactly once in this build",
+                key.scope(),
+                key.name()
+            ),
             Self::RetainedNotMounted(key) => write!(
                 f,
                 "retained boundary {}:{} is not mounted exactly once in this build",
@@ -168,6 +177,39 @@ pub(crate) struct OwnedSubscription {
     pub(crate) _guard: Box<dyn Any + Send>,
 }
 
+/// One committed gesture detector (M05.2): identity, arena owner and
+/// which recognizers it asked for. Callbacks live in `GestureBinding`.
+#[derive(Clone)]
+pub(crate) struct DetectorRegistration {
+    pub(crate) key: WidgetKey,
+    pub(crate) owner: Option<WidgetKey>,
+    pub(crate) kinds: super::gesture_detector::DetectorKinds,
+}
+
+/// One owned gesture callback (M05.2), replaced atomically per build
+/// with its detector; regional commits swap only their owner's rows.
+pub(crate) struct GestureBinding {
+    pub(crate) detector: WidgetKey,
+    pub(crate) kind: super::gesture_detector::GestureCallbackKind,
+    pub(crate) owner: Option<WidgetKey>,
+    handler: Option<super::gesture_detector::GestureCallback>,
+}
+
+impl GestureBinding {
+    /// Invokes the callback outside any registry lock (the handler is
+    /// called in place, never taken out). Panics propagate to the
+    /// dispatcher, matching the click-callback policy (M04.2).
+    pub(crate) fn invoke(&mut self, event: &super::gesture_detector::GestureEvent) -> bool {
+        match &mut self.handler {
+            Some(callback) => {
+                callback(event);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 /// Staged pass result: registry replacements and state retention journal.
 pub(crate) struct BuildOutcome {
     pub(crate) events: component::EventAllocator,
@@ -201,6 +243,10 @@ pub(crate) struct BuildOutcome {
     pub(crate) features_by_owner: HashMap<Option<WidgetKey>, component::RetainedFeatures>,
     /// Managed callback sites per owner, pruned to mounted sites.
     pub(crate) callback_sites_by_owner: HashMap<Option<WidgetKey>, HashMap<WidgetKey, ButtonId>>,
+    /// Gesture detectors declared in this pass (M05.2).
+    pub(crate) detectors: Vec<DetectorRegistration>,
+    /// Gesture callbacks registered in this pass (M05.2).
+    pub(crate) gesture_bindings: Vec<GestureBinding>,
     /// Keyboard bindings claimed in this build (Phase
     /// 07G): shortcuts and focused-control key handlers.
     pub(crate) key_bindings: Vec<KeyBinding>,
@@ -777,6 +823,10 @@ pub struct BuildContext<'store> {
     features_by_owner: HashMap<Option<WidgetKey>, component::RetainedFeatures>,
     /// Managed callback sites per owner in this pass (M04.3).
     callbacks_by_owner: HashMap<Option<WidgetKey>, HashMap<WidgetKey, ButtonId>>,
+    /// Gesture detectors declared in this pass (M05.2).
+    staged_detectors: Vec<DetectorRegistration>,
+    gesture_bindings: Vec<GestureBinding>,
+    detector_present: HashSet<WidgetKey>,
     callbacks: HashMap<WidgetKey, ButtonId>,
     issued: u64,
     diagnostics: DiagnosticsInfo,
@@ -869,6 +919,9 @@ impl<'store> BuildContext<'store> {
             claimed_by_owner: HashMap::new(),
             features_by_owner: HashMap::new(),
             callbacks_by_owner: HashMap::new(),
+            staged_detectors: Vec::new(),
+            gesture_bindings: Vec::new(),
+            detector_present: HashSet::new(),
             callbacks: HashMap::new(),
             root_theme: MaterialTheme::light(),
             theme_stack: Vec::new(),
@@ -1477,6 +1530,38 @@ impl<'store> BuildContext<'store> {
         self.hover_age = hover_age;
     }
 
+    /// Registers one gesture detector declared by
+    /// `GestureDetector::build` (M05.2): identity, recognizer kinds
+    /// and owned callbacks, tagged with the innermost retained
+    /// boundary as owner. Duplicate keys reject the pass.
+    pub(crate) fn register_detector(
+        &mut self,
+        key: WidgetKey,
+        kinds: super::gesture_detector::DetectorKinds,
+        handlers: Vec<(
+            super::gesture_detector::GestureCallbackKind,
+            super::gesture_detector::GestureCallback,
+        )>,
+    ) {
+        if !self.detector_present.insert(key.clone()) {
+            self.record(StateError::DuplicateKey(key.clone()));
+        }
+        let owner = self.current_owner();
+        self.staged_detectors.push(DetectorRegistration {
+            key: key.clone(),
+            owner: owner.clone(),
+            kinds,
+        });
+        for (kind, handler) in handlers {
+            self.gesture_bindings.push(GestureBinding {
+                detector: key.clone(),
+                kind,
+                owner: owner.clone(),
+                handler: Some(handler),
+            });
+        }
+    }
+
     /// Binds accepted clicks to previously claimed state. The handler returns
     /// whether state changed; `false` skips rebuilding. Unbound explicit IDs
     /// route to `Application::on_click`.
@@ -1823,6 +1908,7 @@ impl<'store> BuildContext<'store> {
         }
         let events = self.validate_callbacks(root)?;
         self.validate_retained_mounted(root)?;
+        self.validate_detectors_mounted(root)?;
         let all_ids = self
             .bindings
             .iter()
@@ -1869,6 +1955,8 @@ impl<'store> BuildContext<'store> {
             retained_registrations: std::mem::take(&mut self.staged_retained),
             features_by_owner: std::mem::take(&mut self.features_by_owner),
             callback_sites_by_owner: std::mem::take(&mut self.callbacks_by_owner),
+            detectors: std::mem::take(&mut self.staged_detectors),
+            gesture_bindings: std::mem::take(&mut self.gesture_bindings),
         })
     }
 }

@@ -522,6 +522,15 @@ impl<A: Application> Runtime<A> {
         self.signal_subscriptions
             .retain(|subscription| subscription.owner.as_ref().is_none_or(|o| !removed.contains(o)));
         self.signal_subscriptions.append(&mut outcome.signal_subscriptions);
+        self.gesture_bindings
+            .retain(|binding| binding.owner.as_ref().is_none_or(|o| !removed.contains(o)));
+        self.gesture_bindings.append(&mut outcome.gesture_bindings);
+        self.detectors
+            .retain(|_, registration| registration.owner.as_ref().is_none_or(|o| !removed.contains(o)));
+        for registration in &outcome.detectors {
+            self.detectors
+                .insert(registration.key.clone(), registration.clone());
+        }
 
         for key in &removed {
             self.retained_regions.remove(key);

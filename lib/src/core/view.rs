@@ -279,6 +279,11 @@ pub struct View {
     /// locate the node a regional rebuild replaces. Nested
     /// boundaries sharing one root node list every key.
     pub(crate) retained_boundaries: Vec<WidgetKey>,
+    /// Gesture detectors rooted at this node (M05.2): the
+    /// compositor registers hit areas from these markers so the
+    /// arena can match contacts to detectors without a second
+    /// hit-testing tree. Does not affect measure or paint.
+    pub(crate) gesture_detectors: Vec<WidgetKey>,
 }
 
 impl Clone for Content {
@@ -408,6 +413,7 @@ impl Clone for View {
             stack_position: self.stack_position,
             layout_builder_key: self.layout_builder_key.clone(),
             retained_boundaries: self.retained_boundaries.clone(),
+            gesture_detectors: self.gesture_detectors.clone(),
         }
     }
 }
@@ -755,6 +761,24 @@ impl View {
         }
     }
 
+    /// Gesture detector markers on this node and below, in
+    /// traversal order (M05.2 build validation).
+    pub(crate) fn collect_gesture_detectors(&self, out: &mut Vec<WidgetKey>) {
+        out.extend(self.gesture_detectors.iter().cloned());
+        match &self.content {
+            Content::Stack(_, children) => {
+                for child in children {
+                    child.collect_gesture_detectors(out);
+                }
+            }
+            Content::Scroll(_, child)
+            | Content::Box { child, .. }
+            | Content::Reveal(_, child)
+            | Content::SafeArea { child, .. } => child.collect_gesture_detectors(out),
+            _ => {}
+        }
+    }
+
     /// Does any node below carry this live-region name?
     pub(crate) fn contains_live_region(&self, name: &str) -> bool {
         if self.live_region.as_deref() == Some(name) {
@@ -838,6 +862,7 @@ impl View {
             stack_position: None,
             layout_builder_key: None,
             retained_boundaries: Vec::new(),
+            gesture_detectors: Vec::new(),
         }
     }
 

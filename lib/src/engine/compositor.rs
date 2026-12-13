@@ -20,7 +20,7 @@ use crate::{Color, Content, ScrollId};
 use super::canvas::Canvas;
 use super::commands::DrawCommand;
 use super::display_list::DisplayList;
-use super::frame::{HitArea, ScrollArea, TextHitArea};
+use super::frame::{DetectorArea, HitArea, ScrollArea, TextHitArea};
 use super::layout::Layout;
 #[cfg(debug_assertions)]
 use super::layout_debug::OverflowAxis;
@@ -34,6 +34,7 @@ pub(super) struct Compositor<'list> {
     pub(super) list: &'list mut DisplayList,
     pub(super) semantics: &'list mut Vec<crate::widgets::SemanticsNode>,
     pub(super) hit_areas: &'list mut Vec<HitArea>,
+    pub(super) detector_areas: &'list mut Vec<DetectorArea>,
     pub(super) scroll_areas: &'list mut Vec<ScrollArea>,
     pub(super) scroll_offsets: &'list mut HashMap<ScrollId, usize>,
     pub(super) text_areas: &'list mut Vec<TextHitArea>,
@@ -210,6 +211,12 @@ impl<'list> Compositor<'list> {
         }
         if let Some(id) = layout.view.button {
             self.hit_areas.push(HitArea { id, clip: bounds });
+        }
+        for key in &layout.view.gesture_detectors {
+            self.detector_areas.push(DetectorArea {
+                key: key.clone(),
+                clip: bounds,
+            });
         }
         // OverflowPolicy::Clip (Phase 07H.2): clip the
         // content paint to this node's rect. Kinds that

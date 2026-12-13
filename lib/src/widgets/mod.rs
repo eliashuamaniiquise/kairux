@@ -160,6 +160,7 @@ mod expandable;
 mod flex;
 mod focusable;
 mod gallery;
+mod gesture_detector;
 mod key;
 mod layout_builder;
 mod list_tile;
@@ -246,6 +247,7 @@ pub use state::{
     BuildContext, DiagnosticsInfo, PointerPhase, PointerSample, StatefulWidget, StateError,
     StateStore, TextSnapshot,
 };
+pub use gesture_detector::{GestureDetector, GestureEvent};
 pub use style::{
     ButtonParts, ButtonTemplate, CardTemplate, CheckboxTemplate, ComponentStyle,
     ComponentVariant, ControlState, DANGER_BACKGROUND, DANGER_CONTENT, DefaultButtonTemplate,
@@ -255,9 +257,11 @@ pub use style::{
     token_style, variant_style,
 };
 pub(crate) use state::{
-    BackBinding, BuildOutcome, ButtonBinding, KeyBinding, OwnedSubscription, PointerBinding,
-    RetainedRegion, TextBinding, ValueBinding, dependency_owners_from, regions_from_outcome,
+    BackBinding, BuildOutcome, ButtonBinding, DetectorRegistration, GestureBinding, KeyBinding,
+    OwnedSubscription, PointerBinding, RetainedRegion, TextBinding, ValueBinding,
+    dependency_owners_from, regions_from_outcome,
 };
+pub(crate) use gesture_detector::GestureCallbackKind;
 pub use text::Text;
 mod image;
 pub use image::{Image, RgbImage};
