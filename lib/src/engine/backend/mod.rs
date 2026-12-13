@@ -46,7 +46,16 @@ pub enum NativeSurface {
     /// after detaching; the backend never acquires or
     /// releases it. While attached, the host must not
     /// present through `ANativeWindow_lock` on it.
-    Android { window: *mut std::os::raw::c_void },
+    /// `offset_x`/`offset_y` place the app content rect
+    /// inside the full window surface (system-bar insets
+    /// reported by `onContentRectChanged`); the GPU
+    /// present path copies the rendered content there
+    /// instead of drawing it over the status bar.
+    Android {
+        window: *mut std::os::raw::c_void,
+        offset_x: i32,
+        offset_y: i32,
+    },
 }
 
 /// How finished frames reach the screen.
@@ -124,6 +133,12 @@ pub(super) trait RenderBackend {
 
     /// Rasterization duration of the last `execute`.
     fn last_raster_duration(&self) -> Duration;
+
+    /// Updates the native-present placement offset inside
+    /// the window surface (Android content rect top-left).
+    /// GPU backend only; stored and applied when the
+    /// persistent present target is (re)built.
+    fn set_present_offset(&mut self, _x: i32, _y: i32) {}
 
     /// Sets the vector coverage mode (GPU backend only;
     /// CPU rasterizes natively regardless).

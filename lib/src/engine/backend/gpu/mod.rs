@@ -148,11 +148,18 @@ impl GpuStats {
 pub(crate) struct PersistentTarget {
     color: GpuImage,
     depth: GpuImage,
+    /// Text-pass scratch sized to this target (content
+    /// size when placed, swapchain size otherwise).
+    text_scratch: GpuImage,
+    text_scratch_layout: u32,
     fb_clear: VkFramebuffer,
     fb_load: VkFramebuffer,
     fb_text: VkFramebuffer,
     extent: (u32, u32),
     format: u32,
+    /// Content-sized target placed at an offset inside
+    /// the (larger) swapchain image (Android insets).
+    placed: bool,
 }
 
 pub(crate) struct GpuBackend {
@@ -180,6 +187,10 @@ pub(crate) struct GpuBackend {
     retained_layers: self::composition::RetainedLayers,
     /// Whether the persistent target holds a valid frame.
     persistent_valid: bool,
+    /// Native-present placement offset inside the window
+    /// surface (Android content-rect top-left). Zero on
+    /// desktop and before insets are known.
+    present_offset: (i32, i32),
     /// Active partial-render logical clip (06C.5).
     partial_logical_clip: Option<Clip>,
     framebuffers_off: [VkFramebuffer; 3],
@@ -358,6 +369,7 @@ impl GpuBackend {
             persistent: None,
             retained_layers: self::composition::RetainedLayers::default(),
             persistent_valid: false,
+            present_offset: (0, 0),
             partial_logical_clip: None,
             framebuffers_off: [VK_NULL_HANDLE; 3],
             depth_image: None,
@@ -933,6 +945,10 @@ impl RenderBackend for GpuBackend {
         stats
     }
 
+    fn set_present_offset(&mut self, x: i32, y: i32) {
+        self.present_offset = (x, y);
+    }
+
     fn set_vector_raster_mode(&mut self, mode: crate::engine::backend::VectorRasterMode) {
         self.vector_mode = mode;
     }
@@ -1306,6 +1322,14 @@ impl GpuBackend {
     }
 
     fn attach_native(&mut self, surface: &crate::NativeSurface) -> bool {
+        if let crate::NativeSurface::Android {
+            offset_x,
+            offset_y,
+            ..
+        } = surface
+        {
+            self.present_offset = (*offset_x, *offset_y);
+        }
         if self.swapchain.is_some() {
             return true;
         }
@@ -3217,7 +3241,10 @@ impl GpuBackend {
     fn scratch_layout_of(&self, target: &self::composition::RecordTarget) -> u32 {
         match target.scratch_owner {
             self::composition::ScratchOwner::OffscreenMain => self.scratch_off_layout,
-            self::composition::ScratchOwner::PresentMain => self.scratch_present_layout,
+            self::composition::ScratchOwner::PresentMain => self
+                .persistent
+                .as_ref()
+                .map_or(self.scratch_present_layout, |p| p.text_scratch_layout),
             self::composition::ScratchOwner::Pool(idx) => self.target_pool.get(idx).scratch_layout,
         }
     }
@@ -3228,7 +3255,11 @@ impl GpuBackend {
                 self.scratch_off_layout = layout;
             }
             self::composition::ScratchOwner::PresentMain => {
-                self.scratch_present_layout = layout;
+                if let Some(p) = self.persistent.as_mut() {
+                    p.text_scratch_layout = layout;
+                } else {
+                    self.scratch_present_layout = layout;
+                }
             }
             self::composition::ScratchOwner::Pool(idx) => {
                 self.target_pool.get_mut(idx).scratch_layout = layout;
@@ -3283,7 +3314,24 @@ impl GpuBackend {
             // Cannot copy into this surface's images.
             return;
         }
-        let (format, width, height) = (sc.format, sc.extent.width, sc.extent.height);
+        let (format, sc_width, sc_height) = (sc.format, sc.extent.width, sc.extent.height);
+        // Android placement: render content-sized and copy
+        // at the content-rect offset into the full-window
+        // swapchain image (mirrors the CPU mirror path).
+        let placed = self.present_offset != (0, 0);
+        let (width, height) = if placed {
+            let (w, h) = (self.physical.0 as u32, self.physical.1 as u32);
+            if self.present_offset.0 < 0
+                || self.present_offset.1 < 0
+                || self.present_offset.0 as u32 + w > sc_width
+                || self.present_offset.1 as u32 + h > sc_height
+            {
+                return;
+            }
+            (w, h)
+        } else {
+            (sc_width, sc_height)
+        };
         let Some(passes) = self.passes_present.as_ref() else { return };
         let (rp_clear, rp_load, rp_text) = (passes.clear, passes.load, passes.text);
         let color = match GpuImage::create_color_scratch(&self.ctx, width, height, format) {
@@ -3294,11 +3342,11 @@ impl GpuBackend {
             Ok(d) => d,
             Err(_) => return,
         };
-        let scratch_view = self
-            .scratch_present
-            .as_ref()
-            .map(|s| s.view)
-            .unwrap_or(VK_NULL_HANDLE);
+        let text_scratch = match GpuImage::create_color_scratch(&self.ctx, width, height, format) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let scratch_view = text_scratch.view;
         let fb_clear = create_framebuffer(&self.ctx, rp_clear, &[color.view, depth.view], width, height);
         let fb_load = create_framebuffer(&self.ctx, rp_load, &[color.view, depth.view], width, height);
         let fb_text = create_framebuffer(
@@ -3315,11 +3363,14 @@ impl GpuBackend {
         self.persistent = Some(PersistentTarget {
             color,
             depth,
+            text_scratch,
+            text_scratch_layout: VK_IMAGE_LAYOUT_UNDEFINED,
             fb_clear,
             fb_load,
             fb_text,
             extent: (width, height),
             format,
+            placed,
         });
         self.persistent_valid = false;
     }
@@ -4916,14 +4967,8 @@ impl GpuBackend {
                         fb_load: persistent.fb_load,
                         fb_text: persistent.fb_text,
                         color_image: persistent.color.image,
-                        scratch_image: self
-                            .scratch_present
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |img| img.image),
-                        input_view: self
-                            .scratch_present
-                            .as_ref()
-                            .map_or(VK_NULL_HANDLE, |img| img.view),
+                        scratch_image: persistent.text_scratch.image,
+                        input_view: persistent.text_scratch.view,
                         scratch_owner: self::composition::ScratchOwner::PresentMain,
                         final_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                         origin_x: 0,
@@ -6675,7 +6720,7 @@ impl GpuBackend {
             // Persistent-target presentation (06C.5): copy
             // the retained frame into the acquired image.
             if let Some(p) = self.persistent.as_ref() {
-                let (persistent_image, extent) = (p.color.image, p.extent);
+                let (persistent_image, extent, placed) = (p.color.image, p.extent, p.placed);
                 let swap_image = self.swapchain.as_ref().expect("present path").images
                     [image_index as usize];
                 self.barrier_image(
@@ -6698,12 +6743,48 @@ impl GpuBackend {
                     0,
                     VK_ACCESS_TRANSFER_WRITE_BIT,
                 )?;
+                if placed {
+                    // Fill the bars area with the frame
+                    // clear color so no stale texels show
+                    // outside the placed content rect.
+                    let clear_color = commands
+                        .iter()
+                        .find_map(|c| match c {
+                            DrawCommand::Clear(color) => Some(*color),
+                            _ => None,
+                        })
+                        .unwrap_or(self.background);
+                    let clear = VkClearColorValue {
+                        float32: color_to_f32(clear_color),
+                    };
+                    let range = VkImageSubresourceRange {
+                        aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+                        base_mip_level: 0,
+                        level_count: 1,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    };
+                    // SAFETY: cmd recording; swap image is
+                    // in TRANSFER_DST layout from barrier.
+                    unsafe {
+                        self.ctx
+                            .lib
+                            .dev(&self.ctx.lib.cmd_clear_color_image, "vkCmdClearColorImage")?(
+                            cmd,
+                            swap_image,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            &clear,
+                            1,
+                            &range,
+                        );
+                    }
+                }
                 self.copy_image_region(
                     cmd,
                     persistent_image,
                     swap_image,
                     (0, 0),
-                    (0, 0),
+                    if placed { self.present_offset } else { (0, 0) },
                     extent,
                 )?;
                 self.barrier_image(
@@ -6767,7 +6848,9 @@ impl GpuBackend {
                     sc.caps.max_image_extent.height,
                 ),
             );
-            if extent != (self.physical.0 as u32, self.physical.1 as u32) {
+            if extent != (self.physical.0 as u32, self.physical.1 as u32)
+                && self.present_offset == (0, 0)
+            {
                 self.create_target((extent.0 as usize, extent.1 as usize))?;
             }
         }

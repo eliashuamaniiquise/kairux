@@ -600,6 +600,13 @@ impl Frame {
         self.backend.clear_native_surface();
     }
 
+    /// Updates where native presentation places the app
+    /// content inside the full window surface (Android
+    /// system-bar insets). GPU present only.
+    pub fn set_present_offset(&mut self, x: i32, y: i32) {
+        self.backend.set_present_offset(x, y);
+    }
+
     /// Sets how vector path coverage is generated on the
     /// GPU backend (06D): `Hybrid` (CPU rasterizer +
     /// upload), `Gpu` (compute-shader coverage, hybrid

@@ -34,7 +34,7 @@ pub(crate) fn create_surface(
 ) -> GpuResult<VkSurfaceKHR> {
     match surface {
         NativeSurface::Xlib { display, window } => xlib::create(ctx, *display, *window),
-        NativeSurface::Android { window } => android::create(ctx, *window),
+        NativeSurface::Android { window, .. } => android::create(ctx, *window),
     }
 }
 

@@ -647,6 +647,26 @@ also now requests an identity pre-transform when offered:
 the previous `ROTATE_90` current transform presented
 frames sideways on physical Adreno hardware (found and
 fixed during 06C device validation).
+Phase 06D adds native GPU vector coverage: shared CPU
+geometry preparation (flattening, stroke outlines as
+packed edge buffers) feeds a compute shader that evaluates
+winding coverage (NonZero/EvenOdd, sub-sampled AA) directly
+into GPU mask images — no CPU mask rasterization or
+readback on that route. `Frame::set_vector_raster_mode`
+selects Hybrid (pre-06D behavior), Gpu (compute whenever
+supported and within complexity limits) or Auto (default;
+per-job choice calibrated on the bench — CPU scanline wins
+for edge-heavy paths, GPU wins overhead for small ones);
+fallbacks are counted, never silent. Diagnostics and the
+Performance Lab (new Vector toggle) report mode, compute
+capability, GPU/hybrid jobs, dispatches, edges and
+geometry/coverage times. Verified on RADV and llvmpipe
+(differential tests vs CPU within the existing tolerance)
+and on physical Adreno 619 (compute jobs in the Lab's
+Text & paths scenario). Tile binning was evaluated and
+deferred: batched packed dispatches already bound overhead,
+and the CPU edge-bucket scanline remains the economical
+route for large edge counts.
 `Frame::set_layout_cache_enabled(false)` restores the
 full reference measure path for differential testing;
 incremental and full renders are pixel- and hit-area-

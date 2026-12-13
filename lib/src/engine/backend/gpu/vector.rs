@@ -273,7 +273,7 @@ impl CoverageRuntime {
             self.layout = layout;
 
             let module = shader_module(ctx, COVERAGE_SPIRV, "vkCreateShaderModule(coverage)")?;
-        let entry_point = CString::new("main").expect("static string");
+            let entry_point = CString::new("main").expect("static string");
             let stage = VkPipelineShaderStageCreateInfo {
                 s_type: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                 p_next: ptr::null(),

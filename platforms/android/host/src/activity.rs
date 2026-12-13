@@ -371,7 +371,15 @@ impl<A: Application> HostState<A> {
             }
             let Some(window) = &self.window else { return };
             let raw = window.raw();
-            let surface = kairux::NativeSurface::Android { window: raw };
+            let (offset_x, offset_y) = self
+                .content_rect
+                .map(|(l, t, _, _)| (l, t))
+                .unwrap_or((0, 0));
+            let surface = kairux::NativeSurface::Android {
+                window: raw,
+                offset_x,
+                offset_y,
+            };
             let attached = self.runtime.frame_mut().set_native_surface(&surface);
             let info = self.runtime.frame().gpu_info();
             log_info(&format!(
@@ -637,6 +645,10 @@ unsafe extern "C" fn cb_on_content_rect_changed<A: Application>(
         // SAFETY: the framework lends the ARect during the callback.
         let rect = unsafe { &*rect };
         state.content_rect = Some((rect.left, rect.top, rect.right, rect.bottom));
+        state
+            .runtime
+            .frame_mut()
+            .set_present_offset(rect.left, rect.top);
         log_info(&format!(
             "content rect {} {} {} {}",
             rect.left, rect.top, rect.right, rect.bottom

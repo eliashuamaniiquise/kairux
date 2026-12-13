@@ -248,6 +248,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .cross_alignment(crate::CrossAxisAlignment::Center)
                 .child(scenario_button(3, SCENARIO_NAMES[3]))
                 .child(scenario_button(4, SCENARIO_NAMES[4]))
+                .child(theme.filled_tonal_button(
+                    ButtonId(1022),
+                    match *app.lab_vector_mode.get() {
+                        1 => "Vector: GPU",
+                        2 => "Vector: Hybrid",
+                        _ => "Vector: Auto",
+                    },
+                ))
                 .build(),
         );
 
@@ -265,15 +273,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 "Overlay: off"
             },
         ))
-        .child(theme.filled_tonal_button(ButtonId(1021), "Run animation"))
-        .child(theme.filled_tonal_button(
-            ButtonId(1022),
-            match *app.lab_vector_mode.get() {
-                1 => "Vector: GPU",
-                2 => "Vector: Hybrid",
-                _ => "Vector: Auto",
-            },
-        ));
+        .child(theme.filled_tonal_button(ButtonId(1021), "Run animation"));
 
     let scenario_view: View = match scenario {
         LAB_ANIMATION => {

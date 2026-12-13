@@ -130,6 +130,42 @@ Original design notes:
 
 ## 06D — Native GPU Vector Rasterization
 
+**Implemented in 06D (`0.0.0-1m+06D.1` + closing commit):**
+strategy B (compute coverage) chosen over stencil-and-cover
+and CPU tessellation — geometry preparation stays shared
+with the CPU rasterizer (one flatten/stroke pass feeds both
+routes), packed `GpuEdge` SSBOs feed a compute shader
+(`vector_coverage.comp`: 8×8 workgroups, 4 pixels per
+invocation, S×S winding samples with the CPU scanline's
+half-open crossing convention, NonZero + EvenOdd in one
+pass; S=8 for tiny jobs, S=4 otherwise). Jobs are batched
+per submission: edges/outputs packed at cumulative offsets
+selected by push constants, one descriptor set, chunked
+submits of 64 jobs with barriers host→compute and
+compute→transfer per chunk; results land directly in the
+same R8 mask images the hybrid route uploads (no readback),
+so gradients, blends, clips, layers and masks compose
+unchanged and coverage textures live in the existing bounded
+mask cache. Routing (`VectorRasterMode::{Hybrid,Gpu,Auto}`,
+default Auto, unrelated to `BackendPreference::Auto`) is
+explicit with counted fallbacks and hard limits
+(262144 edges / 16.7M pixels per job; Auto work cap
+calibrated on RADV: GPU cold ≈ hybrid for circles-1000
+(109 vs 92 ms) but ~5× slower for beziers-1000 (701 vs
+147 ms), where Auto falls back). Diagnostics/Lab report
+mode, compute capability, jobs/dispatches/edges/bytes and
+geometry + coverage-submit times. Verified: differential
+tests CPU vs hybrid vs GPU coverage within existing
+tolerances, Vulkan validation clean on RADV and llvmpipe,
+and on physical Adreno 619 (compute supported; Lab Text &
+paths in GPU mode). Tile binning deferred by evidence:
+batching already removed per-job submit/descriptor overhead
+(877 ms → 109 ms cold circles), and remaining cost is the
+S² sample×edge product, which tiles would only partially
+address — revisit if profiles demand it.
+
+Original design notes:
+
 - Replace CPU coverage masks with GPU tessellation:
   stencil-and-cover for fills (exact fill rules via
   stencil parity), analytic coverage for strokes.
