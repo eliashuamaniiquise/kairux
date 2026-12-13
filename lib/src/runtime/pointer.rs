@@ -1543,6 +1543,11 @@ impl<A: Application> Runtime<A> {
     }
 }
 
+/// Per-container (position, overscroll) snapshot of the scroll
+/// chain at a point, taken around one application to detect
+/// exactly which containers moved.
+type ScrollChainSnapshot = Vec<(crate::ScrollId, (f32, f32), (f32, f32))>;
+
 impl<A: Application> Runtime<A> {
     /// Applies one vertical scroll delta at a logical point through
     /// the existing innermost-first consumption (GST-04 remainder
@@ -1563,7 +1568,7 @@ impl<A: Application> Runtime<A> {
         // Drag/wheel application previously never published, leaving
         // observer labels and snapshot-driven bars stale until an
         // unrelated rebuild.
-        let chain_before: Vec<(crate::ScrollId, (f32, f32), (f32, f32))> =
+        let chain_before: ScrollChainSnapshot =
             self.frame.scroll_areas_at_full(x, y).iter().map(|area| {
                 let state = self.frame.scroll_state(area.id);
                 (area.id, state.position, state.overscroll)

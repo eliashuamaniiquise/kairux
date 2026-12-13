@@ -78,6 +78,9 @@ pub(crate) enum ScrollCommand {
 
 pub(crate) const MAX_QUEUED_COMMANDS: usize = 64;
 
+/// One registered metrics observer callback.
+pub(crate) type MetricsObserver = Arc<dyn Fn(ScrollMetrics) + Send + Sync>;
+
 /// Shared controller state. The runtime registry holds a strong
 /// reference while the container is mounted; application handles
 /// keep the same inner alive across rebuilds.
@@ -85,7 +88,7 @@ pub(crate) struct ScrollControllerInner {
     pub scroll_id: ScrollId,
     pub queue: Mutex<VecDeque<ScrollCommand>>,
     pub wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    pub observers: Mutex<Vec<Arc<dyn Fn(ScrollMetrics) + Send + Sync>>>,
+    pub observers: Mutex<Vec<MetricsObserver>>,
     pub last_published: Mutex<Option<ScrollMetrics>>,
 }
 

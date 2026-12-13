@@ -119,7 +119,7 @@ impl<A: Application> Runtime<A> {
         let Some(wake) = wake else {
             return;
         };
-        for (_, (inner, _)) in &self.scroll_controllers {
+        for (inner, _) in self.scroll_controllers.values() {
             *inner.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake.clone());
         }
     }

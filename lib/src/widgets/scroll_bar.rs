@@ -64,14 +64,11 @@ impl ScrollBar {
         let Some(metrics) = ctx.scroll_metrics(self.id) else {
             return Column::new().build();
         };
-        let track_len = self.length.unwrap_or_else(|| match self.direction {
-            ScrollDirection::Vertical => metrics.viewport_extent.1,
-            ScrollDirection::Horizontal => metrics.viewport_extent.0,
-        });
         let viewport_primary = match self.direction {
             ScrollDirection::Vertical => metrics.viewport_extent.1,
             ScrollDirection::Horizontal => metrics.viewport_extent.0,
         };
+        let track_len = self.length.unwrap_or(viewport_primary);
         let content_primary = match self.direction {
             ScrollDirection::Vertical => metrics.content_extent.1,
             ScrollDirection::Horizontal => metrics.content_extent.0,
