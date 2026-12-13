@@ -136,7 +136,6 @@ unsafe extern "C" {
     pub(super) fn AMotionEvent_getX(event: *const c_void, index: usize) -> f32;
     pub(super) fn AMotionEvent_getY(event: *const c_void, index: usize) -> f32;
     pub(super) fn AMotionEvent_getToolType(event: *const c_void, index: usize) -> c_int;
-    pub(super) fn AMotionEvent_getActionIndex(event: *const c_void) -> usize;
     pub(super) fn AMotionEvent_getEventTime(event: *const c_void) -> i64;
     pub(super) fn AMotionEvent_getMetaState(event: *const c_void) -> c_int;
     pub(super) fn AKeyEvent_getAction(event: *const c_void) -> c_int;

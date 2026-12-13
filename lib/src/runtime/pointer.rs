@@ -925,7 +925,10 @@ impl<A: Application> Runtime<A> {
                     return (false, false);
                 }
                 let anchor = self.sequences[&pointer].start;
-                self.apply_scroll_at(anchor.0, anchor.1, dy as isize)
+                // Finger-follow sign: dragging up (dy < 0) increases
+                // the offset, exactly like the pre-arena Android
+                // translator's negated delta.
+                self.apply_scroll_at(anchor.0, anchor.1, dy.saturating_neg() as isize)
             }
             Action::Drag | Action::ProvisionalDrag => {
                 if is_primary {

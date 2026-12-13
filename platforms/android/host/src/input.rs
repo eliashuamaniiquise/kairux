@@ -128,6 +128,13 @@ fn tool_device(tool: i32) -> PointerDevice {
 
 /// Stable Android pointer id -> runtime identity. Negative ids are
 /// not produced by Android; clamp defensively to the primary id.
+/// Pointer index packed into the action bits (shift 8). The
+/// `AMotionEvent_getActionIndex` symbol is not exported by this
+/// Android version's libandroid, so extract it directly.
+fn action_index(action: i32) -> usize {
+    ((action >> 8) & 0xff) as usize
+}
+
 fn to_pointer_id(pointer_id: i32) -> PointerId {
     PointerId(u32::try_from(pointer_id).unwrap_or(0))
 }
@@ -414,7 +421,7 @@ fn process_one<A: kairux::app::Application>(
     }
     match masked {
         AMOTION_ACTION_DOWN | AMOTION_ACTION_POINTER_DOWN => {
-            let index = unsafe { AMotionEvent_getActionIndex(event) };
+            let index = action_index(action);
             if index >= count {
                 return (false, None);
             }
@@ -469,7 +476,7 @@ fn process_one<A: kairux::app::Application>(
             (handled, combined)
         }
         AMOTION_ACTION_UP | AMOTION_ACTION_POINTER_UP => {
-            let index = unsafe { AMotionEvent_getActionIndex(event) };
+            let index = action_index(action);
             if index >= count {
                 return (false, None);
             }
