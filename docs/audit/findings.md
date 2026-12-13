@@ -180,7 +180,7 @@ register as audited; resolution status lives in the table's Status column.
 | UI-04 | ui! | P2 | **Fixed in M01** (`2c2ddbb`, ADR-001); `ui!(ctx; …)` form in M02 | M01→M02 | `Widget` has no ctx; stateful widgets not composable |
 | UI-05 | ui! | P2 | **Enforced** (ADR-002, ADR-006/007); explicit component scopes and bounded event sites in M04.2 | M01→M04.2 | Identity policy forbids auto-derived hierarchy keys |
 | UI-06 | ui! | P3 | **Decided in M02**: std-only `proc_macro` parser in `kairux-macros` (zero deps) | M02 | Zero-dep std-only proc-macro limits diagnostics |
-| GST-01 | Gestures | P2 | By-design absent | M05 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
+| GST-01 | Gestures | P2 | **Fixed in M05.2 except fling** (tap/double-tap timing, long-press, pinch/rotation, multitouch tracking implemented; fling belongs to M05.3) | M05.2→M05.3 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
 | GST-02 | Gestures | P2 | **Fixed in M05.1** (`3a0547e`, normalized envelope: PointerId/device/time_us/modifiers on every pointer event) | M05.1 | Pointer envelope lacks id/device/time |
 | GST-03 | Gestures | P2 | **Fixed for drag-scroll in M05.1** (runtime arena; Android/Linux translate only; wheel deltas remain host-defined, GST-12/M05.3) | M05.1 | Drag-scroll/wheel parity is single-host |
 | GST-04 | Gestures | P2 | **Fixed in M00.1** (`6282d01`) | M05 | Nested scroll: remainder discarded; doc contradicted code |
@@ -1935,3 +1935,58 @@ plus the measurement harness). `cargo check --workspace --all-targets`
 and Clippy `-D warnings` (default and `--features vulkan`) clean; the
 dependency tree still contains only the framework and its internal
 macro crate.
+
+## M05.2 resolutions — Gesture Recognizers & Declarative API
+
+Contracts: `docs/modernization/gesture-contract.md` (ADR-015…018),
+`docs/modernization/input-contract.md`. Implementation: `b25fd3e`
+(recognizers + detector), `795c5d7` (tests + Gallery), plus the
+collective-start accumulation fix found by the pinch test.
+
+- **Double tap (ADR-015).** Configured single taps defer until the
+  window (default 300 ms, spatial tolerance 2× slop, same detector)
+  resolves; expiry and failed second attempts release the deferred
+  tap exactly once. Detectors and buttons without double-tap keep
+  zero added latency. Deadline wake via `frame_wait`/`tick` only —
+  the runtime returns to idle after expiry (tested).
+- **Long press (ADR-016).** Deadline-claimed through the tick path
+  (default 500 ms, per-detector override), cancelled by beyond-slop
+  travel, early release, cancellation and target removal (binding
+  lookup at fire time). No threads or polling introduced.
+- **Drag/pan + velocity.** Typed `GestureEvent` (position, delta,
+  total displacement, least-squares velocity over a bounded 100 ms
+  window, timestamps, scale/rotation fields) for start/update/end;
+  axis-locked drag and free pan compete through the same arena.
+  Provisional slider/text `Down` delivery is documented, not
+  hidden: rejection stops future delivery, never retroactively
+  commits.
+- **Collective scale/rotation (ADR-017).** Two pending contacts
+  sharing a scale/rotation detector form one collective gesture;
+  scale and rotation cooperate simultaneously, angle deltas wrap
+  without jumps, degenerate spans rebase instead of dividing by
+  zero, member leave fires ends once, member cancel fires
+  `on_cancel`, and a third contact never merges. Physical
+  multi-touch was **not** validated (ADB generates only sequential
+  single-pointer events); collective behavior is proven with
+  synthetic sequences.
+- **GestureDetector + ui!.** Layout-transparent wrapper registered
+  through `BuildContext` (owner-tagged bindings replaced per build
+  and per regional commit); the canonical `ui!(ctx; GestureDetector
+  { key: …, on_tap: …, Container { … } })` form compiles and fires
+  through the generic custom-component expansion — no macro changes
+  were needed.
+- **Device evidence** (POCO `e552b01b422a`): single tap deferred and
+  released at expiry (`Arena clicks: 1`), long press fired during a
+  stationary hold (`long 1`, clicks unchanged), pan updates counted
+  on a slow swipe (`pans 4`). The two-ADB-tap double tap missed the
+  300 ms window (each deferred tap expired into a click) — an ADB
+  latency artifact, reported as such; double-tap recognition itself
+  is proven deterministically by synthetic timestamps.
+- **GST-06 remains open**: `hover_age` still rides `now_hint`
+  (dispatch/tick only). Gesture deadlines use the anchored host
+  clock (ADR-016) and do not depend on it.
+
+Validation at `f56aee4`: workspace tests **789 default / 820 Vulkan**
+(zero failed; four ignored — three pre-existing documentation examples
+plus the measurement harness). `cargo check --workspace --all-targets`
+and Clippy `-D warnings` (default and `--features vulkan`) clean.

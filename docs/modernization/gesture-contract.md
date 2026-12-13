@@ -163,3 +163,27 @@ callbacks, and a same-key replacement receives subsequent events —
 gestures never transfer to unrelated components. Callback panics
 propagate like click callbacks (M04.2 policy); handlers run outside
 registry locks (taken out, invoked, restored).
+
+### Velocity estimation (M05.2)
+
+Each contact keeps a bounded sample history (20 samples, rolling
+100 ms window, logical px). Velocity is a least-squares slope over
+the window — not a last-two-samples difference — so irregular
+intervals and jitter stay stable. Duplicate timestamps collapse
+into one sample; non-finite positions are dropped; fewer than two
+distinct times reads `(0, 0)`. The estimator feeds drag/pan event
+data now and is the input contract M05.3 fling physics will consume;
+no inertial simulation exists yet.
+
+### Provisional delivery before arbitration (M05.2 audit)
+
+Pointer-binding controls (slider/text field) receive `Down` — and
+`Move` while the arena is still pending — exactly as before the
+arena existed; slider tap-to-position on `Down` is established
+behavior pinned by interaction tests. Arena acceptance of a
+competing recognizer (scroll over slider, ADR-012) stops *further*
+delivery; it cannot retroactively undo the `Down` invocation.
+Applications must therefore treat binding `Down` as provisional,
+not committed. Rejected drag/pan/tap recognizers emit no
+update/end callbacks; a committed drag/pan cancelled mid-flight
+fires `on_cancel` instead of its end callback.

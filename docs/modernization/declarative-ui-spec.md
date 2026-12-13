@@ -199,6 +199,13 @@ names expand generically and rustc validates the contract:
   it must return a builder/`View` (`View` itself satisfies both
   build paths).
 
+`GestureDetector` (M05.2) needs no registry entry: the generic
+convention above expands it (`Name::new`, setters for `key:` and each
+`on_*:` callback, `child`/`child_ctx`, then `build_with_context` in
+the `ui!(ctx; …)` form), which is exactly the target experience in
+`docs/modernization/gesture-contract.md`. Callback closures receive
+`&GestureEvent`; the context form is required.
+
 A `#[component]` attribute was evaluated in M04.3 and is **not**
 implemented: it would only shorten syntax (ADR-008). Independently
 rebuildable components use the runtime API instead — `ctx.retained`

@@ -83,6 +83,13 @@ term as defined here and do not interchange paired concepts.
   to recognizers/capture and delivers events through the dispatcher.
 - **Pointer capture.** Exclusive movement delivery to one control for
   a contact, released on up, cancel, rejection or owner removal.
+- **Recognizer.** A stateful participant that tracks one pattern
+  (tap, drag, pan, long press, scale, rotation) for one contact or
+  contact group. A **collective gesture** coordinates two contacts
+  under one detector (pinch/rotation) without merging unrelated
+  contacts.
+- **GestureDetector.** The public layout-transparent wrapper that
+  registers recognizers for a subtree; it is not a recognizer itself.
 - **Gesture recognition vs arbitration vs dispatch.** Recognition
   tracks one pattern (tap, drag, scroll); arbitration picks one
   winner per contact; dispatch delivers the outcome through the

@@ -184,6 +184,17 @@ Exit: synthetic pointer-sequence tests (ids+timestamps) for
 tap/long-press/double-tap/pinch/drag-scroll; parity across
 host-neutral tests; device spot-check on Android.
 
+#### M05.2 — Gesture Recognizers & Declarative API (completed)
+
+Public recognizers through the existing arena: double tap with
+documented single-tap deferral, long press via scheduler deadlines,
+axis drag and pan with typed events and bounded velocity estimation,
+and cooperative pinch/rotation over two-contact collectives.
+`GestureDetector` composes through builders and `ui!` with
+owner-tagged callbacks. Physical multi-touch remains synthetic-
+sequence evidence only (no ADB simultaneous contacts); fling and
+scroll physics belong to M05.3.
+
 #### M05.1 — Pointer Input & Gesture Arena (completed)
 
 Baseline `6b9e400` (767 default / 810 Vulkan). Normalized envelope
