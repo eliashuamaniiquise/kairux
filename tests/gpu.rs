@@ -954,3 +954,50 @@ fn gpu_coverage_matches_hybrid_and_cpu() {
         "every job accounted: {auto_info:?}"
     );
 }
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn auto_backend_transitions_to_cpu_on_unsupported_scene() {
+    // 06F: Auto selects GPU on hardware, never on software
+    // Vulkan, and transitions permanently to CPU (instead
+    // of erroring like explicit Gpu) when a scene is
+    // rejected. On machines without an eligible GPU it
+    // resolves to CPU at creation; either way rendering
+    // the strict-reject scene must succeed.
+    let view = Custom::from_paint(BlendScene).build();
+    let mut frame = match Frame::with_backend_preference(
+        80,
+        60,
+        Color(10, 10, 10),
+        BackendPreference::Auto,
+    ) {
+        Ok(frame) => frame,
+        Err(_) => return,
+    };
+    let was_gpu = frame.gpu_info().available;
+    let first_reason = frame.frame_stats().backend_reason;
+    let result = frame.render(&view);
+    assert!(
+        result.is_ok(),
+        "auto must never surface the strict GPU rejection: {result:?} (reason={first_reason})"
+    );
+    if was_gpu {
+        assert_eq!(frame.backend_reason(), "auto-fallback-unsupported");
+        assert!(
+            !frame.gpu_info().available,
+            "effective backend after transition must be CPU (no GPU info)"
+        );
+        // Stays on CPU (no flip-flop): second render also ok.
+        frame.render(&view).unwrap();
+        assert_eq!(frame.backend_reason(), "auto-fallback-unsupported");
+    } else {
+        assert!(
+            matches!(
+                frame.backend_reason(),
+                "auto-software-gpu" | "auto-gpu-unavailable" | "auto-cpu-no-vulkan-feature"
+            ),
+            "cpu resolution reason: {}",
+            frame.backend_reason()
+        );
+    }
+}

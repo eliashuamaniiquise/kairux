@@ -522,6 +522,7 @@ impl<A: Application> Runtime<A> {
                 layer_cache_hits: frame_stats.layer_cache_hits,
                 layer_cache_misses: frame_stats.layer_cache_misses,
                 retained_layers: gpu.retained_layers,
+                backend_reason: frame_stats.backend_reason.to_string(),
                 vector_mode: gpu.vector_mode.to_string(),
                 vector_compute_supported: gpu.compute_supported,
                 vector_jobs_gpu: gpu.vector_jobs_gpu,
@@ -777,8 +778,10 @@ impl<A: Application> Runtime<A> {
 
     /// Suspende la aplicación: cancela la pulsación activa y
     /// conserva aplicación, raíz, frame, `FontManager`, caché
-    /// e invalidaciones pendientes. Idempotente en suspensión;
-    /// error si el runtime ya terminó.
+    /// tipográfica e invalidaciones pendientes. GPU caches
+    /// are released for memory relief and recreated lazily
+    /// on resume (06F). Idempotente en suspensión; error si
+    /// el runtime ya terminó.
     pub fn pause(&mut self) -> io::Result<()> {
         match self.lifecycle {
             LifecycleState::Active => {
@@ -787,6 +790,12 @@ impl<A: Application> Runtime<A> {
                 self.frame.pointer_cancel();
                 self.capture_session = None;
                 self.application.on_pause();
+                // Adaptive resource relief (06F): release
+                // GPU caches while backgrounded; they are
+                // recreated lazily on resume. Application
+                // state, root view, typography and pending
+                // invalidations are preserved.
+                self.frame.release_gpu_caches();
                 Ok(())
             }
             LifecycleState::Suspended => Ok(()),
@@ -936,6 +945,20 @@ impl<A: Application> Runtime<A> {
         }
         self.scheduler.set_interval(Duration::from_secs(1) / hz);
         Ok(())
+    }
+
+    /// Sets the target frame interval (06F pacing): hosts
+    /// that can query the display refresh rate (e.g. 90/120
+    /// Hz panels) should call this once at startup. The
+    /// scheduler grid advances by this interval; it does
+    /// not replace the host's own vsync/choreographer path.
+    pub fn set_frame_interval(&mut self, interval: Duration) {
+        self.scheduler.set_interval(interval);
+    }
+
+    /// Current target frame interval.
+    pub fn frame_interval(&self) -> Duration {
+        self.scheduler.interval()
     }
 
     /// Tiempo que el host puede esperar antes del próximo
@@ -1198,6 +1221,7 @@ impl<A: Application> Runtime<A> {
             layer_cache_hits: frame_stats.layer_cache_hits,
             layer_cache_misses: frame_stats.layer_cache_misses,
             retained_layers: gpu.retained_layers,
+            backend_reason: frame_stats.backend_reason.to_string(),
             vector_mode: gpu.vector_mode.to_string(),
             vector_compute_supported: gpu.compute_supported,
             vector_jobs_gpu: gpu.vector_jobs_gpu,

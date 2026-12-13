@@ -1102,3 +1102,38 @@ fn config_errors_propagate_from_application() {
     assert!(error.to_string().contains("boom de configuración"));
 }
 
+
+#[test]
+fn frame_interval_setter_governs_pacing() {
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    let mut runtime = animated_runtime();
+    // 120 Hz target interval.
+    runtime.set_frame_interval(Duration::from_secs(1) / 120);
+    assert_eq!(runtime.frame_interval(), Duration::from_secs(1) / 120);
+
+    runtime.dispatch(primary_down(20, 40)).unwrap();
+    runtime.dispatch(primary_up(20, 40)).unwrap();
+    runtime.render().unwrap();
+    let first = runtime.tick(base).unwrap();
+    assert!(first.needs_next_frame);
+    // A rendered tick re-anchors the grid: the next wait
+    // fits inside one 120 Hz interval.
+    let rendered = runtime.tick(base + Duration::from_millis(100)).unwrap();
+    assert!(rendered.rendered);
+    let wait = runtime
+        .frame_wait(base + Duration::from_millis(100))
+        .expect("animation due soon");
+    assert!(
+        wait <= Duration::from_secs(1) / 120 + Duration::from_millis(1),
+        "wait {wait:?} must fit the 120 Hz interval"
+    );
+    // Not due 4 ms after the rendered tick; due on the grid
+    // by +20 ms (residual preserved, never a catch-up burst:
+    // at most one render per tick).
+    let early = runtime.tick(base + Duration::from_millis(104)).unwrap();
+    assert!(!early.rendered, "no frame before the interval elapses");
+    let due = runtime.tick(base + Duration::from_millis(120)).unwrap();
+    assert!(due.rendered, "frame due after the 120 Hz interval");
+}

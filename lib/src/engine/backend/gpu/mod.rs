@@ -945,6 +945,14 @@ impl RenderBackend for GpuBackend {
         stats
     }
 
+    fn is_gpu_backend(&self) -> bool {
+        true
+    }
+
+    fn device_type_code(&self) -> i32 {
+        self.ctx.info.device_type
+    }
+
     fn set_present_offset(&mut self, x: i32, y: i32) {
         self.present_offset = (x, y);
     }

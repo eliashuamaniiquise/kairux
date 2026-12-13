@@ -70,16 +70,31 @@ pub enum PresentMode {
     Native,
 }
 
-/// Which backend a frame should use. `Auto` currently means
-/// CPU: the Phase-05A GPU backend only supports a subset of
-/// operations, and Auto must never silently degrade a frame,
-/// so it selects GPU only once parity is sufficient.
+/// Which backend a frame should use. `Auto` probes the
+/// device once at frame creation (Phase 06F): it selects
+/// Vulkan on eligible hardware (never on software/CPU
+/// Vulkan implementations such as llvmpipe), CPU otherwise,
+/// and transitions permanently to CPU if the GPU backend
+/// rejects a scene — never alternating per frame. The
+/// effective backend and selection reason are reported in
+/// frame statistics/diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BackendPreference {
     #[default]
     Auto,
     Cpu,
     Gpu,
+}
+
+/// `VkPhysicalDeviceType` of software (CPU) Vulkan
+/// implementations (llvmpipe and friends).
+pub(crate) const CPU_DEVICE_TYPE: i32 = 4;
+
+/// Auto-selection eligibility by device type: hardware
+/// GPU types (integrated/discrete/virtual/other) are
+/// eligible; software CPU implementations are not.
+pub(crate) fn auto_gpu_eligible(device_type: i32) -> bool {
+    device_type != CPU_DEVICE_TYPE
 }
 
 /// How vector path coverage is generated on the GPU
@@ -143,6 +158,17 @@ pub(super) trait RenderBackend {
     /// Sets the vector coverage mode (GPU backend only;
     /// CPU rasterizes natively regardless).
     fn set_vector_raster_mode(&mut self, _mode: VectorRasterMode) {}
+
+    /// True for the Vulkan GPU backend.
+    fn is_gpu_backend(&self) -> bool {
+        false
+    }
+
+    /// `VkPhysicalDeviceType` code of the selected device
+    /// (-1 when not applicable, e.g. the CPU backend).
+    fn device_type_code(&self) -> i32 {
+        -1
+    }
 
     /// Current vector coverage mode (`Auto` default).
     fn vector_raster_mode(&self) -> VectorRasterMode {
@@ -266,4 +292,21 @@ pub(super) trait RenderBackend {
 
     /// Presents the target on an ANSI terminal (idem).
     fn write_terminal(&self, output: &mut dyn Write) -> io::Result<()>;
+}
+
+#[cfg(test)]
+mod auto_policy_tests {
+    use super::*;
+
+    #[test]
+    fn auto_never_selects_software_vulkan() {
+        // VK_PHYSICAL_DEVICE_TYPE_CPU (llvmpipe & friends).
+        assert!(!auto_gpu_eligible(CPU_DEVICE_TYPE));
+        // Integrated / discrete / virtual / other hardware.
+        assert!(auto_gpu_eligible(1));
+        assert!(auto_gpu_eligible(2));
+        assert!(auto_gpu_eligible(3));
+        assert!(auto_gpu_eligible(0));
+        assert!(auto_gpu_eligible(5));
+    }
 }

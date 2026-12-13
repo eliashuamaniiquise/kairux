@@ -163,6 +163,12 @@ pub struct FrameStats {
     pub vector_dispatches: u64,
     /// Total edges submitted to compute (cumulative).
     pub vector_edges: u64,
+    /// Why this backend was selected (06F adaptive policy):
+    /// "explicit-cpu", "explicit-gpu", "auto-gpu-hardware",
+    /// "auto-software-gpu", "auto-gpu-unavailable",
+    /// "auto-cpu-no-vulkan-feature" or
+    /// "auto-fallback-unsupported".
+    pub backend_reason: &'static str,
 }
 
 /// Real GPU facts of the active backend (diagnostics).
@@ -378,6 +384,13 @@ pub struct Frame {
     /// instead of rendering them partially (see
     /// `with_backend_preference`).
     strict_gpu: bool,
+    /// Original backend preference (06F adaptive policy).
+    backend_preference: crate::BackendPreference,
+    /// Selection reason recorded in frame statistics.
+    backend_reason: &'static str,
+    /// Auto already transitioned to CPU for a scene the GPU
+    /// backend rejected; never switches back (no flip-flop).
+    auto_resolved_cpu: bool,
     /// Monotonic rendered-frame counter (FrameStats::frame_id).
     frame_counter: u64,
     /// Incremental layout cache (06B); bypassable for the
@@ -405,8 +418,13 @@ impl Frame {
     /// `Gpu` fails with `Unsupported` when Vulkan is disabled
     /// at build time or no compatible device/context can be
     /// created (no silent fallback: the caller decides).
-    /// `Auto` currently selects CPU (the 05A GPU backend's
-    /// operation subset is not yet sufficient for Auto).
+    /// `Auto` (06F) probes once at creation: Vulkan on
+    /// eligible hardware (never on software/CPU Vulkan
+    /// implementations), CPU otherwise; if an Auto-selected
+    /// GPU backend later rejects a scene, the frame
+    /// transitions permanently to CPU for that frame onward
+    /// (state preserved, reason recorded) instead of
+    /// alternating or erroring.
     pub fn with_backend_preference(
         width: usize,
         height: usize,
@@ -414,15 +432,16 @@ impl Frame {
         preference: crate::BackendPreference,
     ) -> io::Result<Self> {
         match preference {
-            crate::BackendPreference::Auto | crate::BackendPreference::Cpu => {
-                Self::new(width, height, background)
-            }
+            crate::BackendPreference::Cpu => Self::new(width, height, background),
             crate::BackendPreference::Gpu => {
                 #[cfg(feature = "vulkan")]
                 {
                     let backend = super::backend::GpuBackend::new(width, height, background, 1.0)
                         .map_err(io::Error::from)?;
-                    Self::from_backend(Box::new(backend), true)
+                    let mut frame = Self::from_backend(Box::new(backend), true)?;
+                    frame.backend_preference = preference;
+                    frame.backend_reason = "explicit-gpu";
+                    Ok(frame)
                 }
                 #[cfg(not(feature = "vulkan"))]
                 {
@@ -433,7 +452,69 @@ impl Frame {
                     ))
                 }
             }
+            crate::BackendPreference::Auto => {
+                #[cfg(feature = "vulkan")]
+                {
+                    match super::backend::GpuBackend::new(width, height, background, 1.0) {
+                        Ok(backend)
+                            if super::backend::auto_gpu_eligible(backend.device_type_code()) =>
+                        {
+                            let mut frame = Self::from_backend(Box::new(backend), false)?;
+                            frame.backend_preference = preference;
+                            frame.backend_reason = "auto-gpu-hardware";
+                            Ok(frame)
+                        }
+                        Ok(_software) => {
+                            let mut frame = Self::new(width, height, background)?;
+                            frame.backend_preference = preference;
+                            frame.backend_reason = "auto-software-gpu";
+                            frame.auto_resolved_cpu = true;
+                            Ok(frame)
+                        }
+                        Err(_) => {
+                            let mut frame = Self::new(width, height, background)?;
+                            frame.backend_preference = preference;
+                            frame.backend_reason = "auto-gpu-unavailable";
+                            frame.auto_resolved_cpu = true;
+                            Ok(frame)
+                        }
+                    }
+                }
+                #[cfg(not(feature = "vulkan"))]
+                {
+                    let mut frame = Self::new(width, height, background)?;
+                    frame.backend_preference = preference;
+                    frame.backend_reason = "auto-cpu-no-vulkan-feature";
+                    frame.auto_resolved_cpu = true;
+                    Ok(frame)
+                }
+            }
         }
+    }
+
+    /// Permanent Auto transition to the CPU backend after a
+    /// GPU-rejected scene: typography, layout cache and
+    /// widget state live on the Frame and are preserved;
+    /// retained GPU pixels are invalidated (full redraw).
+    fn transition_to_cpu(&mut self) {
+        let (pw, ph) = self.backend.pixel_dimensions();
+        let density = self.backend.density();
+        let background = self.backend.background_color();
+        if let Ok(mut surface) = Surface::new(pw.max(1), ph.max(1), background) {
+            let _ = surface.resize_physical_with_density(pw.max(1), ph.max(1), density);
+            self.backend = Box::new(CpuBackend::new(surface));
+        }
+        self.strict_gpu = false;
+        self.auto_resolved_cpu = true;
+        self.backend_reason = "auto-fallback-unsupported";
+        self.prev_owned.clear();
+        self.prev_paint_key = None;
+        self.prev_bounds.clear();
+    }
+
+    /// Effective backend selection reason (see `FrameStats`).
+    pub fn backend_reason(&self) -> &'static str {
+        self.backend_reason
     }
 
     fn from_backend(
@@ -451,6 +532,9 @@ impl Frame {
             typography,
             last_stats: FrameStats::default(),
             strict_gpu,
+            backend_preference: crate::BackendPreference::Cpu,
+            backend_reason: "explicit-cpu",
+            auto_resolved_cpu: false,
             frame_counter: 0,
             layout_cache: super::layout_cache::LayoutCache::default(),
             layout_cache_enabled: true,
@@ -745,6 +829,13 @@ impl Frame {
         }
         list.push(DrawCommand::PopClip);
         let composition_duration = composition_started.elapsed();
+        if self.backend_preference == crate::BackendPreference::Auto
+            && !self.auto_resolved_cpu
+            && self.backend.is_gpu_backend()
+            && !self.backend.supports_scene(list.commands())
+        {
+            self.transition_to_cpu();
+        }
         if self.strict_gpu && !self.backend.supports_scene(list.commands()) {
             let gpu = self.backend.gpu_info();
             self.last_stats = FrameStats {
@@ -934,6 +1025,7 @@ impl Frame {
             vector_fallbacks: gpu.vector_fallbacks,
             vector_dispatches: gpu.vector_dispatches,
             vector_edges: gpu.vector_edges,
+            backend_reason: self.backend_reason,
         };
         result
     }

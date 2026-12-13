@@ -510,6 +510,8 @@ pub struct DiagnosticsInfo {
     pub layer_cache_hits: u64,
     pub layer_cache_misses: u64,
     pub retained_layers: usize,
+    /// Backend selection reason (06F adaptive policy).
+    pub backend_reason: String,
     /// Vector coverage routing (06D): effective mode,
     /// compute capability and cumulative job counters.
     pub vector_mode: String,
