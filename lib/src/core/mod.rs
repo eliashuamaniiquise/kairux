@@ -32,8 +32,9 @@ pub use semantics::{
 };
 pub use vector::{Bounds, Path, Point, Rect, Size, Transform2D, Vector};
 pub use view::{
-    ButtonId, RgbImage, ScrollDirection, ScrollId, ScrollPhysics, View, WidgetKey, button,
-    column, horizontal_scroll, row, row_or_column, scroll_view, vertical_scroll,
+    ButtonId, RgbImage, ScrollDirection, ScrollId, ScrollPhysics, TransformOrigin, View,
+    WidgetKey, button, column, horizontal_scroll, row, row_or_column, scroll_view,
+    transform_view, vertical_scroll,
 };
 
 pub(crate) use geometry::Axis;

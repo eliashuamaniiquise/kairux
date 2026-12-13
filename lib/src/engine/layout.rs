@@ -522,6 +522,29 @@ impl<'a> Layout<'a> {
                 children.push((0, 0, child));
                 (size_w, size_h)
             }
+            Content::Transform { child, .. } => {
+                // Render-only (M06.2): layout passes through
+                // exactly like SafeArea without insets — the
+                // child measures against the same constraints
+                // (minus this node's padding inset) and the
+                // node takes the child's size.
+                let child = Self::measure_entry(
+                    child,
+                    BoxConstraints::new(
+                        constraints.min_width.saturating_sub(inset),
+                        available_width.map(|avail| avail.saturating_sub(inset)),
+                        constraints.min_height.saturating_sub(inset),
+                        height_bound.map(|h| h.saturating_sub(inset)),
+                    ),
+                    safe,
+                    fonts,
+                    density,
+                    cache,
+                )?;
+                let size = (child.width, child.height);
+                children.push((0, 0, child));
+                size
+            }
             Content::Reveal(progress, child) => {
                 let child = Self::measure_entry(
                     child,
@@ -861,6 +884,7 @@ impl<'a> Layout<'a> {
             || is_overlay
             || is_wrap
             || matches!(self.view.content, Content::SafeArea { .. })
+            || matches!(self.view.content, Content::Transform { .. })
         {
             self.arrange(width, height);
         } else if matches!(self.view.content, Content::Box { .. }) {
@@ -994,6 +1018,21 @@ impl<'a> Layout<'a> {
                     child.arrange_root(width, height);
                 }
             }
+            return;
+        }
+        if matches!(self.view.content, Content::Transform { .. }) {
+            // Render-only passthrough (M06.2): the child takes
+            // the node's full arranged rect (minus padding), so
+            // allotment-dependent children (ScrollView height)
+            // behave exactly as unwrapped.
+            let (x, y, child) = &mut self.children[0];
+            let inset = self.view.padding.saturating_mul(2);
+            *x = 0;
+            *y = 0;
+            child.arrange_root(
+                width.saturating_sub(inset),
+                height.saturating_sub(inset),
+            );
             return;
         }
         if matches!(self.view.content, Content::SafeArea { .. }) {

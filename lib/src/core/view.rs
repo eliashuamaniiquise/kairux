@@ -18,8 +18,8 @@
 
 use super::{
     Axis, BlendMode, BoxConstraints, Color, ColorA, CrossAxisAlignment, EdgePadding,
-    HorizontalAlignment, ImageFilter, LayerOptions, MainAxisAlignment, OverflowPolicy, Vector,
-    VerticalAlignment,
+    HorizontalAlignment, ImageFilter, LayerOptions, MainAxisAlignment, OverflowPolicy, Transform2D,
+    Vector, VerticalAlignment,
 };
 use crate::typography::{FontFamily, TextAlign, TextStyle, TextWrap};
 
@@ -169,9 +169,66 @@ pub enum ScrollPhysics {
     Never,
 }
 
+/// Reference point of a render transformation, resolved against
+/// the node's arranged layout rectangle (M06.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum TransformOrigin {
+    /// The node's top-left corner.
+    TopLeft,
+    /// The node's center (default).
+    #[default]
+    Center,
+    /// The node's bottom-right corner.
+    BottomRight,
+    /// Fractions of the node's size (`0.0` = left/top edge,
+    /// `1.0` = right/bottom edge); values outside `[0, 1]` are
+    /// allowed and resolve outside the rect.
+    Fractional { x: f32, y: f32 },
+    /// Explicit logical-pixel offset from the top-left corner.
+    Point { x: f32, y: f32 },
+}
+
+impl TransformOrigin {
+    /// Resolves the origin in node-local logical pixels for a
+    /// node of the given size. Non-finite components resolve
+    /// to `0.0` (safe fallback; never NaN geometry downstream).
+    pub fn resolve(self, width: f32, height: f32) -> (f32, f32) {
+        let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let (width, height) = (clean(width).max(0.0), clean(height).max(0.0));
+        match self {
+            TransformOrigin::TopLeft => (0.0, 0.0),
+            TransformOrigin::Center => (width / 2.0, height / 2.0),
+            TransformOrigin::BottomRight => (width, height),
+            TransformOrigin::Fractional { x, y } => (clean(x) * width, clean(y) * height),
+            TransformOrigin::Point { x, y } => (clean(x), clean(y)),
+        }
+    }
+
+    /// Hashable form for paint fingerprints (bit patterns).
+    pub(crate) fn hash_bits(self) -> (u8, u32, u32) {
+        match self {
+            TransformOrigin::TopLeft => (0, 0, 0),
+            TransformOrigin::Center => (1, 0, 0),
+            TransformOrigin::BottomRight => (2, 0, 0),
+            TransformOrigin::Fractional { x, y } => (3, x.to_bits(), y.to_bits()),
+            TransformOrigin::Point { x, y } => (4, x.to_bits(), y.to_bits()),
+        }
+    }
+}
+
 pub(crate) enum Content {
     Image(RgbImage, usize, usize, u8),
     Stack(Flow, Vec<View>),
+    /// Render-only subtree transformation (M06.2): layout is
+    /// fully transparent (the child measures and arranges as if
+    /// unwrapped); the compositor applies `transform` around
+    /// `origin` to the subtree's painted geometry, hit areas and
+    /// clips. See `transformation-contract.md`.
+    Transform {
+        transform: Transform2D,
+        origin: TransformOrigin,
+        child: Box<View>,
+    },
     Scroll {
         id: ScrollId,
         direction: ScrollDirection,
@@ -368,6 +425,15 @@ impl Clone for Content {
             Content::Reveal(progress, child) => {
                 Content::Reveal(*progress, Box::new((**child).clone()))
             }
+            Content::Transform {
+                transform,
+                origin,
+                child,
+            } => Content::Transform {
+                transform: *transform,
+                origin: *origin,
+                child: Box::new((**child).clone()),
+            },
             Content::TextField {
                 text,
                 color,
@@ -619,6 +685,13 @@ impl View {
                     mix(hasher, *progress);
                     has_custom |= hash_node(child, hasher);
                 }
+                Content::Transform { child, .. } => {
+                    // Render-only: excluded from the layout
+                    // identity so transform-only changes reuse
+                    // cached measurements (M06.2 §5).
+                    mix(hasher, 10u8);
+                    has_custom |= hash_node(child, hasher);
+                }
                 Content::Custom(_) => {
                     mix(hasher, 8u8);
                     has_custom = true;
@@ -663,6 +736,7 @@ impl View {
             Content::Reveal(..) => 7,
             Content::Custom(_) => 8,
             Content::SafeArea { .. } => 9,
+            Content::Transform { .. } => 10,
         }
     }
 
@@ -694,6 +768,7 @@ impl View {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.find_live_region(name),
+            | Content::Transform { child, .. } => child.find_live_region(name),
             _ => None,
         }
     }
@@ -711,6 +786,7 @@ impl View {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.collect_retained_markers(out),
+            | Content::Transform { child, .. } => child.collect_retained_markers(out),
             _ => {}
         }
     }
@@ -749,7 +825,8 @@ impl View {
                 Content::Scroll { child, .. }
                 | Content::Box { child, .. }
                 | Content::Reveal(_, child)
-                | Content::SafeArea { child, .. } => {
+                | Content::SafeArea { child, .. }
+                | Content::Transform { child, .. } => {
                     path.push(0);
                     walk(child, path, map, duplicates);
                     path.pop();
@@ -774,7 +851,8 @@ impl View {
             Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
-            | Content::SafeArea { child, .. } if *head == 0 => child.node_at(tail),
+            | Content::SafeArea { child, .. }
+            | Content::Transform { child, .. } if *head == 0 => child.node_at(tail),
             _ => None,
         }
     }
@@ -791,7 +869,8 @@ impl View {
             Content::Scroll { child, .. }
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
-            | Content::SafeArea { child, .. } if *head == 0 => child.node_at_mut(tail),
+            | Content::SafeArea { child, .. }
+            | Content::Transform { child, .. } if *head == 0 => child.node_at_mut(tail),
             _ => None,
         }
     }
@@ -810,6 +889,7 @@ impl View {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.collect_gesture_detectors(out),
+            | Content::Transform { child, .. } => child.collect_gesture_detectors(out),
             _ => {}
         }
     }
@@ -827,6 +907,7 @@ impl View {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.contains_live_region(name),
+            | Content::Transform { child, .. } => child.contains_live_region(name),
             _ => false,
         }
     }
@@ -844,6 +925,7 @@ impl View {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.replace_live_text(before, after),
+            | Content::Transform { child, .. } => child.replace_live_text(before, after),
             _ => false,
         }
     }
@@ -859,6 +941,7 @@ impl View {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.count_live_text(text),
+            | Content::Transform { child, .. } => child.count_live_text(text),
             _ => 0,
         }
     }
@@ -918,6 +1001,7 @@ impl View {
                 .any(|child| child.contains_virtual_scroll(id)),
             Content::Box { child, .. } => child.contains_virtual_scroll(id),
             Content::Reveal(_, child) => child.contains_virtual_scroll(id),
+            Content::Transform { child, .. } => child.contains_virtual_scroll(id),
             Content::SafeArea { child, .. } => child.contains_virtual_scroll(id),
             Content::Typography { .. }
             | Content::TextField { .. }
@@ -1223,6 +1307,19 @@ pub fn scroll_view(
     })
 }
 
+/// Applies a render transformation to the child's painted
+/// geometry around `origin` (M06.2). Layout is unaffected: the
+/// child measures and arranges exactly as if unwrapped. A
+/// non-finite transform resolves to identity at composition;
+/// a singular transform paints nothing and hit-tests nothing.
+pub fn transform_view(transform: Transform2D, origin: TransformOrigin, child: View) -> View {
+    View::new(Content::Transform {
+        transform,
+        origin,
+        child: Box::new(child),
+    })
+}
+
 /// Clips the child to a vertically scrollable viewport. Assign height with `flex`
 /// inside a column. At the root it fills the buffer.
 pub fn vertical_scroll(id: ScrollId, child: View) -> View {
@@ -1447,6 +1544,16 @@ impl View {
             Content::Reveal(..) => mix(&mut hasher, 7u8),
             Content::Custom(_) => mix(&mut hasher, 8u8),
             Content::SafeArea { .. } => mix(&mut hasher, 9u8),
+            Content::Transform { transform, origin, .. } => {
+                mix(&mut hasher, 10u8);
+                mix(&mut hasher, transform.a.to_bits());
+                mix(&mut hasher, transform.b.to_bits());
+                mix(&mut hasher, transform.c.to_bits());
+                mix(&mut hasher, transform.d.to_bits());
+                mix(&mut hasher, transform.e.to_bits());
+                mix(&mut hasher, transform.f.to_bits());
+                mix(&mut hasher, origin.hash_bits());
+            }
         }
         mix(&mut hasher, std::mem::discriminant(&self.overflow_policy));
         hasher.finish()
@@ -1548,6 +1655,21 @@ impl View {
                 }
                 Content::SafeArea { child, .. } => {
                     mix(hasher, 3u8);
+                    has_custom |= hash_node(child, hasher);
+                }
+                Content::Transform {
+                    transform,
+                    origin,
+                    child,
+                } => {
+                    mix(hasher, 10u8);
+                    mix(hasher, transform.a.to_bits());
+                    mix(hasher, transform.b.to_bits());
+                    mix(hasher, transform.c.to_bits());
+                    mix(hasher, transform.d.to_bits());
+                    mix(hasher, transform.e.to_bits());
+                    mix(hasher, transform.f.to_bits());
+                    mix(hasher, origin.hash_bits());
                     has_custom |= hash_node(child, hasher);
                 }
                 Content::Box { child, .. } => {
