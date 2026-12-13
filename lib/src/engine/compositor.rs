@@ -29,6 +29,7 @@ use super::surface::Clip;
 /// the list and registers interactive areas.
 pub(super) struct Compositor<'list> {
     pub(super) list: &'list mut DisplayList,
+    pub(super) semantics: &'list mut Vec<crate::widgets::SemanticsNode>,
     pub(super) hit_areas: &'list mut Vec<HitArea>,
     pub(super) scroll_areas: &'list mut Vec<ScrollArea>,
     pub(super) scroll_offsets: &'list mut HashMap<ScrollId, usize>,
@@ -56,6 +57,38 @@ impl<'list> Compositor<'list> {
             layout.width as f32,
             layout.height as f32,
         );
+        // Semantics collection (Phase 07G): nodes are
+        // recorded in paint order with logical bounds;
+        // keyless ids derive from role+label+ordinal so
+        // the same tree shape yields stable ids.
+        if let Some(desc) = &layout.view.semantics {
+            let ordinal = self
+                .semantics
+                .iter()
+                .filter(|node| node.role == desc.role && node.label == desc.label)
+                .count();
+            let id = crate::widgets::semantics_id(
+                desc.widget_key.as_ref(),
+                desc.role,
+                desc.label.as_deref(),
+                ordinal,
+            );
+            self.semantics.push(crate::widgets::SemanticsNode {
+                id,
+                role: desc.role,
+                label: desc.label.clone(),
+                description: desc.description.clone(),
+                value: desc.value.clone(),
+                bounds: (node_rect.x, node_rect.y, node_rect.width, node_rect.height),
+                button_id: layout.view.button,
+                widget_key: desc.widget_key.clone(),
+                enabled: desc.enabled,
+                checked: desc.checked,
+                selected: desc.selected,
+                expanded: desc.expanded,
+                actions: desc.actions,
+            });
+        }
         if let Some(sigma) = layout
             .view
             .backdrop_blur

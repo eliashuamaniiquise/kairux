@@ -79,6 +79,7 @@ pub(super) struct ANativeWindowBuffer {
 
 pub(super) const WINDOW_FORMAT_RGBA_8888: c_int = 1;
 pub(super) const AINPUT_EVENT_TYPE_MOTION: c_int = 2;
+pub(super) const AINPUT_EVENT_TYPE_KEY: c_int = 1;
 pub(super) const AMOTION_ACTION_DOWN: c_int = 0;
 pub(super) const AMOTION_ACTION_UP: c_int = 1;
 pub(super) const AMOTION_ACTION_MOVE: c_int = 2;
@@ -86,6 +87,15 @@ pub(super) const AMOTION_ACTION_CANCEL: c_int = 3;
 pub(super) const AMOTION_ACTION_POINTER_DOWN: c_int = 5;
 pub(super) const AMOTION_ACTION_POINTER_UP: c_int = 6;
 pub(super) const AMOTION_ACTION_MASK: c_int = 0xff;
+pub(super) const AMOTION_ACTION_HOVER_MOVE: c_int = 7;
+pub(super) const AMOTION_ACTION_HOVER_ENTER: c_int = 9;
+pub(super) const AMOTION_ACTION_HOVER_EXIT: c_int = 10;
+pub(super) const AKEY_EVENT_ACTION_DOWN: c_int = 0;
+/// AMotionEvent tool types (input.h).
+pub(super) const AMOTION_TOOL_TYPE_FINGER: c_int = 1;
+pub(super) const AMOTION_TOOL_TYPE_STYLUS: c_int = 2;
+pub(super) const AMOTION_TOOL_TYPE_MOUSE: c_int = 3;
+pub(super) const AMOTION_TOOL_TYPE_ERASER: c_int = 4;
 pub(super) const ANDROID_LOG_INFO: c_int = 4;
 
 #[cfg(target_os = "android")]
@@ -125,6 +135,10 @@ unsafe extern "C" {
     pub(super) fn AMotionEvent_getPointerId(event: *const c_void, index: usize) -> c_int;
     pub(super) fn AMotionEvent_getX(event: *const c_void, index: usize) -> f32;
     pub(super) fn AMotionEvent_getY(event: *const c_void, index: usize) -> f32;
+    pub(super) fn AMotionEvent_getToolType(event: *const c_void, index: usize) -> c_int;
+    pub(super) fn AKeyEvent_getAction(event: *const c_void) -> c_int;
+    pub(super) fn AKeyEvent_getKeyCode(event: *const c_void) -> c_int;
+    pub(super) fn AKeyEvent_getMetaState(event: *const c_void) -> c_int;
 
     pub(super) fn ALooper_forThread() -> *mut c_void;
     pub(super) fn ANativeActivity_showSoftInput(activity: *mut ANativeActivity, flags: u32);

@@ -1,13 +1,14 @@
 //! Contrato de eventos tipados entre los hosts nativos y el
 //! `Runtime`.
 //!
-//! Solo existen variantes con comportamiento real en
-//! `Runtime::dispatch`. Los hosts traducen sus eventos
-//! nativos a este contrato y filtran antes de despachar lo
-//! que el contrato no representa (otros botones del ratón,
-//! teclado…): `PointerMove` solo se despacha con una captura
-//! de puntero activa (control deslizante), nunca como
-//! movimiento libre sin pulsación.
+//! Only variants with real behavior in `Runtime::dispatch`
+//! exist. Hosts translate native events here and filter
+//! what the contract does not represent (other mouse
+//! buttons…): `PointerMove` is dispatched only with an
+//! active pointer capture (dragging a slider), while free
+//! movement arrives as `Hover` (Phase 07G) and the Runtime
+//! itself owns enter/leave transitions, keyboard
+//! resolution and shortcut scopes.
 
 /// Botón del puntero con comportamiento implementado.
 ///
@@ -17,6 +18,115 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PointerButton {
     Primary,
+}
+
+/// Physical kind of pointing device behind pointer events
+/// (Phase 07G). Hosts map their native tool types; devices
+/// without hover capability (touch) never produce hover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PointerDevice {
+    #[default]
+    Mouse,
+    Touch,
+    Pen,
+    Unknown,
+}
+
+/// System cursor shape requested for a widget area
+/// (Phase 07G). Hosts translate to native cursors where
+/// available; never simulated by drawing into the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CursorKind {
+    #[default]
+    Default,
+    Pointer,
+    Text,
+    Crosshair,
+    Grab,
+    Grabbing,
+    ResizeHorizontal,
+    ResizeVertical,
+    NotAllowed,
+}
+
+/// Logical key identity for typed keyboard events
+/// (Phase 07G), independent of host keycodes/layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyCode {
+    Char(char),
+    Enter,
+    Space,
+    Escape,
+    Tab,
+    Backspace,
+    Delete,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    F(u8),
+}
+
+/// Modifier snapshot for a key press (Phase 07G).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct KeyModifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub meta: bool,
+    /// AltGr (Mod5 on X11): composing layouts produce text
+    /// through it; shortcut matching ignores AltGr chords.
+    pub alt_gr: bool,
+}
+
+impl KeyModifiers {
+    /// True when a chord can act as a shortcut even while a
+    /// text field is focused (any of Ctrl/Alt/Meta held).
+    pub const fn has_command_modifier(self) -> bool {
+        self.control || self.alt || self.meta
+    }
+}
+
+/// A key press: code plus modifiers (Phase 07G).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    pub code: KeyCode,
+    pub modifiers: KeyModifiers,
+}
+
+impl KeyChord {
+    pub const fn new(code: KeyCode) -> Self {
+        Self {
+            code,
+            modifiers: KeyModifiers {
+                shift: false,
+                control: false,
+                alt: false,
+                meta: false,
+                alt_gr: false,
+            },
+        }
+    }
+
+    pub const fn character(ch: char) -> Self {
+        Self::new(KeyCode::Char(ch))
+    }
+
+    /// Plain character chords never carry command modifiers;
+    /// Shift alone is part of the produced character, so
+    /// matching a registered plain-char shortcut ignores it
+    /// (the Runtime guards text fields separately).
+    pub const fn is_plain_char(self) -> bool {
+        matches!(self.code, KeyCode::Char(_))
+            && !self.modifiers.control
+            && !self.modifiers.alt
+            && !self.modifiers.meta
+            && !self.modifiers.alt_gr
+    }
 }
 
 /// Evento independiente de la plataforma, en coordenadas del
@@ -69,6 +179,27 @@ pub enum Event {
     /// de foco real), sin coordenadas ni click posterior. No
     /// altera el foco lógico (política explícita de 8.7.1).
     PointerCancel,
+    /// Free pointer movement without a press (Phase 07G):
+    /// hosts dispatch hover-capable motion (mouse/stylus)
+    /// here; the Runtime tracks enter/leave transitions and
+    /// only invalidates when the hover target changes.
+    /// Touch motion never arrives as hover (no artificial
+    /// hover for touch), and the sentinel `usize::MAX`
+    /// position means "outside the window".
+    Hover {
+        x: usize,
+        y: usize,
+        device: PointerDevice,
+    },
+    /// The pointer left the host window (Phase 07G): clears
+    /// hover (and any hover-driven tooltip timing).
+    PointerLeave { device: PointerDevice },
+    /// A key press (Phase 07G): hosts translate native keys
+    /// to logical codes; the Runtime resolves shortcuts,
+    /// focus traversal, text editing, focused-control keys
+    /// (arrows) and activation centrally. Text/IME paths
+    /// keep precedence for the focused text destination.
+    Key { chord: KeyChord },
     /// Solicitud de foco para un destino registrado.
     FocusRequested { key: crate::widgets::WidgetKey },
     /// Transfiere el foco al siguiente destino habilitado.
@@ -86,23 +217,63 @@ pub enum Event {
     EditCommand(crate::editing::EditCommand),
     /// Confirma texto del IME (puede reemplazar composición).
     /// `new_cursor_position` usa semántica Android.
-    ImeCommitText { text: String, new_cursor_position: i32, session: u64, target_generation: u64 },
+    ImeCommitText {
+        text: String,
+        new_cursor_position: i32,
+        session: u64,
+        target_generation: u64,
+    },
     /// Establece/reemplaza composición IME.
-    ImeSetComposing { text: String, new_cursor_position: i32, session: u64, target_generation: u64 },
+    ImeSetComposing {
+        text: String,
+        new_cursor_position: i32,
+        session: u64,
+        target_generation: u64,
+    },
     /// Fija región de composición por UTF-16.
-    ImeSetComposingRegion { start_utf16: usize, end_utf16: usize, session: u64, target_generation: u64 },
+    ImeSetComposingRegion {
+        start_utf16: usize,
+        end_utf16: usize,
+        session: u64,
+        target_generation: u64,
+    },
     /// Finaliza composición conservando texto.
-    ImeFinishComposing { session: u64, target_generation: u64 },
+    ImeFinishComposing {
+        session: u64,
+        target_generation: u64,
+    },
     /// Cancela composición eliminando su contenido.
-    ImeCancelComposing { session: u64, target_generation: u64 },
+    ImeCancelComposing {
+        session: u64,
+        target_generation: u64,
+    },
     /// Selección por offsets UTF-16 (start,end).
-    ImeSetSelection { start_utf16: usize, end_utf16: usize, session: u64, target_generation: u64 },
+    ImeSetSelection {
+        start_utf16: usize,
+        end_utf16: usize,
+        session: u64,
+        target_generation: u64,
+    },
     /// Borrado circundante en unidades UTF-16.
-    ImeDeleteSurrounding { before_utf16: usize, after_utf16: usize, session: u64, target_generation: u64 },
+    ImeDeleteSurrounding {
+        before_utf16: usize,
+        after_utf16: usize,
+        session: u64,
+        target_generation: u64,
+    },
     /// Borrado circundante en code points.
-    ImeDeleteSurroundingCodePoints { before: usize, after: usize, session: u64, target_generation: u64 },
+    ImeDeleteSurroundingCodePoints {
+        before: usize,
+        after: usize,
+        session: u64,
+        target_generation: u64,
+    },
     /// Acción del editor IME (Enter/Done/etc.); sin semántica aún.
-    ImeEditorAction { action: i32, session: u64, target_generation: u64 },
+    ImeEditorAction {
+        action: i32,
+        session: u64,
+        target_generation: u64,
+    },
     /// Rueda sobre `(x, y)` lógicos; delta positivo baja.
     Scroll { x: usize, y: usize, delta: isize },
     /// Nuevas dimensiones lógicas y densidad física.

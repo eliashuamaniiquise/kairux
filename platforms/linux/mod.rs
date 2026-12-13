@@ -5,7 +5,9 @@ mod x11;
 use std::time::{Duration, Instant};
 use std::{io, ptr};
 
-use crate::runtime::{Application, Event, EventOutcome, PointerButton, Runtime};
+use crate::runtime::{
+    Application, CursorKind, Event, EventOutcome, PointerButton, PointerDevice, Runtime,
+};
 use crate::{Color, Frame};
 use keyboard::{KeyAction, KeyboardInput};
 use x11::*;
@@ -49,6 +51,49 @@ fn channel(value: u8, mask: c_ulong) -> c_ulong {
     let shift = mask.trailing_zeros();
     let max = (mask >> shift) as u128;
     ((((u128::from(value) * max + 127) / 255) as c_ulong) << shift) & mask
+}
+
+fn cursor_shape(kind: CursorKind) -> Option<c_uint> {
+    Some(match kind {
+        CursorKind::Default => return None,
+        CursorKind::Pointer => XC_HAND2,
+        CursorKind::Text => XC_XTERM,
+        CursorKind::Crosshair => XC_CROSSHAIR,
+        CursorKind::Grab | CursorKind::Grabbing => XC_FLEUR,
+        CursorKind::ResizeHorizontal => XC_SB_H_DOUBLE_ARROW,
+        CursorKind::ResizeVertical => XC_SB_V_DOUBLE_ARROW,
+        CursorKind::NotAllowed => XC_PIRATE,
+    })
+}
+
+/// Applies the Runtime's current cursor natively (Phase
+/// 07G), creating font cursors lazily and only redefining
+/// when the kind changes. `Default` undefines (inherited).
+fn apply_cursor<A: Application>(
+    display: *mut Display,
+    window: Window,
+    runtime: &Runtime<A>,
+    cache: &mut std::collections::HashMap<CursorKind, c_ulong>,
+    last: &mut Option<CursorKind>,
+) {
+    let kind = runtime.current_cursor();
+    if *last == Some(kind) {
+        return;
+    }
+    match cursor_shape(kind) {
+        None => {
+            unsafe { XUndefineCursor(display, window) };
+        }
+        Some(shape) => {
+            let cursor = *cache
+                .entry(kind)
+                .or_insert_with(|| unsafe { XCreateFontCursor(display, shape) });
+            if cursor != 0 {
+                unsafe { XDefineCursor(display, window, cursor) };
+            }
+        }
+    }
+    *last = Some(kind);
 }
 
 fn pixel(Color(red, green, blue): Color, visual: &Visual) -> c_ulong {
@@ -311,6 +356,9 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
     let wake_fd = std::os::fd::AsRawFd::as_raw_fd(&wake_reader);
 
     let mut event = XEvent { pad: [0; 24] };
+    let mut cursor_cache: std::collections::HashMap<CursorKind, c_ulong> =
+        std::collections::HashMap::new();
+    let mut last_cursor: Option<CursorKind> = None;
     loop {
         // Primero, eventos ya bufferizados por Xlib; si no hay,
         // esperar sobre el descriptor con el timeout del
@@ -387,14 +435,11 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 // nada); sin efecto ⇒ sin render (contrato de
                 // dispatch: outcome por defecto).
                 let key_outcome = match keyboard.translate(&mut event, window) {
+                    // Typed keys (Phase 07G): the Runtime
+                    // resolves shortcuts, focus traversal,
+                    // text editing and activation.
+                    KeyAction::Key(chord) => runtime.dispatch(Event::Key { chord })?,
                     KeyAction::Text(text) => runtime.dispatch(Event::TextInput(text))?,
-                    KeyAction::Command(command) => runtime.dispatch(Event::EditCommand(command))?,
-                    KeyAction::FocusNext => runtime.dispatch(Event::FocusNext)?,
-                    KeyAction::FocusPrevious => runtime.dispatch(Event::FocusPrevious)?,
-                    // Escape acts as Back (Phase 07D): the
-                    // Runtime resolves IME → overlays/nav
-                    // bindings → on_back → legacy focus clear.
-                    KeyAction::ClearFocus => runtime.dispatch(Event::BackRequested)?,
                     KeyAction::None => EventOutcome::default(),
                 };
                 if key_outcome.render_needed {
@@ -404,6 +449,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
+                apply_cursor(display, window, &runtime, &mut cursor_cache, &mut last_cursor);
             }
             BUTTON_PRESS | BUTTON_RELEASE => {
                 let pointer = unsafe { event.button };
@@ -445,11 +491,12 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
+                apply_cursor(display, window, &runtime, &mut cursor_cache, &mut last_cursor);
             }
             MOTION_NOTIFY => {
-                // `event.button` y el evento de movimiento
-                // comparten el prefijo con x/y en los mismos
-                // offsets (structs XButtonEvent/XMotionEvent).
+                // `event.button` and the motion event share
+                // the prefix with x/y at the same offsets
+                // (XButtonEvent/XMotionEvent structs).
                 let pointer = unsafe { event.button };
                 let logical = |value, extent| {
                     usize::try_from(value)
@@ -459,14 +506,37 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                 };
                 let x = logical(pointer.x, image.width);
                 let y = logical(pointer.y, image.height);
-                if runtime.pointer_capture_active()
-                    && runtime
-                        .dispatch(Event::PointerMove {
-                            button: PointerButton::Primary,
-                            x,
-                            y,
-                        })?
-                        .render_needed
+                // Capture drags keep PointerMove; free
+                // motion is Hover (Phase 07G) — the Runtime
+                // only invalidates on target changes.
+                let outcome = if runtime.pointer_capture_active() {
+                    runtime.dispatch(Event::PointerMove {
+                        button: PointerButton::Primary,
+                        x,
+                        y,
+                    })?
+                } else {
+                    runtime.dispatch(Event::Hover {
+                        x,
+                        y,
+                        device: PointerDevice::Mouse,
+                    })?
+                };
+                if outcome.render_needed {
+                    runtime.render()?;
+                    if !runtime.frame().presents_natively() {
+                        image.update(runtime.frame(), scale, visual);
+                    }
+                    present(&image, runtime.frame().presents_natively());
+                }
+                apply_cursor(display, window, &runtime, &mut cursor_cache, &mut last_cursor);
+            }
+            LEAVE_NOTIFY => {
+                if runtime
+                    .dispatch(Event::PointerLeave {
+                        device: PointerDevice::Mouse,
+                    })?
+                    .render_needed
                 {
                     runtime.render()?;
                     if !runtime.frame().presents_natively() {
@@ -474,6 +544,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
+                apply_cursor(display, window, &runtime, &mut cursor_cache, &mut last_cursor);
             }
             FOCUS_IN => {
                 keyboard.set_focus(true);

@@ -186,6 +186,10 @@ pub struct ViewportInfo {
     /// available size already shrank and `keyboard_visible`
     /// is the adaptation signal.
     pub keyboard_height: f32,
+    /// Reduced motion preference in effect (Phase 07G):
+    /// filled by the Runtime/BuildContext from diagnostics;
+    /// plain `from_frame` constructions report `false`.
+    pub reduced_motion: bool,
 }
 
 impl ViewportInfo {
@@ -216,6 +220,7 @@ impl ViewportInfo {
             insets,
             keyboard_visible,
             keyboard_height: clean(keyboard_height),
+            reduced_motion: false,
         }
     }
 

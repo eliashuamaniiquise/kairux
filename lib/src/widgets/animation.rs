@@ -198,28 +198,40 @@ impl AnimationSpec {
         }
     }
 
-    /// From the theme's fast motion token.
+    /// From the theme's fast motion token. With reduced
+    /// motion enabled (Phase 07G) the duration collapses
+    /// to zero: the animation lands on its final state.
     pub fn fast(theme: &MaterialTheme) -> Self {
         Self::new(
-            Duration::from_millis(u64::from(theme.tokens.motion.fast)),
+            token_duration(theme, theme.tokens.motion.fast),
             Curve::EaseOut,
         )
     }
 
-    /// From the theme's medium motion token.
+    /// From the theme's medium motion token (zero under
+    /// reduced motion, see `fast`).
     pub fn medium(theme: &MaterialTheme) -> Self {
         Self::new(
-            Duration::from_millis(u64::from(theme.tokens.motion.medium)),
+            token_duration(theme, theme.tokens.motion.medium),
             Curve::EaseInOut,
         )
     }
 
-    /// From the theme's slow motion token.
+    /// From the theme's slow motion token (zero under
+    /// reduced motion, see `fast`).
     pub fn slow(theme: &MaterialTheme) -> Self {
         Self::new(
-            Duration::from_millis(u64::from(theme.tokens.motion.slow)),
+            token_duration(theme, theme.tokens.motion.slow),
             Curve::EaseInOut,
         )
+    }
+}
+
+fn token_duration(theme: &MaterialTheme, millis: u32) -> Duration {
+    if theme.tokens.motion.reduced_motion {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(u64::from(millis))
     }
 }
 
@@ -490,6 +502,17 @@ impl AnimationController {
             Repeat::Times(n) => Some(n),
             _ => None,
         };
+    }
+
+    /// Jumps to the final state in the current direction
+    /// and completes (Phase 07G reduced motion: decorative
+    /// animations finish instantly without overshoot or
+    /// repeat cycling).
+    pub fn finish(&self) {
+        let mut inner = self.lock();
+        inner.started = true;
+        inner.progress = if inner.direction > 0 { 1.0 } else { 0.0 };
+        inner.status = AnimStatus::Completed;
     }
 
     /// Interpolated value of `tween` at the current curved

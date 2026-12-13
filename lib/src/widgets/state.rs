@@ -44,7 +44,7 @@ use std::sync::Arc;
 
 use crate::ButtonId;
 use crate::material::MaterialTheme;
-use crate::runtime::{Invalidation, ServiceRegistry, TaskHub};
+use crate::runtime::{CursorKind, Invalidation, KeyChord, ServiceRegistry, TaskHub};
 
 use super::animation::{AnimationController, AnimationSpec};
 use super::key::WidgetKey;
@@ -185,6 +185,18 @@ pub(crate) struct BuildOutcome {
     /// Animation controllers claimed in this build (Phase
     /// 07F); the Runtime registry retains exactly these.
     pub(crate) animation_handles: Vec<(WidgetKey, AnimationController)>,
+    /// Keyboard bindings claimed in this build (Phase
+    /// 07G): shortcuts and focused-control key handlers.
+    pub(crate) key_bindings: Vec<KeyBinding>,
+    /// System cursors by button id claimed in this build
+    /// (Phase 07G); last registration per id wins.
+    pub(crate) cursors: Vec<(crate::ButtonId, CursorKind)>,
+    /// Semantics value-action handlers by widget key
+    /// (Phase 07G), used by Runtime::perform_semantics_action.
+    pub(crate) value_bindings: Vec<ValueBinding>,
+    /// Tooltip anchors claimed in this build (Phase 07G):
+    /// only these hover targets arm the delay reveal.
+    pub(crate) tooltip_anchors: Vec<crate::ButtonId>,
 }
 
 /// Asociación editor→estado para eventos de edición dirigidos
@@ -251,6 +263,11 @@ pub enum PointerPhase {
     Move,
     /// Liberación tras la captura (fuera también vale).
     Up,
+    /// Pointer entered the control's hit area (Phase 07G,
+    /// hover-capable devices only).
+    Enter,
+    /// Pointer left the control's hit area (or the window).
+    Leave,
 }
 
 /// Muestra de puntero para handlers de controles deslizantes:
@@ -357,6 +374,9 @@ pub struct DiagnosticsInfo {
     pub last_focus_to: Option<String>,
     /// Foco de ventana del sistema operativo informado por el host.
     pub window_focused: bool,
+    /// Reduced motion is in effect (Phase 07G): from the
+    /// theme tokens or the host-reported preference.
+    pub reduced_motion: bool,
     /// Commands in the last rendered frame's DisplayList.
     pub draw_commands: usize,
     /// Bytes retained by the last frame's command Vec.
@@ -607,6 +627,61 @@ impl PointerBinding {
     }
 }
 
+/// A keyboard binding registered during a build (Phase
+/// 07G): either an app shortcut (`bind_key`, fires on chord
+/// match within its overlay scope) or a focused-control key
+/// handler (`bind_focused_key`, fires only while its key
+/// owns logical focus, e.g. slider arrows).
+pub(crate) struct KeyBinding {
+    pub(crate) chord: KeyChord,
+    pub(crate) key: WidgetKey,
+    pub(crate) overlay_depth: usize,
+    pub(crate) requires_focus: bool,
+    handler: Option<StateHandler>,
+}
+
+impl KeyBinding {
+    pub(crate) fn invoke(&mut self, store: &mut StateStore) -> bool {
+        let Some(mut handler) = self.handler.take() else {
+            return false;
+        };
+        let changed = store.apply(&self.key, &mut handler);
+        self.handler = Some(handler);
+        changed
+    }
+}
+
+/// Handler for semantics value actions (Phase 07G),
+/// adapted to `dyn Any`; receives the requested action so
+/// widgets can implement Increment/Decrement/SetValue with
+/// their own step/normalization rules.
+pub(crate) type ValueActionHandler =
+    Box<dyn FnMut(&mut dyn Any, super::semantics::SemanticsActionCall) -> bool + Send>;
+
+/// Value-action registration for a widget key (Phase 07G).
+pub(crate) struct ValueBinding {
+    pub(crate) key: WidgetKey,
+    handler: Option<ValueActionHandler>,
+}
+
+impl ValueBinding {
+    pub(crate) fn invoke(
+        &mut self,
+        store: &mut StateStore,
+        call: super::semantics::SemanticsActionCall,
+    ) -> bool {
+        let Some(mut handler) = self.handler.take() else {
+            return false;
+        };
+        let changed = match store.entries.get_mut(&self.key) {
+            Some(state) => handler(&mut **state, call),
+            None => false,
+        };
+        self.handler = Some(handler);
+        changed
+    }
+}
+
 /// Componente con estado local persistente. Lo implementan
 /// componentes concretos (p. ej. `CounterWidget`); el usuario
 /// puede implementar el suyo. `build` recibe el contexto de
@@ -679,6 +754,21 @@ pub struct BuildContext<'store> {
     animation_handles: Vec<(WidgetKey, AnimationController)>,
     /// Signal identities already observed in this build.
     observed: Vec<usize>,
+    /// Keyboard bindings registered in this build (07G).
+    key_bindings: Vec<KeyBinding>,
+    /// System cursors registered in this build (07G).
+    cursors: Vec<(crate::ButtonId, CursorKind)>,
+    /// Semantics value-action handlers (07G).
+    value_bindings: Vec<ValueBinding>,
+    /// Tooltip anchors claimed in this build (07G).
+    tooltip_anchors: Vec<crate::ButtonId>,
+    /// Pointer snapshot installed by the Runtime (07G):
+    /// hovered/pressed button and focused destination's
+    /// button, plus how long the current hover has lasted.
+    pointer_hovered: Option<crate::ButtonId>,
+    pointer_pressed: Option<crate::ButtonId>,
+    pointer_focused_button: Option<crate::ButtonId>,
+    hover_age: std::time::Duration,
     fallback: HashMap<TypeId, Box<dyn Any>>,
     error: Option<StateError>,
 }
@@ -711,6 +801,14 @@ impl<'store> BuildContext<'store> {
             signal_subscriptions: Vec::new(),
             animation_handles: Vec::new(),
             observed: Vec::new(),
+            key_bindings: Vec::new(),
+            cursors: Vec::new(),
+            value_bindings: Vec::new(),
+            tooltip_anchors: Vec::new(),
+            pointer_hovered: None,
+            pointer_pressed: None,
+            pointer_focused_button: None,
+            hover_age: std::time::Duration::ZERO,
             fallback: HashMap::new(),
             error: None,
         }
@@ -849,7 +947,7 @@ impl<'store> BuildContext<'store> {
     /// while keeping the same keys/scroll ids, so state
     /// survives distribution changes.
     pub fn viewport(&self) -> super::responsive::ViewportInfo {
-        super::responsive::ViewportInfo::from_frame(
+        let mut viewport = super::responsive::ViewportInfo::from_frame(
             self.diagnostics.logical_width as f32,
             self.diagnostics.logical_height as f32,
             self.diagnostics.density,
@@ -861,7 +959,9 @@ impl<'store> BuildContext<'store> {
             },
             self.diagnostics.keyboard_visible,
             self.diagnostics.keyboard_height,
-        )
+        );
+        viewport.reduced_motion = self.diagnostics.reduced_motion;
+        viewport
     }
 
     /// Theme currently in scope for this construction: the
@@ -1057,6 +1157,155 @@ impl<'store> BuildContext<'store> {
         });
     }
 
+    /// Registers a keyboard shortcut for `chord` (Phase
+    /// 07G): fires when the Runtime resolves a key press
+    /// with that exact chord, within the overlay scope
+    /// active at registration. Plain-character chords are
+    /// never intercepted while a text field owns focus
+    /// (text keeps precedence); command chords (Ctrl/Alt/
+    /// Meta) may still fire. `handler` returns whether the
+    /// state changed. Requires `state` claimed for `key`.
+    pub fn bind_key<S: 'static>(
+        &mut self,
+        chord: KeyChord,
+        key: WidgetKey,
+        handler: impl FnMut(&mut S) -> bool + Send + 'static,
+    ) {
+        self.bind_key_impl(chord, key, false, handler);
+    }
+
+    /// Registers a key handler that fires only while `key`
+    /// owns logical focus (Phase 07G; slider arrows use
+    /// this). Same handler contract as `bind_key`.
+    pub(crate) fn bind_focused_key<S: 'static>(
+        &mut self,
+        chord: KeyChord,
+        key: WidgetKey,
+        handler: impl FnMut(&mut S) -> bool + Send + 'static,
+    ) {
+        self.bind_key_impl(chord, key, true, handler);
+    }
+
+    fn bind_key_impl<S: 'static>(
+        &mut self,
+        chord: KeyChord,
+        key: WidgetKey,
+        requires_focus: bool,
+        mut handler: impl FnMut(&mut S) -> bool + Send + 'static,
+    ) {
+        let claimed = self.present.contains(&key);
+        let expected = TypeId::of::<S>();
+        let existing = self
+            .store
+            .type_of(&key)
+            .or_else(|| self.staged.get(&key).map(|state| (**state).type_id()));
+        if !claimed || (existing.is_some() && existing != Some(expected)) {
+            self.record(StateError::BindingWithoutState {
+                id: crate::ButtonId(0),
+                key,
+            });
+            return;
+        }
+        let boxed: StateHandler =
+            Box::new(move |raw: &mut dyn Any| match raw.downcast_mut::<S>() {
+                Some(state) => handler(state),
+                None => false,
+            });
+        self.key_bindings.push(KeyBinding {
+            chord,
+            key,
+            overlay_depth: self.overlay_depth,
+            requires_focus,
+            handler: Some(boxed),
+        });
+    }
+
+    /// Marks `id` as a tooltip anchor (Phase 07G): the
+    /// Runtime arms its delayed reveal only for claimed
+    /// anchors, so plain hovers never schedule work.
+    pub(crate) fn register_tooltip_anchor(&mut self, id: crate::ButtonId) {
+        if !self.tooltip_anchors.contains(&id) {
+            self.tooltip_anchors.push(id);
+        }
+    }
+
+    /// Registers the system cursor shown while `id` is
+    /// hovered (Phase 07G). Last registration per id wins.
+    pub fn set_cursor(&mut self, id: crate::ButtonId, kind: CursorKind) {
+        self.cursors.retain(|(existing, _)| *existing != id);
+        self.cursors.push((id, kind));
+    }
+
+    /// Registers the semantics value-action handler for
+    /// `key` (Phase 07G): Increment/Decrement/SetValue
+    /// calls from `Runtime::perform_semantics_action`,
+    /// with the widget's own step/normalization rules.
+    pub(crate) fn register_value_action<S: 'static>(
+        &mut self,
+        key: WidgetKey,
+        mut handler: impl FnMut(&mut S, super::semantics::SemanticsActionCall) -> bool + Send + 'static,
+    ) {
+        let claimed = self.present.contains(&key);
+        let expected = TypeId::of::<S>();
+        let existing = self
+            .store
+            .type_of(&key)
+            .or_else(|| self.staged.get(&key).map(|state| (**state).type_id()));
+        if !claimed || (existing.is_some() && existing != Some(expected)) {
+            self.record(StateError::BindingWithoutState {
+                id: crate::ButtonId(0),
+                key,
+            });
+            return;
+        }
+        self.value_bindings.push(ValueBinding {
+            key,
+            handler: Some(Box::new(move |raw: &mut dyn Any, call| {
+                match raw.downcast_mut::<S>() {
+                    Some(state) => handler(state, call),
+                    None => false,
+                }
+            })),
+        });
+    }
+
+    /// Hover snapshot from the Runtime (Phase 07G): is
+    /// this button the current hover target (mouse/pen)?
+    pub fn is_hovered(&self, id: crate::ButtonId) -> bool {
+        self.pointer_hovered == Some(id)
+    }
+
+    /// Press snapshot from the Runtime (Phase 07G).
+    pub fn is_pressed(&self, id: crate::ButtonId) -> bool {
+        self.pointer_pressed == Some(id)
+    }
+
+    /// Whether this button belongs to the focused
+    /// destination in this build's snapshot (Phase 07G).
+    pub fn is_button_focused(&self, id: crate::ButtonId) -> bool {
+        self.pointer_focused_button == Some(id)
+    }
+
+    /// How long the current hover target has been hovered
+    /// (Phase 07G; zero when nothing is hovered). Used by
+    /// timed hover affordances such as `Tooltip`.
+    pub fn hover_age(&self) -> std::time::Duration {
+        self.hover_age
+    }
+
+    pub(crate) fn set_pointer_snapshot(
+        &mut self,
+        hovered: Option<crate::ButtonId>,
+        pressed: Option<crate::ButtonId>,
+        focused_button: Option<crate::ButtonId>,
+        hover_age: std::time::Duration,
+    ) {
+        self.pointer_hovered = hovered;
+        self.pointer_pressed = pressed;
+        self.pointer_focused_button = focused_button;
+        self.hover_age = hover_age;
+    }
+
     /// Registra qué ocurre cuando el botón `id` recibe un click
     /// aceptado: `handler` muta el estado de `key` y devuelve si
     /// cambió de forma efectiva (`false` ⇒ sin reconstrucción).
@@ -1137,10 +1386,7 @@ impl<'store> BuildContext<'store> {
     /// cycling stays inside while the overlay is present,
     /// and focus returns to the pre-overlay destination on
     /// close (handled by the Runtime's focus manager).
-    pub fn with_overlay_scope<R>(
-        &mut self,
-        build: impl FnOnce(&mut Self) -> R,
-    ) -> R {
+    pub fn with_overlay_scope<R>(&mut self, build: impl FnOnce(&mut Self) -> R) -> R {
         self.overlay_depth += 1;
         let result = build(self);
         self.overlay_depth -= 1;
@@ -1149,10 +1395,7 @@ impl<'store> BuildContext<'store> {
 
     // --- Reactive state, async tasks and services (07E) ---
 
-    pub(crate) fn set_pending_arc(
-        &mut self,
-        pending: Arc<std::sync::Mutex<Invalidation>>,
-    ) {
+    pub(crate) fn set_pending_arc(&mut self, pending: Arc<std::sync::Mutex<Invalidation>>) {
         self.pending_arc = Some(pending);
     }
 
@@ -1253,11 +1496,7 @@ impl<'store> BuildContext<'store> {
         controller
     }
 
-    fn observe_source(
-        &mut self,
-        identity: usize,
-        subscribe: impl FnOnce() -> Box<dyn Any + Send>,
-    ) {
+    fn observe_source(&mut self, identity: usize, subscribe: impl FnOnce() -> Box<dyn Any + Send>) {
         if self.observed.contains(&identity) {
             return;
         }
@@ -1355,6 +1594,10 @@ impl<'store> BuildContext<'store> {
             windows: std::mem::take(&mut self.virtual_windows),
             destinations: std::mem::take(&mut self.focus_destinations),
             text_bindings: std::mem::take(&mut self.text_bindings),
+            key_bindings: std::mem::take(&mut self.key_bindings),
+            cursors: std::mem::take(&mut self.cursors),
+            value_bindings: std::mem::take(&mut self.value_bindings),
+            tooltip_anchors: std::mem::take(&mut self.tooltip_anchors),
         })
     }
 }

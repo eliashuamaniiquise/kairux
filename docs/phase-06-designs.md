@@ -439,3 +439,71 @@ spring simulation (the curve is an analytic normalized-
 time oscillator), and per-widget granular rebuilds
 (invalidation remains the Runtime root rebuild with the
 incremental layout cache).
+
+## Phase 07G implemented note
+
+Dispatcher regression root cause: the 07E shared pending
+slot refactor converted `rebuild_after_click`'s direct
+`pending = Paint` downgrade into `merge_pending(Paint)`,
+but `Invalidation::merge` keeps the higher rank, so a
+pending `Rebuild` survived the immediate rebuild and
+`flush` rebuilt twice. Fixed with an explicit
+compare-and-downgrade under the slot lock; merge
+consolidation elsewhere is unchanged (the pre-existing
+test now passes unmodified).
+
+Pointer interaction reuses the existing hit areas and
+capture bindings: hosts dispatch free hover-capable
+motion as `Event::Hover` (mouse/stylus only — touch
+never hovers), the Runtime fires Enter/Leave pointer
+phases to registered pointer bindings and rebuilds only
+when the target actually changes (steady movement is
+free), presses track hover silently, and cancellation
+clears press, capture and hover together. Widgets built
+with a context merge automatic hovered/pressed/focused
+into their control state (`Button::build_with_context`;
+Checkbox/Switch/TextField always), and the Runtime
+resolves the system cursor from per-build registrations
+(`ctx.set_cursor`) applied natively by hosts (X11 font
+cursors via `XDefineCursor`; never drawn into the
+framebuffer).
+
+Keyboard resolution moved into the Runtime behind
+`Event::Key { chord }`: focused-control keys first
+(slider arrows/Home/End), then shortcuts restricted to
+the deepest overlay scope (plain characters never
+preempt a focused text field; Ctrl/Alt/Meta chords may),
+then structural keys (Tab traversal through the modal-
+aware FocusManager, Escape through the 07D Back chain),
+then text editing for the focused editor, then
+Enter/Space activation of the focused destination's
+button through the normal click path. Semantics
+descriptors attach to views (widgets set role/label/
+value from their builders; functional `button()` derives
+the label from a direct text child; custom paint joins
+only when labelled), the compositor collects nodes with
+logical bounds in paint order with deterministic
+FNV-based ids, and `perform_semantics_action` executes
+activate/toggle as a real press at the node center
+(barriers/clipping apply), focus through the modal-
+aware manager, and value actions through per-widget
+registered setters — refusing disabled nodes, undeclared
+actions and stale ids. Android exposes the tree through
+a framework `AccessibilityNodeProvider` (virtual nodes,
+snapshot over JNI; actions map back onto the same
+Runtime entry points) — verified end-to-end with
+`uiautomator dump` on a physical Adreno 619 (clickable
+labelled Button nodes), while TalkBack speech/actions
+were not exercised (no TalkBack service on the test
+ROM) and AT-SPI remains deferred (the platform-neutral
+tree is the contract a future bridge consumes).
+Reduced motion (`MotionTokens.reduced_motion` or the
+host-reported preference — Android reads
+`ANIMATOR_DURATION_SCALE` read-only) makes theme-token
+animation specs zero-duration and finishes claimed
+controllers instantly at tick boundaries, always
+reaching the final state. Deferred: nested semantics
+hierarchy (the Android provider flattens under the
+root), semantics `ScrollTo`, structure-change
+accessibility events, spatial (arrow-key) navigation
+beyond focused-control keys, and AT-SPI.

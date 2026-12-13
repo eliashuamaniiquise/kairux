@@ -43,12 +43,7 @@ fn normalize(value: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
     value
 }
 
-fn value_at(
-    sample: &PointerSample,
-    min: f32,
-    max: f32,
-    step: Option<f32>,
-) -> f32 {
+fn value_at(sample: &PointerSample, min: f32, max: f32, step: Option<f32>) -> f32 {
     let (rect_x, _rect_y, rect_w, _rect_h) = sample.rect;
     if rect_w == 0 || max <= min {
         return min;
@@ -78,6 +73,7 @@ pub struct Slider {
     initial: f32,
     enabled: bool,
     label: Option<View>,
+    semantics_label: Option<String>,
     modifiers: ViewModifiers,
 }
 
@@ -92,6 +88,7 @@ impl Slider {
             initial: 0.0,
             enabled: true,
             label: None,
+            semantics_label: None,
             modifiers: ViewModifiers::default(),
         }
     }
@@ -127,6 +124,12 @@ impl Slider {
         self
     }
 
+    /// Accessible label text (Phase 07G semantics).
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
+        self
+    }
+
     pub fn label(mut self, label: impl Widget) -> Self {
         self.label = Some(label.build());
         self
@@ -138,20 +141,118 @@ impl Slider {
         let key = self.key.clone();
         let (min, max, step) = (self.min, self.max, self.step);
         let initial = normalize(self.initial, min, max, step);
-        let value = ctx.state::<SliderState>(&key, || SliderState { value: initial }).value;
+        let value = ctx
+            .state::<SliderState>(&key, || SliderState { value: initial })
+            .value;
         if self.enabled {
-            ctx.bind_pointer(self.button_id, key, move |state: &mut SliderState, sample| {
-                if sample.phase == PointerPhase::Down
-                    || sample.phase == PointerPhase::Move
-                    || sample.phase == PointerPhase::Up
-                {
-                    let next = value_at(sample, min, max, step);
+            ctx.bind_pointer(
+                self.button_id,
+                key.clone(),
+                move |state: &mut SliderState, sample| {
+                    if sample.phase == PointerPhase::Down
+                        || sample.phase == PointerPhase::Move
+                        || sample.phase == PointerPhase::Up
+                    {
+                        let next = value_at(sample, min, max, step);
+                        if next != state.value {
+                            state.value = next;
+                            return true;
+                        }
+                    }
+                    false
+                },
+            );
+        }
+
+        // Focus destination WITHOUT button association
+        // (Phase 07G): Tab traversal and arrow keys reach
+        // the slider, but pressing/dragging it must not
+        // steal logical focus (capture stays independent
+        // of focus, historical policy).
+        ctx.register_focus(&key, self.enabled, None);
+        ctx.set_cursor(
+            self.button_id,
+            if self.enabled {
+                crate::runtime::CursorKind::Grab
+            } else {
+                crate::runtime::CursorKind::NotAllowed
+            },
+        );
+        if self.enabled {
+            let arrow_step = step.unwrap_or(((max - min) / 100.0).max(0.0));
+            let make_dec = move || {
+                move |state: &mut SliderState| {
+                    let next = normalize(state.value - arrow_step, min, max, step);
                     if next != state.value {
                         state.value = next;
-                        return true;
+                        true
+                    } else {
+                        false
                     }
                 }
-                false
+            };
+            let make_inc = move || {
+                move |state: &mut SliderState| {
+                    let next = normalize(state.value + arrow_step, min, max, step);
+                    if next != state.value {
+                        state.value = next;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            use crate::runtime::{KeyChord, KeyCode};
+            ctx.bind_focused_key(KeyChord::new(KeyCode::ArrowLeft), key.clone(), make_dec());
+            ctx.bind_focused_key(KeyChord::new(KeyCode::ArrowDown), key.clone(), make_dec());
+            ctx.bind_focused_key(KeyChord::new(KeyCode::ArrowRight), key.clone(), make_inc());
+            ctx.bind_focused_key(KeyChord::new(KeyCode::ArrowUp), key.clone(), make_inc());
+            ctx.bind_focused_key(
+                KeyChord::new(KeyCode::Home),
+                key.clone(),
+                move |state: &mut SliderState| {
+                    let next = normalize(min, min, max, step);
+                    if next != state.value {
+                        state.value = next;
+                        true
+                    } else {
+                        false
+                    }
+                },
+            );
+            ctx.bind_focused_key(
+                KeyChord::new(KeyCode::End),
+                key.clone(),
+                move |state: &mut SliderState| {
+                    let next = normalize(max, min, max, step);
+                    if next != state.value {
+                        state.value = next;
+                        true
+                    } else {
+                        false
+                    }
+                },
+            );
+            ctx.register_value_action(key.clone(), move |state: &mut SliderState, call| {
+                use crate::widgets::{SemanticsActionCall, SemanticsValue};
+                let next = match call {
+                    SemanticsActionCall::Increment => {
+                        normalize(state.value + arrow_step, min, max, step)
+                    }
+                    SemanticsActionCall::Decrement => {
+                        normalize(state.value - arrow_step, min, max, step)
+                    }
+                    SemanticsActionCall::SetValue(SemanticsValue::Number(v)) => {
+                        normalize(v as f32, min, max, step)
+                    }
+                    SemanticsActionCall::SetValue(_) => return false,
+                };
+                if next != state.value {
+                    state.value = next;
+                    true
+                } else {
+                    false
+                }
             });
         }
 
@@ -170,13 +271,8 @@ impl Slider {
             .spacing(2)
             .cross_alignment(crate::CrossAxisAlignment::Center)
             .child(
-                Expanded::new(
-                    SizedBox::new()
-                        .height(4)
-                        .rounded(2)
-                        .background(fill_color),
-                )
-                .flex(fill_weight),
+                Expanded::new(SizedBox::new().height(4).rounded(2).background(fill_color))
+                    .flex(fill_weight),
             )
             .child(
                 SizedBox::new()
@@ -185,13 +281,8 @@ impl Slider {
                     .background(fill_color),
             )
             .child(
-                Expanded::new(
-                    SizedBox::new()
-                        .height(4)
-                        .rounded(2)
-                        .background(track_color),
-                )
-                .flex(1000 - fill_weight),
+                Expanded::new(SizedBox::new().height(4).rounded(2).background(track_color))
+                    .flex(1000 - fill_weight),
             )
             .build();
         // El área de captura es el `Container` estirado con el
@@ -208,10 +299,11 @@ impl Slider {
             .spacing(8)
             .cross_alignment(crate::CrossAxisAlignment::Center)
             .child(Expanded::new(track_button))
-            .child(
-                Text::new(format!("{value:.2}"))
-                    .color(if self.enabled { INK } else { DISABLED }),
-            );
+            .child(Text::new(format!("{value:.2}")).color(if self.enabled {
+                INK
+            } else {
+                DISABLED
+            }));
         let row = row.build();
 
         let mut column = Column::new().spacing(4).stretch();
@@ -219,7 +311,27 @@ impl Slider {
             column = column.child(label);
         }
         column = column.child(row);
-        self.modifiers.apply(column.build())
+        let mut desc =
+            crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Slider)
+                .value(crate::widgets::SemanticsValue::Number(f64::from(value)))
+                .enabled(self.enabled)
+                .widget_key(key.clone())
+                .actions(if self.enabled {
+                    crate::widgets::SemanticsActions::SET_VALUE
+                        .union(crate::widgets::SemanticsActions::INCREMENT)
+                        .union(crate::widgets::SemanticsActions::DECREMENT)
+                        .union(crate::widgets::SemanticsActions::FOCUS)
+                } else {
+                    crate::widgets::SemanticsActions::none()
+                });
+        if let Some(label) = &self.semantics_label {
+            desc = desc.label(label.clone());
+        }
+        let mut view = column.build().semantics(desc);
+        if self.enabled && ctx.is_focused(&key) {
+            view = view.outline(PRIMARY);
+        }
+        self.modifiers.apply(view)
     }
 }
 

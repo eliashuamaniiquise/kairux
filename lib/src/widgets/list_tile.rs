@@ -154,7 +154,8 @@ impl ListTile {
         };
         let mut modifiers = self.modifiers;
         modifiers.apply_style(&resolved);
-        match (self.id, self.state.enabled) {
+        let clickable_id = self.id;
+        let view = match (self.id, self.state.enabled) {
             (Some(id), true) => {
                 // The inner button must not leak the legacy
                 // mint default when this tile is styled: it
@@ -175,6 +176,24 @@ impl ListTile {
                 let surface = super::container(inner);
                 modifiers.apply(surface)
             }
+        };
+        // Semantics (Phase 07G): clickable tiles are list
+        // items; the internal button stays unlabelled.
+        match clickable_id {
+            Some(_) if self.state.enabled => {
+                let mut desc =
+                    crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::ListItem)
+                        .enabled(self.state.enabled)
+                        .actions(
+                            crate::widgets::SemanticsActions::ACTIVATE
+                                .union(crate::widgets::SemanticsActions::FOCUS),
+                        );
+                if self.state.selected {
+                    desc = desc.selected(true);
+                }
+                view.semantics(desc)
+            }
+            _ => view,
         }
     }
 }

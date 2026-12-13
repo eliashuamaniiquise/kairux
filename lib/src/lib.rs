@@ -42,7 +42,10 @@ pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{
     BackendPreference, Frame, GpuInfo, NativeSurface, PresentMode, VectorRasterMode,
 };
-pub use runtime::{AsyncValue, CancellationToken, Runtime, ServiceRegistry, TaskHandle, TaskHub};
+pub use runtime::{
+    AsyncValue, CancellationToken, CursorKind, KeyChord, KeyCode, KeyModifiers, PointerDevice,
+    Runtime, ServiceRegistry, TaskHandle, TaskHub,
+};
 pub use widgets::{
     Align, AnimStatus, AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
     AnimatedSwitcher, AnimatedTranslation, AnimationController, AnimationSpec, AppBar, Avatar,
@@ -54,7 +57,9 @@ pub use widgets::{
     DefaultTextFieldTemplate, DefaultToggleTemplate, Divider, ExpandableTile, Expanded,
     LinearProgressIndicator, ListTile, ListTileParts, ListTileTemplate, NavKind, NavTransition,
     Navigator, Orientation,
-    OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, Padding, Repeat,
+    AccessibilityRole, OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, Padding,
+    Repeat, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId, SemanticsNode,
+    SemanticsValue, Tooltip,
     RadioGroup, RadioState, ResolvedStyle, Row, SelectableChip, Signal, SignalSource, SizeClass,
     SizedBox, Slider, SliderState, Spacer,
     StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Subscription, Switch,

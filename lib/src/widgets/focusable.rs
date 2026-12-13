@@ -54,12 +54,36 @@ impl Focusable {
         let focused = self.enabled && ctx.is_focused(&self.key);
         let child = self.child.unwrap_or_else(|| crate::column([]));
         let mut view = container(child);
+        // Semantics (Phase 07G): this wrapper is the
+        // focusable node; augment any child descriptor
+        // with key/enabled/Focus, else create a Generic
+        // (or Button, when it carries a button) node.
+        view.semantics = Some(match view.semantics.take() {
+            Some(mut desc) => {
+                if desc.widget_key.is_none() {
+                    desc.widget_key = Some(self.key.clone());
+                }
+                desc.enabled = desc.enabled && self.enabled;
+                desc.actions = desc.actions.union(crate::widgets::SemanticsActions::FOCUS);
+                desc
+            }
+            None => crate::widgets::SemanticsDesc::new(if self.button_id.is_some() {
+                crate::widgets::AccessibilityRole::Button
+            } else {
+                crate::widgets::AccessibilityRole::Generic
+            })
+            .enabled(self.enabled)
+            .widget_key(self.key.clone())
+            .actions(crate::widgets::SemanticsActions::FOCUS),
+        });
         if focused {
             view = view
                 .outline(Color(30, 100, 220))
                 .background(Color(230, 240, 255));
         }
-        if self.enabled && let Some(id) = self.button_id {
+        if self.enabled
+            && let Some(id) = self.button_id
+        {
             view.button = Some(id);
         }
         self.modifiers.apply(view)

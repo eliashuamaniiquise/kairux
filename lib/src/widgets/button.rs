@@ -1,4 +1,5 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
+use super::state::BuildContext;
 use super::style::{
     ButtonParts, ButtonTemplate, ComponentStyle, ComponentVariant, ControlState, ResolvedStyle,
     resolve_control_style, state_style,
@@ -41,6 +42,7 @@ pub struct Button {
     state: ControlState,
     template: Option<Box<dyn ButtonTemplate>>,
     transparent_default: bool,
+    semantics_label: Option<String>,
     modifiers: ViewModifiers,
 }
 
@@ -60,6 +62,7 @@ impl Button {
             state: ControlState::default(),
             template: None,
             transparent_default: false,
+            semantics_label: None,
             modifiers: ViewModifiers::default(),
         }
     }
@@ -136,6 +139,35 @@ impl Button {
         self
     }
 
+    /// Accessible label (Phase 07G). Buttons with a text
+    /// label expose it automatically; custom-content
+    /// buttons need this to join the semantics tree.
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
+        self
+    }
+
+    /// Builds with automatic interaction state (Phase
+    /// 07G): hovered/pressed/focused merge from the
+    /// Runtime's pointer/focus snapshot for this button
+    /// id, so apps need not supply them manually.
+    /// Explicit `.state(..)` values are OR-merged (an
+    /// explicit `true` is never cleared by the snapshot).
+    pub fn build_with_context(mut self, ctx: &BuildContext) -> View {
+        if let Some(id) = self.id {
+            if ctx.is_hovered(id) {
+                self.state.hovered = true;
+            }
+            if ctx.is_pressed(id) {
+                self.state.pressed = true;
+            }
+            if ctx.is_button_focused(id) {
+                self.state.focused = true;
+            }
+        }
+        self.build()
+    }
+
     /// Convenience for `state.enabled`: a disabled button
     /// renders the same structure but is not clickable.
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -208,6 +240,7 @@ impl Button {
             }
         };
 
+        let text_label = (!self.label.is_empty()).then(|| self.label.clone());
         let content = match self.custom {
             Some(view) => view,
             None => Text::new(self.label)
@@ -245,7 +278,30 @@ impl Button {
         }
         let mut modifiers = self.modifiers;
         modifiers.apply_style(&resolved);
-        modifiers.apply(base)
+        let view = modifiers.apply(base);
+        // Semantics (Phase 07G): text-labelled and
+        // explicitly labelled buttons join the tree;
+        // unlabelled custom-content buttons stay out
+        // (and internal composite buttons don't nest).
+        let label = self.semantics_label.clone().or(text_label);
+        match label {
+            Some(label) => {
+                let mut desc =
+                    crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Button)
+                        .label(label)
+                        .enabled(self.state.enabled)
+                        .actions(if self.state.enabled && self.id.is_some() {
+                            crate::widgets::SemanticsActions::ACTIVATE
+                        } else {
+                            crate::widgets::SemanticsActions::none()
+                        });
+                if self.state.selected {
+                    desc = desc.selected(true);
+                }
+                view.semantics(desc)
+            }
+            None => view,
+        }
     }
 }
 

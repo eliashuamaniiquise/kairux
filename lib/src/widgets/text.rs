@@ -1,7 +1,7 @@
 use super::Widget;
 use crate::{
-    Color, Content, FontFamily, FontStyle, FontWeight, FontWidth, TextAlign, TextStyle,
-    TextWrap, View,
+    Color, Content, FontFamily, FontStyle, FontWeight, FontWidth, TextAlign, TextStyle, TextWrap,
+    View,
 };
 
 /// Texto proporcional. Empieza con Roboto y el estilo de cuerpo
@@ -13,6 +13,7 @@ pub struct Text {
     family: FontFamily,
     wrap: TextWrap,
     align: TextAlign,
+    heading: bool,
 }
 
 impl Text {
@@ -24,7 +25,16 @@ impl Text {
             family: FontFamily::default(),
             wrap: TextWrap::None,
             align: TextAlign::Start,
+            heading: false,
         }
+    }
+
+    /// Marks this text as a heading for accessibility
+    /// semantics (Phase 07G role `Heading` instead of
+    /// plain `Text`); visual styling is unchanged.
+    pub fn heading(mut self) -> Self {
+        self.heading = true;
+        self
     }
 
     pub fn style(mut self, style: TextStyle) -> Self {
@@ -89,6 +99,12 @@ impl Text {
     }
 
     pub fn build(self) -> View {
+        let desc = crate::widgets::SemanticsDesc::new(if self.heading {
+            crate::widgets::AccessibilityRole::Heading
+        } else {
+            crate::widgets::AccessibilityRole::Text
+        })
+        .label(self.value.clone());
         View::new(Content::Typography {
             value: self.value,
             color: self.color,
@@ -97,6 +113,7 @@ impl Text {
             wrap: self.wrap,
             align: self.align,
         })
+        .semantics(desc)
     }
 }
 

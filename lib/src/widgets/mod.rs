@@ -87,6 +87,8 @@ mod radio;
 mod reactive;
 mod responsive;
 mod scroll;
+mod semantics;
+mod tooltip;
 mod virtual_list;
 mod slider;
 mod switch;
@@ -137,6 +139,12 @@ pub use card::Card;
 pub use key::WidgetKey;
 pub use padding::Padding;
 pub use scroll::VerticalScroll;
+pub(crate) use semantics::{SemanticsActionCall, semantics_id};
+pub use semantics::{
+    AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
+    SemanticsNode, SemanticsValue,
+};
+pub use tooltip::{TOOLTIP_DELAY, Tooltip};
 pub use virtual_list::{
     StateRetention, VirtualList, VirtualListState, VirtualWindow, visible_range,
 };
@@ -153,7 +161,10 @@ pub use style::{
     TextFieldParts, TextFieldTemplate, ToggleParts, resolve_control_style, state_style,
     token_style, variant_style,
 };
-pub(crate) use state::{BackBinding, BuildOutcome, ButtonBinding, PointerBinding, TextBinding};
+pub(crate) use state::{
+    BackBinding, BuildOutcome, ButtonBinding, KeyBinding, PointerBinding, TextBinding,
+    ValueBinding,
+};
 pub use text::Text;
 mod image;
 pub use image::{Image, RgbImage};

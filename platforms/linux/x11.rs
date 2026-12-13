@@ -21,6 +21,7 @@ pub(super) const EXPOSE: c_int = 12;
 pub(super) const FOCUS_IN: c_int = 9;
 pub(super) const FOCUS_OUT: c_int = 10;
 pub(super) const DESTROY_NOTIFY: c_int = 17;
+pub(super) const LEAVE_NOTIFY: c_int = 8;
 pub(super) const CONFIGURE_NOTIFY: c_int = 22;
 pub(super) const MIN_SIZE: c_long = 1 << 4;
 pub(super) const CLIENT_MESSAGE: c_int = 33;
@@ -35,8 +36,24 @@ pub(super) const TRUE_COLOR: c_int = 4;
 /// ButtonMotion (1<<8) habilitan el arrastre de controles con
 /// captura (`PointerMove`); el Runtime sin captura los ignora
 /// sin coste de render.
-pub(super) const WINDOW_EVENTS: c_long =
-    (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6) | (1 << 8) | (1 << 15) | (1 << 17) | (1 << 21);
+pub(super) const WINDOW_EVENTS: c_long = (1 << 0)
+    | (1 << 2)
+    | (1 << 3)
+    | (1 << 5)
+    | (1 << 6)
+    | (1 << 8)
+    | (1 << 15)
+    | (1 << 17)
+    | (1 << 21);
+
+/// X cursorfont shapes (cursorfont.h), Phase 07G.
+pub(super) const XC_HAND2: c_uint = 30;
+pub(super) const XC_XTERM: c_uint = 132;
+pub(super) const XC_CROSSHAIR: c_uint = 34;
+pub(super) const XC_FLEUR: c_uint = 52;
+pub(super) const XC_SB_H_DOUBLE_ARROW: c_uint = 108;
+pub(super) const XC_SB_V_DOUBLE_ARROW: c_uint = 110;
+pub(super) const XC_PIRATE: c_uint = 92;
 
 /// Máscaras de modificadores de `XKeyEvent.state` (X.h).
 pub(super) const SHIFT_MASK: c_uint = 1 << 0;
@@ -246,6 +263,9 @@ unsafe extern "C" {
     pub(super) fn XPending(display: *mut Display) -> c_int;
     pub(super) fn XConnectionNumber(display: *mut Display) -> c_int;
     pub(super) fn XFlush(display: *mut Display) -> c_int;
+    pub(super) fn XCreateFontCursor(display: *mut Display, shape: c_uint) -> c_ulong;
+    pub(super) fn XDefineCursor(display: *mut Display, window: Window, cursor: c_ulong) -> c_int;
+    pub(super) fn XUndefineCursor(display: *mut Display, window: Window) -> c_int;
     // --- Método de entrada (XIM/XIC) y traducción de teclas ---
     pub(super) fn XSetLocaleModifiers(modifiers: *const c_char) -> *mut c_char;
     pub(super) fn XOpenIM(

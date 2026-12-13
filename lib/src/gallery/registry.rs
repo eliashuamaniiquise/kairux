@@ -192,6 +192,17 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("AsyncValue", "Reactive State & Services"),
     entry!("ServiceRegistry", "Reactive State & Services"),
     entry!("BuildContext.service", "Reactive State & Services"),
+    // Accessibility & Interaction (Phase 07G)
+    entry!("Hover tracking", "Accessibility & Interaction"),
+    entry!("PointerEnter/Leave", "Accessibility & Interaction"),
+    entry!("CursorKind", "Accessibility & Interaction"),
+    entry!("KeyChord + bind_key", "Accessibility & Interaction"),
+    entry!("SemanticsNode tree", "Accessibility & Interaction"),
+    entry!("AccessibilityRole", "Accessibility & Interaction"),
+    entry!("perform_semantics_action", "Accessibility & Interaction"),
+    entry!("Tooltip", "Accessibility & Interaction"),
+    entry!("Reduced motion", "Accessibility & Interaction"),
+    entry!("Button.build_with_context", "Accessibility & Interaction"),
 ];
 
 /// Número de demostraciones registradas.

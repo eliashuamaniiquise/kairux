@@ -121,6 +121,10 @@ pub struct View {
     /// Backdrop blur sigma (logical px) over this node's rect;
     /// `None` = disabled.
     pub(crate) backdrop_blur: Option<f32>,
+    /// Accessibility descriptor (Phase 07G): collected by
+    /// the compositor into the semantics tree. `None` =
+    /// not exposed (decorative).
+    pub(crate) semantics: Option<crate::widgets::SemanticsDesc>,
 }
 
 impl Clone for Content {
@@ -222,6 +226,7 @@ impl Clone for View {
             virtualized: self.virtualized,
             layer_options: self.layer_options,
             backdrop_blur: self.backdrop_blur,
+            semantics: self.semantics.clone(),
         }
     }
 }
@@ -462,6 +467,7 @@ impl View {
             virtualized: false,
             layer_options: None,
             backdrop_blur: None,
+            semantics: None,
         }
     }
 
@@ -538,6 +544,14 @@ impl View {
     /// Experimental backdrop blur: blurs the content already
     /// drawn behind this node's rect (region-sized cost).
     /// Visual only (see `opacity`).
+    /// Attaches an accessibility descriptor (Phase 07G);
+    /// the compositor collects it into the semantics tree
+    /// with this node's logical bounds.
+    pub fn semantics(mut self, desc: crate::widgets::SemanticsDesc) -> Self {
+        self.semantics = Some(desc);
+        self
+    }
+
     pub fn backdrop_blur(mut self, sigma: f32) -> Self {
         self.backdrop_blur = Some(sigma);
         self
@@ -656,8 +670,22 @@ pub fn vertical_scroll(id: ScrollId, child: View) -> View {
 
 /// Un botón con contenido personalizable, incluidos otros componentes de presentación.
 pub fn button(id: ButtonId, child: View) -> View {
+    // Semantics (Phase 07G): a direct text child becomes
+    // the button's accessible label. Deeper content gets
+    // no label here (callers can attach `.semantics(..)`).
+    let text_label = match &child.content {
+        Content::Typography { value, .. } if !value.is_empty() => Some(value.clone()),
+        _ => None,
+    };
     let mut view = column([child]).padding(4).background(Color(90, 224, 190));
     view.button = Some(id);
+    if let Some(label) = text_label {
+        view = view.semantics(
+            crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Button)
+                .label(label)
+                .actions(crate::widgets::SemanticsActions::ACTIVATE),
+        );
+    }
     view
 }
 

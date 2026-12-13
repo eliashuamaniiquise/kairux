@@ -13,7 +13,9 @@ use std::ffi::{c_int, c_void};
 #[cfg(target_os = "android")]
 use std::panic::AssertUnwindSafe;
 
-use kairux::runtime::{Event, PointerButton};
+use kairux::runtime::{
+    Event, KeyChord, KeyCode, KeyModifiers, PointerButton, PointerDevice,
+};
 
 use super::activity::HostState;
 use super::ffi::*;
@@ -333,6 +335,84 @@ fn process_input_queue<A: kairux::app::Application>(state: &mut HostState<A>) {
     }
 }
 
+/// Android keycode -> character for hardware keyboards
+/// (the NDK has no UnicodeChar query; KEYCODE_A..Z are
+/// contiguous 29..54, digits 7..16, punctuation fixed).
+fn android_key_char(key_code: i32, shift: bool) -> Option<char> {
+    let ch = match key_code {
+        29..=54 => {
+            let lower = (b'a' + (key_code - 29) as u8) as char;
+            if shift { lower.to_ascii_uppercase() } else { lower }
+        }
+        7..=16 => match key_code - 7 {
+            0 => '0', 1 => '1', 2 => '2', 3 => '3', 4 => '4',
+            5 => '5', 6 => '6', 7 => '7', 8 => '8', _ => '9',
+        },
+        55 => ',', 56 => '.', 69 => '-', 70 => '=', 71 => '[',
+        72 => ']', 73 => '\\', 74 => ';', 75 => '\'', 76 => '/',
+        68 => '`',
+        144..=153 => (b'0' + (key_code - 144) as u8) as char,
+        _ => return None,
+    };
+    Some(ch)
+}
+
+/// Hardware-keyboard translation (Phase 07G): Android
+/// keycodes + meta state become a typed `Event::Key`;
+/// the Runtime resolves shortcuts, focus traversal,
+/// editing and activation. Only ACTION_DOWN is consumed;
+/// unmapped keys fall through to the framework.
+#[cfg(target_os = "android")]
+fn process_key_event<A: kairux::app::Application>(
+    state: &mut HostState<A>,
+    event: *mut c_void,
+) -> (bool, Option<kairux::runtime::EventOutcome>) {
+    // SAFETY: el evento es válido hasta finishEvent (arriba).
+    if unsafe { AKeyEvent_getAction(event) } != AKEY_EVENT_ACTION_DOWN {
+        return (false, None);
+    }
+    let key_code = unsafe { AKeyEvent_getKeyCode(event) };
+    let meta = unsafe { AKeyEvent_getMetaState(event) };
+    let modifiers = KeyModifiers {
+        shift: meta & 0x01 != 0,
+        alt: meta & 0x02 != 0,
+        control: meta & 0x1000 != 0,
+        meta: meta & 0x10000 != 0,
+        alt_gr: meta & 0x20 != 0,
+    };
+    let code = match key_code {
+        61 => KeyCode::Tab,
+        111 => KeyCode::Escape,
+        66 | 160 | 23 => KeyCode::Enter,
+        62 => KeyCode::Space,
+        67 => KeyCode::Backspace,
+        112 => KeyCode::Delete,
+        21 => KeyCode::ArrowLeft,
+        22 => KeyCode::ArrowRight,
+        19 => KeyCode::ArrowUp,
+        20 => KeyCode::ArrowDown,
+        122 => KeyCode::Home,
+        123 => KeyCode::End,
+        92 => KeyCode::PageUp,
+        93 => KeyCode::PageDown,
+        131..=142 => KeyCode::F((key_code - 130) as u8),
+        _ => match android_key_char(key_code, meta & 0x01 != 0) {
+            Some(c) => KeyCode::Char(c),
+            None => return (false, None),
+        },
+    };
+    let outcome = match state.runtime.dispatch(Event::Key {
+        chord: KeyChord { code, modifiers },
+    }) {
+        Ok(outcome) => Some(outcome),
+        Err(error) => {
+            super::ffi::log_info(&format!("dispatch Key falló: {error}"));
+            None
+        }
+    };
+    (true, outcome)
+}
+
 #[cfg(target_os = "android")]
 fn process_one<A: kairux::app::Application>(
     state: &mut HostState<A>,
@@ -340,6 +420,9 @@ fn process_one<A: kairux::app::Application>(
 ) -> (bool, Option<kairux::runtime::EventOutcome>) {
     // SAFETY: el evento es válido hasta finishEvent (arriba).
     let event_type = unsafe { AInputEvent_getType(event) };
+    if event_type == AINPUT_EVENT_TYPE_KEY {
+        return process_key_event(state, event);
+    }
     if event_type != AINPUT_EVENT_TYPE_MOTION {
         return (false, None);
     }
@@ -388,6 +471,45 @@ fn process_one<A: kairux::app::Application>(
         && (content_x.is_nan() || content_y.is_nan())
     {
         return (false, None);
+    }
+
+    // Hover-capable pointers (mouse/stylus, Phase 07G):
+    // ENTER/MOVE track the hover target; EXIT clears it.
+    // Finger motion never reaches here as hover.
+    let masked = action & AMOTION_ACTION_MASK;
+    if masked == AMOTION_ACTION_HOVER_ENTER || masked == AMOTION_ACTION_HOVER_MOVE {
+        let tool = unsafe { AMotionEvent_getToolType(event, index) };
+        let device = match tool {
+            AMOTION_TOOL_TYPE_STYLUS | AMOTION_TOOL_TYPE_ERASER => PointerDevice:: Pen,
+            AMOTION_TOOL_TYPE_MOUSE => PointerDevice::Mouse,
+            AMOTION_TOOL_TYPE_FINGER => PointerDevice::Touch,
+            _ => PointerDevice::Unknown,
+        };
+        let hover = Event::Hover {
+            x: physical_to_logical(content_x, state.density),
+            y: physical_to_logical(content_y, state.density),
+            device,
+        };
+        let outcome = match state.runtime.dispatch(hover) {
+            Ok(outcome) => Some(outcome),
+            Err(error) => {
+                super::ffi::log_info(&format!("dispatch Hover falló: {error}"));
+                None
+            }
+        };
+        return (true, outcome);
+    }
+    if masked == AMOTION_ACTION_HOVER_EXIT {
+        let outcome = match state.runtime.dispatch(Event::PointerLeave {
+            device: PointerDevice::Mouse,
+        }) {
+            Ok(outcome) => Some(outcome),
+            Err(error) => {
+                super::ffi::log_info(&format!("dispatch PointerLeave falló: {error}"));
+                None
+            }
+        };
+        return (true, outcome);
     }
 
     // Con captura de puntero activa (control deslizante), los

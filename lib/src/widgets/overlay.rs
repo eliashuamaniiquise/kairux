@@ -317,7 +317,9 @@ fn place(overlay: OverlayView, viewport: &ViewportInfo, width: usize, height: us
                 (avail_w - 32.0).clamp(0.0, 560.0),
                 (avail_h - 32.0).max(0.0),
             );
-            full_wrapper(width, height, viewport, Align::center(panel).build())
+            full_wrapper(width, height, viewport, Align::center(panel).build()).semantics(
+                crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Dialog),
+            )
         }
         OverlayKind::BottomSheet => {
             let panel = constrained(content, avail_w.min(640.0), avail_h);

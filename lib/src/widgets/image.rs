@@ -29,6 +29,7 @@ impl RgbImage {
             width,
             height,
             opacity: 255,
+            semantics_label: None,
         }
     }
 }
@@ -38,21 +39,38 @@ pub struct Image {
     width: usize,
     height: usize,
     opacity: u8,
+    semantics_label: Option<String>,
 }
 
 impl Image {
+    /// Accessible label for this image (Phase 07G). With
+    /// a label the image joins the semantics tree as
+    /// role `Image`; without one it stays decorative and
+    /// is not collected.
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
+        self
+    }
+
     pub fn opacity(mut self, opacity: u8) -> Self {
         self.opacity = opacity;
         self
     }
 
     pub fn build(self) -> View {
-        View::new(Content::Image(
+        let view = View::new(Content::Image(
             self.image,
             self.width,
             self.height,
             self.opacity,
-        ))
+        ));
+        match self.semantics_label {
+            Some(label) => view.semantics(
+                crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Image)
+                    .label(label),
+            ),
+            None => view,
+        }
     }
 }
 

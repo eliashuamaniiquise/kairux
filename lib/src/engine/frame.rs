@@ -374,6 +374,9 @@ pub struct GpuInfo {
 pub struct Frame {
     backend: Box<dyn RenderBackend>,
     hit_areas: Vec<HitArea>,
+    /// Semantics nodes collected by the last render
+    /// (Phase 07G); cleared with the hit areas.
+    semantics_nodes: Vec<crate::widgets::SemanticsNode>,
     scroll_areas: Vec<ScrollArea>,
     scroll_offsets: HashMap<ScrollId, usize>,
     text_areas: Vec<TextHitArea>,
@@ -525,6 +528,7 @@ impl Frame {
         Ok(Self {
             backend,
             hit_areas: Vec::new(),
+            semantics_nodes: Vec::new(),
             scroll_areas: Vec::new(),
             scroll_offsets: HashMap::new(),
             text_areas: Vec::new(),
@@ -783,6 +787,7 @@ impl Frame {
         self.frame_counter += 1;
         let frame_id = self.frame_counter;
         self.hit_areas.clear();
+        self.semantics_nodes.clear();
         self.scroll_areas.clear();
         self.text_areas.clear();
         let (width, height) = self.backend.dimensions();
@@ -818,6 +823,7 @@ impl Frame {
         let composition_started = Instant::now();
         {
             let mut compositor = Compositor {
+                semantics: &mut self.semantics_nodes,
                 list: &mut list,
                 hit_areas: &mut self.hit_areas,
                 scroll_areas: &mut self.scroll_areas,
@@ -1030,7 +1036,11 @@ impl Frame {
         result
     }
 
-    fn button_at(&self, x: usize, y: usize) -> Option<ButtonId> {
+    /// Topmost button hit area at a logical point
+    /// (Phase 07G hover tracking shares click hit-testing,
+    /// including clipping, scroll offsets and overlap
+    /// order: the last painted area wins).
+    pub(crate) fn button_at(&self, x: usize, y: usize) -> Option<ButtonId> {
         self.hit_areas
             .iter()
             .rev()
@@ -1046,6 +1056,39 @@ impl Frame {
 
     pub fn pressed_button(&self) -> Option<ButtonId> {
         self.pressed
+    }
+
+    /// Logical `(x, y, w, h)` rect of the topmost hit area
+    /// for `id`, if any still exists after the last render
+    /// (Phase 07G hover/cursor/semantics lookups).
+    pub(crate) fn area_for_button(&self, id: ButtonId) -> Option<(usize, usize, usize, usize)> {
+        let area = self.hit_areas.iter().rev().find(|area| area.id == id)?;
+        let (left, top, right, bottom) = (
+            area.clip.left,
+            area.clip.top,
+            area.clip.right,
+            area.clip.bottom,
+        );
+        Some((
+            left,
+            top,
+            right.saturating_sub(left),
+            bottom.saturating_sub(top),
+        ))
+    }
+
+    /// Whether any hit area for `id` exists in the last
+    /// render (Phase 07G stale-hover validation).
+    pub(crate) fn has_button(&self, id: ButtonId) -> bool {
+        self.hit_areas.iter().any(|area| area.id == id)
+    }
+
+    /// Semantics nodes collected by the last render
+    /// (Phase 07G), in paint order (parents before
+    /// children, so the tree order matches the visual
+    /// tree's traversal).
+    pub fn semantics_nodes(&self) -> &[crate::widgets::SemanticsNode] {
+        &self.semantics_nodes
     }
 
     /// Área lógica `(x, y, w, h)` del botón presionado, si hay

@@ -602,6 +602,119 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeBackPressed(_
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetReducedMotion(
+    _env: JNIEnv,
+    _class: JClass,
+    reduced: JBoolean,
+) {
+    // Phase 07G: host-reported reduced-motion preference
+    // (read-only query in Java; animator scale == 0).
+    let _ = with_state_mut(|state| {
+        state.runtime.set_reduced_motion(reduced != JNI_FALSE);
+        true
+    });
+}
+
+
+fn semantics_class_name(role: kairux::widgets::AccessibilityRole) -> &'static str {
+    use kairux::widgets::AccessibilityRole::*;
+    match role {
+        Button => "android.widget.Button",
+        Text | Heading => "android.widget.TextView",
+        TextField => "android.widget.EditText",
+        Checkbox => "android.widget.CheckBox",
+        Switch => "android.widget.Switch",
+        Slider => "android.widget.SeekBar",
+        List => "android.widget.ListView",
+        ListItem => "android.view.ViewGroup",
+        Image => "android.widget.ImageView",
+        Dialog => "android.view.ViewGroup",
+        Generic => "android.view.View",
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSemanticsSnapshot(
+    env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    // Phase 07G: tab-separated snapshot consumed by the
+    // Java AccessibilityNodeProvider. Fields:
+    // id, className, label, description, l,t,r,b (physical
+    // px), actionsMask, enabled, checked(-1 none), valueText,
+    // valueNumber. Control chars in strings are flattened.
+    let encoded = with_state_mut(|state| {
+        let density = state.runtime.viewport().density.max(0.0);
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+        let mut out = String::new();
+        for node in state.runtime.semantics_tree() {
+            let (l, t, r, b) = node.bounds;
+            let phys = |v: f32| (v * density).round().max(0.0) as i64;
+            let (value_text, value_number) = match &node.value {
+                Some(kairux::widgets::SemanticsValue::Text(text)) => (clean(text), String::new()),
+                Some(kairux::widgets::SemanticsValue::Number(n)) => (String::new(), n.to_string()),
+                Some(kairux::widgets::SemanticsValue::Bool(b)) => (b.to_string(), String::new()),
+                None => (String::new(), String::new()),
+            };
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{},{},{},{}\t{}\t{}\t{}\t{}\t{}\n",
+                node.id.0,
+                semantics_class_name(node.role),
+                clean(node.label.as_deref().unwrap_or_default()),
+                clean(node.description.as_deref().unwrap_or_default()),
+                phys(l),
+                phys(t),
+                phys(l + r),
+                phys(t + b),
+                node.actions.0,
+                node.enabled as i32,
+                node.checked.map(|c| c as i32).unwrap_or(-1),
+                value_text,
+                value_number,
+            ));
+        }
+        out
+    })
+    .unwrap_or_default();
+    unsafe { new_jstring(env, &encoded) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformSemanticsAction(
+    env: JNIEnv,
+    _class: JClass,
+    id: i64,
+    code: i32,
+    text: JString,
+    value: f32,
+) -> JBoolean {
+    use kairux::widgets::{SemanticsAction, SemanticsValue};
+    let action = match code {
+        1 => SemanticsAction::Activate,
+        2 => SemanticsAction::Focus,
+        3 => SemanticsAction::Toggle,
+        4 => SemanticsAction::Increment,
+        5 => SemanticsAction::Decrement,
+        6 => SemanticsAction::SetValue(SemanticsValue::Text(unsafe {
+            read_jstring(env, text)
+        })),
+        7 => SemanticsAction::SetValue(SemanticsValue::Number(f64::from(value))),
+        _ => return JNI_FALSE,
+    };
+    let ok = with_state_mut(|state| {
+        let done = state
+            .runtime
+            .perform_semantics_action(kairux::widgets::SemanticsId(id as u64), action);
+        if done {
+            state.after_outcome(kairux::runtime::EventOutcome::new(true, true));
+        }
+        done
+    })
+    .unwrap_or(false);
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformEditorAction(_env: JNIEnv, _class: JClass, _action: JInt) -> JBoolean { JNI_FALSE }
 
 #[unsafe(no_mangle)]

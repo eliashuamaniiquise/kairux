@@ -169,6 +169,16 @@ fn registry_matches_expected_inventory_exactly() {
         "AsyncValue",
         "ServiceRegistry",
         "BuildContext.service",
+        "Hover tracking",
+        "PointerEnter/Leave",
+        "CursorKind",
+        "KeyChord + bind_key",
+        "SemanticsNode tree",
+        "AccessibilityRole",
+        "perform_semantics_action",
+        "Tooltip",
+        "Reduced motion",
+        "Button.build_with_context",
     ]
     .into_iter()
     .collect();

@@ -820,6 +820,30 @@ properties reuse the incremental layout cache. Validated
 on desktop and on a physical Adreno 619 (property toggles,
 manual play/reverse, scale+rotation custom paint,
 navigation push/Back, animated dialog/bottom-sheet).
+Phase 07G completes interaction and lays accessibility
+foundations: real pointer tracking (hover enter/leave,
+capture, cancellation; touch never invents hover) drives
+automatic control states and typed native cursors
+(X11 font cursors; Android pointer icons via hover
+events), keyboard resolution is centralized in the
+Runtime (Tab/Shift+Tab traversal, Enter/Space activation,
+slider arrows, scoped typed shortcuts that never steal
+characters from a focused text field, modal-depth
+respect), and an accessibility semantics tree is
+collected from the view tree at render (roles, labels,
+values, bounds, checked/selected/expanded, actions)
+with `Runtime::perform_semantics_action` executing
+activate/toggle/focus/set-value/increment/decrement
+through the same click, focus and setter paths as
+pointer input. On Android the tree backs a framework
+`AccessibilityNodeProvider` (virtual nodes over JNI,
+validated with `uiautomator dump` on a physical device;
+TalkBack itself was not available on the test ROM) and
+reduced motion is honored from theme tokens or the
+host-reported preference (animations land on their final
+state instantly). It also fixes the 07E dispatcher
+regression. The Gallery gained an *Accessibility &
+Interaction* screen (160 demos total).
 
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/

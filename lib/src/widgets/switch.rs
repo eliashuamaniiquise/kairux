@@ -93,18 +93,33 @@ impl Switch {
     pub fn build(self, ctx: &mut BuildContext) -> View {
         let key = self.key.clone();
         let on = *ctx.state::<bool>(&key, || self.initial);
+        let semantics_label = self.label.clone();
         if self.enabled {
-            ctx.bind_button(self.button_id, key, |state: &mut bool| {
+            ctx.bind_button(self.button_id, key.clone(), |state: &mut bool| {
                 *state = !*state;
                 true
             });
         }
+        ctx.register_focus(&key, self.enabled, Some(self.button_id));
+        ctx.set_cursor(
+            self.button_id,
+            if self.enabled {
+                crate::runtime::CursorKind::Pointer
+            } else {
+                crate::runtime::CursorKind::NotAllowed
+            },
+        );
         // Style resolution (Phase 07B); unstyled switches
         // keep the legacy fixed palette pixel for pixel.
         let styled = self.themed || !self.control_style.is_empty();
         let theme = ctx.theme().clone();
         let mut state = self.state;
         state.enabled = self.enabled;
+        // Automatic interaction state (Phase 07G): focus,
+        // hover and press come from the Runtime snapshot.
+        state.focused |= self.enabled && ctx.is_focused(&key);
+        state.hovered |= self.enabled && ctx.is_hovered(self.button_id);
+        state.pressed |= self.enabled && ctx.is_pressed(self.button_id);
         let legacy = ComponentStyle::new()
             .background(PRIMARY)
             .content_color(Color(255, 255, 255));
@@ -195,6 +210,21 @@ impl Switch {
         } else {
             row
         };
+        let view = view.semantics(
+            crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Switch)
+                .label_opt(semantics_label)
+                .value(crate::widgets::SemanticsValue::Bool(on))
+                .checked(on)
+                .enabled(self.enabled)
+                .widget_key(key.clone())
+                .actions(if self.enabled {
+                    crate::widgets::SemanticsActions::ACTIVATE
+                        .union(crate::widgets::SemanticsActions::TOGGLE)
+                        .union(crate::widgets::SemanticsActions::FOCUS)
+                } else {
+                    crate::widgets::SemanticsActions::none()
+                }),
+        );
         self.modifiers.apply(view)
     }
 }

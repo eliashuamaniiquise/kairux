@@ -101,6 +101,7 @@ pub struct TextField {
     placeholder: Option<String>,
     enabled: bool,
     readonly: bool,
+    semantics_label: Option<String>,
     style: TextStyle,
     family: FontFamily,
     text_color: Color,
@@ -127,6 +128,7 @@ impl TextField {
             placeholder: None,
             enabled: true,
             readonly: false,
+            semantics_label: None,
             style: TextStyle::default(),
             family: FontFamily::default(),
             text_color: TEXT_INK,
@@ -198,6 +200,12 @@ impl TextField {
     /// Resolves visual values from the theme in scope in
     /// the `BuildContext`. Without it (and without a
     /// control style), the legacy fixed palette is kept.
+    /// Accessible label for semantics (Phase 07G).
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
+        self
+    }
+
     pub fn themed(mut self) -> Self {
         self.themed = true;
         self
@@ -270,6 +278,26 @@ impl TextField {
             )
         };
         ctx.register_focus(&key, self.enabled, Some(self.button_id));
+        ctx.set_cursor(
+            self.button_id,
+            if self.enabled {
+                crate::runtime::CursorKind::Text
+            } else {
+                crate::runtime::CursorKind::NotAllowed
+            },
+        );
+        if self.enabled && !self.readonly {
+            let value_key = key.clone();
+            ctx.register_value_action(value_key, |state: &mut TextFieldState, call| {
+                use crate::widgets::{SemanticsActionCall, SemanticsValue};
+                match call {
+                    SemanticsActionCall::SetValue(SemanticsValue::Text(text)) => {
+                        state.controller.set_text(text)
+                    }
+                    _ => false,
+                }
+            });
+        }
 
         // Style resolution (Phase 07B). Unstyled fields keep
         // the legacy palette and preset metrics pixel for
@@ -414,7 +442,20 @@ impl TextField {
         // The preset padding (8) enters through modifiers in
         // apply(); a resolved style has already overwritten
         // it when a themed/control layer set one.
-        let field = modifiers.apply(view);
+        let mut field_desc =
+            crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::TextField)
+                .value(crate::widgets::SemanticsValue::Text(text.clone()))
+                .enabled(enabled)
+                .widget_key(key.clone());
+        let mut field_actions = crate::widgets::SemanticsActions::FOCUS;
+        if enabled && !readonly {
+            field_actions = field_actions.union(crate::widgets::SemanticsActions::SET_VALUE);
+        }
+        field_desc = field_desc.actions(field_actions);
+        if let Some(label) = self.semantics_label.clone() {
+            field_desc = field_desc.label(label);
+        }
+        let field = modifiers.apply(view).semantics(field_desc);
         let parts = TextFieldParts {
             label: self.label_view,
             prefix: self.prefix_view,
@@ -482,12 +523,15 @@ fn pointer_edit(
         PointerPhase::Up => {
             state.drag_anchor = None;
         }
+        // Hover transitions do not move cursor/selection.
+        PointerPhase::Enter | PointerPhase::Leave => {}
     }
     if changed {
         state.last_action = Some(match sample.phase {
             PointerPhase::Down => "cursor con puntero",
             PointerPhase::Move => "selección con puntero",
             PointerPhase::Up => "cursor con puntero",
+            PointerPhase::Enter | PointerPhase::Leave => "cursor con puntero",
         });
         adjust_scroll(state, sample, padding);
     }

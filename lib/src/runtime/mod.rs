@@ -25,7 +25,10 @@ mod lifecycle;
 mod scheduler;
 
 pub use async_task::{AsyncValue, CancellationToken, TaskHandle, TaskHub};
-pub use event::{Event, EventOutcome, PointerButton};
+pub use event::{
+    CursorKind, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers, PointerButton,
+    PointerDevice,
+};
 pub use services::ServiceRegistry;
 pub use focus::{FocusCommand, FocusDestination, FocusError, FocusTransition};
 pub use invalidation::Invalidation;
@@ -41,8 +44,9 @@ use std::{
 
 use crate::typography::FontManagerError;
 use crate::widgets::{
-    BackBinding, BuildContext, BuildOutcome, ButtonBinding, DiagnosticsInfo, PointerBinding,
-    PointerPhase, PointerSample, StateError, StateStore, VirtualWindow, WidgetKey, visible_range,
+    BackBinding, BuildContext, BuildOutcome, ButtonBinding, DiagnosticsInfo, KeyBinding,
+    PointerBinding, PointerPhase, PointerSample, StateError, StateStore, ValueBinding,
+    VirtualWindow, WidgetKey, visible_range,
 };
 use crate::{ButtonId, FontFamily, Frame, View, material::MaterialTheme};
 
@@ -325,6 +329,24 @@ pub struct Runtime<A: Application> {
     /// Animation controllers claimed by the last applied
     /// build (Phase 07F), advanced on every tick.
     animation_registry: std::collections::HashMap<WidgetKey, crate::widgets::AnimationController>,
+    /// Keyboard bindings of the last applied build (07G).
+    key_bindings: Vec<KeyBinding>,
+    /// System cursors by button id, last applied build (07G).
+    cursors: Vec<(ButtonId, CursorKind)>,
+    /// Semantics value-action handlers (07G).
+    value_bindings: Vec<ValueBinding>,
+    /// Tooltip anchors of the last applied build (07G).
+    tooltip_anchors: Vec<ButtonId>,
+    /// Current hover target (07G), hover-capable devices only.
+    hovered_button: Option<ButtonId>,
+    hover_pos: (usize, usize),
+    hover_since: Option<Instant>,
+    hover_tooltip_announced: Option<ButtonId>,
+    /// Last known clock (dispatch/tick instants) for hover age.
+    now_hint: Instant,
+    /// Host-reported reduced-motion override (07G); `None`
+    /// falls back to the theme's motion tokens.
+    reduced_motion_override: Option<bool>,
     lifecycle: LifecycleState,
     scheduler: FrameScheduler,
     /// Bounded recent-frame history (06A profiling).
@@ -403,6 +425,11 @@ struct BuildShared {
     pending: std::sync::Arc<std::sync::Mutex<Invalidation>>,
     hub: std::sync::Arc<TaskHub>,
     services: ServiceRegistry,
+    /// Pointer snapshot for this build (Phase 07G).
+    hovered: Option<ButtonId>,
+    pressed: Option<ButtonId>,
+    focused_button: Option<ButtonId>,
+    hover_age: Duration,
 }
 
 fn build_with_store<A: Application>(
@@ -422,6 +449,12 @@ fn build_with_store<A: Application>(
     ctx.set_diagnostics(diagnostics);
     ctx.set_scroll_offsets(scroll_offsets);
     ctx.set_focused_snapshot(focused);
+    ctx.set_pointer_snapshot(
+        shared.hovered,
+        shared.pressed,
+        shared.focused_button,
+        shared.hover_age,
+    );
     let root = application.build_with_context(theme, &mut ctx);
     let outcome = ctx.finish()?;
     Ok((root, outcome))
@@ -429,6 +462,28 @@ fn build_with_store<A: Application>(
 
 fn state_io(error: StateError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+}
+
+/// Chord equality for shortcut/focused-key matching
+/// (Phase 07G): exact modifiers, except Shift is ignored
+/// when a command modifier is present and character
+/// codes compare ASCII-case-insensitively then.
+fn chord_matches(registered: KeyChord, pressed: KeyChord) -> bool {
+    let codes_match = match (registered.code, pressed.code) {
+        (KeyCode::Char(a), KeyCode::Char(b)) => {
+            a == b
+                || (pressed.modifiers.has_command_modifier()
+                    && a.eq_ignore_ascii_case(&b))
+        }
+        (a, b) => a == b,
+    };
+    codes_match
+        && registered.modifiers.control == pressed.modifiers.control
+        && registered.modifiers.alt == pressed.modifiers.alt
+        && registered.modifiers.meta == pressed.modifiers.meta
+        && registered.modifiers.alt_gr == pressed.modifiers.alt_gr
+        && (registered.modifiers.shift == pressed.modifiers.shift
+            || pressed.modifiers.has_command_modifier())
 }
 
 impl<A: Application> Runtime<A> {
@@ -474,6 +529,7 @@ impl<A: Application> Runtime<A> {
                 last_focus_from: None,
                 last_focus_to: None,
                 window_focused: true,
+                reduced_motion: config.theme().tokens.motion.reduced_motion,
                 retained_states: 0,
                 draw_commands: frame_stats.draw_commands,
                 display_list_bytes: frame_stats.display_list_bytes,
@@ -631,6 +687,10 @@ impl<A: Application> Runtime<A> {
                 pending: pending.clone(),
                 hub: hub.clone(),
                 services: services.clone(),
+                hovered: None,
+                pressed: None,
+                focused_button: None,
+                hover_age: Duration::ZERO,
             },
         )
         .map_err(state_io)?;
@@ -649,6 +709,16 @@ impl<A: Application> Runtime<A> {
             services,
             signal_subscriptions: outcome.signal_subscriptions,
             animation_registry: outcome.animation_handles.into_iter().collect(),
+            key_bindings: outcome.key_bindings,
+            cursors: outcome.cursors,
+            value_bindings: outcome.value_bindings,
+            tooltip_anchors: outcome.tooltip_anchors,
+            hovered_button: None,
+            hover_pos: (0, 0),
+            hover_since: None,
+            hover_tooltip_announced: None,
+            now_hint: Instant::now(),
+            reduced_motion_override: None,
             lifecycle: LifecycleState::Active,
             scheduler,
             frame_history: history::FrameHistory::default(),
@@ -1062,14 +1132,70 @@ impl<A: Application> Runtime<A> {
     /// Builds normally read it through `BuildContext::viewport()`.
     pub fn viewport(&self) -> crate::widgets::ViewportInfo {
         let (logical_width, logical_height) = self.frame.dimensions();
-        crate::widgets::ViewportInfo::from_frame(
+        let mut viewport = crate::widgets::ViewportInfo::from_frame(
             logical_width as f32,
             logical_height as f32,
             self.frame.density(),
             self.window_insets,
             self.keyboard_visible || self.keyboard_height > 0.0,
             self.keyboard_height,
-        )
+        );
+        viewport.reduced_motion = self.reduced_motion();
+        viewport
+    }
+
+    /// Reduced motion currently in effect (Phase 07G):
+    /// host override when set, else the theme tokens.
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion_override
+            .unwrap_or(self.config.theme().tokens.motion.reduced_motion)
+    }
+
+    /// Installs the host-reported reduced-motion preference
+    /// (Phase 07G; read-only device queries on hosts, never
+    /// a settings write) and schedules a rebuild so motion
+    /// tokens re-resolve.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        if self.reduced_motion_override != Some(reduced) {
+            self.reduced_motion_override = Some(reduced);
+            self.invalidate();
+        }
+    }
+
+    /// Current hover target button (Phase 07G), if any.
+    pub fn hovered_button(&self) -> Option<ButtonId> {
+        self.hovered_button
+    }
+
+    /// System cursor for the current pointer state
+    /// (Phase 07G): the pressed control wins (Grab grows
+    /// into Grabbing), then the hovered control's
+    /// registered cursor, then Pointer over any enabled
+    /// button, else Default. Hosts apply it natively.
+    pub fn current_cursor(&self) -> CursorKind {
+        let registered = |id: ButtonId| {
+            self.cursors
+                .iter()
+                .rev()
+                .find(|(existing, _)| *existing == id)
+                .map(|(_, kind)| *kind)
+        };
+        if let Some(pressed) = self.frame.pressed_button()
+            && let Some(kind) = registered(pressed)
+        {
+            return if kind == CursorKind::Grab {
+                CursorKind::Grabbing
+            } else {
+                kind
+            };
+        }
+        if let Some(hovered) = self.hovered_button {
+            if let Some(kind) = registered(hovered) {
+                return kind;
+            }
+            return CursorKind::Pointer;
+        }
+        CursorKind::Default
     }
 
     /// Solicita repintar la raíz vigente sin reconstruirla.
@@ -1193,15 +1319,21 @@ impl<A: Application> Runtime<A> {
         if self.hub.has_pending() {
             return Some(Duration::ZERO);
         }
+        let tooltip_wait = self.tooltip_wait(now);
         if !self.scheduler.animation_active()
             && !self.keyboard_scroll.is_active()
             && self.pending_now() == Invalidation::None
             && !self.application.wants_periodic_ticks()
             && !self.animation_registry.values().any(|c| c.is_active())
+            && tooltip_wait.is_none()
         {
             return None;
         }
-        Some(self.scheduler.time_until_due(now))
+        let mut wait = self.scheduler.time_until_due(now);
+        if let Some(remaining) = tooltip_wait {
+            wait = wait.min(remaining);
+        }
+        Some(wait)
     }
 
     /// Avanza el trabajo temporal en `now` (reloj monotónico
@@ -1212,6 +1344,9 @@ impl<A: Application> Runtime<A> {
     /// acumular deuda) y devuelve error si terminó.
     pub fn tick(&mut self, now: Instant) -> io::Result<FrameOutcome> {
         self.ensure_not_terminated("ejecutar un tick")?;
+        if now > self.now_hint {
+            self.now_hint = now;
+        }
         if self.lifecycle == LifecycleState::Suspended {
             self.scheduler.reset_reference(now);
             return Ok(FrameOutcome::new(
@@ -1235,9 +1370,20 @@ impl<A: Application> Runtime<A> {
         // while suspended, so resume does not jump.
         let mut animations_changed = false;
         let mut animations_active = false;
-        for controller in self.animation_registry.values() {
-            animations_changed |= controller.advance(elapsed);
-            animations_active |= controller.is_active();
+        if self.reduced_motion() {
+            // Phase 07G: decorative animations land on
+            // their final state immediately (no cycling).
+            for controller in self.animation_registry.values() {
+                if controller.is_active() {
+                    controller.finish();
+                    animations_changed = true;
+                }
+            }
+        } else {
+            for controller in self.animation_registry.values() {
+                animations_changed |= controller.advance(elapsed);
+                animations_active |= controller.is_active();
+            }
         }
         if animations_changed {
             self.merge_pending(Invalidation::Rebuild);
@@ -1245,7 +1391,25 @@ impl<A: Application> Runtime<A> {
         self.scheduler
             .set_animation_active(step.needs_next_frame || animations_active);
 
-        if !self.scheduler.is_due(now) && delivered == 0 && !animations_changed {
+        // Tooltip reveal (Phase 07G): announce exactly once
+        // when continuous hover crosses the delay.
+        let mut tooltip_announced_now = false;
+        if let Some(id) = self.hovered_button
+            && self.tooltip_anchors.contains(&id)
+            && self.hover_tooltip_announced != Some(id)
+            && let Some(since) = self.hover_since
+            && now.saturating_duration_since(since) >= crate::widgets::TOOLTIP_DELAY
+        {
+            self.hover_tooltip_announced = Some(id);
+            self.merge_pending(Invalidation::Rebuild);
+            tooltip_announced_now = true;
+        }
+
+        if !self.scheduler.is_due(now)
+            && delivered == 0
+            && !animations_changed
+            && !tooltip_announced_now
+        {
             return Ok(FrameOutcome::new(
                 false,
                 false,
@@ -1322,6 +1486,7 @@ impl<A: Application> Runtime<A> {
             inset_right: self.window_insets.right,
             keyboard_visible: self.keyboard_visible || self.keyboard_height > 0.0,
             keyboard_height: self.keyboard_height,
+            reduced_motion: self.reduced_motion(),
             framebuffer_bytes: physical_width
                 .saturating_mul(physical_height)
                 .saturating_mul(3),
@@ -1487,7 +1652,42 @@ impl<A: Application> Runtime<A> {
         }
     }
 
+    /// Pointer snapshot installed into the next build
+    /// context (Phase 07G): hover/press targets, the
+    /// focused destination's button, and hover age
+    /// against the last known clock.
+    fn pointer_snapshot(&self) -> (Option<ButtonId>, Option<ButtonId>, Option<ButtonId>, Duration) {
+        let focused_button = self.focus.focused().and_then(|key| {
+            self.focus
+                .destinations()
+                .iter()
+                .find(|d| &d.key == key)
+                .and_then(|d| d.button_id)
+        });
+        let hover_age = self
+            .hover_since
+            .map(|since| self.now_hint.saturating_duration_since(since))
+            .unwrap_or(Duration::ZERO);
+        (
+            self.hovered_button,
+            self.frame.pressed_button(),
+            focused_button,
+            hover_age,
+        )
+    }
+
     fn rebuild_root(&mut self) -> Result<(), StateError> {
+        // A hovered control removed by the last applied
+        // build is no longer hovered (Phase 07G): drop the
+        // stale target before snapshotting. Hit areas
+        // refresh on the next render, so this settles.
+        if let Some(hovered) = self.hovered_button
+            && !self.frame.has_button(hovered)
+        {
+            self.hovered_button = None;
+            self.hover_since = None;
+            self.hover_tooltip_announced = None;
+        }
         // Como máximo dos pasadas: si la validación del foco
         // libera el destino (ya no existe o está deshabilitado),
         // se reconstruye una vez más para que la raíz aplicada
@@ -1498,6 +1698,7 @@ impl<A: Application> Runtime<A> {
             let scroll_offsets = self.frame.scroll_offsets_snapshot();
             let focused = self.focus.focused().cloned();
             let build_started = Instant::now();
+            let (hovered, pressed, focused_button, hover_age) = self.pointer_snapshot();
             let built = build_with_store(
                 &self.application,
                 self.config.theme(),
@@ -1509,6 +1710,10 @@ impl<A: Application> Runtime<A> {
                     pending: self.pending.clone(),
                     hub: self.hub.clone(),
                     services: self.services.clone(),
+                    hovered,
+                    pressed,
+                    focused_button,
+                    hover_age,
                 },
             );
             self.last_build_duration = build_started.elapsed();
@@ -1535,6 +1740,10 @@ impl<A: Application> Runtime<A> {
             self.back_bindings = outcome.back_bindings;
             self.signal_subscriptions = outcome.signal_subscriptions;
             self.animation_registry = outcome.animation_handles.into_iter().collect();
+            self.key_bindings = outcome.key_bindings;
+            self.cursors = outcome.cursors;
+            self.value_bindings = outcome.value_bindings;
+            self.tooltip_anchors = outcome.tooltip_anchors;
             self.text_bindings = outcome.text_bindings;
             self.virtual_windows = outcome.windows;
             if !self.focus.apply_registry(outcome.destinations) {
@@ -1650,6 +1859,268 @@ impl<A: Application> Runtime<A> {
         }
     }
 
+    /// Fires a pointer Enter/Leave phase (Phase 07G) to the
+    /// pointer binding registered for `id`, if any. Returns
+    /// whether the handler changed state.
+    fn invoke_hover_phase(&mut self, id: ButtonId, phase: PointerPhase) -> bool {
+        let Some(position) = self.pointer_bindings.iter().position(|b| b.id() == id) else {
+            return false;
+        };
+        let Some(rect) = self.frame.area_for_button(id) else {
+            return false;
+        };
+        let sample = PointerSample {
+            phase,
+            x: self.hover_pos.0,
+            y: self.hover_pos.1,
+            rect,
+            text_offset: None,
+        };
+        self.pointer_bindings[position].invoke(&mut self.store, &sample)
+    }
+
+    /// Moves the hover target (Phase 07G), firing Leave on
+    /// the old and Enter on the new control. A rebuild runs
+    /// only on an actual target change — steady movement
+    /// inside one control never invalidates.
+    fn set_hover_target(&mut self, target: Option<ButtonId>) -> io::Result<EventOutcome> {
+        if target == self.hovered_button {
+            return Ok(EventOutcome::default());
+        }
+        let old = self.hovered_button.take();
+        self.hovered_button = target;
+        self.hover_since = target.map(|_| self.now_hint);
+        self.hover_tooltip_announced = None;
+        if let Some(old_id) = old {
+            self.invoke_hover_phase(old_id, PointerPhase::Leave);
+        }
+        if let Some(new_id) = target {
+            self.invoke_hover_phase(new_id, PointerPhase::Enter);
+        }
+        let rebuilt = self.rebuild_after_click();
+        if let Some(error) = self.last_build_error.take() {
+            return Err(state_io(error));
+        }
+        Ok(EventOutcome::new(true, rebuilt))
+    }
+
+    /// Hover movement (Phase 07G): only hover-capable
+    /// devices (mouse/pen) move the target; hit-testing is
+    /// the shared `Frame` path (overlap order, clipping,
+    /// scroll offsets and overlay stack all apply).
+    fn dispatch_hover(
+        &mut self,
+        x: usize,
+        y: usize,
+        device: PointerDevice,
+    ) -> io::Result<EventOutcome> {
+        if matches!(device, PointerDevice::Touch | PointerDevice::Unknown) {
+            return Ok(EventOutcome::default());
+        }
+        self.hover_pos = (x, y);
+        let target = self.frame.button_at(x, y);
+        self.set_hover_target(target)
+    }
+
+    /// Queued tooltip reveal waiting on hover age (07G).
+    fn tooltip_pending(&self) -> bool {
+        matches!(
+            (self.hovered_button, self.hover_since),
+            (Some(id), Some(_))
+                if self.hover_tooltip_announced != Some(id)
+                    && self.tooltip_anchors.contains(&id)
+        )
+    }
+
+    fn tooltip_wait(&self, now: Instant) -> Option<Duration> {
+        if !self.tooltip_pending() {
+            return None;
+        }
+        self.hover_since
+            .map(|since| (since + crate::widgets::TOOLTIP_DELAY).saturating_duration_since(now))
+    }
+
+    /// Activates a button through the exact click path
+    /// (Phase 07G keyboard/semantics entry): widget binding
+    /// when present, else `Application::on_click`, plus the
+    /// app focus-command follow-up — identical restrictions
+    /// and rebuild semantics to a pointer click.
+    fn activate_button(&mut self, id: ButtonId) -> io::Result<EventOutcome> {
+        let position = self.bindings.iter().position(|binding| binding.id() == id);
+        let changed = match position {
+            Some(index) => self.bindings[index].invoke(&mut self.store),
+            None => {
+                self.application.on_click(id);
+                true
+            }
+        };
+        if position.is_none()
+            && let Some(command) = self.application.take_focus_command()
+        {
+            match self.execute_focus_command(command) {
+                Ok(true) => {
+                    let rebuilt = self.rebuild_after_click();
+                    if let Some(error) = self.last_build_error.take() {
+                        return Err(state_io(error));
+                    }
+                    return Ok(EventOutcome::new(true, rebuilt));
+                }
+                Ok(false) => {}
+                Err(error) => self.last_focus_error = Some(error),
+            }
+        }
+        if !changed {
+            return Ok(EventOutcome::default());
+        }
+        let rebuilt = self.rebuild_after_click();
+        if let Some(error) = self.last_build_error.take() {
+            return Err(state_io(error));
+        }
+        Ok(EventOutcome::new(true, rebuilt))
+    }
+
+    /// Typed key resolution (Phase 07G), in order:
+    /// focused-control keys, scoped shortcuts (plain chars
+    /// never preempt a focused text field), Tab/Escape
+    /// structure, text editing for the focused editor, and
+    /// finally Enter/Space activation of the focused
+    /// destination's button.
+    fn dispatch_key(&mut self, chord: KeyChord) -> io::Result<EventOutcome> {
+        use crate::editing::EditCommand;
+        let focused_key = self.focus.focused().cloned();
+        let text_focused = focused_key.as_ref().is_some_and(|key| {
+            self.text_bindings.iter().any(|b| b.key() == key)
+        });
+
+        if let Some(focused) = &focused_key {
+            let position = self.key_bindings.iter().position(|binding| {
+                binding.requires_focus
+                    && &binding.key == focused
+                    && chord_matches(binding.chord, chord)
+            });
+            if let Some(position) = position
+                && self.key_bindings[position].invoke(&mut self.store)
+            {
+                let rebuilt = self.rebuild_after_click();
+                if let Some(error) = self.last_build_error.take() {
+                    return Err(state_io(error));
+                }
+                return Ok(EventOutcome::new(true, rebuilt));
+            }
+        }
+
+        if !(text_focused && chord.is_plain_char()) {
+            let max_depth = self.focus.max_overlay_depth();
+            let position = self.key_bindings.iter().position(|binding| {
+                !binding.requires_focus
+                    && binding.overlay_depth == max_depth
+                    && chord_matches(binding.chord, chord)
+            });
+            if let Some(position) = position
+                && self.key_bindings[position].invoke(&mut self.store)
+            {
+                let rebuilt = self.rebuild_after_click();
+                if let Some(error) = self.last_build_error.take() {
+                    return Err(state_io(error));
+                }
+                return Ok(EventOutcome::new(true, rebuilt));
+            }
+        }
+
+        match chord.code {
+            KeyCode::Tab => {
+                return self.dispatch_focus(if chord.modifiers.shift {
+                    FocusCommand::Previous
+                } else {
+                    FocusCommand::Next
+                });
+            }
+            KeyCode::Escape => return self.dispatch_back(),
+            _ => {}
+        }
+
+        if text_focused {
+            let shift = chord.modifiers.shift;
+            let command = match chord.code {
+                KeyCode::Backspace => Some(EditCommand::Backspace),
+                KeyCode::Delete => Some(EditCommand::Delete),
+                KeyCode::Enter => Some(EditCommand::InsertNewline),
+                KeyCode::ArrowLeft => Some(if shift {
+                    EditCommand::ExtendSelectionLeft
+                } else {
+                    EditCommand::MoveLeft
+                }),
+                KeyCode::ArrowRight => Some(if shift {
+                    EditCommand::ExtendSelectionRight
+                } else {
+                    EditCommand::MoveRight
+                }),
+                KeyCode::ArrowUp => Some(if shift {
+                    EditCommand::ExtendSelectionUp
+                } else {
+                    EditCommand::MoveUp
+                }),
+                KeyCode::ArrowDown => Some(if shift {
+                    EditCommand::ExtendSelectionDown
+                } else {
+                    EditCommand::MoveDown
+                }),
+                KeyCode::Home => Some(if shift {
+                    EditCommand::ExtendSelectionStart
+                } else {
+                    EditCommand::MoveStart
+                }),
+                KeyCode::End => Some(if shift {
+                    EditCommand::ExtendSelectionEnd
+                } else {
+                    EditCommand::MoveEnd
+                }),
+                KeyCode::Char('a' | 'A')
+                    if chord.modifiers.control
+                        && !chord.modifiers.alt
+                        && !chord.modifiers.meta
+                        && !chord.modifiers.alt_gr => Some(EditCommand::SelectAll),
+                _ => None,
+            };
+            if let Some(command) = command {
+                return self.dispatch_edit(crate::editing::EditEvent::Command(command));
+            }
+            return match chord.code {
+                // AltGr chords are composing-layout text,
+                // not commands, even when the host state
+                // also carries Ctrl/Alt bits (X11 Mod5).
+                KeyCode::Char(ch)
+                    if chord.modifiers.alt_gr
+                        || !chord.modifiers.has_command_modifier() =>
+                {
+                    self.dispatch_edit(crate::editing::EditEvent::Text(ch.to_string()))
+                }
+                KeyCode::Space if !chord.modifiers.has_command_modifier() => {
+                    self.dispatch_edit(crate::editing::EditEvent::Text(" ".to_string()))
+                }
+                _ => Ok(EventOutcome::default()),
+            };
+        }
+
+        if (matches!(chord.code, KeyCode::Enter | KeyCode::Space)
+            || chord.code == KeyCode::Char(' '))
+            && !chord.modifiers.has_command_modifier()
+        {
+            let button_id = focused_key.as_ref().and_then(|key| {
+                self.focus
+                    .destinations()
+                    .iter()
+                    .find(|d| &d.key == key && d.enabled)
+                    .and_then(|d| d.button_id)
+            });
+            if let Some(id) = button_id {
+                return self.activate_button(id);
+            }
+        }
+        Ok(EventOutcome::default())
+    }
+
+
     /// Ejecuta un comando de foco desde `dispatch`: si cambió,
     /// reconstruye en el acto (mismo criterio que un click).
     /// Back/Escape resolution (Phase 07D): active editor
@@ -1657,6 +2128,122 @@ impl<A: Application> Runtime<A> {
     /// focus clearing), then registered back bindings in
     /// reverse order, then `Application::on_back`, then the
     /// legacy focus clear. A consumed event rebuilds.
+    /// Semantics tree collected by the last render
+    /// (Phase 07G), in visual-tree traversal order.
+    pub fn semantics_tree(&self) -> &[crate::widgets::SemanticsNode] {
+        self.frame.semantics_nodes()
+    }
+
+    /// Performs an accessibility action (Phase 07G)
+    /// through the same interaction paths as pointer and
+    /// keyboard input: Activate/Toggle press the node's
+    /// button at its bounds center (hit-testing, modal
+    /// barriers, clipping and enabled state all apply as
+    /// for a real click), Focus goes through the modal-
+    /// aware focus manager, and value actions invoke the
+    /// widget's registered setter. Disabled nodes, stale
+    /// ids (removed since the last render) and actions a
+    /// node does not declare are refused (`false`).
+    /// `ScrollTo` is reported unsupported for now.
+    pub fn perform_semantics_action(
+        &mut self,
+        id: crate::widgets::SemanticsId,
+        action: crate::widgets::SemanticsAction,
+    ) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        let Some(node) = self
+            .frame
+            .semantics_nodes()
+            .iter()
+            .find(|node| node.id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        if !node.enabled || !node.actions.contains(action.flag()) {
+            return false;
+        }
+        use crate::widgets::SemanticsAction;
+        match action {
+            SemanticsAction::Activate | SemanticsAction::Toggle => {
+                let Some(button_id) = node.button_id else {
+                    return false;
+                };
+                let (x, y, w, h) = node.bounds;
+                let cx = (x + w / 2.0).max(0.0) as usize;
+                let cy = (y + h / 2.0).max(0.0) as usize;
+                self.pointer_down_inner(cx, cy);
+                if self.frame.pressed_button() != Some(button_id) {
+                    self.pointer_cancel();
+                    return false;
+                }
+                self.pointer_up_inner(cx, cy).0
+            }
+            SemanticsAction::Focus => {
+                let key = match (&node.widget_key, node.button_id) {
+                    (Some(key), _) => Some(key.clone()),
+                    (None, Some(button_id)) => self
+                        .focus
+                        .destination_for_button(button_id)
+                        .map(|d| d.key.clone()),
+                    (None, None) => None,
+                };
+                let Some(key) = key else {
+                    return false;
+                };
+                match self.execute_focus_command(FocusCommand::Request(key)) {
+                    Ok(true) => {
+                        self.rebuild_after_click();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            SemanticsAction::SetValue(value) => self.perform_value_action(
+                &node,
+                crate::widgets::SemanticsActionCall::SetValue(value),
+            ),
+            SemanticsAction::Increment => {
+                self.perform_value_action(&node, crate::widgets::SemanticsActionCall::Increment)
+            }
+            SemanticsAction::Decrement => {
+                self.perform_value_action(&node, crate::widgets::SemanticsActionCall::Decrement)
+            }
+            SemanticsAction::ScrollTo => false,
+        }
+    }
+
+    fn perform_value_action(
+        &mut self,
+        node: &crate::widgets::SemanticsNode,
+        call: crate::widgets::SemanticsActionCall,
+    ) -> bool {
+        let Some(key) = &node.widget_key else {
+            return false;
+        };
+        let max_depth = self.focus.max_overlay_depth();
+        if max_depth > 0 {
+            match self.focus.destinations().iter().find(|d| &d.key == key) {
+                Some(destination) if destination.overlay_depth == max_depth => {}
+                _ => return false,
+            }
+        }
+        let Some(position) = self
+            .value_bindings
+            .iter()
+            .position(|binding| &binding.key == key)
+        else {
+            return false;
+        };
+        if !self.value_bindings[position].invoke(&mut self.store, call) {
+            return false;
+        }
+        self.rebuild_after_click();
+        true
+    }
+
     fn dispatch_back(&mut self) -> io::Result<EventOutcome> {
         if self.keyboard_visible && self.has_active_text_editor() {
             return self.dispatch_focus(FocusCommand::Clear);
@@ -1845,15 +2432,28 @@ impl<A: Application> Runtime<A> {
         Ok(EventOutcome::new(true, rebuilt))
     }
 
-    /// Rebuild tras un click aceptado (app o widget): ante
-    /// error de estado conserva la raíz anterior, lo registra
-    /// en `last_build_error` y devuelve `false`.
+    /// Downgrades a pending `Rebuild` to `Paint` in place.
+    /// This is the one deliberate exception to merge
+    /// semantics: an immediate rebuild has just satisfied
+    /// the pending rebuild, so only the render remains.
+    /// (Merging `Paint` would keep `Rebuild` — merge takes
+    /// the higher rank — which is how the 07E shared-slot
+    /// refactor silently turned this into a no-op.)
+    fn downgrade_rebuild_to_paint(&self) {
+        if let Ok(mut slot) = self.pending.lock()
+            && *slot == Invalidation::Rebuild
+        {
+            *slot = Invalidation::Paint;
+        }
+    }
+
+    /// Rebuild after an accepted click (app or widget): on
+    /// a state error it keeps the previous root, records it
+    /// in `last_build_error` and returns `false`.
     fn rebuild_after_click(&mut self) -> bool {
         match self.rebuild_root() {
             Ok(()) => {
-                if self.pending_now() == Invalidation::Rebuild {
-                    self.merge_pending(Invalidation::Paint);
-                }
+                self.downgrade_rebuild_to_paint();
                 true
             }
             Err(error) => {
@@ -1932,6 +2532,17 @@ impl<A: Application> Runtime<A> {
             return (false, false);
         }
         let changed = self.frame.pointer_down(x, y);
+        // Hover snapshot follows the press silently
+        // (Phase 07G): no Enter/Leave events fire for a
+        // press, but ctx state and the cursor see the
+        // pressed control as hovered.
+        let pressed_target = self.frame.pressed_button();
+        if pressed_target != self.hovered_button {
+            self.hovered_button = pressed_target;
+            self.hover_since = pressed_target.map(|_| self.now_hint);
+            self.hover_tooltip_announced = None;
+        }
+        self.hover_pos = (x, y);
         let mut render_needed = changed;
         let mut rebuilt = false;
         if let Some(id) = self.frame.pressed_button() {
@@ -2107,6 +2718,9 @@ impl<A: Application> Runtime<A> {
     /// `last_build_duration` separately).
     pub fn dispatch(&mut self, event: Event) -> io::Result<EventOutcome> {
         let started = Instant::now();
+        if started > self.now_hint {
+            self.now_hint = started;
+        }
         let result = self.dispatch_inner(event);
         self.last_event_duration = started.elapsed();
         result
@@ -2283,6 +2897,9 @@ impl<A: Application> Runtime<A> {
             )?,
             Event::ImeEditorAction { .. } if !suspended => EventOutcome::default(),
             Event::PointerCancel if !suspended => EventOutcome::new(self.pointer_cancel(), false),
+            Event::Hover { x, y, device } if !suspended => self.dispatch_hover(x, y, device)?,
+            Event::PointerLeave { device: _ } if !suspended => self.set_hover_target(None)?,
+            Event::Key { chord } if !suspended => self.dispatch_key(chord)?,
             Event::Scroll { x, y, delta } if !suspended => {
                 let scrolled_id = self.frame.scroll_vertical_id(x, y, delta);
                 if let Some(id) = scrolled_id {
@@ -2363,7 +2980,10 @@ impl<A: Application> Runtime<A> {
             return false;
         }
         self.capture_session = None;
-        self.frame.pointer_cancel()
+        let had_hover = self.hovered_button.take().is_some();
+        self.hover_since = None;
+        self.hover_tooltip_announced = None;
+        self.frame.pointer_cancel() || had_hover
     }
 
     pub fn pressed_button(&self) -> Option<ButtonId> {

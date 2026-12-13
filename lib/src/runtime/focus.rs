@@ -19,8 +19,8 @@
 //!   despachan entrada estando suspendidos); la terminación lo
 //!   libera y rechaza nuevas solicitudes.
 
-use crate::widgets::WidgetKey;
 use crate::ButtonId;
+use crate::widgets::WidgetKey;
 
 /// Destino enfocable registrado durante una construcción.
 #[derive(Debug, Clone)]
@@ -67,10 +67,20 @@ impl std::fmt::Display for FocusError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound(key) => {
-                write!(f, "destino de foco inexistente: {}:{}", key.scope(), key.name())
+                write!(
+                    f,
+                    "destino de foco inexistente: {}:{}",
+                    key.scope(),
+                    key.name()
+                )
             }
             Self::Disabled(key) => {
-                write!(f, "destino de foco deshabilitado: {}:{}", key.scope(), key.name())
+                write!(
+                    f,
+                    "destino de foco deshabilitado: {}:{}",
+                    key.scope(),
+                    key.name()
+                )
             }
             Self::Terminated => write!(f, "runtime terminado: sin foco"),
         }
@@ -128,7 +138,11 @@ impl FocusManager {
     /// Foco de ventana del sistema operativo (informado por el
     /// host). No altera el foco lógico.
     pub fn window_focused(&self) -> bool {
-        if self.initialized { self.window_focused } else { true }
+        if self.initialized {
+            self.window_focused
+        } else {
+            true
+        }
     }
 
     pub(super) fn set_window_focused(&mut self, focused: bool) {
@@ -152,15 +166,25 @@ impl FocusManager {
     /// Sustituye el registro por el de la última construcción
     /// aplicada y valida el foco actual contra él. Devuelve
     /// `true` si el foco se liberó por validación.
-    fn max_overlay_depth(destinations: &[FocusDestination]) -> usize {
-        destinations.iter().map(|d| d.overlay_depth).max().unwrap_or(0)
+    /// Deepest overlay scope present in the registry
+    /// (Phase 07G keyboard/semantics scoping).
+    pub(crate) fn max_overlay_depth(&self) -> usize {
+        Self::max_depth_of(&self.destinations)
+    }
+
+    fn max_depth_of(destinations: &[FocusDestination]) -> usize {
+        destinations
+            .iter()
+            .map(|d| d.overlay_depth)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Enabled destinations focus cycling may visit: when an
     /// overlay scope is present, only the deepest scope
     /// (the modal trap, Phase 07D).
     fn cycle_keys(&self) -> Vec<&WidgetKey> {
-        let deepest = Self::max_overlay_depth(&self.destinations);
+        let deepest = Self::max_depth_of(&self.destinations);
         self.destinations
             .iter()
             .filter(|d| d.enabled && d.overlay_depth == deepest)
@@ -169,8 +193,8 @@ impl FocusManager {
     }
 
     pub(super) fn apply_registry(&mut self, destinations: Vec<FocusDestination>) -> bool {
-        let previous_max = Self::max_overlay_depth(&self.destinations);
-        let new_max = Self::max_overlay_depth(&destinations);
+        let previous_max = Self::max_depth_of(&self.destinations);
+        let new_max = Self::max_depth_of(&destinations);
         // Entering an overlay scope: remember the base
         // destination to restore when it closes.
         if previous_max == 0
@@ -198,10 +222,7 @@ impl FocusManager {
         match &self.focused {
             None => false,
             Some(key) => {
-                let valid = self
-                    .destinations
-                    .iter()
-                    .any(|d| &d.key == key && d.enabled);
+                let valid = self.destinations.iter().any(|d| &d.key == key && d.enabled);
                 if valid {
                     false
                 } else {
@@ -215,11 +236,9 @@ impl FocusManager {
     pub(super) fn request(&mut self, key: &WidgetKey) -> Result<bool, FocusError> {
         match self.destinations.iter().find(|d| &d.key == key) {
             None => Err(FocusError::NotFound(key.clone())),
-            Some(destination) if !destination.enabled => {
-                Err(FocusError::Disabled(key.clone()))
-            }
+            Some(destination) if !destination.enabled => Err(FocusError::Disabled(key.clone())),
             Some(destination)
-                if destination.overlay_depth < Self::max_overlay_depth(&self.destinations) =>
+                if destination.overlay_depth < Self::max_depth_of(&self.destinations) =>
             {
                 // Outside the active modal trap: refuse
                 // without changing focus (Phase 07D).

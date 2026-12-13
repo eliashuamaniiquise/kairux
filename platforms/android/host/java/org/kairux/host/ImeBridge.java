@@ -23,6 +23,9 @@ public final class ImeBridge {
     public static native boolean nativeDeleteSurroundingTextInCodePoints(int beforeLength, int afterLength);
     public static native boolean nativeSendKeyEvent(int action, int keyCode);
     public static native boolean nativeBackPressed();
+    public static native void nativeSetReducedMotion(boolean reduced);
+    public static native String nativeGetSemanticsSnapshot();
+    public static native boolean nativePerformSemanticsAction(long id, int code, String text, float value);
     public static native boolean nativePerformEditorAction(int action);
     public static native void nativeCloseConnection();
     public static native long[] nativeGetImeSession(); // [session, generation]
@@ -45,6 +48,7 @@ public final class ImeBridge {
     public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) { return nativeDeleteSurroundingTextInCodePoints(beforeLength, afterLength); }
     public boolean sendKeyEvent(int action, int keyCode) { return nativeSendKeyEvent(action, keyCode); }
     public boolean backPressed() { return nativeBackPressed(); }
+    public void setReducedMotion(boolean reduced) { nativeSetReducedMotion(reduced); }
     public boolean performEditorAction(int action) { return nativePerformEditorAction(action); }
     public void closeConnection() { nativeCloseConnection(); }
     public long[] getImeSession() {

@@ -185,10 +185,7 @@ impl VirtualList {
     /// Registros eliminados desde la última construcción: sus
     /// estados retenidos se retiran en esta pasada. Es un
     /// contrato explícito del consumidor (sin escanear índices).
-    pub fn removed_item_keys(
-        mut self,
-        keys: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
+    pub fn removed_item_keys(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.removed_item_keys = keys.into_iter().map(Into::into).collect();
         self
     }
@@ -246,6 +243,13 @@ impl VirtualList {
             for index in first..end {
                 let before: HashSet<WidgetKey> = ctx.claimed_keys().into_iter().collect();
                 let row = builder(index, ctx);
+                let row = if row.semantics.is_none() {
+                    row.semantics(crate::widgets::SemanticsDesc::new(
+                        crate::widgets::AccessibilityRole::ListItem,
+                    ))
+                } else {
+                    row
+                };
                 rows.push(SizedBox::new().height(row_height).child(row).build());
                 let fresh: Vec<WidgetKey> = ctx
                     .claimed_keys()
@@ -254,9 +258,7 @@ impl VirtualList {
                     .collect();
                 if !fresh.is_empty() {
                     let item_key = self.item_key_fn.as_ref().map(|f| f(index));
-                    if let Some(state) =
-                        ctx.state_mut_existing::<VirtualListState>(&self.key)
-                    {
+                    if let Some(state) = ctx.state_mut_existing::<VirtualListState>(&self.key) {
                         absorb(&mut state.retained, fresh, item_key, tick);
                     }
                 }
@@ -267,11 +269,7 @@ impl VirtualList {
         // Tocar las retenidas reclamadas en esta pasada y
         // aplicar la política (protegidas = reclamadas ahora).
         let claimed: HashSet<WidgetKey> = ctx.claimed_keys().into_iter().collect();
-        let removed: HashSet<&str> = self
-            .removed_item_keys
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let removed: HashSet<&str> = self.removed_item_keys.iter().map(String::as_str).collect();
         if let Some(state) = ctx.state_mut_existing::<VirtualListState>(&self.key) {
             for entry in &mut state.retained {
                 if claimed.contains(&entry.key) {
@@ -279,9 +277,12 @@ impl VirtualList {
                 }
             }
             if !removed.is_empty() {
-                state
-                    .retained
-                    .retain(|entry| entry.item_key.as_deref().is_none_or(|k| !removed.contains(k)));
+                state.retained.retain(|entry| {
+                    entry
+                        .item_key
+                        .as_deref()
+                        .is_none_or(|k| !removed.contains(k))
+                });
             }
             match self.retention {
                 StateRetention::VisibleOnly => {
@@ -334,7 +335,10 @@ impl VirtualList {
         let view = SizedBox::new()
             .height(self.height)
             .child(scrolled)
-            .build();
+            .build()
+            .semantics(crate::widgets::SemanticsDesc::new(
+                crate::widgets::AccessibilityRole::List,
+            ));
         self.modifiers.apply(view)
     }
 }
@@ -429,9 +433,7 @@ pub fn visible_range(
         .saturating_sub(viewport_height);
     let offset = offset.min(max_offset);
     let first_visible = offset / row_height;
-    let last_visible_exclusive = offset
-        .saturating_add(viewport_height)
-        .div_ceil(row_height);
+    let last_visible_exclusive = offset.saturating_add(viewport_height).div_ceil(row_height);
     let first = first_visible.saturating_sub(overscan).min(item_count);
     let end = last_visible_exclusive
         .saturating_add(overscan)

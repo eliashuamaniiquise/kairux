@@ -8,6 +8,7 @@
 //! navegación, sin routing nuevo. Cada categoría vuelve a la
 //! pantalla principal con el botón Volver (`NAV_BACK_ID`).
 
+mod accessibility;
 mod animation;
 mod basic;
 pub mod diagnostics;
@@ -62,10 +63,11 @@ pub enum GalleryScreen {
     Responsive,
     NavigationOverlays,
     ReactiveServices,
+    AccessibilityInteraction,
 }
 
 impl GalleryScreen {
-    pub const ALL: [GalleryScreen; 19] = [
+    pub const ALL: [GalleryScreen; 20] = [
         GalleryScreen::Overview,
         GalleryScreen::Typography,
         GalleryScreen::Layout,
@@ -85,10 +87,11 @@ impl GalleryScreen {
         GalleryScreen::Responsive,
         GalleryScreen::NavigationOverlays,
         GalleryScreen::ReactiveServices,
+        GalleryScreen::AccessibilityInteraction,
     ];
 
     /// Categorías navegables desde Overview (sin Overview misma).
-    pub const NAVIGABLE: [GalleryScreen; 18] = [
+    pub const NAVIGABLE: [GalleryScreen; 19] = [
         GalleryScreen::Typography,
         GalleryScreen::Layout,
         GalleryScreen::BasicComponents,
@@ -107,6 +110,7 @@ impl GalleryScreen {
         GalleryScreen::Responsive,
         GalleryScreen::NavigationOverlays,
         GalleryScreen::ReactiveServices,
+        GalleryScreen::AccessibilityInteraction,
     ];
 
     pub fn title(self) -> &'static str {
@@ -130,6 +134,7 @@ impl GalleryScreen {
             Self::Responsive => "Responsive & Adaptive",
             Self::NavigationOverlays => "Navigation & Overlays",
             Self::ReactiveServices => "Reactive State & Services",
+            Self::AccessibilityInteraction => "Accessibility & Interaction",
         }
     }
 
@@ -340,6 +345,11 @@ impl GalleryApp {
                 theme,
                 GalleryScreen::ReactiveServices,
                 reactive::build(self, theme, ctx),
+            ),
+            GalleryScreen::AccessibilityInteraction => self.with_header(
+                theme,
+                GalleryScreen::AccessibilityInteraction,
+                accessibility::build(self, theme, ctx),
             ),
         }
     }

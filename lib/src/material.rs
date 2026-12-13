@@ -1,8 +1,7 @@
 //! Roles de color y tipografía inspirados en Material 3.
 use crate::{
-    Badge, ButtonId, Card, Color, FontFamily, FontWeight, LinearProgressIndicator, TextStyle,
-    View, button,
-    widgets::Text,
+    Badge, ButtonId, Card, Color, FontFamily, FontWeight, LinearProgressIndicator, TextStyle, View,
+    button, widgets::Text,
 };
 mod scaffold;
 pub(crate) use scaffold::SCAFFOLD_BODY_REGION;
@@ -115,6 +114,9 @@ pub struct MotionTokens {
     pub fast: u32,
     pub medium: u32,
     pub slow: u32,
+    /// Reduced motion (Phase 07G): decorative transitions
+    /// complete instantly to their final state.
+    pub reduced_motion: bool,
 }
 
 impl Default for MotionTokens {
@@ -124,6 +126,7 @@ impl Default for MotionTokens {
             fast: 120,
             medium: 200,
             slow: 350,
+            reduced_motion: false,
         }
     }
 }
@@ -406,11 +409,9 @@ fn contrast_on(bg: Color) -> Color {
 fn mix(a: Color, b: Color, amount: f32) -> Color {
     let amount = amount.clamp(0.0, 1.0);
     let channel = |x: u8, y: u8| -> u8 {
-        (x as f32 + (y as f32 - x as f32) * amount).round().clamp(0.0, 255.0) as u8
+        (x as f32 + (y as f32 - x as f32) * amount)
+            .round()
+            .clamp(0.0, 255.0) as u8
     };
-    Color(
-        channel(a.0, b.0),
-        channel(a.1, b.1),
-        channel(a.2, b.2),
-    )
+    Color(channel(a.0, b.0), channel(a.1, b.1), channel(a.2, b.2))
 }

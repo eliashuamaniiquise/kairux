@@ -17,17 +17,17 @@
 //!   los KeySym de control/navegación/foco; el texto confirmado
 //!   solo para el resto. Sin texto derivado de una tecla de
 //!   control (Backspace no inserta `\b`, Tab no inserta `\t`).
-//! - Escape ⇒ Back request (Phase 07D): the Runtime closes
-//!   the IME, overlays or navigation first and only then
-//!   clears logical focus; it never closes the app. Enter ⇒ sin
-//!   efecto: no hay consumidor de «confirmar» en campos de una
-//!   línea (sin formularios en esta fase) y nunca se inserta
-//!   un salto de línea.
+//! - Phase 07G: every press becomes a typed
+//!   `Event::Key { chord }` (multi-char IME commits stay
+//!   `Text`); the Runtime resolves focus traversal,
+//!   editing, shortcuts, focused-control keys and
+//!   activation centrally — this adapter only maps
+//!   KeySym+modifiers+confirmed text to logical codes.
 
 use std::ptr;
 
 use super::x11::*;
-use crate::editing::EditCommand;
+use crate::runtime::{KeyChord, KeyCode, KeyModifiers};
 
 // KeySyms de keysymdef.h (verificados contra el header instalado).
 const XK_TAB: KeySym = 0xff09;
@@ -43,28 +43,25 @@ const XK_HOME: KeySym = 0xff50;
 const XK_UP: KeySym = 0xff52;
 const XK_DOWN: KeySym = 0xff54;
 const XK_END: KeySym = 0xff57;
+const XK_PAGE_UP: KeySym = 0xff55;
+const XK_PAGE_DOWN: KeySym = 0xff56;
 /// `a`/`A` en minúscula/mayúscula (con Ctrl+state, libX11 devuelve
 /// el KeySym base: 0x61 para Ctrl+A, verificado por sonda).
-const XK_A_LOWER: KeySym = 0x61;
-const XK_A_UPPER: KeySym = 0x41;
 /// Rango de teclas muertas (dead_grave…dead_semivoiced_sound).
 const DEAD_RANGE: std::ops::RangeInclusive<KeySym> = 0xfe50..=0xfe5f;
 
-/// Acción derivada de una pulsación: como máximo una por tecla.
+/// Action derived from a press: at most one per key.
+/// Resolution policy (shortcuts, focus, editing,
+/// activation) lives in the Runtime (Phase 07G).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum KeyAction {
-    /// Texto confirmado (UTF-8 válido) para `Event::TextInput`.
+    /// Typed key press for `Event::Key`.
+    Key(KeyChord),
+    /// Multi-character confirmed commit (IME) for
+    /// `Event::TextInput`.
     Text(String),
-    /// Comando de edición para `Event::EditCommand`.
-    Command(EditCommand),
-    /// `Event::FocusNext` (Tab).
-    FocusNext,
-    /// `Event::FocusPrevious` (Shift+Tab).
-    FocusPrevious,
-    /// `Event::BackRequested` (Escape, Phase 07D).
-    ClearFocus,
-    /// Sin efecto (tecla muerta en curso, Enter, F1…, atajo no
-    /// implementado, evento consumido por el IM sin confirmar).
+    /// No effect (dead key in progress, F1…, event
+    /// consumed by the IM without confirming).
     None,
 }
 
@@ -99,74 +96,63 @@ impl Modifiers {
 /// que simulan la traducción; la recepción real por X11 se
 /// validó aparte (sonda C + inyección de eventos + prueba manual).
 pub(super) fn classify(keysym: KeySym, modifiers: Modifiers, text: Option<String>) -> KeyAction {
+    let km = KeyModifiers {
+        shift: modifiers.shift,
+        control: modifiers.control,
+        alt: modifiers.alt,
+        meta: false,
+        alt_gr: modifiers.altgr,
+    };
+    let chord = |code: KeyCode| {
+        KeyAction::Key(KeyChord {
+            code,
+            modifiers: km,
+        })
+    };
     match keysym {
-        XK_TAB => {
-            if modifiers.shift {
-                KeyAction::FocusPrevious
-            } else {
-                KeyAction::FocusNext
-            }
-        }
-        XK_ISO_LEFT_TAB => KeyAction::FocusPrevious,
-        XK_ESCAPE => KeyAction::ClearFocus,
-        // Enter: line break command. Single-line fields
-        // ignore it (their policy); multiline consumers
-        // (code editor) insert the newline.
-        XK_RETURN | XK_KP_ENTER => KeyAction::Command(EditCommand::InsertNewline),
-        XK_BACKSPACE => KeyAction::Command(EditCommand::Backspace),
-        XK_DELETE => KeyAction::Command(EditCommand::Delete),
-        XK_LEFT => KeyAction::Command(if modifiers.shift {
-            EditCommand::ExtendSelectionLeft
-        } else {
-            EditCommand::MoveLeft
+        XK_TAB => chord(KeyCode::Tab),
+        XK_ISO_LEFT_TAB => KeyAction::Key(KeyChord {
+            code: KeyCode::Tab,
+            modifiers: KeyModifiers { shift: true, ..km },
         }),
-        XK_RIGHT => KeyAction::Command(if modifiers.shift {
-            EditCommand::ExtendSelectionRight
-        } else {
-            EditCommand::MoveRight
-        }),
-        XK_HOME => KeyAction::Command(if modifiers.shift {
-            EditCommand::ExtendSelectionStart
-        } else {
-            EditCommand::MoveStart
-        }),
-        XK_END => KeyAction::Command(if modifiers.shift {
-            EditCommand::ExtendSelectionEnd
-        } else {
-            EditCommand::MoveEnd
-        }),
-        XK_UP => KeyAction::Command(if modifiers.shift {
-            EditCommand::ExtendSelectionUp
-        } else {
-            EditCommand::MoveUp
-        }),
-        XK_DOWN => KeyAction::Command(if modifiers.shift {
-            EditCommand::ExtendSelectionDown
-        } else {
-            EditCommand::MoveDown
-        }),
+        XK_ESCAPE => chord(KeyCode::Escape),
+        XK_RETURN | XK_KP_ENTER => chord(KeyCode::Enter),
+        XK_BACKSPACE => chord(KeyCode::Backspace),
+        XK_DELETE => chord(KeyCode::Delete),
+        XK_LEFT => chord(KeyCode::ArrowLeft),
+        XK_RIGHT => chord(KeyCode::ArrowRight),
+        XK_UP => chord(KeyCode::ArrowUp),
+        XK_DOWN => chord(KeyCode::ArrowDown),
+        XK_HOME => chord(KeyCode::Home),
+        XK_END => chord(KeyCode::End),
+        XK_PAGE_UP => chord(KeyCode::PageUp),
+        XK_PAGE_DOWN => chord(KeyCode::PageDown),
         _ if DEAD_RANGE.contains(&keysym) => KeyAction::None,
         _ => {
-            // Atajo acotado: solo Ctrl+A sin Alt/AltGr. Cualquier
-            // otra combinación con Ctrl no produce texto (el
-            // lookup de Ctrl+letra devuelve bytes de control).
-            let shortcut = modifiers.control && !modifiers.altgr && !modifiers.alt;
-            if shortcut {
-                if keysym == XK_A_LOWER || keysym == XK_A_UPPER {
-                    KeyAction::Command(EditCommand::SelectAll)
+            // Confirmed text wins for ordinary keys; the
+            // Runtime decides insertion vs. shortcuts. A
+            // single char becomes a typed Char chord;
+            // multi-char IME commits stay Text.
+            if let Some(text) =
+                text.filter(|text| !text.is_empty() && text.chars().all(|c| !c.is_control()))
+            {
+                let mut chars = text.chars();
+                let first = chars.next().expect("non-empty checked");
+                return if chars.next().is_none() {
+                    chord(KeyCode::Char(first))
                 } else {
-                    KeyAction::None
-                }
-            } else {
-                match text {
-                    Some(text)
-                        if !text.is_empty() && text.chars().all(|c| !c.is_control()) =>
-                    {
-                        KeyAction::Text(text)
-                    }
-                    _ => KeyAction::None,
-                }
+                    KeyAction::Text(text)
+                };
             }
+            // No usable text (e.g. Ctrl+letter lookups
+            // return control bytes): fall back to the
+            // printable-ASCII KeySym so Ctrl chords stay
+            // typed and the Runtime can resolve them.
+            if (0x20..=0x7e).contains(&keysym) {
+                let ch = char::from_u32(keysym as u32).expect("ascii range");
+                return chord(KeyCode::Char(ch));
+            }
+            KeyAction::None
         }
     }
 }
@@ -323,6 +309,23 @@ mod tests {
         Modifiers::default()
     }
 
+    fn key(code: KeyCode, modifiers: Modifiers) -> KeyAction {
+        KeyAction::Key(KeyChord {
+            code,
+            modifiers: KeyModifiers {
+                shift: modifiers.shift,
+                control: modifiers.control,
+                alt: modifiers.alt,
+                meta: false,
+                alt_gr: modifiers.altgr,
+            },
+        })
+    }
+
+    fn plain(code: KeyCode) -> KeyAction {
+        key(code, mods())
+    }
+
     fn with_control() -> Modifiers {
         Modifiers {
             control: true,
@@ -343,7 +346,7 @@ mod tests {
     fn plain_text_passes_through() {
         assert_eq!(
             classify(0x61, mods(), Some("a".to_string())),
-            KeyAction::Text("a".to_string())
+            plain(KeyCode::Char('a'))
         );
         assert_eq!(
             classify(
@@ -354,12 +357,18 @@ mod tests {
                 },
                 Some("A".to_string())
             ),
-            KeyAction::Text("A".to_string())
+            key(
+                KeyCode::Char('A'),
+                Modifiers {
+                    shift: true,
+                    ..mods()
+                }
+            )
         );
         // Acentuado multibyte confirmado por XIM.
         assert_eq!(
             classify(0xe1, mods(), Some("á".to_string())),
-            KeyAction::Text("á".to_string())
+            plain(KeyCode::Char('á'))
         );
     }
 
@@ -368,24 +377,21 @@ mod tests {
         // El lookup de BackSpace devuelve "\u{8}": debe mandar el KeySym.
         assert_eq!(
             classify(XK_BACKSPACE, mods(), Some("\u{8}".to_string())),
-            KeyAction::Command(EditCommand::Backspace)
+            plain(KeyCode::Backspace)
         );
         assert_eq!(
             classify(XK_DELETE, mods(), Some("\u{7f}".to_string())),
-            KeyAction::Command(EditCommand::Delete)
+            plain(KeyCode::Delete)
         );
         assert_eq!(
             classify(XK_TAB, mods(), Some("\t".to_string())),
-            KeyAction::FocusNext
+            plain(KeyCode::Tab)
         );
     }
 
     #[test]
     fn navigation_and_shift_extension() {
-        assert_eq!(
-            classify(XK_LEFT, mods(), None),
-            KeyAction::Command(EditCommand::MoveLeft)
-        );
+        assert_eq!(classify(XK_LEFT, mods(), None), plain(KeyCode::ArrowLeft));
         assert_eq!(
             classify(
                 XK_LEFT,
@@ -395,7 +401,13 @@ mod tests {
                 },
                 None
             ),
-            KeyAction::Command(EditCommand::ExtendSelectionLeft)
+            key(
+                KeyCode::ArrowLeft,
+                Modifiers {
+                    shift: true,
+                    ..mods()
+                }
+            )
         );
         assert_eq!(
             classify(
@@ -406,17 +418,20 @@ mod tests {
                 },
                 None
             ),
-            KeyAction::Command(EditCommand::ExtendSelectionStart)
+            key(
+                KeyCode::Home,
+                Modifiers {
+                    shift: true,
+                    ..mods()
+                }
+            )
         );
-        assert_eq!(
-            classify(XK_END, mods(), None),
-            KeyAction::Command(EditCommand::MoveEnd)
-        );
+        assert_eq!(classify(XK_END, mods(), None), plain(KeyCode::End));
     }
 
     #[test]
     fn tab_and_escape_focus_policy() {
-        assert_eq!(classify(XK_TAB, mods(), None), KeyAction::FocusNext);
+        assert_eq!(classify(XK_TAB, mods(), None), plain(KeyCode::Tab));
         assert_eq!(
             classify(
                 XK_TAB,
@@ -426,30 +441,43 @@ mod tests {
                 },
                 None
             ),
-            KeyAction::FocusPrevious
+            key(
+                KeyCode::Tab,
+                Modifiers {
+                    shift: true,
+                    ..mods()
+                }
+            )
         );
         assert_eq!(
             classify(XK_ISO_LEFT_TAB, mods(), None),
-            KeyAction::FocusPrevious
+            key(
+                KeyCode::Tab,
+                Modifiers {
+                    shift: true,
+                    ..mods()
+                }
+            )
         );
-        assert_eq!(classify(XK_ESCAPE, mods(), None), KeyAction::ClearFocus);
+        assert_eq!(classify(XK_ESCAPE, mods(), None), plain(KeyCode::Escape));
     }
 
     #[test]
     fn ctrl_a_selects_all_but_other_ctrl_combos_are_silent() {
         assert_eq!(
-            classify(XK_A_LOWER, with_control(), Some("\u{1}".to_string())),
-            KeyAction::Command(EditCommand::SelectAll)
+            classify(0x61, with_control(), Some("\u{1}".to_string())),
+            key(KeyCode::Char('a'), with_control())
         );
         assert_eq!(
-            classify(XK_A_UPPER, with_control(), None),
-            KeyAction::Command(EditCommand::SelectAll)
+            classify(0x41, with_control(), None),
+            key(KeyCode::Char('A'), with_control())
         );
-        // Ctrl+C: sin aceleradores globales todavía; tampoco se
-        // inserta el byte de control que devuelve el lookup.
+        // Ctrl+C stays a typed chord; the Runtime decides
+        // (no shortcut registered -> silence, and the
+        // lookup's control byte is never inserted).
         assert_eq!(
             classify(0x63, with_control(), Some("\u{3}".to_string())),
-            KeyAction::None
+            key(KeyCode::Char('c'), with_control())
         );
     }
 
@@ -465,7 +493,7 @@ mod tests {
         };
         assert_eq!(
             classify(0x20ac, altgr_euro, Some("€".to_string())),
-            KeyAction::Text("€".to_string())
+            key(KeyCode::Char('€'), altgr_euro)
         );
         // Sin Ctrl pero con AltGr tampoco hay atajo que bloquear.
         let only_altgr = Modifiers {
@@ -474,7 +502,7 @@ mod tests {
         };
         assert_eq!(
             classify(0x61, only_altgr, Some("á".to_string())),
-            KeyAction::Text("á".to_string())
+            key(KeyCode::Char('á'), only_altgr)
         );
     }
 
@@ -486,22 +514,21 @@ mod tests {
         // single-line TextField policy ignores it there.
         assert_eq!(
             classify(XK_RETURN, mods(), Some("\n".to_string())),
-            KeyAction::Command(EditCommand::InsertNewline)
+            plain(KeyCode::Enter)
         );
-        assert_eq!(
-            classify(XK_KP_ENTER, mods(), None),
-            KeyAction::Command(EditCommand::InsertNewline)
-        );
+        assert_eq!(classify(XK_KP_ENTER, mods(), None), plain(KeyCode::Enter));
     }
 
     #[test]
     fn keysym_without_text_and_no_command_is_none() {
         // F1 (0xffbe) sin caracteres confirmados.
         assert_eq!(classify(0xffbe, mods(), None), KeyAction::None);
-        // Byte de control suelto nunca se inserta como texto.
+        // A lone control byte from lookup never becomes
+        // text; the printable KeySym still yields a typed
+        // Char chord for the Runtime to resolve.
         assert_eq!(
             classify(0x61, mods(), Some("\u{1}".to_string())),
-            KeyAction::None
+            plain(KeyCode::Char('a'))
         );
     }
 }
