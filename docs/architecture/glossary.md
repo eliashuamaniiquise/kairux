@@ -75,6 +75,21 @@ term as defined here and do not interchange paired concepts.
   existing tree. Granular (subtree) rebuilding, when it lands,
   skips *building* unrelated subtrees; layout may still
   recalculate broadly. Neither implies granular rasterization.
+- **Pointer event vs pointer contact.** A pointer *event* is one
+  normalized occurrence (down/move/up/cancel/hover). A *contact* is
+  the sequence one stable `PointerId` spans from down to up/cancel.
+- **Pointer routing vs hit testing.** Hit testing maps a point to
+  candidate areas of the existing tree. Routing assigns the contact
+  to recognizers/capture and delivers events through the dispatcher.
+- **Pointer capture.** Exclusive movement delivery to one control for
+  a contact, released on up, cancel, rejection or owner removal.
+- **Gesture recognition vs arbitration vs dispatch.** Recognition
+  tracks one pattern (tap, drag, scroll); arbitration picks one
+  winner per contact; dispatch delivers the outcome through the
+  existing callback/binding paths. The arena arbitrates; it does not
+  hit-test or dispatch by itself.
+- **Scroll offset vs scroll physics.** The offset is the current
+  clamped position; physics (fling, spring, momentum) is M05.3.
 - **Plugin vs internal module.** Plugins are external, separately
   compiled extensions loaded by an application (none exist in
   core today). Internal modules are private source organization

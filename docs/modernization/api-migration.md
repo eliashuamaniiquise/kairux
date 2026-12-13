@@ -125,3 +125,25 @@ obligations** for M11 (and the reason M01 kept every old path working):
   migration proof; behavior unchanged (gallery suite + device run).
 - No public path was removed; the only signature changes are
   `View` → `impl Widget` widenings (source-compatible) and additive items.
+
+## 3f. M05.1 changes (GST-14 policy applied)
+
+- `Event::PointerDown/Move/Up` gain `pointer: PointerId`,
+  `device: PointerDevice`, `time_us: u64` and
+  `modifiers: KeyModifiers`; `Hover`/`PointerLeave` gain `pointer`
+  and `time_us`; `PointerCancel` is now struct-carried. This is a
+  documented source break (ADR-013 in `input-contract.md`): literal
+  constructions need the new fields or the `Event::pointer_down(...)`
+  / `pointer_up(...)` / `pointer_move(...)` / `pointer_cancel()` /
+  `hover(...)` constructor helpers (legacy defaults: primary pointer,
+  Mouse, `0`, no modifiers); exhaustive patterns need the fields or
+  `..`. `#[non_exhaustive]` was deliberately not added: it would
+  break the same matches while hiding variants.
+- Downstream migration recorded for M11: `editor-codigo` (broken once
+  by the 07G `PointerPhase` addition) must migrate its event
+  construction/matching when it next builds against this API. Not
+  modified in M05.1 (secondary repository).
+- Behavior: drags are arbitrated in the runtime (tap vs scroll/drag);
+  Android and Linux hosts now translate raw contacts and no longer
+  synthesize slop/cancel/scroll decisions. Applications observe no
+  API change beyond the envelope fields.
