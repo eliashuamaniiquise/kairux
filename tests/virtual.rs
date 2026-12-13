@@ -232,7 +232,7 @@ fn virtual_list_renders_at_fractional_density() {
     frame.resize_with_density_f32(400, 400, 2.75).unwrap();
     frame.render(runtime.root()).unwrap();
     assert!(
-        frame.pixels().iter().any(|&c| c == INK),
+        frame.pixels().contains(&INK),
         "filas visibles pintadas a 2.75"
     );
 }
@@ -255,7 +255,7 @@ fn gallery_lists_screen_builds_with_retained_rows() {
     assert!(retained >= 3, "primeras filas retenidas: {retained}");
     assert!(runtime.local_state_len() >= 1);
     assert!(
-        runtime.frame().pixels().iter().any(|&c| c == INK),
+        runtime.frame().pixels().contains(&INK),
         "la pantalla Lists pinta filas"
     );
 }

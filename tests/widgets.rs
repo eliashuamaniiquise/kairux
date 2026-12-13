@@ -464,11 +464,11 @@ fn widget_trait_accepts_views_and_custom_components() {
         .build();
     let pixels = render_pixels(&root, (70, 80), 1.0);
     assert!(
-        pixels.iter().any(|&c| c == ACCENT),
+        pixels.contains(&ACCENT),
         "el componente personalizado debe pintar su fondo"
     );
     assert!(
-        pixels.iter().any(|&c| c == INK),
+        pixels.contains(&INK),
         "los textos deben pintar"
     );
 }

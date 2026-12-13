@@ -186,16 +186,16 @@ impl Application for KeyboardBannerApp {
 #[test]
 fn keyboard_open_close_rebuilds_adaptive_layout() {
     let mut runtime = Runtime::new(config(320, 300), KeyboardBannerApp).unwrap();
-    assert!(runtime.frame().pixels().iter().any(|&c| c == RED));
-    assert!(!runtime.frame().pixels().iter().any(|&c| c == GREEN));
+    assert!(runtime.frame().pixels().contains(&RED));
+    assert!(!runtime.frame().pixels().contains(&GREEN));
 
     runtime.rebuild_for_keyboard(true, Instant::now()).unwrap();
-    assert!(runtime.frame().pixels().iter().any(|&c| c == GREEN));
-    assert!(!runtime.frame().pixels().iter().any(|&c| c == RED));
+    assert!(runtime.frame().pixels().contains(&GREEN));
+    assert!(!runtime.frame().pixels().contains(&RED));
     assert!(runtime.viewport().keyboard_visible);
 
     runtime.rebuild_for_keyboard(false, Instant::now()).unwrap();
-    assert!(runtime.frame().pixels().iter().any(|&c| c == RED));
+    assert!(runtime.frame().pixels().contains(&RED));
     assert!(!runtime.viewport().keyboard_visible);
 }
 

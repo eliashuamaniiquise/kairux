@@ -371,7 +371,7 @@ mod tests {
         // (with their padding bands).
         let rects = [r1, r2, r3];
         for rect in rects {
-            assert!(rect.x + rect.w + 1 <= 64 && rect.y + rect.h + 1 <= 64);
+            assert!(rect.x + rect.w < 64 && rect.y + rect.h < 64);
         }
         for i in 0..3 {
             for j in i + 1..3 {

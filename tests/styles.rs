@@ -213,11 +213,11 @@ fn button_variants_render_theme_colors_and_explicit_wins() {
         .build();
     let pixels = render(&primary, 240, 90);
     assert!(
-        pixels.iter().any(|&c| c == theme.colors.primary),
+        pixels.contains(&theme.colors.primary),
         "primary variant paints the primary role"
     );
     assert!(
-        !pixels.iter().any(|&c| c == Color(90, 224, 190)),
+        !pixels.contains(&Color(90, 224, 190)),
         "the functional button mint default never leaks through a variant"
     );
 
@@ -228,7 +228,7 @@ fn button_variants_render_theme_colors_and_explicit_wins() {
         .build();
     let pixels = render(&explicit, 240, 90);
     assert!(
-        pixels.iter().any(|&c| c == Color(24, 120, 110)),
+        pixels.contains(&Color(24, 120, 110)),
         "explicit background wins over the variant"
     );
 
@@ -238,7 +238,7 @@ fn button_variants_render_theme_colors_and_explicit_wins() {
         .build();
     let pixels = render(&ghost, 240, 90);
     assert!(
-        !pixels.iter().any(|&c| c == Color(90, 224, 190)),
+        !pixels.contains(&Color(90, 224, 190)),
         "ghost variant must not leak the mint default"
     );
     let danger = Button::new("Danger")
@@ -246,7 +246,7 @@ fn button_variants_render_theme_colors_and_explicit_wins() {
         .variant_with_theme(&theme, ComponentVariant::Danger)
         .build();
     let pixels = render(&danger, 240, 90);
-    assert!(pixels.iter().any(|&c| c == kairux::DANGER_BACKGROUND));
+    assert!(pixels.contains(&kairux::DANGER_BACKGROUND));
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn themed_composite_controls_do_not_leak_mint() {
         .build();
     let pixels = render(&tile, 240, 90);
     assert!(
-        !pixels.iter().any(|&c| c == Color(90, 224, 190)),
+        !pixels.contains(&Color(90, 224, 190)),
         "styled ListTile must not leak the mint default"
     );
 
@@ -272,7 +272,7 @@ fn themed_composite_controls_do_not_leak_mint() {
         .build(&mut ctx);
     let pixels = render(&checkbox, 240, 90);
     assert!(
-        !pixels.iter().any(|&c| c == Color(90, 224, 190)),
+        !pixels.contains(&Color(90, 224, 190)),
         "themed Checkbox must not leak the mint default"
     );
 }
@@ -282,7 +282,7 @@ fn legacy_unstyled_button_keeps_mint_default() {
     let button = Button::new("Plain").id(ButtonId(3)).build();
     let pixels = render(&button, 240, 90);
     assert!(
-        pixels.iter().any(|&c| c == Color(90, 224, 190)),
+        pixels.contains(&Color(90, 224, 190)),
         "unstyled buttons keep the historical default fill"
     );
 }
@@ -498,12 +498,12 @@ fn runtime_set_theme_rebuilds_and_restores_exactly() {
     let light = MaterialTheme::light();
     let dark = MaterialTheme::dark();
     let first = runtime.frame().pixels().to_vec();
-    assert!(first.iter().any(|&c| c == light.colors.primary));
+    assert!(first.contains(&light.colors.primary));
 
     runtime.set_theme(dark.clone());
     runtime.flush().unwrap();
     let second = runtime.frame().pixels().to_vec();
-    assert!(second.iter().any(|&c| c == dark.colors.primary));
+    assert!(second.contains(&dark.colors.primary));
     assert_ne!(first, second);
 
     runtime.set_theme(light);
@@ -547,11 +547,11 @@ fn style_change_repaints_and_back_restores() {
     let mut runtime = Runtime::new(config(), VariantProbe { danger: false }).unwrap();
     let theme = MaterialTheme::light();
     let first = runtime.frame().pixels().to_vec();
-    assert!(first.iter().any(|&c| c == theme.colors.primary));
+    assert!(first.contains(&theme.colors.primary));
 
     click(&mut runtime, ButtonId(9));
     let second = runtime.frame().pixels().to_vec();
-    assert!(second.iter().any(|&c| c == kairux::DANGER_BACKGROUND));
+    assert!(second.contains(&kairux::DANGER_BACKGROUND));
     assert_ne!(first, second);
 
     click(&mut runtime, ButtonId(9));
@@ -563,5 +563,5 @@ fn expanded_helper_is_available_for_templates() {
     // Smoke check that template authors can rely on Expanded
     // (used by the default templates) without extra glue.
     let view = Expanded::new(Text::new("x").color(RED));
-    assert!(render(&view.build(), 40, 20).iter().any(|&c| c == RED));
+    assert!(render(&view.build(), 40, 20).contains(&RED));
 }

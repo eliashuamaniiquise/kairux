@@ -354,7 +354,7 @@ impl Application for ModalApp {
                 overlays: kairux::widgets::OverlayStack::new(),
                 pad: 0,
             });
-            state.overlays.len() > 0
+            !state.overlays.is_empty()
         };
         ctx.bind_button(
             ButtonId(30),
@@ -629,9 +629,7 @@ fn reduced_motion_specs_and_runtime_finish() {
     assert!(
         runtime
             .frame()
-            .pixels()
-            .iter()
-            .any(|&c| c == Color(210, 110, 60)),
+            .pixels().contains(&Color(210, 110, 60)),
         "final color reached instantly under reduced motion"
     );
 }

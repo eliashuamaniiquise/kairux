@@ -813,8 +813,10 @@ mod tests {
 
     #[test]
     fn hash_commands_distinguishes_mask_linear_transform() {
-        let mut paint = Paint::default();
-        paint.brush = crate::core::Brush::Solid(Color(0, 0, 0));
+        let paint = Paint {
+            brush: crate::core::Brush::Solid(Color(0, 0, 0)),
+            ..Default::default()
+        };
         let path = triangle_path();
         let scaled = Transform2D {
             a: 2.0,

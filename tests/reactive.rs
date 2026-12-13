@@ -426,7 +426,7 @@ fn async_spawn_into_delivers_success_without_polling_renders() {
         Ok("hecho".to_string())
     });
     assert_eq!(signal.get(), AsyncValue::Loading);
-    assert!(handle.is_cancelled() == false);
+    assert!(!handle.is_cancelled());
 
     // The host wake contract: frame_wait reports an
     // immediate tick once the completion is queued.

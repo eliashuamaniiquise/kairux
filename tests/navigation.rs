@@ -277,15 +277,14 @@ impl Application for OverlayApp {
             ButtonId(25) => {
                 let _ = self.overlays.pop();
             }
-            BARRIER_ID => {
+            BARRIER_ID
                 if self
                     .overlays
                     .top()
                     .is_some_and(|entry| entry.dismiss_on_barrier)
-                {
+                => {
                     let _ = self.overlays.pop();
                 }
-            }
             _ => {}
         }
     }
@@ -503,7 +502,7 @@ fn dialog_is_clamped_inside_the_viewport() {
     );
     let pixels = render_view(&host, 200, 120);
     assert!(
-        !pixels.iter().any(|&c| c == Color(90, 224, 190)),
+        !pixels.contains(&Color(90, 224, 190)),
         "the modal barrier scrim must not leak the mint default"
     );
     let (x0, y0, x1, y1) = span_of(&pixels, 200, 120, RED);

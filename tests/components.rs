@@ -199,7 +199,7 @@ fn list_tile_long_text_clips_without_panic() {
         .title(Text::new("Un texto realmente largo que no cabe").color(INK))
         .build();
     let frame = render(&tile, 40, 30, 1.0);
-    assert!(frame.pixels().iter().any(|&c| c == INK));
+    assert!(frame.pixels().contains(&INK));
 }
 
 #[test]
@@ -477,11 +477,11 @@ fn gallery_renders_at_fractional_densities() {
     for density in [1.0f32, 2.0, 2.75] {
         let frame = render(&gallery, 200, 400, density);
         assert!(
-            frame.pixels().iter().any(|&c| c == theme.colors.primary),
+            frame.pixels().contains(&theme.colors.primary),
             "progreso primario visible a densidad {density}"
         );
         assert!(
-            frame.pixels().iter().any(|&c| c == INK),
+            frame.pixels().contains(&INK),
             "texto visible a densidad {density}"
         );
     }

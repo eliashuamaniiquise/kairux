@@ -184,7 +184,7 @@ fn pointer_on_associated_button_requests_focus() {
     assert_eq!(focused_name(&runtime).as_deref(), Some("b"));
     // Apariencia real: el borde de enfocado (azul primario) está pintado.
     assert!(
-        runtime.frame().pixels().iter().any(|&c| c == PRIMARY),
+        runtime.frame().pixels().contains(&PRIMARY),
         "el destino enfocado se pinta distinto"
     );
     // PointerCancel no libera el foco lógico.

@@ -124,6 +124,7 @@ impl Application for HoverApp {
     }
 }
 
+#[allow(clippy::type_complexity)] // test harness bundle
 fn hover_runtime() -> (
     Runtime<HoverApp>,
     Arc<Mutex<Vec<String>>>,

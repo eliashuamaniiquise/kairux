@@ -301,10 +301,10 @@ fn repeat_times_completes_under_per_build_configure() {
     // cycles_left each time, so Times(n) never completed.
     let spec =
         AnimationSpec::repeating(Duration::from_millis(1000), Curve::Linear, Repeat::Times(2));
-    let controller = AnimationController::new(spec.clone());
+    let controller = AnimationController::new(spec);
     controller.play();
     for _ in 0..40 {
-        controller.configure(spec.clone());
+        controller.configure(spec);
         controller.advance(Duration::from_millis(100));
         if controller.status() == kairux::AnimStatus::Completed {
             break;
@@ -401,7 +401,7 @@ fn transition_pair_endpoints_and_no_transition() {
 fn frame_has_color(view: &View, expected: Color) -> bool {
     let mut frame = Frame::new(120, 80, Color(0, 0, 0)).unwrap();
     frame.render(view).unwrap();
-    frame.pixels().iter().any(|&pixel| pixel == expected)
+    frame.pixels().contains(&expected)
 }
 
 struct RetargetApp {
@@ -449,7 +449,7 @@ impl Application for RetargetApp {
 fn retarget_continues_from_current_value_without_jump() {
     let mut runtime = Runtime::new(config(480, 640), RetargetApp { alt: false }).unwrap();
     let frame_colors = |runtime: &Runtime<RetargetApp>| {
-        runtime.frame().pixels().iter().copied().collect::<Vec<_>>()
+        runtime.frame().pixels().to_vec()
     };
     assert!(
         frame_colors(&runtime).contains(&Color(10, 20, 30)),
@@ -607,11 +607,10 @@ impl Application for SchedulerApp {
     }
 
     fn on_click(&mut self, id: ButtonId) {
-        if id == ButtonId(10) {
-            if let Some(controller) = self.captured.lock().unwrap().as_ref() {
+        if id == ButtonId(10)
+            && let Some(controller) = self.captured.lock().unwrap().as_ref() {
                 controller.play();
             }
-        }
     }
 }
 

@@ -114,7 +114,7 @@ fn checkbox_toggles_independently_and_survives_reorder() {
     assert_eq!(runtime.widget_state::<bool>(&key("a")), Some(&true));
     assert_eq!(runtime.widget_state::<bool>(&key("b")), Some(&false));
     assert!(
-        runtime.frame().pixels().iter().any(|&c| c == PRIMARY),
+        runtime.frame().pixels().contains(&PRIMARY),
         "indicador marcado visible"
     );
 
@@ -564,7 +564,7 @@ fn controls_render_at_fractional_densities() {
         runtime.resize_with_density_f32(320, 300, density).unwrap();
         runtime.render().unwrap();
         assert!(
-            runtime.frame().pixels().iter().any(|&c| c == PRIMARY),
+            runtime.frame().pixels().contains(&PRIMARY),
             "thumb/fill visibles a densidad {density}"
         );
     }

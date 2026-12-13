@@ -867,7 +867,7 @@ impl Application for FlipBuilderApp {
                 ctx,
                 LayoutBuilder::new(key("flip"), move |_c: BoxConstraints| {
                     let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let w = if n % 2 == 0 { 50 } else { 150 };
+                    let w = if n.is_multiple_of(2) { 50 } else { 150 };
                     labeled(GREEN, w, 10, "flip")
                 }),
             )

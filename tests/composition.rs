@@ -456,11 +456,11 @@ fn core_types_are_the_public_root_types() {
     let view: View = core_column([text("A", ink)]);
     let mut frame = Frame::new(40, 40, Color(0, 0, 0)).unwrap();
     frame.render(&view).unwrap();
-    assert!(frame.pixels().iter().any(|&c| c == ink));
+    assert!(frame.pixels().contains(&ink));
 
     let root_view: CoreView = column([text("A", ink)]);
     frame.render(&root_view).unwrap();
-    assert!(frame.pixels().iter().any(|&c| c == ink));
+    assert!(frame.pixels().contains(&ink));
     assert_eq!(ink, Color(255, 255, 255));
 }
 
@@ -473,7 +473,7 @@ fn engine_frame_is_the_public_root_frame() {
     let view = text("A", Color(255, 255, 255));
     let mut frame: Frame = EngineFrame::new(40, 40, Color(0, 0, 0)).unwrap();
     frame.render(&view).unwrap();
-    assert!(frame.pixels().iter().any(|&c| c == Color(255, 255, 255)));
+    assert!(frame.pixels().contains(&Color(255, 255, 255)));
 
     let root_view: kairux::View = view;
     let mut other = Frame::new(40, 40, Color(0, 0, 0)).unwrap();
@@ -519,7 +519,7 @@ fn fractional_density_physical_resize_keeps_hit_testing_logical() {
     let view = button(ID, text("Ávale", Color(16, 36, 24)));
     frame.render(&view).unwrap();
     assert!(
-        frame.pixels().iter().any(|&c| c == Color(16, 36, 24)),
+        frame.pixels().contains(&Color(16, 36, 24)),
         "full-coverage text ink must paint at fractional density"
     );
 
@@ -545,7 +545,7 @@ fn physical_phone_surface_at_275_density_renders_and_hits() {
 
     let view = button(ID, text("Ávale", Color(16, 36, 24)));
     frame.render(&view).unwrap();
-    assert!(frame.pixels().iter().any(|&c| c == Color(16, 36, 24)));
+    assert!(frame.pixels().contains(&Color(16, 36, 24)));
 
     // Hit-testing en coordenadas lógicas a densidad fraccionaria.
     frame.pointer_down(10, 10);

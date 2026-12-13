@@ -337,9 +337,7 @@ fn animation_screen_advances_and_rests() {
     assert!(
         runtime
             .frame()
-            .pixels()
-            .iter()
-            .any(|&c| c == theme.colors.primary)
+            .pixels().contains(&theme.colors.primary)
     );
 }
 
@@ -353,7 +351,7 @@ fn overview_shows_version_and_registry_count() {
     // El título v0.1.0 y el conteo forman parte del texto pintado:
     // se verifica indirectamente por variedad y por el registro.
     assert!(kairux::gallery::registry_len() >= 40);
-    assert!(frame.pixels().iter().any(|&c| c == theme.colors.primary));
+    assert!(frame.pixels().contains(&theme.colors.primary));
 }
 
 #[test]
