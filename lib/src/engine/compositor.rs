@@ -144,6 +144,10 @@ impl<'list> Compositor<'list> {
         });
     }
 
+    // The walk carries layout position, clip, accumulated
+    // transform, overflow suppression and the debug path as
+    // separate parameters by design (one recursive walk).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn paint(
         &mut self,
         layout: &Layout<'_>,

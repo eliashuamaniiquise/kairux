@@ -574,9 +574,11 @@ fn draw_text_rgba(
                 let max_x = corners.iter().map(|pt| pt.x).fold(f32::NEG_INFINITY, f32::max);
                 let min_y = corners.iter().map(|pt| pt.y).fold(f32::INFINITY, f32::min);
                 let max_y = corners.iter().map(|pt| pt.y).fold(f32::NEG_INFINITY, f32::max);
-                if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite()
-                {
-                    if let Some(area) = device_clip.intersect(
+                if min_x.is_finite()
+                    && max_x.is_finite()
+                    && min_y.is_finite()
+                    && max_y.is_finite()
+                    && let Some(area) = device_clip.intersect(
                         min_x.floor() as i128,
                         min_y.floor() as i128,
                         (max_x.ceil() - min_x.floor()).max(0.0) as usize,
@@ -623,7 +625,6 @@ fn draw_text_rgba(
                                 }
                             }
                         }
-                    }
                 }
                 continue;
             }
