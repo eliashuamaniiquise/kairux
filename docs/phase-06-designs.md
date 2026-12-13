@@ -1,7 +1,8 @@
 # Phase 06 technical designs (06B–06F)
 
-Status: 06B, 06C and 06D implemented (see the "Implemented"
-notes in their sections); 06E and 06F remain designs. Each
+Status: 06B–06F implemented (see the "Implemented"
+notes in their sections). Phase 07 design notes live in
+the 07A token work in `material.rs`. Each
 design is grounded in 06A measurements (bench `pipeline_bench`
 at commit `8f70c0e`/06E baseline and 06A re-runs, plus
 on-device Diagnostics on a physical Adreno 619).

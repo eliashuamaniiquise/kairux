@@ -698,6 +698,20 @@ releases GPU caches for background memory relief. The
 `dashboard` example in `kairux-ejemplos` validates this
 end-to-end (real /proc telemetry, pause/resume, Auto
 selection recorded on a physical Adreno 619).
+Phase 07A generalizes theming into design tokens:
+`MaterialTheme` now carries a `DesignTokens` bundle
+(spacing scale, shape radii, elevations, opacities,
+motion durations, component metrics) with defaults that
+reproduce the previous Material helper values exactly,
+plus additive builders (`new`, `with_tokens`, `derived`
+subtree themes, `with_accent` with luminance contrast,
+`with_font_scale`). The `discord-client` example in
+`kairux-ejemplos` is the permanent reference app for this
+phase: server rail, channel sidebar, message history with
+highlighted authors, member list, composer and appearance
+settings (Discord dark/light and Kairux presets, accent,
+font scale, spacing and radius) over the same widgets —
+validated on desktop and on a physical Adreno 619.
 
 Designs for incremental layout (06B), retained resources
 (06C), native GPU vector rasterization (06D), typography/
