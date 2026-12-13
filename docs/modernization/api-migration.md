@@ -1,0 +1,75 @@
+# API Migration Matrix (Phase M01)
+
+Classification per public path after M01. **Conserved** = unchanged path and
+semantics. **Re-exported** = same type/function reachable at an additional
+path. **Deprecated** = still works, removal scheduled with a named phase.
+**Replaced** = old path kept as shim/alias, new canonical path preferred.
+
+## 1. Matrix
+
+| Path / item | Class | Notes |
+|---|---|---|
+| `kairux::run_app` (= `app::launch`) | Conserved (canonical) | 1-arg launch; `--ppm` support unchanged |
+| `app::run_app(config, app)` | **Deprecated alias** → `app::run_with_config` | `#[deprecated]`; delete in M11 after consumers migrate (API-02) |
+| `app::run_with_config` | New canonical (2-arg) | Same body as old `run_app` |
+| `App`, `AppError` (app module + root + prelude) | New | Thin adapter; `AppError = io::Error` |
+| `AppConfig::with_title/with_dimensions` | New | Sanitized like rc parser; invalid values ignored at resolution |
+| `Application`, `AppConfig` at root | Re-exported (new root path) | Previously `kairux::runtime::` / `kairux::app::` only (API-09) |
+| `MaterialTheme`, `Theme` at root | Re-exported / new alias | `Theme` aliases `MaterialTheme` until M07 (API-09) |
+| `Text` builder at root | Re-exported | Was `kairux::widgets::Text` only (API-05) |
+| `Center` at root; `DiagnosticsInfo`, `FrameStats` at root | Re-exported | Completes the diagnostics set (API-29) for nameability; prelude excludes them |
+| `kairux::prelude::*`, `ui/layout/theme/reactive/text/animation/navigation/accessibility/debug` | New facades | Thin re-exports over existing modules; no logic |
+| `Widget::build_with_context` (default method) | New (additive) | Overrides: `Button`, `LayoutBuilder` |
+| `CtxWidget` trait + `child_ctx/children_ctx` on containers | New | ADR-001; pure `child()` unchanged |
+| `Button::on_click(id)` | New alias of `.id()` | Event-syntax name (§8 contract) |
+| `Scaffold::new_ctx`, `Positioned::new_ctx`, `Center::child_ctx` | New | Context-built variants of existing constructors |
+| `Center::new(View)` → `new(impl Widget)` | Replaced (compatible) | `View: Widget`, existing callers compile unchanged (API-16) |
+| `Scaffold::new/app_bar(View)` → `impl Widget` | Replaced (compatible) | Same reasoning (API-16) |
+| `OverlayView::new(kind, View)` → `impl Widget` | Replaced (compatible) | Same (API-16) |
+| `ButtonId: Hash` | New derive (additive) | API-25 |
+| `View::spacing` | New alias of `gap` | API-06 |
+| `pick` at root (alias of `pick_size_class`) | Re-exported | API-03 |
+| `WidgetKey` at `core::WidgetKey` | Replaced location, shim kept | `kairux::widgets::WidgetKey` still resolves (ARQ-03) |
+| `WindowInsets` at `core::WindowInsets` | Replaced location, shim kept | `widgets::responsive::WindowInsets` + `kairux::WindowInsets` resolve to the same type |
+| Semantics types at `core::*` | Replaced location, shim kept | `kairux::widgets::{SemanticsDesc,…}` resolve to the same types |
+| `RgbImage` at `core::RgbImage` | Replaced location, shim kept | `kairux::widgets::RgbImage` resolves; `cover()` unchanged |
+| `motion::Transition` (root) | Deprecated-by-documentation | Superseded by 07F animation system; internal users (gallery, keyboard_scroll) remain; attribute + removal in **M08** (API-30) |
+| `state::State<T>` (root) | Deprecated-by-documentation | Superseded by `StateStore`/`BuildContext::state`; used by templates/tests/gallery; attribute + removal in **M08** (API-31) |
+| `live_layout` + `live_view!` | Conserved (tools tier) | CLI hot-reload contract (ECO-05) untouched; distinct from future `ui!` |
+| `component_gallery`, `CounterWidget`, `pub mod gallery` | Conserved (deferred) | Removal from facade needs the ejemplos launcher path renegotiated (M11); see §3 (API-33) |
+|Everything else at root (188 bindings at M00) | Conserved | No removals in M01 |
+
+## 2. Deprecation policy going forward
+
+- One-cycle minimum: deprecated items keep compiling (attribute warnings
+  only at downstream use sites) until the migration phase named for them.
+- Internal uses of deprecated items get `#[allow(deprecated)]` at the use
+  site or migrate in the same phase that adds the attribute — never silent.
+- No item is deleted until every in-repo consumer (framework, gallery,
+  tests, benches, hosts) and every identified external consumer (cli
+  templates, web mirror, ejemplos — §3) has a named replacement.
+
+## 3. Required consumer migrations (M11, per ECO audit)
+
+No secondary repo is modified in M01. The following are **recorded
+obligations** for M11 (and the reason M01 kept every old path working):
+
+| Consumer | Touchpoint | Action in M11 |
+|---|---|---|
+| `kairux-cli` binary | Only `kairux::live_layout::{inline,rust_widget,scaffold}_changes` (`src/main.rs:1383`) | None required by M01 (conserved); keep frozen through facade changes (ECO-05) |
+| `kairux-cli` templates | `templates/app.rs` uses `kairux::run_app(App::new())`, `app::{AppConfig,Application}`, `State<u32>`, `MaterialApp/Scaffold` | Optionally regenerate with `prelude` + `App` builder; `State` replacement decided with API-31 removal (M08) |
+| `kairux-web` generator | `src/lib/project.js` mirrors the CLI template verbatim (warning header) | Mirror whatever cli templates become; no compiler will flag JS strings (ECO-04) |
+| `kairux-web` content | Roadmap stops at 07F (ECO-01); widget catalog missing 07G/07H.2 | Content update + commit untracked guides (ECO-01/02) |
+| `kairux-web` previews | `tools/widget-previews.mjs` temp crate (path dep) | Track the tool; re-render after M01/M03 signature changes (ECO-11) |
+| `kairux-ejemplos` (8 template apps) | `app::{AppConfig,Application}`, `material::{…}`, `State`, builder chains (~109 `.padding/.spacing` sites for a future `Length` codemod, ECO-06) | Build-verified migration when `Length` lands (M03→M11); `State` migration with API-31 |
+| `kairux-ejemplos/widget-gallery` | `kairux::run_app(kairux::gallery::GalleryApp::new())` | Must keep compiling while `gallery` stays in-lib (API-33 decision in M11) |
+| `kairux-ejemplos/discord-client` | 07A–07D APIs (tokens/templates/responsive/navigation) | No M01 breakage (all conserved); header-doc lag is ECO-10 |
+
+## 4. Compatibility verification performed in M01
+
+- Full framework suites green after each commit (targeted during work;
+  full CPU+Vulkan at phase end — see final report).
+- Gallery accessibility section migrated to `child_ctx` as the in-tree
+  migration proof; behavior unchanged (gallery suite + device run).
+- No public path was removed; the only signature changes are
+  `View` → `impl Widget` widenings (source-compatible) and additive items.

@@ -45,7 +45,7 @@ register as audited; resolution status lives in the table's Status column.
 |---|---|---|---|---|---|
 | ARQ-01 | Architecture | P3 | Confirmed | M06 | `gpu/mod.rs` 8541-line monolith |
 | ARQ-02 | Architecture | P3 | Confirmed | M04 | `runtime/mod.rs` 3241-line monolith |
-| ARQ-03 | Architecture | P3 | Confirmed | M01 | core↔widgets layering inversion |
+| ARQ-03 | Architecture | P3 | **Fixed in M01** (`12b4714`) | M01 | core↔widgets layering inversion |
 | RT-01 | Runtime | P2 | **Fixed in M00.1** (`2f0c72c`) | M04 | Pending slot has no epoch; mid-build invalidations erased |
 | RT-02 | Runtime | P1 | **Fixed in M00.1** (`2f0c72c`) | M04 | `Signal::set` from worker threads never wakes the host |
 | RT-03 | Runtime/Android | P2 | Suspicion | M10 | Android dropped-wake residual paths |
@@ -85,7 +85,7 @@ register as audited; resolution status lives in the table's Status column.
 | LAY-16 | Layout | P3 | By-design | M03 | VirtualList height is build-time field, not constraint-driven |
 | LAY-17 | Layout | P4 | Confirmed | M03 | Quadratic subtree hashing per measure |
 | LAY-18 | Layout | P4 | Confirmed | M03 | Per-node/per-frame layout allocations |
-| LAY-19 | Layout/API | P3 | Confirmed | M01 | `content_max_width` no-op off Scroll |
+| LAY-19 | Layout/API | P3 | **Fixed in M01** (debug assert) | M01 | `content_max_width` no-op off Scroll |
 | LAY-20 | Layout | P3 | Suspicion | M03 | SafeArea host-default footguns (Scaffold/AppBar/overlay) |
 | LAY-21 | Layout | P3 | Confirmed | M03 | Box min wins over explicit; explicit size is content-box |
 | LAY-22 | Layout | P4 | Confirmed | M03 | No Grid; dead/duplicate constraint helpers and size APIs |
@@ -140,46 +140,46 @@ register as audited; resolution status lives in the table's Status column.
 | PLA-01 | Platforms | P3 | Confirmed gap | M10 | Windows/macOS: no tick/wake/keyboard/wheel/resize |
 | PLA-02 | Windows | P4 | Potential | M10 | Bitmap-in-window-property lifetime by ordering |
 | PLA-03 | macOS | P4 | Confirmed minor leak | M10 | `Object::own` leaks alloc ref on init failure |
-| API-01 | Public API | P3 | Confirmed | M01 | Functional vs builder duality at root |
-| API-02 | Public API | P2 | Confirmed | M01 | `run_app` name overload, different signatures |
-| API-03 | Public API | P4 | Confirmed | M01 | `pick` renamed `pick_size_class`; name unreachable |
-| API-04 | Public API | P4 | Confirmed | M01 | Four flex entry names, two semantics |
-| API-05 | Public API | P3 | Confirmed | M01 | Four Text entry points; `Text` builder not at root |
-| API-06 | Public API | P4 | Confirmed | M01 | `spacing()` vs `gap()` naming split |
+| API-01 | Public API | P3 | Documented in M01 (builders canonical; functional fns retained compat) | M01 | Functional vs builder duality at root |
+| API-02 | Public API | P2 | **Fixed in M01** (`fb485d0`) | M01 | `run_app` name overload, different signatures |
+| API-03 | Public API | P4 | **Fixed in M01** (`fb485d0`) | M01 | `pick` renamed `pick_size_class`; name unreachable |
+| API-04 | Public API | P4 | Documented in M01 (spec §9) | M01 | Four flex entry names, two semantics |
+| API-05 | Public API | P3 | Partially fixed in M01 (`fb485d0`): `Text` root-exported; fn trio retained compat | M01 | Four Text entry points; `Text` builder not at root |
+| API-06 | Public API | P4 | **Fixed in M01** (`fb485d0`) | M01 | `spacing()` vs `gap()` naming split |
 | API-07 | Public API | P3 | Confirmed | M08 | Four transition concepts at root |
-| API-08 | Public API | P4 | Confirmed | M01 | Case-only and State-vocabulary collisions |
-| API-09 | Public API | P2 | Confirmed | M01 | `Application`/`AppConfig` (and more) not at root |
-| API-10 | Public API | P4 | Confirmed | M01 | Stacked doc blocks misattribute trait hooks |
-| API-11 | Public API | P2 | Confirmed | M01 | No single root launch entry (with API-02) |
-| API-12 | Public API | P3 | Confirmed | M01 | `AppConfig` has no programmatic size/title constructor |
-| API-13 | Public API | P2 | Confirmed | M01 | Stateful widgets' `build(ctx)` not composable via `child()` |
-| API-14 | Public API | P3 | Confirmed | M01 | Two different `build_with_context` mutabilities |
-| API-15 | Public API | P3 | Confirmed | M01 | `child()` append vs replace semantics by widget |
-| API-16 | Public API | P3 | Confirmed | M01 | Some children accept `View` only, not `impl Widget` |
-| API-17 | Public API | P3 | Confirmed | M01 | Slot naming chaos (`label` two types; title/helper/… ) |
-| API-18 | Public API | P4 | Confirmed | M01 | `From` vs `Widget` paths undocumented |
+| API-08 | Public API | P4 | Documented in M01 (spec §9) | M01 | Case-only and State-vocabulary collisions |
+| API-09 | Public API | P2 | **Fixed in M01** (`fb485d0`) | M01 | `Application`/`AppConfig` (and more) not at root |
+| API-10 | Public API | P4 | **Fixed in M01** (doc redistribution) | M01 | Stacked doc blocks misattribute trait hooks |
+| API-11 | Public API | P2 | **Fixed in M01** (`fb485d0`) | M01 | No single root launch entry (with API-02) |
+| API-12 | Public API | P3 | **Fixed in M01** (`fb485d0`) | M01 | `AppConfig` has no programmatic size/title constructor |
+| API-13 | Public API | P2 | **Fixed in M01** (`2c2ddbb`, ADR-001) | M01 | Stateful widgets' `build(ctx)` not composable via `child()` |
+| API-14 | Public API | P3 | Resolved by convention in M01 (ADR-001) | M01 | Two different `build_with_context` mutabilities |
+| API-15 | Public API | P3 | Documented in M01 (spec §4); semantics unchanged by design | M01 | `child()` append vs replace semantics by widget |
+| API-16 | Public API | P3 | **Fixed in M01** (`2c2ddbb`) | M01 | Some children accept `View` only, not `impl Widget` |
+| API-17 | Public API | P3 | Documented in M01 (slot glossary, spec §4) | M01 | Slot naming chaos (`label` two types; title/helper/… ) |
+| API-18 | Public API | P4 | Documented in M01 (spec §4) | M01 | `From` vs `Widget` paths undocumented |
 | API-19 | Controls | P3 | Confirmed | M07 | Animated widgets hand-duplicate a modifier subset |
 | API-20 | Controls | P3 | Confirmed | M07 | `themed()` same name, incompatible signatures |
-| API-21 | Public API | P3 | Confirmed | M01 | Identity args positional vs optional `.id()` inconsistent |
+| API-21 | Public API | P3 | Documented in M01 (ADR-002); constructors unchanged by design | M01 | Identity args positional vs optional `.id()` inconsistent |
 | API-22 | Types | P3 | Confirmed | M03 | Length split: `usize` px vs `f32` metrics |
 | API-23 | Design tokens | P4 | Confirmed | M07 | Token structs mix `f32`/`usize` units |
 | API-24 | Design system | P3 | Confirmed | M07 | `Color` vs `ColorA` split in widget APIs |
-| API-25 | Public API | P3 | Confirmed | M01 | `ButtonId` lacks `Hash`; all ids hand-allocated |
-| API-26 | Public API | P4 | Confirmed | M01 | Hand-rolled bitflags pattern |
+| API-25 | Public API | P3 | Partially fixed in M01 (`12b4714` Hash derive; allocator deferred) | M01 | `ButtonId` lacks `Hash`; all ids hand-allocated |
+| API-26 | Public API | P4 | Documented intentional in M01 (spec §9) | M01 | Hand-rolled bitflags pattern |
 | API-27 | Types | P3 | Confirmed | M03 | "None = intrinsic" expressed three ways |
-| API-28 | Public API | P4 | Confirmed | M01 | Bool setters vs argless opt-ins mixed |
-| API-29 | Public API | P3 | Confirmed | M01 | Diagnostics half in/half out of root facade |
+| API-28 | Public API | P4 | Documented in M01 (spec §9) | M01 | Bool setters vs argless opt-ins mixed |
+| API-29 | Public API | P3 | **Fixed in M01** (`fb485d0` root completed + `debug` tier) | M01 | Diagnostics half in/half out of root facade |
 | API-30 | Legacy | P3 | Confirmed | M08 | `motion::Transition` superseded, still exported/used |
-| API-31 | Legacy | P3 | Confirmed | M01 | `state::State<T>` coexists with StateStore system |
+| API-31 | Legacy | P3 | Deprecated-by-documentation in M01; attribute/removal M08 | M01 | `state::State<T>` coexists with StateStore system |
 | API-32 | Legacy/tools | P3 | Confirmed | M09 | `live_layout` public dev subsystem, no root items |
-| API-33 | Public API | P3 | Confirmed | M01 | Demo/example code (`component_gallery`, Counter) in facade |
-| API-34 | Public API | P4 | Confirmed | M01 | `render_app` third divergent launch path |
-| UI-01 | ui! | P2 | Confirmed | M02 | No `Button::on_click` exists (id routing or bindings) |
-| UI-02 | ui! | P2 | Confirmed | M02 | Bindings need pre-claimed state; closures `'static+Send` |
-| UI-03 | ui! | P2 | Confirmed | M02 | Sketch `on_click: CONST` maps only to App-level routing |
-| UI-04 | ui! | P2 | Confirmed blocker | M01→M02 | `Widget` has no ctx; stateful widgets not composable |
-| UI-05 | ui! | P2 | Confirmed | M01→M02 | Identity policy forbids auto-derived hierarchy keys |
-| UI-06 | ui! | P3 | Confirmed constraint | M02 | Zero-dep std-only proc-macro limits diagnostics |
+| API-33 | Public API | P3 | Deferred (documented; removal needs M11 launcher renegotiation) | M01 | Demo/example code (`component_gallery`, Counter) in facade |
+| API-34 | Public API | P4 | Documented in M01 (spec §2); unification deferred | M01 | `render_app` third divergent launch path |
+| UI-01 | ui! | P2 | Contract specified in M01 (ADR-004); implementation M02 | M02 | No `Button::on_click` exists (id routing or bindings) |
+| UI-02 | ui! | P2 | Contract specified in M01 (ADR-004); implementation M02/M04 | M02 | Bindings need pre-claimed state; closures `'static+Send` |
+| UI-03 | ui! | P2 | Contract specified in M01 (ADR-004); implementation M02 | M02 | Sketch `on_click: CONST` maps only to App-level routing |
+| UI-04 | ui! | P2 | **Fixed in M01** (`2c2ddbb`, ADR-001) | M01→M02 | `Widget` has no ctx; stateful widgets not composable |
+| UI-05 | ui! | P2 | Decided in M01 (ADR-002); macro enforcement M02 | M01→M02 | Identity policy forbids auto-derived hierarchy keys |
+| UI-06 | ui! | P3 | Options documented in M01 (spec §7); decision in M02 | M02 | Zero-dep std-only proc-macro limits diagnostics |
 | GST-01 | Gestures | P2 | By-design absent | M05 | No recognizers (tap timing/long-press/pinch/multitouch/fling) |
 | GST-02 | Gestures | P2 | Confirmed structural | M05 | Pointer envelope lacks id/device/time |
 | GST-03 | Gestures | P2 | Confirmed | M05 | Drag-scroll/wheel parity is single-host |
@@ -209,8 +209,8 @@ register as audited; resolution status lives in the table's Status column.
 | ECO-01 | Ecosystem | P2 | Confirmed | M11 | Website stale by 07G+07H.2 (roadmap stops at 07F) |
 | ECO-02 | Ecosystem | P2 | Confirmed | M11 | Web/ejemplos have no git remote; web worktree 32 entries dirty |
 | ECO-03 | Ecosystem | P3 | Confirmed | M11 | Example inventories stale in web + ejemplos README |
-| ECO-04 | Ecosystem | P2 | Confirmed | M01 | Template shape mirrored ×3 (cli, web JS, ejemplos) |
-| ECO-05 | Ecosystem | P3 | Confirmed | M01 | CLI coupled only to `live_layout` — small but load-bearing |
+| ECO-04 | Ecosystem | P2 | Partially fixed in M01 (compat shims); template migration M11 | M01 | Template shape mirrored ×3 (cli, web JS, ejemplos) |
+| ECO-05 | Ecosystem | P3 | Preserved in M01 (contract frozen, see api-migration.md) | M01 | CLI coupled only to `live_layout` — small but load-bearing |
 | ECO-06 | Ecosystem | P3 | Confirmed | M11 | `Length` migration touches ~109 ejemplo + 200+ Gallery sites |
 | ECO-07 | Ecosystem | P3 | Confirmed | M02 | `ui!` impact binary: additive = free, replacement = rewrite |
 | ECO-08 | Ecosystem | P3 | Confirmed | M11 | No ejemplo exercises 07E/07F/07G/07H.2 APIs |
@@ -1489,4 +1489,53 @@ Test: `Times(2)` completes under per-frame re-configure.
 CPU `begin_layer` degrades to empty layers at depth ≥ 8 (mirrors GPU
 planner). Test: depth-12 magenta fill never reaches the framebuffer,
 depth-1 fill does.
+
+---
+
+## M01 resolutions (Public API Architecture)
+
+Design contracts live in `docs/modernization/public-api-spec.md`,
+`component-contract.md` (ADR-001…005) and `api-migration.md` (compat
+matrix). Commits: `12b4714` (ARQ-03 type moves + `ButtonId: Hash`),
+`2c2ddbb` (component contract), `fb485d0` (launch/prelude/facades),
+`b51e90b` (Gallery accessibility migration to `child_ctx`).
+
+- **ARQ-03 — Fixed.** `WidgetKey`, `WindowInsets`, semantics types and
+  `RgbImage` now live in `core`; `grep crate::widgets lib/src/core/`
+  returns nothing. Historical paths are re-export shims.
+- **API-13/UI-04 — Fixed (ADR-001).** `CtxWidget` + `child_ctx` compose
+  stateful widgets inside any container without manual pre-building;
+  dual-blanket coherence conflict (E0119) resolved via a defaulted
+  `Widget::build_with_context` + explicit delegating impls. Zero added
+  allocation/erasure (same builds, same order).
+- **API-02/09/11/12 — Fixed.** Root exports `Application`/`AppConfig`;
+  `app::run_app` → `run_with_config` canonical + deprecated alias;
+  `App` builder adapter + `AppConfig::with_title/with_dimensions`;
+  `AppError` alias.
+- **API-16 — Fixed.** `Center::new`, `Scaffold::new/app_bar`,
+  `OverlayView::new` accept `impl Widget` (source-compatible widening).
+- **API-25 — Partially fixed.** `ButtonId: Hash` derived; id allocator
+  deferred (ADR-002).
+- **API-29 — Fixed.** `FrameStats`/`DiagnosticsInfo` root-exported;
+  diagnostics tiered under `kairux::debug` (prelude excludes them).
+- **API-01/04/08/15/17/18/21/26/28 — Documented** (spec §§4–5, ADR-002):
+  canonical shapes and slot glossary fixed; code semantics intentionally
+  unchanged where documented (append vs replace, legacy fn layer).
+- **API-14 — Resolved by convention** (ADR-001): one
+  `build_with_context` name; `Button`'s immutable-snapshot inherent
+  remains as the documented read-only exception behind the trait method.
+- **API-31 — Deprecated-by-documentation**; `#[deprecated]` + removal in
+  M08 with API-30 (consumers identified in api-migration.md).
+- **API-33 — Deferred**: demo code stays in the facade until the
+  ejemplos launcher path is renegotiated (M11); documented, not removed.
+- **API-34 — Documented** (spec §2 headless semantics); unification deferred.
+- **UI-01/02/03 — Contract specified** (ADR-004): const-id routing now
+  (`Button::on_click` alias), closure synthesis specified for M02/M04.
+- **UI-05 — Decided** (ADR-002): explicit keys required for
+  stateful/interactive `ui!` nodes; no synthesized hierarchy keys.
+- **UI-06 — Options documented** (spec §7): stdproc-macro vs
+  `macro_rules!` decision is M02's, with M03 `Length` as entry criterion.
+- **ECO-04 — Partially fixed**: every old path still compiles (shims);
+  template/mirror migration is M11 work, inventoried in api-migration.md.
+  **ECO-05 — Preserved**: `live_layout` contract untouched by M01.
 

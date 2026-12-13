@@ -50,9 +50,13 @@ Exit evidence (all met): each finding's acceptance test green; SEC-01
 device lifecycle stress clean; full suites CPU+Vulkan green; clippy at
 baseline. Details in `../audit/findings.md` §M00.1 resolutions.
 
-## M01 — Public API Architecture
+## M01 — Public API Architecture (completed)
 
-Goal: one coherent facade. Root-export the app skeleton
+Goal: one coherent facade. **Done** in `12b4714` (ARQ-03 type moves),
+`2c2ddbb` (component contract), `fb485d0` (launch/prelude/namespaces),
+`b51e90b` (Gallery migration proof). Contracts:
+`public-api-spec.md`, `component-contract.md` (ADR-001…005),
+`api-migration.md`. Next phase is **M03** (type decisions gate M02). Root-export the app skeleton
 (`Application`, `AppConfig`, `MaterialTheme`, `Scaffold`, `Text`), define
 `prelude` + `advanced` tiers (inventory §5), unify the trait convention so
 stateful widgets compose through `child()` (API-13/UI-04 — the single most
@@ -211,7 +215,7 @@ blocks the preview; P2s carry explicit waivers).
 | Phase | Findings |
 |---|---|
 | M00.1 (done) | REN-01, REN-02, REN-03, REN-04, SEC-01, SEC-02, GST-04, RT-01, RT-02, RT-09, REN-16, TYP-01 (partial) |
-| M01 | API-01…06, API-08…18, API-21, API-25, API-26, API-28, API-29, API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05, LAY-19 |
+| M01 (done) | API-01…06, API-08…18, API-21, API-25, API-26, API-28, API-29, API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05, LAY-19; UI-04/UI-05 decisions (macro in M02) |
 | M02 | UI-01…06, ECO-07 |
 | M03 | LAY-01, LAY-02, LAY-03, LAY-06, LAY-08, LAY-09, LAY-10, LAY-11, LAY-15, LAY-16, LAY-17, LAY-18, LAY-20, LAY-21, LAY-22, API-22, API-27, RT-12, RT-13 |
 | M04 | RT-01, RT-02, RT-04…11, RT-15, RT-17…22, ARQ-02, SEC-12 |

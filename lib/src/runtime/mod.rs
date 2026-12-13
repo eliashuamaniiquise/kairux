@@ -283,24 +283,24 @@ pub trait Application {
         None
     }
 
-    /// Comando de foco pendiente tras `on_click` (p. ej. botones
-    /// Siguiente/Anterior de una galería). El Runtime lo ejecuta
-    /// tras la reconstrucción del click; por defecto, ninguno.
-    /// Back/Escape handling (Phase 07D), consulted after
-    /// the IME check and registered back bindings. Return
-    /// `true` when the event was consumed (typically by
-    /// closing an overlay or popping navigation); the
-    /// Runtime rebuilds after a consumed event.
     /// Registers app-scoped shared services (Phase 07E),
     /// called once by the Runtime before the first build.
     /// Builds resolve them with `BuildContext::service`.
     fn services(&self, _registry: &mut ServiceRegistry) {}
 
+    /// Back/Escape handling (Phase 07D), consulted after
+    /// the IME check and registered back bindings. Return
+    /// `true` when the event was consumed (typically by
+    /// closing an overlay or popping navigation); the
+    /// Runtime rebuilds after a consumed event.
     fn on_back(&mut self) -> bool {
         let _ = self;
         false
     }
 
+    /// Pending focus command after `on_click` (e.g. a
+    /// gallery Next/Previous button). The Runtime executes
+    /// it after the click rebuild; default: none.
     fn take_focus_command(&mut self) -> Option<FocusCommand> {
         let _ = self;
         None

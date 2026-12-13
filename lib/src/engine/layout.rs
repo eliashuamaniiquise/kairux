@@ -199,6 +199,15 @@ impl<'a> Layout<'a> {
         let available_width = constraints.max_width.unwrap_or(0);
         let height_bound = constraints.max_height;
         let inset = view.padding.saturating_mul(2);
+        // LAY-19 (Phase M01): content_max_width is read only
+        // by Scroll measure/arrange/composite; setting it on
+        // any other node silently did nothing. Flag misuse
+        // in debug builds instead of letting it pass.
+        debug_assert!(
+            view.content_max_width.is_none()
+                || matches!(view.content, Content::Scroll(..)),
+            "content_max_width only applies to VerticalScroll"
+        );
         let mut axis = None;
         let mut children = Vec::new();
         let mut text_positions: Vec<(usize, f32)> = Vec::new();
