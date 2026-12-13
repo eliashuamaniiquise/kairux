@@ -178,6 +178,9 @@ pub(crate) struct BuildOutcome {
     pub(crate) destinations: Vec<crate::runtime::FocusDestination>,
     pub(crate) text_bindings: Vec<TextBinding>,
     pub(crate) back_bindings: Vec<BackBinding>,
+    /// Signal/computed identities observed by this build
+    /// (RT-22 stage 1 dirty-key capture source).
+    pub(crate) observed: Vec<usize>,
     /// Subscription guards from this build's observations
     /// (Phase 07E); replaced atomically on each applied
     /// build, releasing the previous build's subscriptions.
@@ -769,6 +772,11 @@ pub struct BuildContext<'store> {
     animation_handles: Vec<(WidgetKey, AnimationController)>,
     /// Signal identities already observed in this build.
     observed: Vec<usize>,
+    /// Live dirty-identity set shared with the Runtime
+    /// (RT-22 stage 1): signal sets insert their identity.
+    dirty_arc: Option<Arc<std::sync::Mutex<std::collections::HashSet<usize>>>>,
+    /// Dirty identities snapshot taken at this build's start.
+    dirty_snapshot: Arc<std::collections::HashSet<usize>>,
     /// Keyboard bindings registered in this build (07G).
     key_bindings: Vec<KeyBinding>,
     /// System cursors registered in this build (07G).
@@ -824,6 +832,8 @@ impl<'store> BuildContext<'store> {
             signal_subscriptions: Vec::new(),
             animation_handles: Vec::new(),
             observed: Vec::new(),
+            dirty_arc: None,
+            dirty_snapshot: Arc::new(std::collections::HashSet::new()),
             key_bindings: Vec::new(),
             cursors: Vec::new(),
             value_bindings: Vec::new(),
@@ -1491,6 +1501,24 @@ impl<'store> BuildContext<'store> {
         self.pending_arc = Some(pending);
     }
 
+    pub(crate) fn set_dirty_shared(
+        &mut self,
+        live: Arc<std::sync::Mutex<std::collections::HashSet<usize>>>,
+        snapshot: Arc<std::collections::HashSet<usize>>,
+    ) {
+        self.dirty_arc = Some(live);
+        self.dirty_snapshot = snapshot;
+    }
+
+    /// Number of distinct signal/computed identities marked
+    /// dirty since the previous applied build (RT-22 stage 1:
+    /// dirty-key capture from `observe`/`signal` notifiers,
+    /// snapshotted at this build's start). Retained-subtree
+    /// skipping itself is not implemented yet.
+    pub fn dirty_signal_count(&self) -> usize {
+        self.dirty_snapshot.len()
+    }
+
     pub(crate) fn set_task_hub(&mut self, hub: Arc<TaskHub>) {
         self.task_hub = hub;
     }
@@ -1535,7 +1563,9 @@ impl<'store> BuildContext<'store> {
             .state::<Signal<T>>(key, || Signal::new(initial()))
             .clone();
         if let Some(notifier) = self.invalidation_notifier() {
-            signal.install_notifier(notifier);
+            let identity = signal.identity();
+            let wrapped = self.dirty_wrapped(identity, notifier);
+            signal.install_notifier(wrapped);
         }
         signal
     }
@@ -1551,7 +1581,9 @@ impl<'store> BuildContext<'store> {
         let notifier = self
             .invalidation_notifier()
             .unwrap_or_else(|| Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>);
-        self.observe_source(signal.identity(), || signal.subscribe_erased(notifier));
+        self.observe_source(signal.identity(), notifier, |callback| {
+            signal.subscribe_erased(callback)
+        });
         signal.get()
     }
 
@@ -1565,7 +1597,9 @@ impl<'store> BuildContext<'store> {
             .invalidation_notifier()
             .unwrap_or_else(|| Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>);
         let identity = computed.identity();
-        self.observe_source(identity, || computed.subscribe_erased(notifier));
+        self.observe_source(identity, notifier, |callback| {
+            computed.subscribe_erased(callback)
+        });
         computed.get()
     }
 
@@ -1599,12 +1633,38 @@ impl<'store> BuildContext<'store> {
         controller
     }
 
-    fn observe_source(&mut self, identity: usize, subscribe: impl FnOnce() -> Box<dyn Any + Send>) {
+    /// Wraps an invalidation notifier so effective changes
+    /// also record their cell identity in the shared dirty
+    /// set (RT-22 stage 1). Poison recovery is uniform (RT-19).
+    fn dirty_wrapped(
+        &self,
+        identity: usize,
+        notifier: Arc<dyn Fn() + Send + Sync>,
+    ) -> Arc<dyn Fn() + Send + Sync> {
+        let dirty = self.dirty_arc.clone();
+        Arc::new(move || {
+            if let Some(dirty) = &dirty {
+                dirty
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(identity);
+            }
+            notifier();
+        })
+    }
+
+    fn observe_source(
+        &mut self,
+        identity: usize,
+        notifier: Arc<dyn Fn() + Send + Sync>,
+        subscribe: impl FnOnce(Arc<dyn Fn() + Send + Sync>) -> Box<dyn Any + Send>,
+    ) {
         if self.observed.contains(&identity) {
             return;
         }
         self.observed.push(identity);
-        let guard = subscribe();
+        let wrapped = self.dirty_wrapped(identity, notifier);
+        let guard = subscribe(wrapped);
         self.signal_subscriptions.push(guard);
     }
 
@@ -1703,6 +1763,7 @@ impl<'store> BuildContext<'store> {
             tooltip_anchors: std::mem::take(&mut self.tooltip_anchors),
             layout_builders: std::mem::take(&mut self.layout_builders),
             layout_debug: self.layout_debug,
+            observed: std::mem::take(&mut self.observed),
         })
     }
 }

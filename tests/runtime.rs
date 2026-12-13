@@ -1444,3 +1444,68 @@ fn pointer_down_coalesces_to_one_rebuild() {
         "focus association still applied"
     );
 }
+
+/// RT-22 stage 1: effective signal changes are captured as
+/// dirty identities and snapshotted into the next build;
+/// the following rebuild starts from an empty snapshot.
+#[test]
+fn dirty_capture_from_observe() {
+    use std::sync::{Arc, Mutex};
+
+    struct DirtyApp {
+        dirty_seen: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl Application for DirtyApp {
+        fn build(&self, _theme: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+
+        fn build_with_context(
+            &self,
+            _theme: &MaterialTheme,
+            ctx: &mut BuildContext,
+        ) -> View {
+            self.dirty_seen
+                .lock()
+                .unwrap()
+                .push(ctx.dirty_signal_count());
+            let signal = ctx.signal::<u32>(&WidgetKey::new("rt22", "sig"), || 10);
+            let value = ctx.observe(&signal);
+            Text::new(format!("v={value}")).build()
+        }
+    }
+
+    let dirty_seen = Arc::new(Mutex::new(Vec::new()));
+    let app_config: AppConfig =
+        "width = 320\nheight = 240\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse()
+            .unwrap();
+    let mut runtime = Runtime::new(
+        app_config,
+        DirtyApp {
+            dirty_seen: dirty_seen.clone(),
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    let signal = runtime
+        .widget_state::<Signal<u32>>(&WidgetKey::new("rt22", "sig"))
+        .expect("claimed signal")
+        .clone();
+    signal.set(20);
+    runtime.flush().unwrap();
+    runtime.invalidate();
+    runtime.flush().unwrap();
+    let seen = dirty_seen.lock().unwrap();
+    assert_eq!(seen.first(), Some(&0), "first build starts clean: {seen:?}");
+    assert!(
+        seen.get(1).is_some_and(|count| *count >= 1),
+        "change must be captured dirty for the next build: {seen:?}"
+    );
+    assert_eq!(
+        seen.get(2),
+        Some(&0),
+        "snapshot is consumed by the rebuild: {seen:?}"
+    );
+}

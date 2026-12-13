@@ -203,9 +203,14 @@ impl<A: Application> Runtime<A> {
         let mut builder_constraints: std::sync::Arc<
             std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
         > = std::sync::Arc::new(std::collections::HashMap::new());
+        let dirty_signals = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashSet::new(),
+        ));
         let shared = |builder_constraints: &std::sync::Arc<
             std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
         >| BuildShared {
+            dirty: dirty_signals.clone(),
+            dirty_snapshot: std::sync::Arc::new(std::collections::HashSet::new()),
             pending: pending.clone(),
             hub: hub.clone(),
             services: services.clone(),
@@ -270,6 +275,8 @@ impl<A: Application> Runtime<A> {
             application,
             frame,
             root,
+            dirty_signals,
+            last_observed: outcome.observed,
             pending,
             hub,
             services,

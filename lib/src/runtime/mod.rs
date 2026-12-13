@@ -348,6 +348,15 @@ pub struct Runtime<A: Application> {
     application: A,
     frame: Frame,
     root: View,
+    /// Live dirty-identity set (RT-22 stage 1): signal and
+    /// computed identities changed since the last rebuild
+    /// snapshot; taken (emptied) at each rebuild start.
+    dirty_signals: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashSet<usize>>,
+    >,
+    /// Signal/computed identities observed by the last
+    /// applied build (RT-22 stage 1 bookkeeping).
+    last_observed: Vec<usize>,
     /// Shared invalidation slot (Phase 07E): signals and
     /// async completions merge rebuild requests from any
     /// thread; consumed at frame boundaries on the UI thread.
@@ -474,6 +483,8 @@ pub struct Runtime<A: Application> {
 /// app-scoped services.
 struct BuildShared {
     pending: std::sync::Arc<std::sync::Mutex<PendingSlot>>,
+    dirty: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<usize>>>,
+    dirty_snapshot: std::sync::Arc<std::collections::HashSet<usize>>,
     hub: std::sync::Arc<TaskHub>,
     services: ServiceRegistry,
     /// Pointer snapshot for this build (Phase 07G).
@@ -499,6 +510,7 @@ fn build_with_store<A: Application>(
     let mut ctx = BuildContext::new(store);
     ctx.set_theme(theme.clone());
     ctx.set_pending_arc(shared.pending.clone());
+    ctx.set_dirty_shared(shared.dirty.clone(), shared.dirty_snapshot.clone());
     ctx.set_task_hub(shared.hub.clone());
     ctx.set_services(shared.services.clone());
     ctx.set_diagnostics(diagnostics);
@@ -1182,6 +1194,13 @@ impl<A: Application> Runtime<A> {
         // retained count instead of the emptied store (RT-17).
         let diagnostics = self.diagnostics_snapshot();
         let scroll_offsets = self.frame.scroll_offsets_snapshot();
+        let dirty_snapshot: std::sync::Arc<std::collections::HashSet<usize>> =
+            std::sync::Arc::new(std::mem::take(
+                &mut *self
+                    .dirty_signals
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            ));
         let mut store = std::mem::take(&mut self.store);
         let mut staged_focus = self.focus.clone();
         let mut staged_constraints = self.builder_constraints.clone();
@@ -1209,6 +1228,8 @@ impl<A: Application> Runtime<A> {
                 focused,
                 &BuildShared {
                     pending: self.pending.clone(),
+                    dirty: self.dirty_signals.clone(),
+                    dirty_snapshot: dirty_snapshot.clone(),
                     hub: self.hub.clone(),
                     services: self.services.clone(),
                     hovered,
@@ -1318,6 +1339,7 @@ impl<A: Application> Runtime<A> {
         self.tooltip_anchors = outcome.tooltip_anchors;
         self.text_bindings = outcome.text_bindings;
         self.virtual_windows = outcome.windows;
+        self.last_observed = outcome.observed;
         if let Some(config) = outcome.layout_debug {
             self.layout_debug_config = config;
             self.frame.set_layout_debug(config);
