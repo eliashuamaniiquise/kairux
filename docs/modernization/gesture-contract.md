@@ -89,3 +89,77 @@ Actual resolutions are counted: accepted/rejected participant
 verdicts and cancelled sequences, plus live contacts/arenas
 (`DiagnosticsInfo` fields and `Runtime` getters). Raw pointer events
 are not counted as gestures.
+
+## M05.2 recognizers and public API
+
+Status: **implemented** for tap, double tap, long press, axis drag,
+pan, pinch scale and rotation through `GestureDetector` (below).
+Scroll physics, fling and subtree transforms remain M05.3/M06.
+
+### ADR-015: Double tap defers a configured single tap
+
+A detector with `on_double_tap` (and optionally `on_tap`) parks its
+first tap as a pending record (target detector, position, deferred
+event) instead of firing `on_tap` immediately. Resolution:
+
+- Second tap on the same detector within the interval (runtime
+  setting, default 300 ms) and spatial tolerance (twice the touch
+  slop from the first tap): `on_double_tap` fires once; the deferred
+  single tap is discarded.
+- Second tap outside tolerance or on another target: the deferred
+  single tap fires first, then the new tap becomes pending.
+- Second sequence cancels/rejects (drag, scroll win, cancel): the
+  deferred single tap fires at that moment.
+- Deadline expiry (scheduler `tick` via `frame_wait`): the deferred
+  single tap fires.
+
+Detectors without `on_double_tap` never defer: their `on_tap` and
+plain `Button` clicks fire on release with zero added latency.
+
+### ADR-016: Long press and gesture deadlines share host-clock anchoring
+
+Long-press (default 500 ms, per-detector override) and double-tap
+expiry are deadlines evaluated in `tick` and advertised through
+`frame_wait` — no threads, no polling while idle. Event timestamps
+are host-monotonic (`time_us`); the runtime anchors the host clock
+to its own `Instant` clock on every timestamped event and converts
+deadlines through that anchor. X11's 32-bit millisecond clock is
+unwrapped at the anchor (half-range rule); synthetic clocks in tests
+follow the same anchor path. A long press fires once when its
+deadline passes with the contact still down, displacement within
+slop, and the detector still registered; acceptance then rejects
+tap/drag/scroll participants for that contact.
+
+### ADR-017: Collective transform recognition (scale + rotation cooperate)
+
+When a second contact goes down while a first is pending (no winner
+yet) and both hit paths share a detector configured for scale
+and/or rotation, a collective gesture forms for that detector:
+individual tap/drag participants of both contacts are rejected and
+a secondary contact can never produce a click. Scale
+(`current_span / initial_span`) and rotation (accumulated radians,
+wrapped increments) then fire **simultaneously** from contact
+geometry — the exclusive-winner arena does not apply inside a
+collective. Degenerate zero spans rebase the initial geometry
+instead of dividing by zero. When a member contact leaves, the
+collective ends (end callbacks fire once if started); the remaining
+contact stays inert until its own up. At most one collective exists
+at a time; a third contact is tracked independently and never merged.
+No rendering is modified: callbacks receive typed values only.
+
+### ADR-018: GestureDetector identity and callback ownership
+
+`GestureDetector` is a layout-transparent wrapper: it returns its
+child view stamped with marker keys, and the compositor registers
+detector hit areas from those markers (existing hit-testing tree,
+no parallel areas). Identity is `key:` when given, otherwise the
+ambient component scope's `local_key("gesture-detector")`; duplicates
+in one pass reject the build. Registration (kinds + callbacks)
+commits atomically with the build outcome, tagged with the innermost
+retained-boundary owner, so regional rebuilds replace only their own
+detector bindings. Firing looks bindings up by detector key at event
+time: a detector removed mid-gesture suppresses its remaining
+callbacks, and a same-key replacement receives subsequent events —
+gestures never transfer to unrelated components. Callback panics
+propagate like click callbacks (M04.2 policy); handlers run outside
+registry locks (taken out, invoked, restored).

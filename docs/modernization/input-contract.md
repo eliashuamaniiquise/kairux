@@ -102,3 +102,15 @@ documented migration over silent breakage:
   documented minor-version break with a migration entry.
 
 No other public enum gains variants in M05.1.
+
+## Timestamp domains (M05.2 audit)
+
+Hosts supply monotonic timestamps in their own clock domains:
+Android `getEventTime` is uptimeMillis; X11 event `time` is a
+32-bit millisecond server timestamp that wraps every ~49.7 days.
+The runtime anchors the most recent (host_time, Instant) pair and
+unwraps X11-scale wraparound by the half-range rule, so gesture
+deadlines compare consistently across hosts and synthetic tests.
+Events with `time_us = 0` (legacy constructors) carry no timing
+information and never move the anchor. Event order within a contact
+is host order; timestamps are never reordered internally.
