@@ -353,14 +353,17 @@ impl Button {
         // wrapper carries this widget's semantics below, so
         // it must keep the button identity or its semantics
         // node cannot be activated.
+        // Only the hit-test identity is copied, and only
+        // for plain (non-callback) buttons: for callback
+        // buttons the inner view alone carries the managed
+        // identity -- the Runtime's callback collector
+        // would read a copied reserved id on the wrapper
+        // as a legacy binding (DuplicateBinding).
         let base_button = base.button;
-        let base_callback_button = base.callback_button;
+        let base_is_callback = base.callback_button.is_some();
         let mut view = modifiers.apply(base);
-        if view.button.is_none() {
+        if view.button.is_none() && !base_is_callback {
             view.button = base_button;
-        }
-        if view.callback_button.is_none() {
-            view.callback_button = base_callback_button;
         }
         // Semantics (Phase 07G): text-labelled and
         // explicitly labelled buttons join the tree;
