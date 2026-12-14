@@ -96,10 +96,10 @@ register as audited; resolution status lives in the table's Status column.
 | REN-05 | Rendering | P2 | **Fixed in M06.2** (CPU text/images test rotated clips per pixel via inverse mapping; regression test `cpu_text_respects_rotated_clip_exactly`) | M06.2 | CPU text ignores exact transformed-clip test |
 | REN-06 | Rendering | P2 | Partially resolved in M06.3 (bounded retention + composition-free reuse; segment replay remains M06.4) | M06 | Retained OwnedDrawCommand is write-only, byte-uncapped |
 | REN-07 | Rendering | P2 | Partially resolved in M06.3 (CPU bounds filtering + honest counters; GPU recording still full) | M06 | "Partial" does not skip execution; metric hides it |
-| REN-08 | Rendering | P2 | Confirmed/suspicion | M06 | Vector coverage has no aggregate SSBO bound or binning |
-| REN-09 | Rendering | P2 | Confirmed | M06 | Pool exhaustion silently drops layers; strict check is estimator |
-| REN-10 | Rendering | P2 | Confirmed | M06 | Backdrop/snapshot copies are full-frame, not region-sized |
-| REN-11 | Rendering | P3 | Confirmed | M06 | Aggregate GPU budget reporting-only; retired bytes uncounted |
+| REN-08 | Rendering | P2 | Partially resolved in M06.4 (aggregate admission bound; tiled binning deferred with measurements) | M06 | Vector coverage has no aggregate SSBO bound or binning |
+| REN-09 | Rendering | P2 | **Fixed in M06.4** (exhaustion propagates; Auto→CPU, strict→error) | M06 | Pool exhaustion silently drops layers; strict check is estimator |
+| REN-10 | Rendering | P2 | Partially resolved in M06.4 (CPU region snapshot; GPU present copy full by design) | M06 | Backdrop/snapshot copies are full-frame, not region-sized |
+| REN-11 | Rendering | P3 | Partially resolved in M06.4 (pending/retired bytes reported per subsystem; aggregate remains a documented ceiling, not driver residency) | M06 | Aggregate GPU budget reporting-only; retired bytes uncounted |
 | REN-12 | Rendering | P3 | Confirmed | M06 | Oversized glyphs silently dropped; atlas flush thrash |
 | REN-13 | Rendering | P3 | Confirmed | M06 | Dead code, duplicated command scans, stale docs, env gate |
 | REN-14 | Rendering | P3 | **Fixed in M06.3** (margin cap raised with saturating math; device-space bounds; σ=120 test) | M06 | Damage bounds can under-cover large effects/overflow |
@@ -628,6 +628,15 @@ commands executed. GPU partial still records all commands under
 the bbox scissor and honestly reports zero skipped (M06.4).
 
 **REN-08 — Vector coverage aggregate bounds (P2, confirmed code/suspicion device, M06).**
+
+Update (M06.4): per-frame aggregate admission caps packed
+edge/output SSBO totals (64 MiB each, checked arithmetic);
+excess jobs demote to Hybrid with counted `aggregate-limit`
+fallback. Tiled binning was evaluated (RADV cold/warm
+measurements in ADR-R10) and deferred: correct winding
+prefixes at tile borders plus a new compute shader exceed this
+phase's safe scope while Auto already routes heavy jobs to
+the row-bucketed CPU scanline.
 Location: `backend/gpu/vector.rs:40-129` (per-job caps only),
 `gpu/mod.rs:4044-4080` packs all jobs' edges into shared buffers, never
 shrinks; no device storage-range query; no tile binning (CPU scanline has
@@ -636,6 +645,13 @@ row buckets). Impact: many medium jobs can exceed SSBO range → failure/UB
 Acceptance: aggregate-over-range scene renders correctly, validation clean.
 
 **REN-09 — Pool exhaustion silently drops layers (P2, confirmed, M06).**
+
+Resolution (M06.4): planner acquisition failures are recorded
+and propagated from preparation as `GpuError::Unsupported`
+(fallback-eligible), so Auto re-executes on CPU and explicit
+GPU fails loudly; `layer_alloc_failures` counts events.
+Degenerate oversize/depth layers keep their counted CPU-parity
+drop via the pre-execution compatibility check.
 Location: `composition/render_target.rs:271-279`, `planner.rs:392-660`,
 `gpu/mod.rs:5548-5643,6380-6419`; strict check is an estimator
 (`gpu/mod.rs:7826-7984`) that doesn't model retirement timing/depth format.
@@ -645,6 +661,12 @@ surfacing in `GpuInfo`. Acceptance: churn-under-pressure asserts correct
 pixels or explicit error/transition, never silent omission.
 
 **REN-10 — Backdrop/snapshot copies are full-frame (P2, confirmed, M06).**
+
+Update (M06.4): the CPU backdrop path no longer clones the
+full framebuffer — it copies only the region rows and reports
+`backdrop_snapshot_bytes`. GPU persistent→swapchain copies
+remain full-frame by necessity (rotating swapchain images
+carry no retained content to preserve outside a region).
 CPU: whole framebuffer `to_vec()` per backdrop command
 (`backend/cpu.rs:417-449`). GPU: full-target snapshots per A→B segment
 switch (`gpu/mod.rs:3177-3221`) and full persistent→swapchain copy per

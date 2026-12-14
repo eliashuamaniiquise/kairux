@@ -216,6 +216,78 @@ compute a cache key.
   covers the expanded geometry.
 - Backdrop blur scenes always execute in full.
 
+## GPU resources and vector rasterization (Phase M06.4)
+
+### ADR-R8: Frame resource ownership and synchronization
+
+Offscreen rendering uses one command pool/buffer/fence set
+(one frame in flight): every submission waits on the previous
+fence before the buffer is reset (`wait_previous`), so no
+staging memory, descriptor set or buffer is reused while GPU
+work may still reference it. Native presentation rotates two
+frame slots with their own fences/semaphores (ADR-P4), but
+all slots render into the single persistent target, whose
+accesses are strictly ordered by those fences; swapchain
+images are owned by the swapchain, never by frame slots.
+Device-wide idle remains confined to teardown, surface
+recreation and recovery paths — ordinary frames wait only on
+the specific fence that guards reuse. Deferred destruction
+(texture/mask/atlas/pool retirements) is fence-completed via
+the frame+3 retirement discipline: entries become reusable or
+destroyable only after `sweep` observes the retirement frame
+elapsed under that discipline, and pool eviction only ever
+destroys `Free` entries. `submissions` counts successful
+`vkQueueSubmit` calls at the single choke point.
+
+### ADR-R9: Memory budgets and layer exhaustion
+
+Per-subsystem caps (textures, masks, pool, atlas pages) come
+from `MemoryBudget` and are reported in aggregate
+(`budget_aggregate_bytes`, `budget_exceeded`); requested
+allocation bytes are accounting estimates, not driver-reported
+residency. Pool acquisition failure during layer planning is
+no longer swallowed: the planner records it, preparation
+propagates `GpuError::Unsupported`, Auto falls back to CPU for
+the frame (documented REN-03 contract), and explicit GPU
+surfaces the error. `layer_alloc_failures` counts these
+events. Degenerate layers (oversize or beyond depth 8) keep
+their existing counted, CPU-parity drop behavior and are
+rejected by the pre-execution compatibility check. Backdrop
+and shadow temporaries follow the same propagation rule.
+
+### ADR-R10: Vector aggregate limits (tiling evaluated, deferred)
+
+Per-job GPU coverage limits (262,144 edges; 16.7M pixels) are
+now complemented by per-frame aggregate caps (64 MiB packed
+edges and 64 MiB packed output, checked arithmetic). Jobs
+beyond the aggregate route to the hybrid CPU scanline with a
+counted `aggregate-limit` fallback — never clipped, dropped,
+or allowed to overflow a storage buffer. Tiled coverage was
+evaluated and deferred: the current dispatch evaluates each
+job's edges per pixel, and measurements on RADV (300-shape
+scene: warm GPU total ≈5.0ms vs CPU ≈15.8ms; cold GPU ≈111ms
+dominated by pipeline creation) show the hybrid scanline —
+already row-bucketed on CPU — is the cheaper correct route for
+the heavy jobs Auto rejects. A tiled design would need a new
+compute shader with per-tile edge binning plus winding
+prefixes from external edges (non-trivial for NonZero/EvenOdd
+correctness at tile borders); it remains future work, not a
+silent half-measure. `coverage_ssbo_bytes` reports current
+edge+output SSBO capacity.
+
+### ADR-R11: Snapshots
+
+CPU backdrop blur copies only the backdrop region (plus
+filter margin) from the parent surface — full-frame clones
+were removed (`backdrop_snapshot_bytes` counts them per
+frame). GPU native presentation copies the persistent target
+into the acquired swapchain image in full: swapchain images
+rotate, so a region copy would present stale or undefined
+content outside the region; region-only copies are therefore
+incorrect for that step and remain full by design (the raster
+work itself is scissor/filter-bounded). Text segment
+snapshot copies are already counted (`text_segment_*`).
+
 ## Measured presentation behavior (M06.1)
 
 POCO `e552b01b422a` (Adreno 619), Gallery, Auto→GPU:

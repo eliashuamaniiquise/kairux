@@ -263,6 +263,24 @@ format matrix, hinting/gamma defaults, hot paths).
 Exit: fault-injection tests for device-lost; validation-layer-clean
 present-mode run on hardware; CPU↔GPU parity within documented budget.
 
+#### M06.4 — GPU Resources & Vector Rasterization (completed)
+
+Layer-pool exhaustion now propagates as an error (Auto → CPU
+fallback, strict GPU → explicit failure) instead of silently
+omitting layers/backdrops/shadows (REN-09). Vector coverage
+gains per-frame aggregate SSBO admission (64 MiB edges/output,
+counted hybrid demotion — REN-08 budget portion); tiled
+coverage was evaluated with cold/warm RADV measurements and
+deferred with documented rationale (ADR-R10). CPU backdrop
+snapshots are region-only (REN-10 CPU part). ReusePrevious now
+also keys structural bindings (semantics, gesture detectors,
+callback ids) so visually identical rebuilds cannot retain
+stale registrations, and never hides a deferred GPU error.
+Submissions, SSBO capacity, alloc failures and snapshot bytes
+are reported in FrameStats/Gallery diagnostics. Verified on
+RADV + validation layers and physical Android (native Vulkan,
+HOT-resume, region hot-reload). Distribution unchanged.
+
 #### M06.3 — Retained Rendering & Damage Tracking (completed)
 
 Whole-frame reuse now skips composition and execution (zero
