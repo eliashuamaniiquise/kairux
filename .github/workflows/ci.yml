@@ -42,6 +42,16 @@ jobs:
         continue-on-error: true
         run: cargo fmt --all -- --check
 
+  msrv:
+    name: MSRV (Rust 1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - name: Check and test on the declared minimum Rust version
+        run: |
+          cargo test --workspace --all-targets
+
   compile-portable:
     name: Compile (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

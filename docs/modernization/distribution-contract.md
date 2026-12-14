@@ -32,9 +32,10 @@ compatibility record. It contains only:
 - `compatible_cli_version`: the CLI package version verified against
   that tree.
 - `template_schema`: the `kairux.toml` schema the templates emit (2).
-- `minimum_rust_version`: the edition/let-chain floor (1.88);
-  verification in this phase used Rust 1.100.1, and older toolchains
-  were not retested.
+- `minimum_rust_version`: the edition/let-chain floor (1.88).
+  Verified with Rust 1.88.0 (`cargo test --workspace --all-targets`
+  green on Linux) during final acceptance; the CI `msrv` job keeps
+  the declared minimum checked continuously.
 - `supported_platforms` / `unsupported_platforms`: platform targets
   with a native host. `ios` remains unsupported because no iOS host
   exists yet.
