@@ -353,6 +353,35 @@ forced. Parallel rasterization was evaluated and deferred
 (scheduling/synchronization risk without a demonstrated
 need at current surface sizes).
 
+##### KPA-04A — Own Typography Engine Optimization (completed)
+
+Duplicate typography work eliminated without changing
+correctness or warm-path speed: shaped layouts are shared
+through the layout cache as `Arc<LayoutResult>` keyed by
+text hash + exact-text verification (no per-hit String
+allocation, no deep clone on hits or misses; overflow evicts
+the oldest 256 entries instead of clearing all 2048);
+backend glyph drawing borrows cached rasterizations
+(`glyph_ref_at`/`Cow`, owned only for GPU atlas uploads or
+oversized glyphs) instead of cloning coverage per glyph per
+frame; GSUB `liga` sets parse once per font via a shared
+`OnceLock` in the parsed-font cache (was per layout call);
+ligature application scans same-font runs with one reused
+id buffer and allocates no output when nothing matches;
+the shaping loop reuses the resolved parser per character
+(single scan) and line composition binary-searches the
+grapheme-boundary list instead of a per-layout `HashSet`.
+Release measurements (equivalent workloads): cold paragraph
+540 chars 0.53 ms -> 0.137 ms (target 0.25 ms met),
+random-vocabulary cold pairs 0.56 -> 0.168 ms, warm layout
+unchanged ~0.0014 ms, bench checksums identical throughout.
+Kerning measured at only ~6–7% of cold layout, so the GPOS
+walk was left as-is; glyph rasterization (~0.033 ms cold
+median) showed no SIMD justification at current sizes.
+Incremental text shaping, cluster-aware fallback beyond the
+existing chain, full bidi/complex shaping and multiline
+editing remain future work.
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan

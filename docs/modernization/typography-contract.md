@@ -88,6 +88,23 @@ break classes beyond the above (TYP-05 partial).
   ADR-P7). Linux XIM remains commit-only without spot
   tracking (TYP-12).
 
+## Caching and ownership (KPA-04A)
+
+- Shaped layouts are shared, not copied: the layout cache
+  stores `Arc<LayoutResult>` entries keyed by
+  (font, text hash, style, config) with exact-text
+  verification on hit, so measure and backend rendering
+  consume the same shaped result without re-shaping or
+  deep-cloning it. Cache overflow evicts the oldest batch
+  incrementally (no clear-all cliff).
+- Backend glyph drawing reads cached rasterizations by
+  reference (`glyph_ref_at`, `Cow` only when ownership is
+  genuinely needed, e.g. a GPU atlas upload); the public
+  `glyph_at` keeps owned semantics for API compatibility.
+- GSUB `liga` sets parse once per font (shared with the
+  parsed-font cache), and ligature application scans
+  same-font runs without per-glyph allocations.
+
 ## Limits
 
 Glyph rasterization accepts sizes up to 4096px (bounded

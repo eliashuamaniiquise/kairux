@@ -975,6 +975,22 @@ Remaining cold-path duplication is measure+backend shaping
 (same string laid out twice before caches warm) — sized for
 KPA-04. Cache memory at Gallery steady state: ~865 text-layout
 entries / ~175 KiB, glyph cache entries in the low hundreds.
+
+Update (KPA-04A): cold paragraph layout measured at 0.137 ms
+(random-vocabulary cold pairs 0.168 ms), warm unchanged at
+~0.0014 ms. Duplicate work eliminated: GSUB ligature sets are
+parsed once per font (were re-parsed per layout call),
+ligature application is run-based with no per-glyph
+allocations and no output allocation when nothing matches,
+shaped results are shared via `Arc` (measure and backend hit
+the same cache entry without deep clones or a String key
+allocation), backend glyph drawing borrows cached coverage
+instead of cloning per glyph per frame, and the layout cache
+evicts oldest batches instead of clear-all. Kerning was
+measured at only ~6–7% of cold layout (warm pair cache), so
+the shaping loop itself was the cold cost. Glyph rasterization
+itself (~0.033 ms median cold per glyph) was left unchanged:
+no SIMD justification at these sizes.
 Per-char cmap rescans (`parser.rs:303-355,410-436`), GPOS re-walks (TYP-03),
 compositor clones every text string per frame (`compositor.rs:243,385`),
 cliff-edged clear-all caches at 2048/1024 entries, O(n) LRU eviction scan,
