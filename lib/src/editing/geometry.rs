@@ -190,19 +190,30 @@ impl MultilineTextGeometry {
                 .map(|g| g.byte_index)
                 .unwrap_or(cursor);
             starts.push(start);
-            lines.push(geometry_from_layout(&crate::typography::LayoutResult {
+            // Normalize this line's positions to line-local
+            // byte offsets (TYP-08): `geometry_from_layout`
+            // stores absolute offsets, while
+            // `cursor_position`/`offset_at` subtract the line
+            // start before consulting per-line geometry.
+            let mut local = geometry_from_layout(&crate::typography::LayoutResult {
                 lines: vec![line.clone()],
                 ..layout.clone()
-            }));
+            });
+            local.positions = local
+                .positions
+                .iter()
+                .map(|&(offset, x)| (offset.saturating_sub(start), x))
+                .collect();
+            lines.push(local);
             cursor = line
                 .glyphs
                 .last()
                 .map(|g| g.byte_index + g.character.len_utf8())
                 .unwrap_or(start);
             // Saltar el salto de línea entre líneas lógicas.
-            if text[cursor..].starts_with("\r\n") {
+            if text.get(cursor..).is_some_and(|rest| rest.starts_with("\r\n")) {
                 cursor += 2;
-            } else if text[cursor..].starts_with('\n') {
+            } else if text.get(cursor..).is_some_and(|rest| rest.starts_with('\n')) {
                 cursor += 1;
             }
         }

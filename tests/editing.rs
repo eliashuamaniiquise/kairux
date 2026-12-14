@@ -776,3 +776,34 @@ fn grapheme_segmentation_matches_unicode_15_conformance_fixture() {
     }
     assert!(cases > 500, "fixture should contain the full 15.0 suite, got {cases}");
 }
+
+#[test]
+fn multiline_geometry_round_trips_offsets() {
+    // TYP-08: per-line geometry built from a whole layout must
+    // use line-local offsets so cursor/hit-test round-trip on
+    // every line, including blank-line and CRLF cases.
+    use kairux::widgets::WidgetKey;
+    let _ = WidgetKey::root("geometry");
+    let fonts = kairux::typography::FontManager::with_builtin_fonts().unwrap();
+    let style = kairux::TextStyle::new(16.0);
+    let config = kairux::typography::LayoutConfig::new().wrap(kairux::typography::TextWrap::None);
+    for text in ["ab\ncd\n\nef", "one\r\ntwo\nthree"] {
+        let managed = fonts
+            .layout(&kairux::typography::FontFamily::Roboto, text, &style, &config)
+            .unwrap();
+        let geo =
+            kairux::editing::MultilineTextGeometry::from_layout_result(&managed.layout, text);
+        assert!(geo.line_count() >= 3, "lines for {text:?}");
+        // Every grapheme boundary round-trips cursor -> offset
+        // (intra-cluster offsets like mid-CRLF have no distinct
+        // visual position by definition).
+        let offsets = kairux::editing::grapheme_boundaries(text);
+        for off in offsets {
+            let (x, y) = geo.cursor_position(off);
+            assert_eq!(geo.offset_at(x, y), off, "round trip at {off} in {text:?}");
+        }
+        // Selection across lines yields one rect per touched line.
+        let rects = geo.selection_rects(0, text.len());
+        assert_eq!(rects.len(), geo.line_count(), "full selection spans all lines");
+    }
+}
