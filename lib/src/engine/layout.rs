@@ -242,7 +242,8 @@ impl<'a> Layout<'a> {
                 &mut Some(&mut *cache),
             )?;
             if !has_custom {
-                cache.insert(key, CachedLayout::capture(&layout));
+                let (captured, captured_bytes) = CachedLayout::capture(&layout);
+                cache.insert(key, captured, captured_bytes);
             }
             return Ok(layout);
         }

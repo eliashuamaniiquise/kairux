@@ -205,12 +205,23 @@ impl GlyphKey {
     }
 }
 
-/// Entrada interna del caché.
+/// One slab slot: payload plus LRU links (slot indices;
+/// `EMPTY_SLOT` terminates the list). KPA-01B: storage moved
+/// from `HashMap<GlyphKey, CacheEntry>` values to a slab
+/// (`Vec<Option<CacheEntry>>`) indexed by slot id, so the
+/// eviction victim (LRU tail) is O(1) instead of an O(n)
+/// scan per eviction under churn. Victim choice is identical
+/// to the former tick-min scan: every get/insert touch moves
+/// the slot to the MRU head, preserving exact LRU order.
 struct CacheEntry {
+    key: GlyphKey,
     glyph: Glyph,
-    last_used: u64,
     bytes: usize,
+    prev: u32,
+    next: u32,
 }
+
+const EMPTY_SLOT: u32 = u32::MAX;
 
 /// Estadísticas del caché tipográfico.
 #[derive(Debug, Clone, Copy, Default)]
@@ -224,26 +235,21 @@ pub struct CacheStats {
 }
 
 impl CacheStats {
+    /// Hit rate (hits / total lookups).
     pub fn hit_rate(&self) -> f64 {
-        let total =
-            self.hits.saturating_add(self.misses);
-
+        let total = self.hits.saturating_add(self.misses);
         if total == 0 {
             return 0.0;
         }
-
         self.hits as f64 / total as f64
     }
 
-    /// Proporción de consultas sin resultados.
+    /// Miss rate (misses / total lookups).
     pub fn miss_rate(&self) -> f64 {
-        let total =
-            self.hits.saturating_add(self.misses);
-
+        let total = self.hits.saturating_add(self.misses);
         if total == 0 {
             return 0.0;
         }
-
         self.misses as f64 / total as f64
     }
 
@@ -252,27 +258,24 @@ impl CacheStats {
         if self.max_bytes == 0 {
             return 0.0;
         }
-
-        self.used_bytes as f64
-            / self.max_bytes as f64
+        self.used_bytes as f64 / self.max_bytes as f64
     }
 
     pub fn available_bytes(&self) -> usize {
-        self.max_bytes.saturating_sub(
-            self.used_bytes,
-        )
+        self.max_bytes.saturating_sub(self.used_bytes)
     }
 }
 
-/// Caché de glifos rasterizados con política LRU.
+/// Rasterized-glyph cache with byte budget and LRU eviction
+/// over reusable slots (KPA-01B indexed LRU; see `CacheEntry`).
 pub struct GlyphCache {
-    entries: HashMap<GlyphKey, CacheEntry>,
-
+    map: HashMap<GlyphKey, u32>,
+    slots: Vec<Option<CacheEntry>>,
+    free_slots: Vec<u32>,
+    head: u32,
+    tail: u32,
     max_bytes: usize,
     used_bytes: usize,
-
-    clock: u64,
-
     hits: u64,
     misses: u64,
     evictions: u64,
@@ -281,82 +284,97 @@ pub struct GlyphCache {
 impl GlyphCache {
     pub fn new(max_bytes: usize) -> Self {
         Self {
-            entries: HashMap::new(),
-
+            map: HashMap::new(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            head: EMPTY_SLOT,
+            tail: EMPTY_SLOT,
             max_bytes,
             used_bytes: 0,
-
-            clock: 0,
-
             hits: 0,
             misses: 0,
             evictions: 0,
         }
     }
 
-    fn tick(&mut self) -> u64 {
-        // Evitar que el reloj saturado deje de
-        // distinguir los accesos recientes.
-        if self.clock == u64::MAX {
-            self.rebase_clock();
-        }
-
-        self.clock += 1;
-
-        self.clock
-    }
-
-    /// Renumera los accesos conservando su orden LRU.
-    fn rebase_clock(&mut self) {
-        let mut entries: Vec<_> =
-            self.entries.values_mut().collect();
-
-        entries.sort_unstable_by_key(
-            |entry| entry.last_used,
-        );
-
-        let mut clock = 0_u64;
-
-        for entry in entries {
-            clock += 1;
-            entry.last_used = clock;
-        }
-
-        self.clock = clock;
-    }
-
-    /// Calcula el costo aproximado de una entrada.
     fn entry_bytes(glyph: &Glyph) -> usize {
-        glyph.coverage().len()
-            .saturating_add(
-                std::mem::size_of::<CacheEntry>(),
-            )
-            .saturating_add(
-                std::mem::size_of::<GlyphKey>(),
-            )
+        glyph
+            .coverage()
+            .len()
+            .saturating_add(size_of::<CacheEntry>())
+    }
+
+    fn unlink(&mut self, idx: u32) {
+        let (prev, next) = {
+            let entry = self.slots[idx as usize].as_ref().expect("live slot");
+            (entry.prev, entry.next)
+        };
+        if prev != EMPTY_SLOT {
+            self.slots[prev as usize]
+                .as_mut()
+                .expect("live slot")
+                .next = next;
+        } else {
+            self.head = next;
+        }
+        if next != EMPTY_SLOT {
+            self.slots[next as usize]
+                .as_mut()
+                .expect("live slot")
+                .prev = prev;
+        } else {
+            self.tail = prev;
+        }
+    }
+
+    fn push_front(&mut self, idx: u32) {
+        let head = self.head;
+        {
+            let entry = self.slots[idx as usize].as_mut().expect("live slot");
+            entry.prev = EMPTY_SLOT;
+            entry.next = head;
+        }
+        if head != EMPTY_SLOT {
+            self.slots[head as usize]
+                .as_mut()
+                .expect("live slot")
+                .prev = idx;
+        }
+        self.head = idx;
+        if self.tail == EMPTY_SLOT {
+            self.tail = idx;
+        }
+    }
+
+    fn touch(&mut self, idx: u32) {
+        if idx != self.head {
+            self.unlink(idx);
+            self.push_front(idx);
+        }
+    }
+
+    /// Unlinks and frees a live slot (map entry removed,
+    /// bytes returned). Returns the freed byte count.
+    fn release_slot(&mut self, idx: u32) -> usize {
+        self.unlink(idx);
+        let entry = self.slots[idx as usize].take().expect("live slot");
+        self.map.remove(&entry.key);
+        self.used_bytes -= entry.bytes;
+        let bytes = entry.bytes;
+        self.free_slots.push(idx);
+        bytes
     }
 
     /// Busca un glifo y actualiza su último acceso.
-    pub fn get(
-        &mut self,
-        key: &GlyphKey,
-    ) -> Option<Glyph> {
-        let now = self.tick();
-
-        match self.entries.get_mut(key) {
-            Some(entry) => {
-                entry.last_used = now;
-
-                self.hits =
-                    self.hits.saturating_add(1);
-
-                Some(entry.glyph.clone())
+    pub fn get(&mut self, key: &GlyphKey) -> Option<Glyph> {
+        match self.map.get(key) {
+            Some(&idx) => {
+                self.hits = self.hits.saturating_add(1);
+                self.touch(idx);
+                Some(self.slots[idx as usize].as_ref().expect("live slot").glyph.clone())
             }
-
             None => {
-                self.misses =
-                    self.misses.saturating_add(1);
-
+                self.misses = self.misses.saturating_add(1);
                 None
             }
         }
@@ -367,26 +385,15 @@ impl GlyphCache {
     /// payload (KPA-04A backend hot path: drawing reads the
     /// coverage in place; the clone is only paid when a caller
     /// genuinely needs ownership).
-    pub fn get_ref(
-        &mut self,
-        key: &GlyphKey,
-    ) -> Option<&Glyph> {
-        let now = self.tick();
-
-        match self.entries.get_mut(key) {
-            Some(entry) => {
-                entry.last_used = now;
-
-                self.hits =
-                    self.hits.saturating_add(1);
-
-                Some(&entry.glyph)
+    pub fn get_ref(&mut self, key: &GlyphKey) -> Option<&Glyph> {
+        match self.map.get(key) {
+            Some(&idx) => {
+                self.hits = self.hits.saturating_add(1);
+                self.touch(idx);
+                Some(&self.slots[idx as usize].as_ref().expect("live slot").glyph)
             }
-
             None => {
-                self.misses =
-                    self.misses.saturating_add(1);
-
+                self.misses = self.misses.saturating_add(1);
                 None
             }
         }
@@ -396,27 +403,20 @@ impl GlyphCache {
     /// borrowed path in the manager, where `get_ref` is only
     /// called on the hit branch).
     pub fn note_miss(&mut self) {
-        self.misses =
-            self.misses.saturating_add(1);
+        self.misses = self.misses.saturating_add(1);
     }
 
     /// Consulta un glifo sin modificar la política
     /// LRU ni las estadísticas.
-    pub fn peek(
-        &self,
-        key: &GlyphKey,
-    ) -> Option<&Glyph> {
-        self.entries
+    pub fn peek(&self, key: &GlyphKey) -> Option<&Glyph> {
+        self.map
             .get(key)
+            .and_then(|&idx| self.slots[idx as usize].as_ref())
             .map(|entry| &entry.glyph)
     }
 
     /// Inserta un glifo rasterizado en el caché.
-    pub fn insert(
-        &mut self,
-        key: GlyphKey,
-        glyph: Glyph,
-    ) -> bool {
+    pub fn insert(&mut self, key: GlyphKey, glyph: Glyph) -> bool {
         self.insert_ref(key, glyph).is_ok()
     }
 
@@ -440,10 +440,8 @@ impl GlyphCache {
             return Err(glyph);
         }
 
-        if let Some(previous) =
-            self.entries.remove(&key)
-        {
-            self.used_bytes -= previous.bytes;
+        if let Some(&previous) = self.map.get(&key) {
+            self.release_slot(previous);
         }
 
         while bytes > self.max_bytes - self.used_bytes {
@@ -452,163 +450,133 @@ impl GlyphCache {
             }
         }
 
-        let now = self.tick();
-
-        self.entries.insert(
-            key,
-            CacheEntry {
-                glyph,
-                last_used: now,
-                bytes,
-            },
-        );
-
-        self.used_bytes += bytes;
-
-        match self.entries.get(&key) {
-            Some(entry) => Ok(&entry.glyph),
-            None => unreachable!("just inserted"),
+        if self.free_slots.is_empty() && self.slots.len() >= u32::MAX as usize {
+            return Err(glyph);
         }
+        let entry = CacheEntry {
+            key,
+            glyph,
+            bytes,
+            prev: EMPTY_SLOT,
+            next: EMPTY_SLOT,
+        };
+        let idx = match self.free_slots.pop() {
+            Some(idx) => {
+                self.slots[idx as usize] = Some(entry);
+                idx
+            }
+            None => {
+                self.slots.push(Some(entry));
+                (self.slots.len() - 1) as u32
+            }
+        };
+        self.map.insert(key, idx);
+        self.used_bytes += bytes;
+        self.push_front(idx);
+        Ok(&self.slots[idx as usize].as_ref().expect("just inserted").glyph)
     }
 
     /// Elimina el glifo utilizado menos recientemente.
     fn evict_oldest(&mut self) -> bool {
-        let oldest = self.entries
-            .iter()
-            .min_by_key(
-                |(_, entry)| entry.last_used,
-            )
-            .map(|(key, _)| *key);
-
-        if let Some(key) = oldest {
-            self.remove(&key);
-
-            self.evictions =
-                self.evictions.saturating_add(1);
-
-            true
-        } else {
-            false
+        if self.tail == EMPTY_SLOT {
+            return false;
         }
+        let idx = self.tail;
+        self.release_slot(idx);
+        self.evictions = self.evictions.saturating_add(1);
+        true
     }
 
-    pub fn remove(
-        &mut self,
-        key: &GlyphKey,
-    ) -> bool {
-        if let Some(entry) = self.entries.remove(key) {
-            self.used_bytes -= entry.bytes;
-
-            true
-        } else {
-            false
+    pub fn remove(&mut self, key: &GlyphKey) -> bool {
+        match self.map.get(key) {
+            Some(&idx) => {
+                self.release_slot(idx);
+                true
+            }
+            None => false,
         }
     }
 
     /// Elimina todos los glifos de una fuente,
     /// incluyendo sus variantes de rasterización.
-    pub fn remove_font(
-        &mut self,
-        font_id: FontId,
-    ) {
-        let mut removed_bytes = 0;
-
-        self.entries.retain(|key, entry| {
-            if key.font_id == font_id {
-                removed_bytes += entry.bytes;
-
-                false
-            } else {
-                true
+    pub fn remove_font(&mut self, font_id: FontId) {
+        let keys: Vec<GlyphKey> = self
+            .map
+            .keys()
+            .filter(|key| key.font_id == font_id)
+            .copied()
+            .collect();
+        for key in keys {
+            if let Some(&idx) = self.map.get(&key) {
+                self.release_slot(idx);
             }
-        });
-
-        self.used_bytes -= removed_bytes;
+        }
     }
 
     /// Elimina todas las variantes de un glifo.
-    pub fn remove_glyph(
-        &mut self,
-        font_id: FontId,
-        glyph_id: GlyphId,
-    ) {
-        let mut removed_bytes = 0;
-
-        self.entries.retain(|key, entry| {
-            if key.font_id == font_id
-                && key.glyph_id == glyph_id
-            {
-                removed_bytes += entry.bytes;
-
-                false
-            } else {
-                true
+    pub fn remove_glyph(&mut self, font_id: FontId, glyph_id: GlyphId) {
+        let keys: Vec<GlyphKey> = self
+            .map
+            .keys()
+            .filter(|key| key.font_id == font_id && key.glyph_id == glyph_id)
+            .copied()
+            .collect();
+        for key in keys {
+            if let Some(&idx) = self.map.get(&key) {
+                self.release_slot(idx);
             }
-        });
-
-        self.used_bytes -= removed_bytes;
+        }
     }
 
     /// Elimina las entradas de un nivel de calidad.
-    pub fn remove_quality(
-        &mut self,
-        quality: RasterQuality,
-    ) {
-        let mut removed_bytes = 0;
-
-        self.entries.retain(|key, entry| {
-            if key.quality() == quality {
-                removed_bytes += entry.bytes;
-
-                false
-            } else {
-                true
+    pub fn remove_quality(&mut self, quality: RasterQuality) {
+        let keys: Vec<GlyphKey> = self
+            .map
+            .keys()
+            .filter(|key| key.quality() == quality)
+            .copied()
+            .collect();
+        for key in keys {
+            if let Some(&idx) = self.map.get(&key) {
+                self.release_slot(idx);
             }
-        });
-
-        self.used_bytes -= removed_bytes;
+        }
     }
 
     /// Cuenta las variantes almacenadas de un glifo.
-    pub fn variant_count(
-        &self,
-        font_id: FontId,
-        glyph_id: GlyphId,
-    ) -> usize {
-        self.entries
+    pub fn variant_count(&self, font_id: FontId, glyph_id: GlyphId) -> usize {
+        self.map
             .keys()
-            .filter(|key| {
-                key.font_id == font_id
-                    && key.glyph_id == glyph_id
-            })
+            .filter(|key| key.font_id == font_id && key.glyph_id == glyph_id)
             .count()
     }
 
-    pub fn contains(
-        &self,
-        key: &GlyphKey,
-    ) -> bool {
-        self.entries.contains_key(key)
+    pub fn contains(&self, key: &GlyphKey) -> bool {
+        self.map.contains_key(key)
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
-
+        self.map.clear();
+        self.slots.clear();
+        self.free_slots.clear();
+        self.head = EMPTY_SLOT;
+        self.tail = EMPTY_SLOT;
         self.used_bytes = 0;
-        self.clock = 0;
     }
 
     /// Libera capacidad no utilizada del HashMap.
     pub fn shrink_to_fit(&mut self) {
-        self.entries.shrink_to_fit();
+        self.map.shrink_to_fit();
+        self.slots.shrink_to_fit();
+        self.free_slots.shrink_to_fit();
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.map.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.map.is_empty()
     }
 
     pub fn used_bytes(&self) -> usize {
@@ -620,15 +588,10 @@ impl GlyphCache {
     }
 
     pub fn available_bytes(&self) -> usize {
-        self.max_bytes.saturating_sub(
-            self.used_bytes,
-        )
+        self.max_bytes.saturating_sub(self.used_bytes)
     }
 
-    pub fn set_max_bytes(
-        &mut self,
-        max_bytes: usize,
-    ) {
+    pub fn set_max_bytes(&mut self, max_bytes: usize) {
         self.max_bytes = max_bytes;
 
         while self.used_bytes > self.max_bytes {
@@ -643,7 +606,7 @@ impl GlyphCache {
             hits: self.hits,
             misses: self.misses,
             evictions: self.evictions,
-            entries: self.entries.len(),
+            entries: self.map.len(),
             used_bytes: self.used_bytes,
             max_bytes: self.max_bytes,
         }
@@ -1224,7 +1187,10 @@ mod tests {
     }
 
     #[test]
-    fn clock_rebase_preserves_lru() {
+    fn lru_touch_protects_from_eviction() {
+        // KPA-01B indexed LRU: touching `first` makes it MRU,
+        // so inserting a third glyph evicts `second` (the LRU
+        // tail) — same victim the former tick-scan chose.
         let bytes = GlyphCache::entry_bytes(
             &create_glyph(1),
         );
@@ -1238,8 +1204,6 @@ mod tests {
 
         cache.insert(first, create_glyph(1));
         cache.insert(second, create_glyph(2));
-
-        cache.clock = u64::MAX;
 
         cache.get(&first);
 
