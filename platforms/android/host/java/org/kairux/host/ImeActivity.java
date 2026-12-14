@@ -114,6 +114,15 @@ public class ImeActivity extends NativeActivity {
     // it does the default activity finish run. With the
     // soft keyboard visible the system delivers Back to
     // the IME instead, which hides it before reaching us.
+    //
+    // M06.4.1 note: the framework OnBackPressedCallback /
+    // dispatcher classes are not present in the public SDK
+    // stub jars (verified against API 34/35 android.jar; they
+    // ship with AndroidX), so this legacy override remains the
+    // single dispatch entry — exactly one nativeBackPressed
+    // call per Back press, no double dispatch. Predictive-back
+    // support stays disabled until an AndroidX dependency is
+    // acceptable; functional Back behavior is unaffected.
     @Override
     public void onBackPressed() {
         boolean consumed = false;

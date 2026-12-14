@@ -21,6 +21,7 @@
         <activity
             android:name="org.kairux.host.ImeActivity"
             android:configChanges="orientation|screenSize|density|keyboardHidden|screenLayout|smallestScreenSize"
+            android:launchMode="singleTask"
             android:exported="true"
             android:label="Kairux Host"
             android:windowSoftInputMode="adjustResize">
