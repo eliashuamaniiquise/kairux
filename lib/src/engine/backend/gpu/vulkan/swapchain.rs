@@ -358,11 +358,19 @@ impl Swapchain {
         depth_view: VkImageView,
         desired: (u32, u32),
     ) -> GpuResult<()> {
+        // Refresh capabilities: rotation (or any window
+        // resize) changes currentExtent/currentTransform,
+        // and recreating from the attach-time snapshot
+        // would rebuild the portrait swapchain in
+        // landscape (wrong extent/transform forever,
+        // M07.3.1). Falls back to the stored caps only if
+        // the fresh query itself fails.
+        let caps = super::wsi::query_caps(ctx, self.surface).unwrap_or(self.caps);
         let query = SurfaceQuery {
             surface: self.surface,
             format: self.format,
             present_mode: self.present_mode,
-            caps: self.caps,
+            caps,
         };
         let mut fresh = Self::create(ctx, query, passes, depth_view, Some(self), desired)?;
         // Adopt fresh resources; old surface handle moved.

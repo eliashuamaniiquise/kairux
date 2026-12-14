@@ -39,6 +39,28 @@ pub(crate) fn create_surface(
     android::create(ctx, window)
 }
 
+/// Re-queries surface capabilities for an existing
+/// surface (M07.3.1): rotation changes the window extent
+/// and current transform, so swapchain recreation must
+/// not reuse the capabilities captured at attach time.
+pub(crate) fn query_caps(
+    ctx: &VulkanContext,
+    surface: VkSurfaceKHR,
+) -> GpuResult<VkSurfaceCapabilitiesKHR> {
+    // SAFETY: surface was created by this instance and is
+    // owned by the swapchain; the query result is checked.
+    unsafe {
+        let lib = &ctx.lib;
+        let mut caps = VkSurfaceCapabilitiesKHR::default();
+        let get_caps = lib.dev(
+            &lib.get_physical_device_surface_capabilities,
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+        )?;
+        check(get_caps(ctx.physical, surface, &mut caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?;
+        Ok(caps)
+    }
+}
+
 /// Creates the surface and queries support/format/mode/caps
 /// for the context queue family. Caller owns the surface.
 pub(crate) fn query_surface(
