@@ -627,6 +627,21 @@ Remaining floor: the root streaming hash walks every
 node's own fields and restore materializes the `Layout`
 tree per hit (arrange included) — direct shared-skeleton
 consumption is the recorded follow-up, not done here.
+
+Update (KPA-07B hasher review): the KPA-03B layout hasher
+was audited for correctness only. Field coverage, child
+ordering and determinism stand (pure function of inputs;
+bottom-up combination in child order). One defect found
+and fixed: byte-slice hashing zero-padded the final chunk
+without mixing the length, so strings differing only by
+trailing NUL bytes (e.g. `"a"` vs `"a\0"`) produced the
+same layout identity and could have reused each other's
+skeletons. A length sentinel in the final partial chunk
+separates them; regression test
+`trailing_nul_texts_hash_differently` in `core/view.rs`.
+Collision handling otherwise follows the existing
+process-local cache contract (full-key equality; hasher
+choice does not change the contract).
 `layout.rs:143` hashes per node; `layout_hash` recurses whole subtrees
 (`core/view.rs:350-468`) with fresh hashers per node. Root hit still O(n);
 frame adds two more full walks. Fix: hash once at construction/memoize.
@@ -752,6 +767,19 @@ now pass kept indices and prepare/record skip in place
 (0.72-0.77 ms -> ~0.49 ms filtering per 10k-command synthetic
 frame; device-bounds computation dominates the remainder).
 CPU partial already filtered in-loop and is unchanged.
+
+Update (KPA-07B): kept-set membership in the six
+prepare/record phases is an ordered cursor, not a binary
+search per command (isolated: 1.60 ms -> 0.11 ms over
+6 phases x 30003 commands, sparse kept set). Texture
+uploads batch into one staging submit per frame (was:
+create+allocate+submit+wait per texture; 50 first uploads
+10.1 ms/52 submissions -> 4.0 ms/3 on RADV), and glyph/
+mask/texture staging share one reusable backend buffer
+refilled only after the previous fence wait (REN-04
+serialization preserved; retained staging equals the
+largest batch). Texture admission is per batch against the
+unchanged caps (`retire_for_batch`).
 
 **REN-07 — Partial does not skip execution (P2, confirmed/by-design limit, M06).**
 CPU re-executes full list per damage rect (≤8×, text re-shaped each time,

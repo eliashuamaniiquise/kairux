@@ -451,6 +451,52 @@ transforms/composition suites green, Clippy and Rust 1.88
 checks clean, aarch64 target clean. No allocator rewrite,
 no new backend selection, native presentation untouched.
 
+##### KPA-07B — Own Vulkan Command Execution & Texture Residency (completed)
+
+Two measured overheads removed. (1) Partial membership: the
+six prepare/record phases answered `partial_keeps` with a
+binary search per command; all phases traverse indices in
+ascending order, so membership is now an ordered cursor over
+the kept indices (reset when a new traversal starts).
+Isolated membership over 6 phases x 30003 commands with a
+sparse kept set: 1.60 ms -> 0.11 ms. Phases still walk the
+full command slice to skip non-kept entries (direct
+kept-index iteration interacts with recursive layer
+recording; the cursor is the smallest compatible change).
+(2) Uploads: texture, glyph and mask staging buffers were
+created and destroyed per upload (per texture:
+create+allocate+submit+fence-wait), and each new texture
+cost its own transfer submit. There is now one reusable
+staging buffer per backend, grown to the largest batch and
+refilled only after the previous submit's fence wait (the
+existing synchronous prepare contract, REN-04 intact), and
+`prepare_textures` batches all misses of a frame into a
+single staging submit, admitting the batch against the
+texture-cache caps as a unit (`retire_for_batch`; caps and
+frame+3 deferred destruction unchanged). Probe (RADV 610M,
+first-render frames, median): 50 new 64x64 textures
+10.1 ms / 52 submissions -> 4.0 ms / 3; 10 textures
+3.3 ms / 12 -> 2.3 ms / 3; 1 texture unchanged. Retained
+staging after warmup equals the largest batch seen (CPU
+scratch + one GPU buffer), bounded and reported here
+instead of hidden. Validation: GPU suite 19/19 including a
+Khronos validation-layer run (0 errors), lib 293 (325 with
+vulkan) green, Clippy/Rust 1.88/aarch64 clean; physical
+Adreno 619 session over the existing `com.example.androidapp`
+package (native present, errors=0, navigation screenshots)
+exercised the reused glyph staging and present path with
+the new backend. Deferred: direct kept-index iteration,
+per-slot staging (the fencing contract was not weakened to
+buy it), persistent mapping (host-visible coherent memory
+is kept on both desktop RADV and mobile Adreno, per
+measured transfer behavior). KPA-03B hasher follow-up:
+reviewed for correctness and one real defect fixed — the
+byte-slice hashing zero-padded the final chunk, so texts
+differing only by trailing NULs collided into one layout
+identity; a length sentinel now separates them (regression
+test in `core/view.rs`). Coverage, child order and
+determinism of the layout hasher otherwise stand.
+
 ##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
 
 Fallback resolution is now truly lazy (KPA-09A left one
