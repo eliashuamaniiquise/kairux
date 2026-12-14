@@ -1403,17 +1403,18 @@ Cargo `0.1.0` vs pseudo-version `0.0.0-1w`. Fix: tag releases, pin
 real framework version/rev.
 
 Resolution (HOTFIX-001): the framework baseline is `0.0.2` and the
-CLI baseline is `0.0.2`; generated projects use framework revision
-`b752fb280fab3b224c0e4d5d4df6532d5414070c` by default. `KAIRUX_ROOT`
+CLI baseline is `0.0.2`; generated projects use the framework revision
+recorded in `release.toml` by default. `KAIRUX_ROOT`
 is retained as explicit local-development mode, while existing
 application manifests and lockfiles are never rewritten by a CLI
 update. No tag or release has been created.
 
-Update (M06.2.1): `b752fb2` exists only locally (the public API
-reports no such commit), so the earlier projection referenced an
-inaccessible revision. `release.toml` is now the canonical contract
-and records the library/platform tree revision prepared for
-publication; the CLI and web projections pin that revision.
+Update (M06.2.1): the earlier revision `b752fb2` exists only locally
+(the public API reports no such commit), so the earlier projection
+referenced an inaccessible revision. `release.toml` is now the
+canonical contract and records
+`d181655e1df65090bb816bd8904c239fb839eee3`; the CLI and web projections
+pin that revision.
 Publication remains blocked on explicit owner authorization, and
 remote acceptance must not be claimed until a clean resolution of
 the recorded revision succeeds. See

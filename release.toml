@@ -1,0 +1,19 @@
+# Canonical framework release compatibility contract (M06.2.1).
+#
+# This file is the single authoritative record consumed (by projection)
+# by the CLI and the web project generator. See
+# docs/modernization/distribution-contract.md.
+#
+# framework_revision identifies the framework library/platform tree.
+# A commit cannot contain its own hash, so this metadata-only contract
+# commit necessarily differs from the recorded revision; the recorded
+# tree is the one consumers pin. Do not point this field at a revision
+# that is not reachable from the public remote.
+
+framework_version = "0.0.2"
+framework_revision = "d181655e1df65090bb816bd8904c239fb839eee3"
+compatible_cli_version = "0.0.2"
+template_schema = 2
+minimum_rust_version = "1.88"
+supported_platforms = ["android", "linux", "windows", "macos"]
+unsupported_platforms = ["ios"]
