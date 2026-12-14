@@ -1048,6 +1048,41 @@ can leave invalid multiline state in a single-line field.
 Multiline policy normalizes CRLF/CR to LF, maps tab to one
 space and drops other controls (including C1/DEL).
 
+**ROT-01 — Android rotation presented a stale portrait swapchain (P1, confirmed on device, M07.3.1).**
+Rotating portrait -> landscape left a squashed portrait strip
+at the top of the landscape window with black below. Two
+compounding causes: (1) `Swapchain::recreate` reused the
+capabilities captured at attach time (portrait extent and
+transform) forever, so every recreated swapchain in landscape
+was sized/transformed for portrait and placed presentation
+was rejected or stretched by the compositor; (2) host geometry
+callbacks could combine a stale portrait content rect with
+landscape window dimensions (clamped into a square) and a raw
+present offset larger than the new swapchain. Resolution:
+recreate re-queries surface capabilities fresh (extent and
+transform) with stored-caps fallback only on query failure;
+the host trusts a stored content rect only under the window
+dimensions it was reported at (full-window fallback while a
+fresh rect is pending), installs only clamped present
+offsets, resets the offset when discarding stale geometry,
+and keeps tracked IME visibility across width changes
+instead of forcing the keyboard closed. SafeArea follow-up
+from the same report: the perceived double top padding in
+landscape was the 48dp window decor strip (content rect top
+222px = 90px status bar + 132px decor) on top of the real
+status inset; the host manifest now uses
+`Theme.NoTitleBar`, measured on device (content rect top
+222 -> 90, landscape logical height 312 -> 360). SafeArea
+minimums-only behavior on Android (consumed-by-default
+contract) was verified correct by direct measurement.
+Physical evidence: pre-fix squashed strip captured;
+post-fix portrait<->landscape transitions lossless
+(errors=0). The CLI template manifest still carries the old
+theme (separate repo, pending sync). Return-to-portrait
+with the new theme was not directly observed (device did
+not apply the last requested rotation); the mechanism is
+orientation-independent and landscape was measured.
+
 **TYP-10 — Android IME has no cursor geometry (P2, confirmed gap, M10).**
 `ImeConnection.java:169-171` (`requestCursorUpdates`→false), 1×1 alpha-0
 editor view (`ImeActivity.java:83-90`), no `updateCursorAnchorInfo`;

@@ -1342,6 +1342,30 @@ outside-node taps do not dismiss Select (barrier covers
 the select rect), segmented arrow selection does not move
 focus, and no CursorAnchorInfo (TYP-10 unchanged).
 
+### M07.3.1 — Android Rotation & SafeArea Fix (completed)
+
+Physical rotation reproduced the defect (squashed portrait
+strip + black remainder in landscape). Root causes were in
+geometry synchronization, not the layout engine:
+swapchain recreation reused attach-time surface
+capabilities (portrait extent/transform) forever, and host
+callbacks could combine a stale portrait content rect with
+landscape window dimensions. Fixed by re-querying surface
+capabilities on every swapchain recreation, trusting a
+stored content rect only under its reported window size
+(full-window fallback while a fresh rect is pending),
+clamping the GPU present offset to the effective rect,
+and preserving tracked IME visibility across width
+changes. The follow-up SafeArea report (double top
+padding in landscape) traced to the 48dp window decor
+strip included in the content rect (top 222px = 90px
+status bar + 132px decor); the host manifest now uses
+`Theme.NoTitleBar` (measured on device: top 222 -> 90,
+landscape logical height 312 -> 360). Runtime-level
+rotation regression test covers viewport swap, state and
+focus preservation, and post-resize hit-testing. CLI
+template manifest theme sync remains pending in its repo.
+
 ## M08 — Animation & Navigation
 
 Goal: one transition vocabulary on the M04 runtime.
