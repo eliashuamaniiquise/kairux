@@ -576,6 +576,58 @@ Rust 1.88 check clean, Android host build + on-device
 Gallery session (Adreno 619, native present, errors=0)
 over the stripped packaged library.
 
+##### KPA-10 — Final Performance Acceptance & Competitive Benchmarking (completed)
+
+M06.8 accepted at HEAD `4e7db0b` plus this record. Consolidated
+regression (one pass, final configuration): workspace tests
+876 passed / 1 ignored (default) and 925 / 1 (Vulkan), release
+lib 293 (325 with Vulkan), Clippy clean in both feature sets,
+Rust 1.88 check and lib tests clean, GPU suite 19/19 under
+Khronos validation layers with 0 errors. No blocking defect
+was found; the only code change in this phase is documentation.
+Final performance baseline (`pipeline_bench`, release, this
+machine): Gallery-class scene cold 8.5 ms at 1280x720 with
+unchanged frames reusing at 0.04 ms median; incremental layout
+0.008 ms cached vs 0.022 ms uncached; CPU vector stress
+circles-1000 7.4 ms and beziers-1000 49.6 ms (raster-dominated,
+composition <=0.12 ms); GPU paths warm circles-1000 8.0 ms and
+beziers-1000 6.8 ms in offscreen mirror mode (readback
+included, not native-present numbers); glyphs cold 8.3 ms,
+warm 0.02 ms. Memory: Linux process RSS stable under sustained
+alternating 10k-row frames (35.8 MB high-water, flat after
+variant fill; no leak growth observed), GPU-owned bytes
+reported separately from driver RSS (11.4 MB owned after the
+50-image workload, texture logical bytes 819200); Android
+PSS 83 MB cold / 42 MB warm (page-sharing variance), idle CPU
+~0.4% over 5 s. Texture residency contract verified: an
+oversized batch retires all residents and admits whole
+(soft budgets, not process limits); retained staging now
+reported. Native validation on Adreno 619 (`e552b01b422a`,
+package `com.example.androidapp`, pre-existing GPU override
+untouched): cold launch Displayed in 1.09 s, native Vulkan
+present with errors=0, navigation, VirtualList scrolling,
+TextField editing with IME commit, and HOME/resume restoring
+the screen. Compiler acceptance: thin LTO adopted (bench
+2.68 MB), Android `.so` 4.79 MB unstripped / 3.82 MB packaged
+stripped with dynamic exports intact, portable baseline with
+runtime AVX2/NEON dispatch only. Competitive reference
+(MEASURED, this machine): GPUI upstream `zed-industries/gpui`
+@ `65585aa` built `hello_world` (370 s build; 158.5 MB with
+debuginfo, 20.5 MB stripped) and reached its event loop
+(RSS 62.6 MB, high-water 99.8 MB, 0 idle CPU ticks over 8 s);
+GPUI Fast @ `c606fa6` revision-verified, not built. Beyond
+minimal-window startup/RSS orders of magnitude the workloads
+are NOT COMPARABLE (different platform stacks, mirror vs
+native presentation, no equivalent virtualized-list/text/image
+fixtures were run on GPUI), so no superiority claim is made;
+the comparison remains pending for those workloads. Deferred
+as recorded: KPA-02 (no demonstrated runtime bottleneck),
+KPA-05 persistent composition (already solved by reuse +
+partial), KPA-08 spatial vector binning (Auto routing +
+CPU buckets suffice at current scales), PGO (no measurable
+gain). Recommendation: close M06.8 and transition to M07;
+M07 is not started by this entry.
+
 ##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
 
 Fallback resolution is now truly lazy (KPA-09A left one

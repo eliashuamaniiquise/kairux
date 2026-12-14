@@ -801,6 +801,24 @@ breakdown (under-reported residency); fixed in `d0faa18`.
 A texture batch larger than the residency caps retires all
 residents and is admitted whole (see `retire_for_batch`).
 
+Update (KPA-10 final acceptance): consolidated regression at
+the accepted HEAD is green in both configurations (876 default
+/ 925 Vulkan workspace tests, clippy clean, Rust 1.88 clean,
+GPU validation-layer run with 0 errors), native Adreno
+presentation and lifecycle (cold launch, navigation,
+virtualized scroll, IME text commit, HOME/resume) verified
+on device, and no blocking memory or lifetime defect found
+(RSS high-water flat under sustained alternating workloads;
+Android PSS 42-83 MB across cold/warm accounting). GPUI
+upstream @ `65585aa` was built and run as an isolated
+reference (hello_world: 20.5 MB stripped, RSS 62.6 MB, idle
+0 CPU ticks/8 s); equivalence beyond minimal-window
+startup/RSS is NOT COMPARABLE with the fixtures run here,
+so competitive conclusions beyond that scope stay pending
+rather than claimed. M06.8 closes with KPA-02, KPA-05
+(persistent composition), KPA-08 spatial binning and PGO
+explicitly deferred as recorded in the roadmap.
+
 **REN-07 — Partial does not skip execution (P2, confirmed/by-design limit, M06).**
 CPU re-executes full list per damage rect (≤8×, text re-shaped each time,
 `backend/cpu.rs:630-637`); GPU partial repaints bbox and full-copies
