@@ -278,6 +278,18 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
     // display is still open. Parameters otherwise drop after
     // locals, which destroyed the surface after XCloseDisplay.
     let mut runtime = runtime;
+    // System appearance contract (M07.1): there is no
+    // dependency-free X11/Wayland source for the user's
+    // color-scheme preference, so Linux hosts report it
+    // through the documented `KAIRUX_SYSTEM_THEME=dark|light`
+    // environment override, read once at startup (no
+    // polling). Anything else keeps the deterministic
+    // fallback (System resolves to light).
+    match std::env::var("KAIRUX_SYSTEM_THEME").as_deref() {
+        Ok("dark") => runtime.set_system_appearance(true),
+        Ok("light") => runtime.set_system_appearance(false),
+        _ => {}
+    }
 
     // Todos estos recursos pertenecen a la conexión y al screen predeterminado.
     let screen = unsafe { XDefaultScreen(display) };
