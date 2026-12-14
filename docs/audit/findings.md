@@ -94,15 +94,15 @@ register as audited; resolution status lives in the table's Status column.
 | REN-03 | Rendering | P1 | **Fixed in M00.1** (`1a55cf3`, propagation; recovery partial); recovery classes formalized in M06.1 (ADR-P5: recreate/surface-recreate/deferred-fallback/fatal-explicit) | M06 | GPU execute/finish swallow all errors; no device-lost path |
 | REN-04 | Rendering | **P0** | **Confirmed by construction; fixed in M00.1** (`1a55cf3`); discipline preserved and re-verified in M06.1 (ADR-P4) | M06 | Present-mode shared buffers race the other frame slot |
 | REN-05 | Rendering | P2 | **Fixed in M06.2** (CPU text/images test rotated clips per pixel via inverse mapping; regression test `cpu_text_respects_rotated_clip_exactly`) | M06.2 | CPU text ignores exact transformed-clip test |
-| REN-06 | Rendering | P2 | Confirmed | M06 | Retained OwnedDrawCommand is write-only, byte-uncapped |
-| REN-07 | Rendering | P2 | Confirmed | M06 | "Partial" does not skip execution; metric hides it |
+| REN-06 | Rendering | P2 | Partially resolved in M06.3 (bounded retention + composition-free reuse; segment replay remains M06.4) | M06 | Retained OwnedDrawCommand is write-only, byte-uncapped |
+| REN-07 | Rendering | P2 | Partially resolved in M06.3 (CPU bounds filtering + honest counters; GPU recording still full) | M06 | "Partial" does not skip execution; metric hides it |
 | REN-08 | Rendering | P2 | Confirmed/suspicion | M06 | Vector coverage has no aggregate SSBO bound or binning |
 | REN-09 | Rendering | P2 | Confirmed | M06 | Pool exhaustion silently drops layers; strict check is estimator |
 | REN-10 | Rendering | P2 | Confirmed | M06 | Backdrop/snapshot copies are full-frame, not region-sized |
 | REN-11 | Rendering | P3 | Confirmed | M06 | Aggregate GPU budget reporting-only; retired bytes uncounted |
 | REN-12 | Rendering | P3 | Confirmed | M06 | Oversized glyphs silently dropped; atlas flush thrash |
 | REN-13 | Rendering | P3 | Confirmed | M06 | Dead code, duplicated command scans, stale docs, env gate |
-| REN-14 | Rendering | P3 | Suspicion | M06 | Damage bounds can under-cover large effects/overflow |
+| REN-14 | Rendering | P3 | **Fixed in M06.3** (margin cap raised with saturating math; device-space bounds; σ=120 test) | M06 | Damage bounds can under-cover large effects/overflow |
 | REN-15 | Rendering | P3 | By-design | M06 | CPU approximations and cross-backend parity tolerances |
 | REN-16 | Rendering | P2 | **Fixed in M00.1** (`98377c4`) | M06 | CPU layer nesting has no depth cap (GPU caps at 8) |
 | TYP-01 | Typography | P1 | **Partially fixed in M00.1** (`994bd17`; cross-font fallback pending M06) | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
@@ -604,12 +604,28 @@ replay into Partial or delete retention + stats. Acceptance: either (a)
 Partial executes from retained segments (proven by test) or (b) removal with
 no bench regression.
 
+Resolution (M06.3, partial): retention is now bounded by count
+(100,000) and bytes (8 MiB, payload-inclusive accounting) with
+eviction counting, and whole-frame reuse skips composition
+entirely (proven by `composition_duration == 0` and preserved
+registrations in `tests/retained.rs`). Segment-level replay of
+unchanged regions into Partial remains future work (M06.4);
+Partial instead avoids raster work via bounds filtering.
+
 **REN-07 — Partial does not skip execution (P2, confirmed/by-design limit, M06).**
 CPU re-executes full list per damage rect (≤8×, text re-shaped each time,
 `backend/cpu.rs:630-637`); GPU partial repaints bbox and full-copies
 (`gpu/mod.rs:1103-1146,6728-6816`); `commands_executed` reports `list.len()`.
 Fix: per-command bounds filtering or honest counters. Acceptance: bench shows
 partial ≤ full for text-heavy small-damage change, or counters corrected.
+
+Resolution (M06.3, CPU): per-command device-bounds filtering
+skips disjoint draws (structural commands always run; layer
+interiors never skipped); `commands_executed`/`commands_skipped`
+report actual backend work. Harness (120-row scene, one row
+changed, release): raster 209.5µs → 75.7µs median, 82/173
+commands executed. GPU partial still records all commands under
+the bbox scissor and honestly reports zero skipped (M06.4).
 
 **REN-08 — Vector coverage aggregate bounds (P2, confirmed code/suspicion device, M06).**
 Location: `backend/gpu/vector.rs:40-129` (per-job caps only),
@@ -662,6 +678,13 @@ scan, gate env shortcut to debug, update docs.
 Blur σ>~85 or Allow-overflow paint outside rects can leave stale fringe in
 Partial. Fix: raise margin cap, include measured extents. Acceptance:
 σ=120 partial test matches full render everywhere.
+
+Resolution (M06.3): effect margin cap raised to 16,384 logical
+px with saturating arithmetic (σ=120 test in `tests/retained.rs`
+matches full render exactly), and bounds are now device-space
+via accumulated transforms. CustomPaint overflow beyond its
+allocated rect remains clipped by the compositor node clip, so
+allocated bounds stay authoritative there (ADR-T7).
 
 **REN-15 — CPU approximations (P3, by-design, M06).**
 Documented divergences: layer text gamma, layer image bilinear vs cover

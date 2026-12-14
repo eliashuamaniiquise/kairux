@@ -263,6 +263,25 @@ format matrix, hinting/gamma defaults, hot paths).
 Exit: fault-injection tests for device-lost; validation-layer-clean
 present-mode run on hardware; CPU↔GPU parity within documented budget.
 
+#### M06.3 — Retained Rendering & Damage Tracking (completed)
+
+Whole-frame reuse now skips composition and execution (zero
+damage + matching paint key; registrations retained). CPU
+partial execution filters draws by conservative device bounds
+(structural commands always run; layer interiors never skipped)
+and matches fresh full renders pixel-for-pixel in tests. Damage
+is computed in device space with accumulated transforms and
+uncapped effect margins; empty off-screen damage reuses instead
+of silently degrading. Retention is byte/count bounded with
+eviction accounting, and diagnostics distinguish requested vs
+executed plans with skipped-command and fallback counters
+(`presentation-contract.md`, ADR-R1…R7). GPU partial remains
+bbox-scissored recording on the persistent target (no skipped
+commands claimed); GPU allocator work remains M06.4. Verified
+on CPU/Vulkan desktop and physical Android (native Vulkan
+presentation, HOT-resume, region hot-reload). Distribution
+contract and pinned public revision are unchanged.
+
 #### M06.2 — Subtree Transformations & Geometry (completed)
 
 Layout-transparent render transforms (`Transform` widget + `ui!`)

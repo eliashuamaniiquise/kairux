@@ -118,6 +118,104 @@ test: `gpu_same_size_resize_keeps_mirror_after_reused_frame`
 three HOME/HOT cycles keep content visible under both mirror
 and native presentation.
 
+## Retained rendering and damage (Phase M06.3)
+
+### ADR-R1: Command ownership and reuse
+
+The compositor emits one `DrawCommand` list per executed frame;
+the Frame retains an owned clone (`OwnedDrawCommand`) of the last
+executed list, bounded by count (100,000) and estimated bytes
+(8 MiB, text/path payload included). Over-budget scenes drop
+retention (counted in `retained_evictions`) and therefore cannot
+reuse or partially repaint on the next frame. Retention is a
+bounded diagnostics/reference store: execution reuse is proven
+by counters, not by the presence of stored commands.
+
+### ADR-R2: Execution plans (requested vs executed)
+
+- `reuse` — paint key (layout/paint fingerprints, font
+  generation, pressed id, scroll hash, inspector key) unchanged,
+  zero damage, no custom paint, backend retains pixels. The
+  compositor walk and backend execution are skipped entirely;
+  hit/detector/semantics/scroll registrations from the previous
+  frame remain exact and are kept.
+- `partial` — local damage over retained pixels with a valid
+  previous frame. CPU replays only commands whose conservative
+  device bounds intersect a damage rect (structural commands
+  always run; nothing inside layers/masks is skipped). GPU
+  native-present repaints the damage bounding box on the
+  persistent target under scissor and presents from it.
+- `full` — the reference path. Gates that downgrade a request
+  (custom paint, scroll offsets, backdrop, GPU transformed
+  clips, excessive damage, backend without partial support,
+  execution-error fallback) are reported in `fallback_reason`;
+  `executed_plan` never claims partial/reuse that did not run.
+
+### ADR-R3: Damage semantics
+
+Damage is the union of previous and current *effective* bounds
+per node identity: layout rects mapped by accumulated
+transforms to device space, expanded by effect margins
+(elevation, layer blur/shadow spread, backdrop sigma, text
+fringe) scaled by transform row norms, rounded outward, and
+clipped to the surface. Removed nodes damage their previous
+bounds; inserted/moved nodes damage both. Empty clipped rects
+(off-screen-only changes) are dropped, so invisible changes
+reuse instead of degrading to a silent full pass. More than 8
+merged regions or over 50% viewport coverage escalates to full
+damage. Non-finite transforms and scroll-offset changes take
+the full-damage fallback. Scroll remainders are deliberately
+not partial: displacement of clipped content cannot be bounded
+by node rects alone today.
+
+### ADR-R4: Partial execution contracts
+
+CPU partial (per damage rect): clear only the rect, then replay
+the full command sequence clipped to it, skipping draws proven
+disjoint by `command_device_bounds`. Underlay reconstruction is
+therefore exact for translucent overlaps; output must equal a
+fresh full render pixel-for-pixel. GPU partial: persistent
+target loads previous pixels, the damage bounding box is the
+rasterization scissor, and the persistent target is then copied
+to the acquired swapchain image (swapchain images themselves
+never carry retained contents). GPU recording still scans all
+commands (prep/planner), so GPU counters report zero skipped —
+no avoided work is claimed there.
+
+### ADR-R5: Render-target validity
+
+`render_target_generation` increments when retained pixels are
+invalidated: surface resize (CPU/GPU), persistent-target
+destroy/rebuild, partial-execution errors. Same-geometry resize
+remains a no-op (ADR-P6) and does not advance the generation.
+Reuse additionally requires matching paint key and zero damage;
+a generation change is reported for diagnostics and accompanies
+the existing full-redraw invalidation paths (resize clears
+retained state in Frame). Explicit-GPU errors propagate;
+Auto transitions to CPU once and re-executes in full
+(ADR-P5), never reporting the failed attempt as partial.
+
+### ADR-R6: CustomPaint
+
+Custom paint is never fingerprinted: scenes containing it
+always execute in full, with `fallback_reason = "custom-paint"`
+when reuse/partial was otherwise requested. `PaintSink::
+local_bounds` (ADR-T7) remains the authoritative damage
+geometry for custom nodes. No callback is invoked merely to
+compute a cache key.
+
+### ADR-R7: Known limitations (to M06.4+)
+
+- GPU partial still records every command; only rasterization
+  is scissor-bounded. Command-filtered GPU recording and the
+  GPU allocator/budget rewrite belong to M06.4.
+- Layer interiors are never bounds-skipped on CPU (group
+  filters can pull pixels from outside the damage rect).
+- Transformed elevation shadows render as expanded paths
+  without blur (M06.2 approximation); their damage expansion
+  covers the expanded geometry.
+- Backdrop blur scenes always execute in full.
+
 ## Measured presentation behavior (M06.1)
 
 POCO `e552b01b422a` (Adreno 619), Gallery, Auto→GPU:

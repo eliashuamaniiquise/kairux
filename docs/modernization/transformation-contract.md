@@ -107,17 +107,20 @@ inherits the accumulation via canvas premultiplication.
 
 ## ADR-T8: Damage and caching
 
-Damage remains layout-space node bounds; any frame whose
-current or previous tree contains a non-identity transform
-takes the full-damage fallback (transformed pixels cannot be
-bounded by layout rects safely — correctness over partial
-savings; retained-rendering optimization is M06.3). Paint
+Since M06.3, damage bounds are device-space: each node's
+layout rect is mapped by the accumulated transform (the same
+composition the compositor applies), expanded by its effect
+margin scaled by the transform's row norms, and rounded
+outward. Finite transforms — rotation, scale, reflection —
+therefore keep local damage and may execute partially on CPU;
+only non-finite matrices take the full-damage fallback.
+Transformed *clips* still block GPU partial execution (stencil
+state is rebuilt per frame) but not CPU partial. Paint
 fingerprints and command hashes include transform bits, so
-transform-only changes repaint in full and never reuse
-incompatible retained resources. Layout fingerprints exclude
-transforms (ADR-T1), so glyph/vector caches keyed on
-geometry-independent data are not invalidated by transform
-changes.
+transform-only changes repaint and never reuse incompatible
+retained resources. Layout fingerprints exclude transforms
+(ADR-T1), so glyph/vector caches keyed on geometry-independent
+data are not invalidated by transform changes.
 
 ## Shadows under transforms
 
