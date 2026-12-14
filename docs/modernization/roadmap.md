@@ -417,6 +417,40 @@ detection (std-cached) were audited and left unchanged with
 measurements recorded. First-frame correctness verified on
 device (lazy fallback resolves combining marks identically).
 
+##### KPA-07A — Own Vulkan Performance Architecture (completed)
+
+Measured first, then the one demonstrated transfer/copy
+waste removed: GPU partial frames no longer clone the kept
+command subset. `Frame` now computes kept indices
+(`filter_command_indices`) and the GPU backend prepare/record
+phases skip non-kept commands in place; the clone-based
+`filter_commands_for_damage` is gone. Probe on a synthetic
+10k-command list: filtering drops from 0.72-0.77 ms to
+~0.49 ms per partial frame (device-bounds computation now
+dominates the remainder; caching `Path::bounds` was evaluated
+and deferred — invalidation across path mutation sites makes
+it riskier than the ~0.3 ms it could save at this scale).
+All-slot fence waits before prepare (REN-04 serialization),
+mirror readback (~3.5 ms/full frame at 1080p class sizes,
+only paid by mirror consumers; native presentation never
+reads back), and the two eager pipelines in backend
+creation (~125 ms context creation on RADV, dominated by
+driver instance/device setup) were measured and left
+unchanged: per-slot upload buffers and lazy readback both
+touch synchronization/API contracts whose risk exceeds the
+measured benefit at current scene scales (per-slot uploads
+remain the documented future optimization; lazy readback
+would require `Frame::pixels` to take `&mut self`). GPU
+memory residency was audited unchanged from M06.4 budgets:
+atlas pages drain at frame+3 (KPA-00 fix), pool/texture/mask
+caches are byte-capped, and the Android Gallery cold PSS
+remains ~107 MiB (swapchain + persistent target at physical
+resolution). Validation: GPU suite 19/19 including a
+Khronos-validation-layer run (0 validation errors), retained/
+transforms/composition suites green, Clippy and Rust 1.88
+checks clean, aarch64 target clean. No allocator rewrite,
+no new backend selection, native presentation untouched.
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan

@@ -706,6 +706,13 @@ had zero callers), so reuse/damage/interaction behavior is
 unchanged and executed frames no longer duplicate text/path
 payloads (~435 KiB/frame on the PerformanceLab scene).
 
+Update (KPA-07A): the GPU partial path's kept-subset clone
+(`filter_commands_for_damage`) is also gone — partial frames
+now pass kept indices and prepare/record skip in place
+(0.72-0.77 ms -> ~0.49 ms filtering per 10k-command synthetic
+frame; device-bounds computation dominates the remainder).
+CPU partial already filtered in-loop and is unchanged.
+
 **REN-07 — Partial does not skip execution (P2, confirmed/by-design limit, M06).**
 CPU re-executes full list per damage rect (≤8×, text re-shaped each time,
 `backend/cpu.rs:630-637`); GPU partial repaints bbox and full-copies
