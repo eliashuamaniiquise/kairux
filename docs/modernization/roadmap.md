@@ -1299,6 +1299,49 @@ errors=0. Validation: lib 319 (icon/diagnostic/surface/theme
 tests), workspace suites green, Clippy clean both feature
 sets, Rust 1.88 clean.
 
+### M07.3 — Professional Forms & Advanced Inputs (completed)
+
+Multiline TextField on the existing editing geometry
+(TYP-07/TYP-09): explicit breaks, wrapping at the measured
+field width (one shared layout for measure and paint),
+per-visual-line cursor/selection/hit-testing, logical-line
+Up/Down and Home/End, internal vertical viewport with
+min/max lines, and one sanitization boundary for every
+insertion path (keyboard, IME commit/composing, semantics
+set-value, initial/programmatic text) with selection
+remapped by character index. Android IME configures
+`TYPE_TEXT_FLAG_MULTI_LINE` from the editor snapshot so
+Enter inserts breaks in multiline fields and keeps the
+done action in single-line ones (verified on device).
+TextField gained professional slots (label text/widget,
+supporting text, controlled error, required marker,
+leading/trailing catalog icons) and a minimal composable
+validation contract (pure-function validators, required/
+min/max-length helpers, Immediate/OnBlur/OnSubmit timing
+with touched/submit state in `TextFieldState`, errors
+recomputed per build so fixes clear themselves).
+`SearchField` composes TextField with search/clear icons
+(filtering stays application-owned). `Select` composes a
+field button with the existing overlay host (PopupMenu
+placement, modal barrier, Back/Escape dismissal, keyboard
+open/move/confirm, internal scroll past six options,
+reserved panel height inside the host node). `SegmentedControl`
+is a single-selection group over Button semantics with
+group Tab stop and arrow-key selection. No ToggleButton
+widget: Button selected state already expresses it.
+Theme follows ADR-010 (above/below-field texts resolve
+from the context page theme even under a widget override).
+A semantics-identity fix keeps variant buttons activatable
+through their outer semantics node. Gallery Forms screen
+demonstrates every control plus an integrated submit form;
+physical-device session covered multiline IME typing,
+search clearing, select pick, segmented tap and submit
+validation. Known limits: panel flip above the field is
+not computed for internal hosts near the screen bottom,
+outside-node taps do not dismiss Select (barrier covers
+the select rect), segmented arrow selection does not move
+focus, and no CursorAnchorInfo (TYP-10 unchanged).
+
 ## M08 — Animation & Navigation
 
 Goal: one transition vocabulary on the M04 runtime.

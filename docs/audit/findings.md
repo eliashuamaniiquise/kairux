@@ -1013,6 +1013,14 @@ Fix: UAX #9 subset integrated with shaping (TYP-02 dependency).
 `widgets/textfield.rs:79,489-496,570,579-580`; engine forces wrap(None),
 first line only (`engine/layout.rs:241-254`); Up/Down act as Home/End.
 Fix: multiline variant using wrap + MultilineTextGeometry, or no-op+document.
+Resolution (M07.3): `Content::TextField` carries multiline mode
+(min/max lines, vertical scroll) measured and painted with one
+shared layout at the field width (logical `max_width`
+contract), per-visual-line cursor/selection/hit positions,
+logical-line Up/Down and Home/End, and grapheme movement from
+the existing controller. Single-line behavior is unchanged.
+Device validation caught and fixed a density double-scaling
+of the measure wrap width (regression test at density 2.75).
 
 **TYP-08 — `MultilineTextGeometry::from_layout_result` offset bug (P3, confirmed latent, M07).**
 
@@ -1032,6 +1040,13 @@ Keyboard sanitised (`textfield.rs:562-563`); IME commit and semantics
 2-byte C1 controls (`:489-496`). Impact: IME `\n`/`\t` vs one-line display
 disagreement; cursor rects shift. Fix: single sanitisation boundary or
 raw↔display offset map; byte-length-preserving replacements.
+Resolution (M07.3): one boundary (`sanitize_for_mode`) applied
+at every insertion path (keyboard text, IME commit/composing,
+semantics set-value) and re-asserted over the stored text at
+build with selection remapped by character index, so no path
+can leave invalid multiline state in a single-line field.
+Multiline policy normalizes CRLF/CR to LF, maps tab to one
+space and drops other controls (including C1/DEL).
 
 **TYP-10 — Android IME has no cursor geometry (P2, confirmed gap, M10).**
 `ImeConnection.java:169-171` (`requestCursorUpdates`→false), 1×1 alpha-0

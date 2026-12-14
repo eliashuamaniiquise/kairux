@@ -88,9 +88,11 @@ break classes beyond the above (TYP-05 partial).
   scalar-accurate for the Android IME protocol, and UTF-16
   offset conversion remains scalar-safe (surrogate splits are
   explicit errors, never silent adjustments).
-- TextField remains single-line (TYP-07): multiline editing
-  is future work requiring a `Content::TextField` variant
-  change plus layout/paint geometry work.
+- TextField supports multiline editing (TYP-07, M07.3):
+  the same controller and geometry with a multiline mode
+  (wrap at the field width, min/max visual lines with an
+  internal viewport, logical-line navigation); single-line
+  remains the default with unchanged behavior.
 - Android: committed text, selection sync and keyboard
   dismissal through system Back are verified on device.
   Cursor-anchor reporting (TYP-10) is blocked on public API:
