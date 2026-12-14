@@ -157,6 +157,9 @@ pub struct FrameStats {
     pub filter_duration: Duration,
     /// Pixels touched by layer compositing/filtering.
     pub pixels_processed: u64,
+    /// Premultiplied bytes copied into CPU backdrop snapshots
+    /// during the last frame (region-sized; 0 on GPU).
+    pub backdrop_snapshot_bytes: usize,
     /// GPU draw calls submitted in the last frame (0 on CPU).
     pub gpu_draw_calls: usize,
     /// GPU memory held by the backend (0 on CPU).
@@ -176,6 +179,13 @@ pub struct FrameStats {
     pub gpu_time_ns: u64,
     /// Rect batches submitted in the last frame.
     pub gpu_batches: usize,
+    /// Successful GPU queue submissions (backend lifetime).
+    pub gpu_submissions: u64,
+    /// Layer pool allocation failures propagated as errors
+    /// (backend lifetime).
+    pub layer_alloc_failures: u64,
+    /// Current vector-coverage SSBO capacity in bytes.
+    pub coverage_ssbo_bytes: usize,
     /// Textures held in the GPU cache.
     pub gpu_textures: usize,
     /// Text draw calls in the last frame.
@@ -469,6 +479,13 @@ pub struct GpuInfo {
     pub texture_misses: u64,
     /// Rect batches submitted in the last frame.
     pub batches: usize,
+    /// Successful queue submissions (backend lifetime).
+    pub submissions: u64,
+    /// Layer pool acquisitions that failed and propagated as
+    /// errors instead of dropping content (lifetime).
+    pub layer_alloc_failures: u64,
+    /// Current vector-coverage SSBO capacity in bytes.
+    pub coverage_ssbo_bytes: usize,
     /// GPU errors observed (backend lifetime).
     pub errors: u64,
     /// Most recent GPU error message, when any.
@@ -1090,6 +1107,7 @@ impl Frame {
         let can_reuse = self.prev_paint_key == Some(paint_key)
             && damage_regions == 0
             && !has_custom
+            && !self.backend.has_deferred_error()
             && self.backend.retains_frame();
         if can_reuse {
             let retained_bytes: usize = self
@@ -1267,6 +1285,10 @@ impl Frame {
             // fingerprinted, or the backend retains no pixels).
             fallback_reason = if has_custom {
                 "custom-paint"
+            } else if self.backend.has_deferred_error() {
+                "deferred-gpu-error"
+            } else if self.prev_paint_key != Some(paint_key) {
+                "binding-changed"
             } else {
                 "backend-no-retention"
             };
@@ -1295,14 +1317,32 @@ impl Frame {
                     )
                 })
                 .collect();
+            // GPU present records every command it is given, so
+            // filter (cloning only the kept subset) before the
+            // call; CPU filters in-loop and needs no clones.
+            let filtered;
+            let partial_commands: &[DrawCommand] = if gpu_backend {
+                filtered = super::commands::filter_commands_for_damage(
+                    list.commands(),
+                    &damage_rects,
+                );
+                &filtered
+            } else {
+                list.commands()
+            };
             let r = self
                 .backend
-                .execute_partial(list.commands(), &rects, &mut self.typography);
+                .execute_partial(partial_commands, &rects, &mut self.typography);
             self.backend.finish_frame();
-            let (executed, skipped) = self.backend.partial_counts();
-            if executed + skipped > 0 {
-                commands_executed = executed;
-                commands_skipped = skipped;
+            if gpu_backend {
+                commands_executed = partial_commands.len();
+                commands_skipped = list.len() - partial_commands.len();
+            } else {
+                let (executed, skipped) = self.backend.partial_counts();
+                if executed + skipped > 0 {
+                    commands_executed = executed;
+                    commands_skipped = skipped;
+                }
             }
             r
         } else {
@@ -1382,6 +1422,7 @@ impl Frame {
             layer_composite_duration: layers.composite_duration,
             filter_duration: layers.filter_duration,
             pixels_processed: layers.pixels_processed,
+            backdrop_snapshot_bytes: layers.backdrop_snapshot_bytes,
             gpu_draw_calls: gpu.draw_calls,
             gpu_memory_bytes: gpu.memory_bytes,
             gpu_unsupported_count: gpu.unsupported_count,
@@ -1390,6 +1431,9 @@ impl Frame {
             gpu_readback_duration: gpu.readback_duration,
             gpu_time_ns: gpu.gpu_time_ns,
             gpu_batches: gpu.batches,
+            gpu_submissions: gpu.submissions,
+            layer_alloc_failures: gpu.layer_alloc_failures,
+            coverage_ssbo_bytes: gpu.coverage_ssbo_bytes,
             gpu_textures: gpu.textures,
             gpu_text_draw_calls: gpu.text_draw_calls,
             gpu_atlas_glyphs: gpu.atlas_glyphs,
