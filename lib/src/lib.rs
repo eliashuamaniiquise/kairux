@@ -67,7 +67,7 @@ pub use runtime::{
     KeyModifiers, PointerDevice, Runtime, ServiceRegistry, TaskHandle, TaskHub,
 };
 pub use widgets::{
-    Align, AnimStatus, AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
+    Align, AnimStatus, Icon, IconButton, IconGlyph, Surface, SurfaceTone, AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
     AnimatedSwitcher, AnimatedTranslation, AnimationController, AnimationSpec, AppBar, Avatar,
     Badge, Breakpoints, BuildContext, Button, ButtonParts, ButtonTemplate,
     Card, CardTemplate, Center, Checkbox, CheckboxTemplate, Chip, Column, ComponentStyle,
