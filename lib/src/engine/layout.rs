@@ -59,15 +59,52 @@ fn child_minimums(
     (min_w, min_h)
 }
 
+/// Shared empty text-position slice for the overwhelming
+/// majority of nodes (KPA-03B): avoids a zero-size Arc
+/// allocation per measured node.
+fn empty_text_positions() -> std::sync::Arc<[(usize, f32)]> {
+    static EMPTY: std::sync::OnceLock<std::sync::Arc<[(usize, f32)]>> =
+        std::sync::OnceLock::new();
+    EMPTY.get_or_init(|| std::sync::Arc::from(&[][..])).clone()
+}
+
+/// Cache-identity key for a set of unconsumed safe-area
+/// insets (LAY-11a): exact inset bits, because the previous
+/// quarter-pixel quantization collided (10.99 and 11.01 both
+/// mapped to 44) while padding ceils them differently
+/// (11 vs 12). Shared by `measure_entry` (cache key) and
+/// skeleton capture (KPA-03B SafeArea child sharing): each
+/// measured node records the key of the insets it was
+/// actually measured with, so a parent can find the child's
+/// own cache entry even when a `SafeArea` consumed part of
+/// the insets in between.
+fn safe_insets_key(safe: WindowInsets) -> u64 {
+    let clean = |v: f32| -> u32 {
+        if v.is_finite() && v > 0.0 {
+            v.to_bits()
+        } else {
+            0
+        }
+    };
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for value in [safe.top, safe.left, safe.right, safe.bottom] {
+        h ^= u64::from(clean(value));
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
 pub(super) struct Layout<'a> {
     pub(super) view: &'a View,
     pub(super) axis: Option<Axis>,
     pub(super) width: usize,
     pub(super) height: usize,
     pub(super) children: Vec<(usize, usize, Layout<'a>)>,
-    /// Posiciones de inserción `(byte_offset, x)` de un campo
-    /// de texto (vacío en el resto de vistas).
-    pub(super) text_positions: Vec<(usize, f32)>,
+    /// Insertion positions `(byte_offset, x)` of a text
+    /// field (empty on other views). Shared immutable
+    /// storage (KPA-03B): cache hits hand out the skeleton's
+    /// slice instead of deep-cloning it per restore.
+    pub(super) text_positions: std::sync::Arc<[(usize, f32)]>,
     /// Natural measured size, before any parent allocation
     /// overwrote `width`/`height` in arrange (Phase 07H.2
     /// overflow inspector).
@@ -76,6 +113,10 @@ pub(super) struct Layout<'a> {
     /// Resolved safe-area padding `(left, top, right,
     /// bottom)` in logical px (zero outside `SafeArea`).
     pub(super) safe_pad: (usize, usize, usize, usize),
+    /// `safe_insets_key` of the insets this node was measured
+    /// with (KPA-03B): lets skeleton capture look up each
+    /// child's own cache entry by its real identity.
+    pub(super) safe_key: u64,
     /// Baseline offset from the node's top edge in logical
     /// px (text nodes only; 0 = none).
     pub(super) baseline: usize,
@@ -174,10 +215,11 @@ impl<'a> Layout<'a> {
     ) -> Result<Self, FontManagerError> {
         let mut cache = cache;
         if let Some(cache) = cache.as_deref_mut() {
-            // Bottom-up subtree hashes for this tree (KPA-03):
-            // measure_entry consults them instead of
-            // re-hashing every subtree per node.
-            cache.hashes = view.subtree_layout_hashes();
+            // KPA-03B: drop last pass's pointer-keyed hash map
+            // (capacity retained). measure_entry rebuilds it
+            // lazily on the first miss of this pass, so a
+            // root-hit (unchanged) frame never pays for it.
+            cache.hashes.clear();
         }
         Self::measure_entry(
             view,
@@ -203,35 +245,24 @@ impl<'a> Layout<'a> {
             1.0
         };
         if let Some(cache) = cache.as_deref_mut() {
-            let (hash, has_custom) = cache
-                .hashes
-                .get(&(view as *const View))
-                .copied()
-                .unwrap_or_else(|| view.layout_hash());
+            let (hash, has_custom) = match cache.hashes.get(&(view as *const View)) {
+                Some(&memoized) => memoized,
+                None => {
+                    let streamed = view.layout_hash();
+                    if cache.hashes.is_empty() {
+                        // First miss of this pass: memoize the
+                        // subtree bottom-up for descendants,
+                        // reusing the retained map allocation.
+                        view.fill_subtree_layout_hashes(&mut cache.hashes);
+                    }
+                    streamed
+                }
+            };
             // Key includes the height bound and the safe
             // insets: both can change measured sizes
             // (LayoutBuilder subtrees are never cached;
             // SafeArea padding depends on the insets).
-            // Exact inset bits (LAY-11a): the previous
-            // quarter-pixel quantization collided (10.99
-            // and 11.01 both mapped to 44) while padding
-            // ceils them differently (11 vs 12).
-            fn safe_key(safe: WindowInsets) -> u64 {
-                let clean = |v: f32| -> u32 {
-                    if v.is_finite() && v > 0.0 {
-                        v.to_bits()
-                    } else {
-                        0
-                    }
-                };
-                let mut h = 0xcbf2_9ce4_8422_2325u64;
-                for value in [safe.top, safe.left, safe.right, safe.bottom] {
-                    h ^= u64::from(clean(value));
-                    h = h.wrapping_mul(0x100_0000_01b3);
-                }
-                h
-            }
-            let safe_key_value = safe_key(safe);
+            let safe_key_value = safe_insets_key(safe);
             let key = (
                 hash,
                 constraints.max_width.map_or(u64::MAX, |w| w as u64),
@@ -259,7 +290,6 @@ impl<'a> Layout<'a> {
                     cache,
                     fonts.generation(),
                     density.to_bits(),
-                    safe_key_value,
                 );
                 cache.insert(key, captured, captured_bytes);
             }
@@ -874,10 +904,15 @@ impl<'a> Layout<'a> {
             width: final_width,
             height: final_height,
             children,
-            text_positions,
+            text_positions: if text_positions.is_empty() {
+                empty_text_positions()
+            } else {
+                std::sync::Arc::from(text_positions)
+            },
             measured_width: final_width,
             measured_height: final_height,
             safe_pad,
+            safe_key: safe_insets_key(safe),
             baseline,
             local_constraints: constraints,
         })

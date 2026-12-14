@@ -519,6 +519,96 @@ impl Clone for View {
     }
 }
 
+/// Fast non-cryptographic hasher for layout identities
+/// (KPA-03B): cache keys are process-local and never
+/// persisted or exposed, so SipHash's DoS resistance is
+/// unnecessary; rotate-xor-multiply folds are several times
+/// cheaper per field. Collision-freedom at our scales
+/// (<=16k live keys) is unchanged in practice.
+struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    fn new() -> Self {
+        Self { hash: 0 }
+    }
+
+    fn add(&mut self, word: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut buf = [0u8; 8];
+            buf[..chunk.len()].copy_from_slice(chunk);
+            self.add(u64::from_le_bytes(buf));
+        }
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.add(u64::from(n));
+    }
+    fn write_u16(&mut self, n: u16) {
+        self.add(u64::from(n));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.add(u64::from(n));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+    fn write_i8(&mut self, n: i8) {
+        self.add(u64::from(n as u8));
+    }
+    fn write_i16(&mut self, n: i16) {
+        self.add(u64::from(n as u16));
+    }
+    fn write_i32(&mut self, n: i32) {
+        self.add(u64::from(n as u32));
+    }
+    fn write_i64(&mut self, n: i64) {
+        self.add(n as u64);
+    }
+    fn write_isize(&mut self, n: isize) {
+        self.add(n as u64);
+    }
+}
+
+/// Allocation-free direct-child traversal in layout order
+/// (KPA-03B): hashing previously collected a `Vec<&View>` at
+/// every node (a heap allocation per single-child wrapper).
+pub(crate) enum ChildViews<'a> {
+    Empty,
+    One(&'a View),
+    Many(std::slice::Iter<'a, View>),
+}
+
+impl<'a> Iterator for ChildViews<'a> {
+    type Item = &'a View;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Empty => None,
+            Self::One(child) => {
+                let child = *child;
+                *self = Self::Empty;
+                Some(child)
+            }
+            Self::Many(iter) => iter.next(),
+        }
+    }
+}
+
 impl View {
     /// Structural hash of everything that can affect
     /// *measurement* of this subtree (06B incremental
@@ -532,19 +622,19 @@ impl View {
 /// `layout_hash` mixed before recursing into children) and
 /// returns whether the node itself is Custom paint. Shared
 /// by the streaming `layout_hash` and the bottom-up
-/// `subtree_layout_hashes` so both cover identical inputs.
+/// `fill_subtree_layout_hashes` so both cover identical inputs.
 fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
     use std::hash::{Hash, Hasher};
     fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
         value.hash(hasher);
     }
     fn disc<T>(value: &T) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = FxHasher::new();
         std::mem::discriminant(value).hash(&mut h);
         h.finish()
     }
     fn family_hash(family: &FontFamily) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = FxHasher::new();
         match family {
             FontFamily::Roboto => 0u8.hash(&mut h),
             FontFamily::Custom(name) => {
@@ -555,7 +645,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
         h.finish()
     }
     fn style_hash(style: &crate::typography::TextStyle) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = FxHasher::new();
         style.size.to_bits().hash(&mut h);
         style.weight.value().hash(&mut h);
         disc(&style.style).hash(&mut h);
@@ -720,22 +810,22 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             }
             has_custom
         }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = FxHasher::new();
         let has_custom = hash_node(self, &mut hasher);
         (hasher.finish(), has_custom)
     }
 
     /// Direct children in layout traversal order (shared by
     /// hashing, capture and restore walks).
-    pub(crate) fn children_views(&self) -> Vec<&View> {
+    pub(crate) fn children_views(&self) -> ChildViews<'_> {
         match &self.content {
-            Content::Stack(_, children) => children.iter().collect(),
+            Content::Stack(_, children) => ChildViews::Many(children.iter()),
             Content::Scroll { child, .. }
             | Content::Reveal(_, child)
             | Content::Box { child, .. }
             | Content::SafeArea { child, .. }
-            | Content::Transform { child, .. } => vec![child.as_ref()],
-            _ => Vec::new(),
+            | Content::Transform { child, .. } => ChildViews::One(child.as_ref()),
+            _ => ChildViews::Empty,
         }
     }
 
@@ -748,10 +838,14 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
     /// across frames built by the same code matters (the
     /// layout cache is process-local). Iterative post-order:
     /// deep trees must not recurse.
-    pub(crate) fn subtree_layout_hashes(
+    /// Fills `map` with this tree's bottom-up subtree hashes,
+    /// reusing any capacity the caller already allocated
+    /// (KPA-03B: the layout cache retains its hash map between
+    /// measures instead of freeing and reallocating it).
+    pub(crate) fn fill_subtree_layout_hashes(
         &self,
-    ) -> std::collections::HashMap<*const View, (u64, bool)> {
-        use std::collections::HashMap;
+        map: &mut std::collections::HashMap<*const View, (u64, bool)>,
+    ) {
         use std::hash::Hasher;
         let mut order: Vec<&View> = Vec::new();
         let mut stack: Vec<(&View, bool)> = vec![(self, false)];
@@ -765,10 +859,10 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
                 stack.push((child, false));
             }
         }
-        let mut map: HashMap<*const View, (u64, bool)> =
-            HashMap::with_capacity(order.len());
+        map.clear();
+        map.reserve(order.len());
         for view in order {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            let mut hasher = FxHasher::new();
             let mut has_custom = Self::layout_own_mix(view, &mut hasher);
             let mut h = hasher.finish();
             for child in view.children_views() {
@@ -779,7 +873,6 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             }
             map.insert(view as *const View, (h, has_custom));
         }
-        map
     }
 
     /// Content-kind discriminant (reconciliation: same
@@ -1844,15 +1937,20 @@ mod subtree_hash_tests {
             .build()
     }
 
+    fn hashes(view: &View) -> std::collections::HashMap<*const View, (u64, bool)> {
+        let mut map = std::collections::HashMap::new();
+        view.fill_subtree_layout_hashes(&mut map);
+        map
+    }
+
     fn root_hash(view: &View) -> (u64, bool) {
-        view.subtree_layout_hashes()[&(view as *const View)]
+        hashes(view)[&(view as *const View)]
     }
 
     fn child_hashes(view: &View) -> Vec<(u64, bool)> {
-        let map = view.subtree_layout_hashes();
+        let map = hashes(view);
         view.children_views()
-            .iter()
-            .map(|c| map[&(*c as *const View)])
+            .map(|c| map[&(c as *const View)])
             .collect()
     }
 

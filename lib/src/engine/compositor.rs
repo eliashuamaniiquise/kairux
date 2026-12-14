@@ -616,7 +616,7 @@ impl<'list> Compositor<'list> {
                 };
                 let pos_of = |offset: usize| -> f32 {
                     let mut best = 0.0f32;
-                    for &(byte, x) in &layout.text_positions {
+                    for &(byte, x) in layout.text_positions.iter() {
                         if byte <= offset {
                             best = x;
                         } else {

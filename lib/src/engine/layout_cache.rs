@@ -30,10 +30,11 @@ pub(crate) struct CachedLayout {
     /// trees retain O(n) unique skeleton memory instead of
     /// O(n^2) duplicated subtrees.
     children: Vec<Arc<CachedLayout>>,
-    text_positions: Vec<(usize, f32)>,
+    text_positions: std::sync::Arc<[(usize, f32)]>,
     measured_width: usize,
     measured_height: usize,
     safe_pad: (usize, usize, usize, usize),
+    safe_key: u64,
     baseline: usize,
     local_constraints: crate::BoxConstraints,
 }
@@ -61,13 +62,22 @@ impl CachedLayout {
         cache: &LayoutCache,
         generation: u64,
         density_bits: u32,
-        safe_key: u64,
     ) -> (Arc<CachedLayout>, usize) {
+        // Estimate: skeleton struct + Arc header + text data
+        // + child-pointer buffer (shared descendants are
+        // accounted under their own entries, not here).
         let mut bytes = size_of::<CachedLayout>()
+            + 2 * size_of::<usize>()
             + layout.text_positions.len() * size_of::<(usize, f32)>()
             + layout.children.len() * size_of::<Arc<CachedLayout>>();
         let mut children = Vec::with_capacity(layout.children.len());
         for (_, _, child) in &layout.children {
+            // Lookup by the child's own measured identity:
+            // its subtree hash (memoized map), its local
+            // constraints and the safe-inset key it was
+            // measured with (KPA-03B: a SafeArea parent passes
+            // the consumed insets down, so the parent's key
+            // would never match the child's entry).
             let shared = cache.hashes.get(&(child.view as *const crate::View)).and_then(|&(h, _)| {
                 let c = &child.local_constraints;
                 let key = (
@@ -78,7 +88,7 @@ impl CachedLayout {
                     density_bits,
                     c.max_height.map_or(u64::MAX, |h| h as u64),
                     c.min_height as u64,
-                    safe_key,
+                    child.safe_key,
                 );
                 cache.peek_arc(&key)
             });
@@ -86,7 +96,7 @@ impl CachedLayout {
                 Some(arc) => arc,
                 None => {
                     let (arc, fresh_bytes) =
-                        Self::capture_shared(child, cache, generation, density_bits, safe_key);
+                        Self::capture_shared(child, cache, generation, density_bits);
                     bytes += fresh_bytes;
                     arc
                 }
@@ -103,6 +113,7 @@ impl CachedLayout {
                 measured_width: layout.measured_width,
                 measured_height: layout.measured_height,
                 safe_pad: layout.safe_pad,
+                safe_key: layout.safe_key,
                 baseline: layout.baseline,
                 local_constraints: layout.local_constraints,
             }),
@@ -111,37 +122,40 @@ impl CachedLayout {
     }
 
     pub(crate) fn restore<'a>(&self, view: &'a crate::View) -> Layout<'a> {
-        let children_views = child_views(view);
-        debug_assert_eq!(children_views.len(), self.children.len());
+        // KPA-03B: walk children in place (no per-node
+        // child_views allocation on the hit path).
+        let children: Vec<(usize, usize, Layout<'a>)> = match &view.content {
+            Content::Stack(_, kids) => kids
+                .iter()
+                .zip(self.children.iter())
+                .map(|(child_view, cached)| (0, 0, cached.restore(child_view)))
+                .collect(),
+            Content::Scroll { child, .. }
+            | Content::Reveal(_, child)
+            | Content::Box { child, .. }
+            | Content::SafeArea { child, .. }
+            | Content::Transform { child, .. } => {
+                vec![(0, 0, self.children[0].restore(child))]
+            }
+            _ => Vec::new(),
+        };
+        debug_assert_eq!(children.len(), self.children.len());
         Layout {
             view,
             axis: self.axis,
             width: self.width,
             height: self.height,
-            children: children_views
-                .into_iter()
-                .zip(self.children.iter())
-                .map(|(child_view, cached)| (0, 0, cached.restore(child_view)))
-                .collect(),
+            children,
             text_positions: self.text_positions.clone(),
             measured_width: self.measured_width,
             measured_height: self.measured_height,
             safe_pad: self.safe_pad,
+            safe_key: self.safe_key,
             baseline: self.baseline,
             local_constraints: self.local_constraints,
         }
     }
-}
 
-fn child_views(view: &crate::View) -> Vec<&crate::View> {
-    match &view.content {
-        Content::Stack(_, children) => children.iter().collect(),
-        Content::Scroll { child, .. } | Content::Reveal(_, child) => vec![child.as_ref()],
-        Content::Box { child, .. }
-        | Content::SafeArea { child, .. }
-        | Content::Transform { child, .. } => vec![child.as_ref()],
-        _ => Vec::new(),
-    }
 }
 
 /// Bounded content-addressed cache: (subtree hash,
@@ -155,11 +169,19 @@ pub(crate) struct LayoutCache {
     /// Insertion order for batch eviction (KPA-01B).
     order: VecDeque<LayoutCacheKey>,
     used_bytes: usize,
-    /// Per-measure subtree hashes (KPA-03), rebuilt by
-    /// `measure_sized` before each top-level measure; only
-    /// consulted during that measure (keys are pointers into
-    /// the live tree).
+    /// Per-measure subtree hashes (KPA-03): cleared by
+    /// `measure_sized` at each top-level measure and rebuilt
+    /// lazily on its first miss (KPA-03B), reusing the retained
+    /// allocation; only consulted during that measure (keys
+    /// are pointers into the live tree).
     pub(super) hashes: HashMap<*const crate::View, (u64, bool)>,
+    /// Accounted bytes of skeletons whose direct cache entry
+    /// was evicted but which remain reachable from retained
+    /// parent skeletons (KPA-03B, section 9): keyed by allocation
+    /// so each unique skeleton is counted exactly once across
+    /// direct + detached sets until its last retained
+    /// reference is released.
+    detached: HashMap<*const CachedLayout, usize>,
     pub(crate) hits: u64,
     pub(crate) misses: u64,
 }
@@ -173,6 +195,10 @@ pub(crate) struct LayoutCache {
 /// descendant structure per level until skeleton sharing
 /// lands in KPA-03 — measured ~60 MB at depth 1000, which
 /// the byte cap tolerates but bounds).
+/// (KPA-03B: bytes include skeletons retained only through
+/// parent references after their direct entry was evicted —
+/// see `LayoutCache::detached` — so the byte bound covers
+/// every reachable allocation.)
 const MAX_ENTRIES: usize = 16384;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -200,23 +226,71 @@ impl LayoutCache {
         if bytes > MAX_BYTES {
             return;
         }
-        if let Some((_, old_bytes)) = self.map.remove(&key) {
-            self.used_bytes -= old_bytes;
+        if self.map.contains_key(&key) {
+            self.release_entry(key);
         } else {
             self.order.push_back(key);
         }
         while self.used_bytes + bytes > MAX_BYTES || self.map.len() >= MAX_ENTRIES {
             match self.order.pop_front() {
-                Some(oldest) => {
-                    if let Some((_, evicted_bytes)) = self.map.remove(&oldest) {
-                        self.used_bytes -= evicted_bytes;
-                    }
-                }
+                Some(oldest) => self.release_entry(oldest),
                 None => break,
             }
         }
         self.used_bytes += bytes;
         self.map.insert(key, (cached, bytes));
+    }
+
+    /// Removes the direct entry for `key`, if any, settling
+    /// its byte accounting (KPA-03B): the evicted skeleton (and
+    /// any detached descendants reachable only through it) is
+    /// subtracted only once no retained skeleton references it
+    /// anymore; while a parent still references it, its bytes
+    /// move to `detached` and stay counted. Reachability is
+    /// probed with `Weak` upgrades after dropping every clone
+    /// this release took, so shared descendants referenced by
+    /// several parents are released with the last one.
+    fn release_entry(&mut self, key: LayoutCacheKey) {
+        let Some((arc, bytes)) = self.map.remove(&key) else {
+            return;
+        };
+        let removed_ptr = Arc::as_ptr(&arc);
+        // Collect the reachable skeleton graph uniquely.
+        let mut seen: std::collections::HashSet<*const CachedLayout> =
+            std::collections::HashSet::new();
+        let mut reachable: Vec<Arc<CachedLayout>> = Vec::new();
+        let mut stack: Vec<Arc<CachedLayout>> = vec![arc];
+        while let Some(node) = stack.pop() {
+            if !seen.insert(Arc::as_ptr(&node)) {
+                continue;
+            }
+            for child in &node.children {
+                stack.push(child.clone());
+            }
+            reachable.push(node);
+        }
+        let probes: Vec<(*const CachedLayout, std::sync::Weak<CachedLayout>)> = reachable
+            .iter()
+            .map(|node| (Arc::as_ptr(node), Arc::downgrade(node)))
+            .collect();
+        drop(reachable);
+        for (ptr, weak) in probes {
+            if ptr == removed_ptr {
+                if weak.upgrade().is_some() {
+                    // Still referenced by a retained parent (or
+                    // the parent being inserted): keep its bytes
+                    // counted as detached.
+                    self.detached.insert(ptr, bytes);
+                } else {
+                    self.used_bytes = self.used_bytes.saturating_sub(bytes);
+                }
+            } else if let Some(detached_bytes) = self.detached.get(&ptr).copied()
+                && weak.upgrade().is_none()
+            {
+                self.detached.remove(&ptr);
+                self.used_bytes = self.used_bytes.saturating_sub(detached_bytes);
+            }
+        }
     }
 
     pub(crate) fn entries(&self) -> usize {
@@ -227,8 +301,90 @@ impl LayoutCache {
         self.map.clear();
         self.order.clear();
         self.hashes.clear();
+        self.detached.clear();
         self.used_bytes = 0;
         self.hits = 0;
         self.misses = 0;
+    }
+}
+
+#[cfg(test)]
+mod detached_accounting_tests {
+    use super::*;
+
+    fn key(n: u64) -> LayoutCacheKey {
+        (n, 0, 0, 0, 0, 0, 0, 0)
+    }
+
+    fn skeleton(children: Vec<Arc<CachedLayout>>) -> Arc<CachedLayout> {
+        Arc::new(CachedLayout {
+            width: 1,
+            height: 1,
+            axis: None,
+            children,
+            text_positions: Arc::from(&[][..]),
+            measured_width: 1,
+            measured_height: 1,
+            safe_pad: (0, 0, 0, 0),
+            safe_key: 0,
+            baseline: 0,
+            local_constraints: crate::BoxConstraints::unbounded(),
+        })
+    }
+
+    #[test]
+    fn evicted_child_stays_accounted_until_parent_released() {
+        // KPA-03B section 9: an evicted direct entry whose
+        // skeleton is still referenced by a retained parent
+        // keeps its bytes counted exactly once, and releases
+        // them when the parent goes away.
+        let mut cache = LayoutCache::default();
+        let leaf = skeleton(Vec::new());
+        let leaf_ptr = Arc::as_ptr(&leaf);
+        cache.insert(key(1), leaf.clone(), 100);
+        let parent = skeleton(vec![leaf]);
+        cache.insert(key(2), parent, 10);
+        assert_eq!(cache.used_bytes, 110);
+
+        cache.release_entry(key(1));
+        assert_eq!(cache.used_bytes, 110, "parent retains the leaf");
+        assert!(cache.detached.contains_key(&leaf_ptr));
+
+        cache.release_entry(key(2));
+        assert_eq!(cache.used_bytes, 0);
+        assert!(cache.detached.is_empty());
+    }
+
+    #[test]
+    fn detached_child_releases_with_last_parent() {
+        let mut cache = LayoutCache::default();
+        let leaf = skeleton(Vec::new());
+        cache.insert(key(1), leaf.clone(), 100);
+        cache.insert(key(2), skeleton(vec![leaf.clone()]), 10);
+        cache.insert(key(3), skeleton(vec![leaf]), 10);
+        assert_eq!(cache.used_bytes, 120);
+
+        cache.release_entry(key(1));
+        assert_eq!(cache.used_bytes, 120);
+        cache.release_entry(key(2));
+        assert_eq!(cache.used_bytes, 110, "second parent still retains it");
+        cache.release_entry(key(3));
+        assert_eq!(cache.used_bytes, 0);
+        assert!(cache.detached.is_empty());
+    }
+
+    #[test]
+    fn direct_child_survives_parent_release() {
+        let mut cache = LayoutCache::default();
+        let leaf = skeleton(Vec::new());
+        cache.insert(key(1), leaf.clone(), 100);
+        cache.insert(key(2), skeleton(vec![leaf]), 10);
+
+        cache.release_entry(key(2));
+        assert_eq!(cache.used_bytes, 100, "child direct entry still counts");
+        assert!(cache.detached.is_empty());
+
+        cache.release_entry(key(1));
+        assert_eq!(cache.used_bytes, 0);
     }
 }
