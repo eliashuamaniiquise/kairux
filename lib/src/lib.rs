@@ -88,7 +88,7 @@ pub use widgets::{
     SizedBox, Slider, SliderState, Spacer,
     StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Subscription, Switch,
     SwitchTemplate, SwitchTransition,
-    Text, TextField, TextFieldParts, TextFieldState, TextFieldTemplate,
+    SearchField, Text, TextField, TextFieldParts, TextFieldState, TextFieldTemplate,
     FormValidator, ValidationTiming, max_length_validator, min_length_validator,
     required_validator, sanitize, sanitize_for_mode, sanitize_multiline,
     DiagnosticsInfo, StateStore,
