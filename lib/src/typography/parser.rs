@@ -109,7 +109,7 @@ pub struct FontParser<'a> {
     metrics: FontMetrics,
     loca_format: i16,
     horizontal_metric_count: u16,
-    kern_cache: std::sync::Arc<std::cell::RefCell<HashMap<(u16, u16), i32>>>,
+    kern_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>>,
 }
 
 impl<'a> FontParser<'a> {
@@ -164,7 +164,7 @@ impl<'a> FontParser<'a> {
             },
             loca_format: 0,
             horizontal_metric_count: 0,
-            kern_cache: std::sync::Arc::new(std::cell::RefCell::new(HashMap::new())),
+            kern_cache: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
         };
 
         parser.read_metadata()?;
@@ -191,7 +191,7 @@ impl<'a> FontParser<'a> {
     /// subtables on every spacing query.
     pub(crate) fn kern_cache(
         &self,
-    ) -> std::sync::Arc<std::cell::RefCell<HashMap<(u16, u16), i32>>> {
+    ) -> std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>> {
         self.kern_cache.clone()
     }
 
@@ -461,7 +461,7 @@ pub struct ParsedFont {
     metrics: FontMetrics,
     loca_format: i16,
     horizontal_metric_count: u16,
-    kern_cache: std::sync::Arc<std::cell::RefCell<HashMap<(u16, u16), i32>>>,
+    kern_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>>,
 }
 
 impl ParsedFont {

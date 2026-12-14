@@ -71,12 +71,12 @@ impl Kerning {
         // TYP-03: resolve each pair once per font (the GPOS
         // feature/lookup scan dominated small-text spacing).
         let cache = parser.kern_cache();
-        if let Some(hit) = cache.borrow().get(&(left.0, right.0)) {
+        if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&(left.0, right.0)) {
             return Ok(*hit);
         }
         let value = Self::adjustment_uncached(parser, left, right)?;
         {
-            let mut cache = cache.borrow_mut();
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
             if cache.len() >= 100_000 {
                 cache.clear();
             }

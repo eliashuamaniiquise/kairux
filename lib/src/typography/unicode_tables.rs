@@ -9,7 +9,6 @@
 //! Unicode data and software are provided under the Unicode
 //! License Agreement (see unicode.org/license.txt).
 
-
 pub(super) const CONTROL: &[(u32, u32)] = &[
     (0x0, 0x9),
     (0xB, 0xC),
@@ -32,9 +31,7 @@ pub(super) const CONTROL: &[(u32, u32)] = &[
     (0xE01F0, 0xE0FFF),
 ];
 
-pub(super) const CR: &[(u32, u32)] = &[
-    (0xD, 0xD),
-];
+pub(super) const CR: &[(u32, u32)] = &[(0xD, 0xD)];
 
 pub(super) const EXTEND: &[(u32, u32)] = &[
     (0x300, 0x36F),
@@ -403,14 +400,9 @@ pub(super) const EXTEND: &[(u32, u32)] = &[
     (0xE0100, 0xE01EF),
 ];
 
-pub(super) const HANGUL_L: &[(u32, u32)] = &[
-    (0x1100, 0x115F),
-    (0xA960, 0xA97C),
-];
+pub(super) const HANGUL_L: &[(u32, u32)] = &[(0x1100, 0x115F), (0xA960, 0xA97C)];
 
-pub(super) const LF: &[(u32, u32)] = &[
-    (0xA, 0xA),
-];
+pub(super) const LF: &[(u32, u32)] = &[(0xA, 0xA)];
 
 pub(super) const HANGUL_LV: &[(u32, u32)] = &[
     (0xAC00, 0xAC00),
@@ -1234,9 +1226,7 @@ pub(super) const PREPEND: &[(u32, u32)] = &[
     (0x11F02, 0x11F02),
 ];
 
-pub(super) const REGIONAL_INDICATOR: &[(u32, u32)] = &[
-    (0x1F1E6, 0x1F1FF),
-];
+pub(super) const REGIONAL_INDICATOR: &[(u32, u32)] = &[(0x1F1E6, 0x1F1FF)];
 
 pub(super) const SPACING_MARK: &[(u32, u32)] = &[
     (0x903, 0x903),
@@ -1406,19 +1396,11 @@ pub(super) const SPACING_MARK: &[(u32, u32)] = &[
     (0x1D16D, 0x1D16D),
 ];
 
-pub(super) const HANGUL_T: &[(u32, u32)] = &[
-    (0x11A8, 0x11FF),
-    (0xD7CB, 0xD7FB),
-];
+pub(super) const HANGUL_T: &[(u32, u32)] = &[(0x11A8, 0x11FF), (0xD7CB, 0xD7FB)];
 
-pub(super) const HANGUL_V: &[(u32, u32)] = &[
-    (0x1160, 0x11A7),
-    (0xD7B0, 0xD7C6),
-];
+pub(super) const HANGUL_V: &[(u32, u32)] = &[(0x1160, 0x11A7), (0xD7B0, 0xD7C6)];
 
-pub(super) const ZWJ: &[(u32, u32)] = &[
-    (0x200D, 0x200D),
-];
+pub(super) const ZWJ: &[(u32, u32)] = &[(0x200D, 0x200D)];
 
 pub(super) const EXTENDED_PICTOGRAPHIC: &[(u32, u32)] = &[
     (0xA9, 0xA9),

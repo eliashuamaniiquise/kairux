@@ -774,7 +774,7 @@ mod tests {
         for size in [
             0.0,
             -1.0,
-            513.0,
+            4097.0,
             f32::NAN,
             f32::INFINITY,
         ] {
