@@ -1146,6 +1146,90 @@ semantics), LAY-20 widget half (Scaffold/AppBar inset options).
 Exit: control matrix tests (enabled/disabled/focused/selected × themes)
 on the new facade; Gallery demos per permanent rule.
 
+### M07.0 — Architecture record (completed, planning only)
+
+Inventory (verified against the tree at `6111297`): the
+component foundation is substantially complete — value-builder
+widgets over one `View` tree (`Widget`/`CtxWidget`, ADR-001),
+`MaterialTheme` with 12-role `ColorScheme`, 6-role `Typography`
+and `DesignTokens` (spacing/shape/elevation/opacity/motion/
+component metrics) in light and dark defaults, layered
+`ComponentStyle` resolution (`variant_style`/`state_style`/
+`token_style`/`resolve_control_style`) over `ControlState`,
+scoped theme overrides in `BuildContext`
+(`with_theme`/`with_derived_theme`), signals/computed with
+regional invalidation, explicit focus destinations, pointer/
+gesture arena, semantics tree + Android accessibility bridge,
+`VirtualList`, `Navigator` stack semantics, overlay
+primitives (`OverlayStack`/`OverlayView` with Dialog,
+AlertDialog, ContextMenu, PopupMenu, BottomSheet, Snackbar
+kinds), responsive `Breakpoints`/`ViewportInfo` +
+`LayoutBuilder`, and a 20-screen Gallery. Classification:
+COMPLETE — Container, Text, Divider, layout primitives,
+Button (templates), Checkbox, RadioGroup, Switch, Slider,
+Card, Badge, ListTile, VirtualList, Tooltip,
+LinearProgressIndicator, Avatar, Image. FUNCTIONAL BUT
+INCOMPLETE — TextField (single-line; validation/error slots
+missing), overlays (primitives complete, dedicated
+Dialog/Toast/Select packaging missing), Surface (covered by
+Container/Card, no named primitive), plain List (composition
+over ScrollView). MISSING — Icon/IconButton, SegmentedControl,
+ToggleButton, Select, SearchField, multiline input widget,
+form validation states, DataTable, TreeView, EmptyState,
+circular spinner, Skeleton, Alert/ErrorState. DEFERRED by
+prior decision — Grid (LAY-22 non-goal, M03) and bidi/complex-
+script shaping + color emoji + non-glyf font formats
+(TYP-02/06 scope; parser accepts TrueType `glyf` only).
+Design-system contract proposed for M07.1+: one theme source
+(`BuildContext` theme; explicit `themed(theme)` overrides
+unified — API-20), token units converged to logical pixels
+with density-aware resolution (API-23), paint setters accept
+`ColorA` (API-24), and platform appearance
+(`ThemeMode::{Light, Dark, System}` resolved by hosts; today
+only manual light/dark exists). No CSS engine, no global
+rebuild on theme/state changes (scoped overrides and signal
+regions already provide locality). Component conventions to
+freeze in M07.2: explicit `WidgetKey`+`ButtonId` identity for
+stateful widgets (with diagnostics instead of Button's
+silent non-clickable path, API-21 residual), uncontrolled
+state by default via `BuildContext` state claims, controlled
+values via existing `bind_*` APIs, const-id-first callbacks
+(ADR-004) with closures over declared state, every interactive
+widget emitting semantics (label required for icon-only
+controls), hover/pressed/disabled/selected exclusively via
+`ControlState`, and validation expressed as TextField slots
+rather than ad-hoc children. Increments (each with Gallery
+demos per the permanent rule and control-matrix tests):
+M07.1 theme/token consolidation (API-20/23/24 + ThemeMode);
+M07.2 API consolidation (API-19 animated modifiers,
+API-21 identity diagnostics, Icon + IconButton + Surface);
+M07.3 inputs completion (multiline TextField on the existing
+editing geometry — TYP-07/09 — validation slots, Select and
+SearchField on existing primitives, SegmentedControl);
+M07.4 overlay/data packaging (dedicated Dialog/Toast over
+OverlayView kinds, DataTable over VirtualList,
+EmptyState/Alert/Skeleton/circular spinner; Grid stays
+deferred unless the pilot proves need); M07.5 pilot +
+adaptive patterns: evolve the existing sibling `dashboard`
+example (MaterialApp/Scaffold, manual theme toggle, custom
+sparkline paint — no new application or package identity)
+into the professional pilot (sidebar navigation, toolbar
+with search/filter, data table, form dialog with validation,
+system theme mode, responsive collapse), then run the
+enabled/disabled/focused/selected × light/dark matrix on
+Linux and physical Android. Dependencies: M07.1 before
+M07.2 (themed icons); M07.3 validation slots before M07.5
+forms; M07.4 table/dialog packaging before the pilot's
+table/dialog screens; M08 animation/navigation vocabulary
+stays separate (API-07/30) and must not be reopened here.
+Typography blockers recorded for their own increments (not
+M07.0): multiline editing widget (geometry exists),
+sanitisation boundary (TYP-09), bidi and complex-script
+shaping (TYP-02/06), color emoji, OTF/CFF/TTC formats.
+Accessibility blockers: AT-SPI Linux bridge and richer
+hierarchy/events (A11Y-02/03, M10); TalkBack validation
+remains device-gated (A11Y-01).
+
 ## M08 — Animation & Navigation
 
 Goal: one transition vocabulary on the M04 runtime.
