@@ -348,7 +348,20 @@ impl Button {
             modifiers.fold_opacity(fg.a);
         }
         modifiers.apply_style(&resolved);
-        let view = modifiers.apply(base);
+        // Applying modifiers may wrap the button view (the
+        // min-size wrapper for variant touch targets): the
+        // wrapper carries this widget's semantics below, so
+        // it must keep the button identity or its semantics
+        // node cannot be activated.
+        let base_button = base.button;
+        let base_callback_button = base.callback_button;
+        let mut view = modifiers.apply(base);
+        if view.button.is_none() {
+            view.button = base_button;
+        }
+        if view.callback_button.is_none() {
+            view.callback_button = base_callback_button;
+        }
         // Semantics (Phase 07G): text-labelled and
         // explicitly labelled buttons join the tree;
         // unlabelled custom-content buttons stay out
