@@ -263,6 +263,48 @@ format matrix, hinting/gamma defaults, hot paths).
 Exit: fault-injection tests for device-lost; validation-layer-clean
 present-mode run on hardware; CPU↔GPU parity within documented budget.
 
+#### M06.7 — Rendering Integration & Final Acceptance (completed)
+
+Integration review of the M06.1–M06.6 contracts (CPU/Vulkan
+parity, native presentation, transforms/clipping, retained
+rendering and damage, GPU ownership, vector coverage,
+typography/glyph caching, layers/effects, Android lifecycle)
+with no new architecture. Confirmed integration defects
+corrected: system font discovery existed but no launch site
+ever called it, leaving the cross-font fallback chain empty
+in real apps (TYP-21; now wired at desktop and Android launch
+sites, verified on device); the Android host crate is
+Clippy-clean under `-D warnings` without suppressions
+(dead-code and late-init fixes, test module reordered); the
+glyph-atlas retirement safety comment now states the actual
+fence-wait guarantee (all frame slots waited before prepare)
+behind text-set freeing. Documented without code change in
+this acceptance phase: Linux event-loop edge spins at
+fd>=1024 / overdue periodic grids (RT-25), the
+`attach_native` stale-surface suspicion (RT-26), and the
+16-face sorted discovery cap that can still miss symbol
+fonts. Functional acceptance: Gallery screens rendered
+headlessly on CPU and Vulkan (Linux), and one representative
+on-device session with the existing validation package
+(native Vulkan presentation, reactive updates, navigation,
+IME commit, system Back, HOME/HOT-resume, scrolling,
+transforms/shadows/clipping and effects on the Gallery,
+idle at ~0% CPU, APK update + fingerprint reuse without
+duplicate installs; the pre-existing
+`debug.kairux.backend=gpu` override was recorded, so Auto
+selection is not claimed from this session). Final regression
+(one comprehensive pass): default workspace 862 passed /
+0 failed, Vulkan-feature workspace 910 passed / 0 failed,
+all-targets checks and strict Clippy clean in both profiles,
+release build clean in both profiles, Khronos validation
+layer run on RADV hardware with zero validation errors
+(19/19 GPU tests), and Rust 1.88 checks plus library tests
+clean. Deferred capabilities (tiled vector rasterization,
+segment replay, full shaping/bidi, variable fonts,
+predictive Back, multiline TextField, full APK fingerprint)
+remain future work, not acceptance blockers. Distribution
+unchanged (`0.0.2`, pinned revision).
+
 #### M06.6 — Practical Rendering Optimization (completed)
 
 Confirmed rendering defects fixed with the existing architecture:

@@ -110,6 +110,9 @@ register as audited; resolution status lives in the table's Status column.
 | REN-19 | Rendering | P3 | **Fixed in M06.6** (offset change invalidates persistent target) | M06 | `set_present_offset` leaves stale persistent placement |
 | RT-23 | Runtime/Android | P2 | **Fixed in M06.6** (bounded vsync re-arm after tick errors) | M06 | `on_frame` tick error permanently stops the vsync chain |
 | RT-24 | Runtime/Android | P2 | **Fixed in M06.6** (suspended resize merges Rebuild; resume rebuilds pending root) | M06 | Resize while suspended presents the pre-resize root at the new size |
+| RT-25 | Runtime/Linux | P3 | Confirmed logic, documented limitation (M06.7 review; exceptional triggers) | M10 | X11 `select` fd>=1024 spin/missed wake; overdue-grid spin for no-change periodic apps |
+| RT-26 | Runtime/Android | P3 | Suspicion (driver/OS-sequence dependent; no reproduction in M06.7) | M10 | `attach_native` ignores a new window while a swapchain exists |
+| TYP-21 | Typography | P2 | **Fixed in M06.7** (discovery wired at launch sites) | M06 | System font discovery exists but no host/runtime ever called it; fallback chain empty in real apps |
 | TYP-01 | Typography | P1 | **Fixed in M06.5** (ordered cross-font fallback chain + `.notdef` endpoint) | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
 | TYP-02 | Typography | P2 | Partially resolved in M06.5 (GSUB `liga` subset; other lookups/mark attachment pending) | M06 | No shaping engine (GSUB absent) |
 | TYP-03 | Typography | P3 | **Fixed in M06.5** (per-font pair cache in ParsedFont) | M06 | Kerning subset rescanned per pair |
@@ -431,6 +434,14 @@ success), still gated by `request_frame`'s pending-work check and
 vsync-paced — never a CPU spin.
 
 **RT-24 — Suspended Android resize leaves a stale root (P2, confirmed, M06.6).**
+
+Update (M06.7): the Android host crate (excluded from the workspace)
+is now Clippy-clean under `-D warnings` on the Android target:
+dead `TouchTranslator::is_active` removed, test-only
+`active_pointer` gated to `#[cfg(test)]`, a late-init restructured
+and the test module moved after the entry point. No `allow`
+attributes were added; host unit tests compile for the Android
+target (`--all-targets`) but cannot run natively (Android FFI).
 Location: `lib/src/runtime/viewport.rs` `after_resize` merged only
 `Paint` while suspended, and the host resume path rendered without
 rebuilding. The root had been built against the old viewport
@@ -438,6 +449,41 @@ rebuilding. The root had been built against the old viewport
 that stale root measured at the new size. Fix: suspended geometry
 changes merge `Rebuild` (deferred, applied by the resume flush), and
 `render_for_present` rebuilds first when a Rebuild is pending.
+
+**RT-25 — Linux event-loop edge spins (P3, confirmed logic, M06.7).**
+Location: `platforms/linux/mod.rs` `wait_for_x_input` returns `Ok(())`
+immediately when the X fd is >= FD_SETSIZE (1024) — the caller loops
+without blocking (spin) and the wake fd is filtered out of the set
+(missed async wakeups). Separately, an overdue periodic grid whose
+due tick renders nothing never calls `note_frame`, so `frame_wait`
+stays `Some(ZERO)` and the loop ticks at full CPU. Pure static idle
+is unaffected (indefinite `select`). Both triggers are exceptional
+(fd exhaustion; opt-in periodic ticks with no-change reports);
+recorded as documented limitations for the platform phase (M10),
+not changed during rendering acceptance.
+
+**RT-26 — `attach_native` stale-surface suspicion (P3, suspicion, M06.7).**
+Location: `backend/gpu/mod.rs` returns success immediately when a
+swapchain already exists, ignoring a newly supplied window. Harm
+requires `windowCreated` to arrive without a preceding
+`windowDestroyed` clear, which the observed Android lifecycle did
+not produce across M06.1–M06.7 device sessions. Left as a documented
+suspicion; no reproduction available.
+
+**TYP-21 — System font discovery unwired (P2, confirmed, fixed M06.7).**
+Location: `FontManager::discover_system_fonts` had no production
+caller (only its unit test); `Frame`/`Runtime` create the manager
+with builtins only, so the M06.5 cross-font fallback chain was empty
+in every real app and non-Roboto glyphs rendered `.notdef` despite
+system fonts being present (Linux dirs and Android `/system/fonts`).
+Fix: hosts call discovery once at real launch sites (desktop
+`run_with_config` and `--ppm` export in `lib/src/app.rs`; Android
+`install()` in the host), never inside `Runtime::new` (tests stay
+filesystem-independent). Verified on device: 16 fonts registered,
+combining marks that previously tofu now resolve through fallback.
+Remaining bound: registration stops at 16 parseable faces in sorted
+path order, so symbol fonts (e.g. U+2713 on the test device) may
+still miss — coverage-aware selection is future work.
 
 ### Layout
 

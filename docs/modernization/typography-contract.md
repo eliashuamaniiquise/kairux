@@ -28,13 +28,22 @@ claimed.
   family, with the built-in Roboto faces (5) plus registered
   and system-discovered faces.
 - When the primary font cannot map a character, shaping walks
-  the ordered fallback chain (`register_fallback`,
-  `discover_system_fonts`) per character and stamps each
+  the ordered fallback chain per character and stamps each
   positioned glyph with its supplying `font_id`; CPU and GPU
   rasterize per-glyph fonts through the same glyph cache
   (keyed by font, glyph, size, quality, subpixel, hinting).
   Characters mapped by no font render the primary `.notdef`
   (gid 0) — layout never fails for a missing glyph.
+- System-font discovery (`discover_system_fonts`, up to 16
+  parseable faces in sorted path order) is wired at the real
+  launch sites since M06.7: desktop `run_with_config` and the
+  `--ppm` export, and the Android host `install()`. It is
+  deliberately not called from `Runtime::new`, so unit tests
+  stay filesystem-independent. Because selection stops at the
+  first 16 parseable faces, symbol fonts may still miss on
+  some systems (observed on Android: combining marks resolve,
+  U+2713 remains `.notdef`); coverage-aware selection is
+  future work.
 - Kerning is never applied across a font switch.
 - Font formats: glyf-outline TrueType (sfnt `0x00010000`)
   with cmap formats 4/12 only. CFF/OTTO, TTC collections and
