@@ -540,10 +540,16 @@ pub struct Frame {
     /// is transformed, since layout-space damage rects cannot
     /// bound transformed pixels safely.
     prev_had_transform: bool,
-    /// Retained owned DisplayList + its plan key (06C):
+    /// Retained-frame accounting + its plan key (06C):
     /// (layout hash, paint hash, font generation,
     /// pressed hash, scroll hash) of the last executed frame.
-    prev_owned: Vec<super::commands::OwnedDrawCommand>,
+    /// KPA-06A: only the (count, estimated bytes) scalars are
+    /// kept — the owned command clone they used to summarize
+    /// had no execution consumer (reuse keeps backend pixels,
+    /// partial executes from the fresh list), so retaining it
+    /// only duplicated payloads every executed frame.
+    prev_retained_commands: usize,
+    prev_retained_bytes: usize,
     prev_paint_key: Option<(u64, u64, u64, u64, u64, u8)>,
     /// Command count of the last executed frame (valid even
     /// when retention was evicted by the byte budget).
@@ -682,7 +688,8 @@ impl Frame {
         self.strict_gpu = false;
         self.auto_resolved_cpu = true;
         self.backend_reason = "auto-fallback-unsupported";
-        self.prev_owned.clear();
+        self.prev_retained_commands = 0;
+        self.prev_retained_bytes = 0;
         self.prev_paint_key = None;
         self.prev_draw_commands = 0;
         self.prev_bounds.clear();
@@ -718,7 +725,8 @@ impl Frame {
             layout_cache_enabled: true,
             prev_bounds: std::collections::HashMap::new(),
             prev_had_transform: false,
-            prev_owned: Vec::new(),
+            prev_retained_commands: 0,
+            prev_retained_bytes: 0,
             prev_paint_key: None,
             prev_draw_commands: 0,
             retained_evictions: 0,
@@ -974,7 +982,8 @@ impl Frame {
     pub fn invalidate_incremental_caches(&mut self) {
         self.layout_cache.clear();
         self.prev_bounds.clear();
-        self.prev_owned.clear();
+        self.prev_retained_commands = 0;
+        self.prev_retained_bytes = 0;
         self.prev_paint_key = None;
         self.prev_scroll_offsets.clear();
     }
@@ -1110,11 +1119,7 @@ impl Frame {
             && !self.backend.has_deferred_error()
             && self.backend.retains_frame();
         if can_reuse {
-            let retained_bytes: usize = self
-                .prev_owned
-                .iter()
-                .map(super::commands::OwnedDrawCommand::retained_bytes)
-                .sum();
+            let retained_bytes: usize = self.prev_retained_bytes;
             self.last_stats = FrameStats {
                 frame_id,
                 total_duration: total_started.elapsed(),
@@ -1136,7 +1141,7 @@ impl Frame {
                 requested_plan: "reuse",
                 executed_plan: "reuse",
                 fallback_reason: "none",
-                retained_commands: self.prev_owned.len(),
+                retained_commands: self.prev_retained_commands,
                 retained_bytes,
                 retained_evictions: self.retained_evictions,
                 render_target_generation: self.backend.render_target_generation(),
@@ -1387,17 +1392,15 @@ impl Frame {
                 .map(super::commands::borrowed_retained_bytes)
                 .sum();
             if list.len() <= MAX_RETAINED_COMMANDS && estimated_bytes <= MAX_RETAINED_BYTES {
-                self.prev_owned = list
-                    .commands()
-                    .iter()
-                    .map(super::commands::OwnedDrawCommand::from_borrowed)
-                    .collect();
+                self.prev_retained_commands = list.len();
+                self.prev_retained_bytes = estimated_bytes;
                 self.prev_paint_key = Some(paint_key);
             } else {
-                if self.prev_paint_key.is_some() || !self.prev_owned.is_empty() {
+                if self.prev_paint_key.is_some() || self.prev_retained_commands > 0 {
                     self.retained_evictions += 1;
                 }
-                self.prev_owned.clear();
+                self.prev_retained_commands = 0;
+                self.prev_retained_bytes = 0;
                 self.prev_paint_key = None;
             }
         }
@@ -1457,12 +1460,8 @@ impl Frame {
             reused_frame: false,
             commands_reused: 0,
             commands_executed,
-            retained_commands: self.prev_owned.len(),
-            retained_bytes: self
-                .prev_owned
-                .iter()
-                .map(super::commands::OwnedDrawCommand::retained_bytes)
-                .sum(),
+            retained_commands: self.prev_retained_commands,
+            retained_bytes: self.prev_retained_bytes,
             requested_plan,
             executed_plan,
             commands_scanned: list.len(),
