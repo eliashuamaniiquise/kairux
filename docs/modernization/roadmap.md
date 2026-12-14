@@ -549,6 +549,37 @@ itself is linear along the changed path once entries hit).
 Struct sizes measured (View 640 B dominates per-node cost;
 no representation change justified by current evidence).
 
+##### KPA-03 — Own Persistent Incremental Layout Architecture (completed)
+
+Structural duplication eliminated in the layout cache:
+skeletons are now shared (`Arc<CachedLayout>` children)
+and capture reuses already-inserted child skeletons by key
+instead of re-cloning whole subtrees per entry — unique
+retained skeleton memory is linear in tree size, and parent
+capture is O(own node) amortized. Subtree layout hashes are
+memoized bottom-up (`View::subtree_layout_hashes`, one O(n)
+pass per top-level measure with the identical own-field
+coverage as the streaming `layout_hash`, whose values are
+unchanged) instead of re-hashing every subtree at every
+ancestor. Retention bounds from KPA-01B are retained
+(<=16384 entries, <=64 MiB estimated; accounting now counts
+uniquely-owned bytes — shared descendants are not counted
+per parent). Measured on the KPA-01B workloads (release):
+flat 10000 localized layout 52.6 ms (pre-KPA-01B) -> 5.3 ms
+(post-bounds) -> ~5.8-6.3 ms with sharing+hash memoization
+(restore clones and the hash pass now dominate; unchanged
+10000-node walk ~4-6 ms lies in skeleton restore, tracked
+as future work below); deep-1000 alternating variants
+139 ms -> **0.51 ms**; deep-1000 unchanged ~0.42 ms.
+Remaining structural costs recorded for follow-ups: skeleton
+restore still materializes a fresh Layout tree per hit
+(text-position clones included), and deep-chain capture
+still walks subtrees on misses — Arc-shared positions and
+measure-time skeleton return are the natural KPA-03b steps
+if profiles demand them. KPA-02 (reactive runtime) evidence
+from KPA-01B stands: damage-proportional repaint already,
+hashing walk is the flat-tree floor.
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan

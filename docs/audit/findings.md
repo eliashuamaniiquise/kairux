@@ -602,6 +602,15 @@ eviction, which fixes the wide-tree cliff (10k rows:
 52.6 -> 5.3 ms) while bounding deep-tree retention; shared
 skeleton arcs + hash memoization are the recorded KPA-03
 structural fix, not done here.
+
+Update (KPA-03): both structural fixes landed — skeletons are
+`Arc`-shared (capture reuses inserted child skeletons by key;
+unique retention is linear) and subtree hashes are memoized
+bottom-up per measure. Deep-1000 alternating variants:
+139 ms -> 0.51 ms. Remaining: restore still materializes
+fresh Layout nodes with cloned text positions per hit
+(~4-6 ms at 10k unchanged nodes) — Arc-shared positions /
+measure-time skeleton return are the recorded follow-up.
 `layout.rs:143` hashes per node; `layout_hash` recurses whole subtrees
 (`core/view.rs:350-468`) with fresh hashers per node. Root hit still O(n);
 frame adds two more full walks. Fix: hash once at construction/memoize.
