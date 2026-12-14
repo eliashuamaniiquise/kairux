@@ -4,7 +4,8 @@ use super::style::{
     ComponentStyle, ControlState, DefaultTextFieldTemplate, ResolvedStyle, TextFieldParts,
     TextFieldTemplate, state_style,
 };
-use super::{Widget, WidgetKey};
+use super::style::DANGER_BACKGROUND;
+use super::{Icon, IconGlyph, Text, Widget, WidgetKey};
 use crate::editing::{EditCommand, EditEvent, TextEditingController};
 use crate::{ButtonId, Color, Content, FontFamily, TextStyle, View};
 
@@ -13,6 +14,66 @@ const PLACEHOLDER: Color = Color(150, 150, 155);
 const SELECTION: Color = Color(170, 205, 255);
 const CURSOR: Color = Color(30, 100, 220);
 const DISABLED: Color = Color(170, 170, 175);
+const SUPPORTING: Color = Color(100, 100, 108);
+const ICON_TINT: Color = Color(110, 110, 115);
+
+/// When a field's validator runs for display (M07.3).
+/// `OnBlur` (default): errors appear after the field loses
+/// focus (touched) and then track the text live. `OnSubmit`:
+/// errors appear after a submit attempt (Enter in the
+/// field, or `TextFieldState::request_validation`).
+/// `Immediate`: always. Clearing is automatic in every
+/// mode: the error recomputes from the current text on
+/// each build, so fixing the value clears it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ValidationTiming {
+    Immediate,
+    #[default]
+    OnBlur,
+    OnSubmit,
+}
+
+/// A synchronous field validator: `Some(message)` is the
+/// error to show, `None` is valid. Application-owned
+/// business rules stay outside the widget; validators are
+/// pure functions of the text.
+pub type FormValidator = Box<dyn Fn(&str) -> Option<String> + Send>;
+
+/// Validator: the (trimmed) text must be non-empty.
+pub fn required_validator(message: impl Into<String>) -> FormValidator {
+    let message = message.into();
+    Box::new(move |text: &str| {
+        if text.trim().is_empty() {
+            Some(message.clone())
+        } else {
+            None
+        }
+    })
+}
+
+/// Validator: the text must hold at least `min` characters.
+pub fn min_length_validator(min: usize, message: impl Into<String>) -> FormValidator {
+    let message = message.into();
+    Box::new(move |text: &str| {
+        if text.chars().count() < min {
+            Some(message.clone())
+        } else {
+            None
+        }
+    })
+}
+
+/// Validator: the text must hold at most `max` characters.
+pub fn max_length_validator(max: usize, message: impl Into<String>) -> FormValidator {
+    let message = message.into();
+    Box::new(move |text: &str| {
+        if text.chars().count() > max {
+            Some(message.clone())
+        } else {
+            None
+        }
+    })
+}
 
 /// Estado local de un `TextField`: el controlador (fuente
 /// única del contenido) más el desplazamiento horizontal
@@ -40,6 +101,14 @@ pub struct TextFieldState {
     /// The controller text always satisfies this mode's
     /// sanitization policy (TYP-09 boundary).
     multiline: bool,
+    /// The field has lost focus at least once (OnBlur
+    /// validation timing).
+    touched: bool,
+    was_focused: bool,
+    /// A submit attempt was requested (OnSubmit timing):
+    /// Enter in a single-line field or an explicit
+    /// `request_validation` call.
+    validation_requested: bool,
 }
 
 impl TextFieldState {
@@ -54,6 +123,9 @@ impl TextFieldState {
             enabled,
             readonly,
             multiline: false,
+            touched: false,
+            was_focused: false,
+            validation_requested: false,
         }
     }
 
@@ -133,6 +205,22 @@ impl TextFieldState {
     pub fn is_readonly(&self) -> bool {
         self.readonly
     }
+
+    pub fn touched(&self) -> bool {
+        self.touched
+    }
+
+    pub fn validation_requested(&self) -> bool {
+        self.validation_requested
+    }
+
+    /// Records a submit attempt for `OnSubmit` validation
+    /// timing. Returns whether the flag changed.
+    pub fn request_validation(&mut self) -> bool {
+        let changed = !self.validation_requested;
+        self.validation_requested = true;
+        changed
+    }
     pub fn sync_flags(&mut self, enabled: bool, readonly: bool) {
         self.enabled = enabled;
         self.readonly = readonly;
@@ -189,6 +277,15 @@ pub struct TextField {
     multiline: bool,
     min_lines: usize,
     max_lines: usize,
+    label_text: Option<String>,
+    supporting_text: Option<String>,
+    error_controlled: bool,
+    error_value: Option<String>,
+    required: bool,
+    leading_icon: Option<IconGlyph>,
+    trailing_icon: Option<IconGlyph>,
+    validator: Option<FormValidator>,
+    validation_timing: ValidationTiming,
     label_view: Option<View>,
     helper_view: Option<View>,
     prefix_view: Option<View>,
@@ -220,6 +317,15 @@ impl TextField {
             multiline: false,
             min_lines: 0,
             max_lines: 0,
+            label_text: None,
+            supporting_text: None,
+            error_controlled: false,
+            error_value: None,
+            required: false,
+            leading_icon: None,
+            trailing_icon: None,
+            validator: None,
+            validation_timing: ValidationTiming::OnBlur,
             label_view: None,
             helper_view: None,
             prefix_view: None,
@@ -370,6 +476,79 @@ impl TextField {
         self
     }
 
+    /// Text label above the field (convenience over the
+    /// `label` widget slot; an explicit `label` widget
+    /// wins when both are set). With `required(true)` the
+    /// label gains an asterisk marker.
+    pub fn label_text(mut self, label: impl Into<String>) -> Self {
+        self.label_text = Some(label.into());
+        self
+    }
+
+    /// Supporting text below the field. Replaced by the
+    /// error text while an error is displayed.
+    pub fn supporting_text(mut self, text: impl Into<String>) -> Self {
+        self.supporting_text = Some(text.into());
+        self
+    }
+
+    /// Controlled error: `Some` always displays (and wins
+    /// over the validator); `None` displays nothing and
+    /// also suppresses the validator. The application owns
+    /// clearing it (e.g. on submit, from form state).
+    pub fn error(mut self, error: Option<String>) -> Self {
+        self.error_controlled = true;
+        self.error_value = error;
+        self
+    }
+
+    /// Controlled error text (shorthand for `error(Some(..))`).
+    pub fn error_text(mut self, text: impl Into<String>) -> Self {
+        self.error_controlled = true;
+        self.error_value = Some(text.into());
+        self
+    }
+
+    /// Marks the field required: an asterisk is appended
+    /// to the label. Pair with `required_validator` (or a
+    /// controlled `error`) for the validation message.
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
+    }
+
+    /// Leading icon from the catalog, tinted from the
+    /// theme. An explicit `prefix` widget wins over it.
+    pub fn leading_icon(mut self, glyph: IconGlyph) -> Self {
+        self.leading_icon = Some(glyph);
+        self
+    }
+
+    /// Trailing icon from the catalog, tinted from the
+    /// theme. An explicit `suffix` widget wins over it.
+    pub fn trailing_icon(mut self, glyph: IconGlyph) -> Self {
+        self.trailing_icon = Some(glyph);
+        self
+    }
+
+    /// Synchronous validator (see `FormValidator`). Runs
+    /// at build over the current text, so errors clear
+    /// themselves as soon as the value becomes valid.
+    pub fn validator(
+        mut self,
+        validator: impl Fn(&str) -> Option<String> + Send + 'static,
+    ) -> Self {
+        self.validator = Some(Box::new(validator));
+        self
+    }
+
+    /// When the validator's error becomes visible
+    /// (default `OnBlur`).
+    pub fn validation_timing(mut self, timing: ValidationTiming) -> Self {
+        self.validation_timing = timing;
+        self
+    }
+
     /// Visual structure template around the field. Focus
     /// registration, pointer capture, text bindings and the
     /// IME snapshot stay in this widget untouched.
@@ -385,6 +564,7 @@ impl TextField {
         let initial = self.initial.clone();
         let init_enabled = self.enabled;
         let init_readonly = self.readonly;
+        let focused = self.enabled && ctx.is_focused(&key);
         let state = ctx.state::<TextFieldState>(&key, || {
             TextFieldState::new_enabled(initial, init_enabled, init_readonly)
         });
@@ -402,16 +582,23 @@ impl TextField {
         let effective_max_lines = if multiline { self.max_lines } else { 0 };
         state.sync_mode(multiline);
         state.sync_flags(self.enabled, self.readonly);
-        let (text, selection, cursor_offset, scroll_x, scroll_y) = {
-            let controller = &state.controller;
-            (
-                controller.text().to_string(),
-                (controller.selection().start(), controller.selection().end()),
-                controller.cursor(),
-                state.scroll_x,
-                state.scroll_y,
-            )
-        };
+        if state.was_focused && !focused {
+            state.touched = true;
+        }
+        state.was_focused = focused;
+        let (text, selection, cursor_offset, scroll_x, scroll_y, touched, validation_requested) =
+            {
+                let controller = &state.controller;
+                (
+                    controller.text().to_string(),
+                    (controller.selection().start(), controller.selection().end()),
+                    controller.cursor(),
+                    state.scroll_x,
+                    state.scroll_y,
+                    state.touched,
+                    state.validation_requested,
+                )
+            };
         ctx.register_focus(&key, self.enabled, Some(self.button_id));
         ctx.set_cursor(
             self.button_id,
@@ -534,7 +721,6 @@ impl TextField {
             });
         }
 
-        let focused = self.enabled && ctx.is_focused(&key);
         let display = sanitize_for_mode(&text, multiline);
         let placeholder = self
             .placeholder
@@ -617,13 +803,116 @@ impl TextField {
         if let Some(label) = self.semantics_label.clone() {
             field_desc = field_desc.label(label);
         }
+        // Validation resolution (M07.3): controlled error
+        // wins; otherwise the validator shows per timing.
+        // The scheme has no error role yet, so errors use
+        // the shared danger color in every theme.
+        let validator_error = self
+            .validator
+            .as_ref()
+            .and_then(|validator| validator(&text))
+            .filter(|error| !error.is_empty());
+        let show_validator_error = match self.validation_timing {
+            ValidationTiming::Immediate => true,
+            ValidationTiming::OnBlur => touched,
+            ValidationTiming::OnSubmit => validation_requested,
+        };
+        let displayed_error = if self.error_controlled {
+            self.error_value.clone().filter(|error| !error.is_empty())
+        } else if show_validator_error {
+            validator_error
+        } else {
+            None
+        };
+        if let Some(description) = displayed_error
+            .clone()
+            .or_else(|| self.supporting_text.clone())
+        {
+            field_desc = field_desc.description(description);
+        }
         let field = modifiers.apply(view).semantics(field_desc);
+
+        let label_view = match (self.label_view, &self.label_text) {
+            (Some(view), _) => Some(if self.required {
+                super::Row::new()
+                    .spacing(2)
+                    .child(view)
+                    .child(Text::new("*").color(DANGER_BACKGROUND).build())
+                    .build()
+            } else {
+                view
+            }),
+            (None, Some(text)) => {
+                let label = if self.required {
+                    format!("{text} *")
+                } else {
+                    text.clone()
+                };
+                Some(
+                    Text::new(label)
+                        .style(if styled {
+                            theme.typography.body
+                        } else {
+                            self.style
+                        })
+                        .color(if styled {
+                            theme.colors.on_surface
+                        } else {
+                            TEXT_INK
+                        })
+                        .build(),
+                )
+            }
+            (None, None) => None,
+        };
+        let icon_color = if styled {
+            theme.colors.on_surface_variant
+        } else {
+            ICON_TINT
+        };
+        let prefix_view = self.prefix_view.or_else(|| {
+            self.leading_icon
+                .map(|glyph| Icon::new(glyph).size(20.0).color(icon_color).build())
+        });
+        let suffix_view = self.suffix_view.or_else(|| {
+            self.trailing_icon
+                .map(|glyph| Icon::new(glyph).size(20.0).color(icon_color).build())
+        });
+        let helper_view = if let Some(error) = &displayed_error {
+            Some(
+                Text::new(error.clone())
+                    .style(if styled {
+                        theme.typography.body
+                    } else {
+                        self.style
+                    })
+                    .color(DANGER_BACKGROUND)
+                    .build(),
+            )
+        } else if let Some(supporting) = &self.supporting_text {
+            Some(
+                Text::new(supporting.clone())
+                    .style(if styled {
+                        theme.typography.body
+                    } else {
+                        self.style
+                    })
+                    .color(if styled {
+                        theme.colors.on_surface_variant
+                    } else {
+                        SUPPORTING
+                    })
+                    .build(),
+            )
+        } else {
+            self.helper_view
+        };
         let parts = TextFieldParts {
-            label: self.label_view,
-            prefix: self.prefix_view,
+            label: label_view,
+            prefix: prefix_view,
             field,
-            suffix: self.suffix_view,
-            helper: self.helper_view,
+            suffix: suffix_view,
+            helper: helper_view,
         };
         match self.template {
             Some(template) => template.render(parts, &resolved),
@@ -820,10 +1109,19 @@ fn apply_edit_event(
             // command is a submit attempt (handled by the
             // caller through `validation_requested`; here it
             // edits nothing).
-            EditCommand::InsertNewline => (
-                multiline && !readonly && state.controller.insert_newline(),
-                "inserted newline",
-            ),
+            EditCommand::InsertNewline => {
+                if multiline {
+                    (
+                        !readonly && state.controller.insert_newline(),
+                        "inserted newline",
+                    )
+                } else {
+                    // Single-line Enter is a submit attempt:
+                    // it edits nothing but raises the flag
+                    // `OnSubmit` validation timing reads.
+                    (state.request_validation(), "validation requested")
+                }
+            }
             EditCommand::Delete => (
                 !readonly && state.controller.delete_forward(),
                 "delete forward",
@@ -1037,6 +1335,20 @@ mod tests {
         assert!(state.is_multiline());
         // Offset 5 (after 'c') maps past the collapsed CRLF.
         assert_eq!(state.controller().cursor(), 4);
+    }
+
+    #[test]
+    fn validator_helpers_match_contract() {
+        let required = required_validator("Required");
+        assert_eq!(required("").as_deref(), Some("Required"));
+        assert_eq!(required("   ").as_deref(), Some("Required"));
+        assert_eq!(required(" x "), None);
+        let min = min_length_validator(3, "Too short");
+        assert_eq!(min("ab").as_deref(), Some("Too short"));
+        assert_eq!(min("abc"), None);
+        let max = max_length_validator(2, "Too long");
+        assert_eq!(max("abc").as_deref(), Some("Too long"));
+        assert_eq!(max("ab"), None);
     }
 
     #[test]

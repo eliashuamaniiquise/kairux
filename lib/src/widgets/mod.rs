@@ -280,7 +280,8 @@ pub use icon::{Icon, IconButton, IconGlyph};
 pub use surface::{Surface, SurfaceTone};
 pub use image::{Image, RgbImage};
 pub use textfield::{
-    TextField, TextFieldState, sanitize, sanitize_for_mode, sanitize_multiline,
+    FormValidator, TextField, TextFieldState, ValidationTiming, max_length_validator,
+    min_length_validator, required_validator, sanitize, sanitize_for_mode, sanitize_multiline,
 };
 
 /// Contenedor decorable con los modificadores de View.
