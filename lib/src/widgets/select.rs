@@ -1,7 +1,7 @@
 //! Select (M07.3): a field button plus a popup option panel
 //! composed through the existing overlay host (`OverlayView`
-//! with `OverlayKind::PopupMenu`): placement clamps/flips
-//! inside the viewport, the modal barrier dismisses, and
+//! with `OverlayKind::PopupMenu`): placement clamps inside
+//! the viewport, the modal barrier dismisses, and
 //! Back/Escape close through `bind_back`. No second popup
 //! manager. Option buttons own sequential ids starting at
 //! `first_option_button_id` (the caller reserves the range,
@@ -9,12 +9,21 @@
 //! id through the normal dispatch, so applications receive
 //! selection events at `Application::on_click` and can read
 //! the result from `SelectState`.
+//!
+//! Placement note: overlay children paint and hit-test
+//! inside the host node bounds, so while open the select
+//! reserves the panel height in its own layout (the panel
+//! floats over that reserved area, siblings below shift
+//! down). The barrier therefore covers the select rect:
+//! taps inside it (outside the panel) dismiss; taps on
+//! siblings below interact normally and leave the panel
+//! open until toggle, Back/Escape or a pick closes it.
 
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, StatefulWidget};
 use super::style::{ComponentVariant, ControlState, DANGER_BACKGROUND};
 use super::{
-    Button, Column, Expanded, Icon, IconGlyph, OverlayKind, OverlayView, Row, Surface,
+    Button, Column, Expanded, Icon, IconGlyph, OverlayKind, OverlayView, Row, SizedBox, Surface,
     SurfaceTone, Text, VerticalScroll, Widget, WidgetKey, overlay_host,
 };
 use crate::runtime::{KeyChord, KeyCode};
@@ -23,8 +32,11 @@ use crate::{ButtonId, ScrollId, View};
 /// Maximum option rows shown before the panel scrolls
 /// internally.
 const MAX_VISIBLE_OPTIONS: usize = 6;
-/// Approximate option row height in logical px (panel cap).
-const OPTION_ROW_PX: usize = 42;
+/// Approximate option row height in logical px (panel cap
+/// and reserved-height estimate; buttons measure taller
+/// than 42 with touch-target minimums, so the reserve adds
+/// slack on top of this estimate).
+const OPTION_ROW_PX: usize = 48;
 
 /// One selectable option.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -499,6 +511,14 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             );
         }
         column = column.child(field_view);
+        // Reserve the panel height in this node bounds
+        // while open (see the module placement note): the
+        // overlay panel floats over this blank area.
+        if open && enabled {
+            let rows = options.len().min(MAX_VISIBLE_OPTIONS);
+            let reserve = rows * OPTION_ROW_PX + 16;
+            column = column.child(SizedBox::new().height(reserve));
+        }
         if let Some(error) = &self.error_value {
             column = column.child(
                 Text::new(error.clone())
