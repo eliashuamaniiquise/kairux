@@ -18,9 +18,9 @@ APK="${1:-$REPO_ROOT/target/android/kairux-android-probe.apk}"
 SERIAL="${2:-}"
 PACKAGE="${3:-}"
 
-command -v adb >/dev/null 2>&1 || { echo "install-android: falta adb en PATH" >&2; exit 1; }
+command -v adb >/dev/null 2>&1 || { echo "install-android: adb is missing from PATH" >&2; exit 1; }
 [ "$APK" = "--select" ] || [ -f "$APK" ] || {
-    echo "install-android: no existe '$APK' (ejecuta antes platforms/android/build.sh)" >&2
+    echo "install-android: APK not found at '$APK'. Run platforms/android/build.sh first." >&2
     exit 1
 }
 
@@ -48,7 +48,7 @@ if [ -n "$SERIAL" ]; then
     case " $candidates " in
         *" $SERIAL "*) ;;
         *)
-            echo "install-android: '$SERIAL' no es un dispositivo físico autorizado detectado" >&2
+            echo "install-android: Authorized physical device '$SERIAL' was not found" >&2
             adb devices -l >&2
             exit 1
             ;;
@@ -58,9 +58,9 @@ else
     set -- $candidates
     if [ "$#" -ne 1 ]; then
         if [ "$#" -eq 0 ]; then
-            echo "install-android: no hay un teléfono físico conectado y autorizado" >&2
+            echo "install-android: No authorized physical Android device is connected" >&2
         else
-            echo "install-android: hay varios dispositivos físicos; elige uno por su serial" >&2
+            echo "install-android: Multiple physical devices are connected. Select one by serial." >&2
         fi
         printf '%s\n' "$devices" >&2
         exit 1
@@ -69,13 +69,13 @@ else
 fi
 
 [ "$(adb -s "$SERIAL" get-state)" = "device" ] \
-    || { echo "install-android: el dispositivo $SERIAL no está en estado 'device'" >&2; exit 1; }
+    || { echo "install-android: Device $SERIAL is not in the 'device' state" >&2; exit 1; }
 
 if [ "$APK" = "--select" ] || [ -n "$PACKAGE" ]; then
     abis="$(adb -s "$SERIAL" shell getprop ro.product.cpu.abilist | tr -d '\r')"
     case ",$abis," in
         *,arm64-v8a,*) ;;
-        *) echo "install-android: el teléfono $SERIAL no admite el APK ARM64 ($abis)" >&2; exit 1 ;;
+        *) echo "install-android: Device $SERIAL does not support the ARM64 APK ($abis)" >&2; exit 1 ;;
     esac
 fi
 
@@ -85,22 +85,56 @@ if [ "$APK" = "--select" ]; then
 fi
 
 if [ -n "$PACKAGE" ] && ! [[ "$PACKAGE" =~ ^[[:alpha:]][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$ ]]; then
-    echo "install-android: identificador de paquete inválido: $PACKAGE" >&2
+    echo "install-android: Invalid package ID: $PACKAGE" >&2
     exit 1
 fi
 
-echo "Instalando $APK en $SERIAL ..."
+echo "Installing $APK on $SERIAL…"
 if [ -z "$PACKAGE" ]; then
     adb -s "$SERIAL" install -r "$APK"
-    echo "Instalado. Para abrir una app Kairux: adb -s $SERIAL shell am start -W -n <paquete>/org.kairux.host.ImeActivity"
+    echo "Installed. To launch a Kairux app: adb -s $SERIAL shell am start -W -n <package>/org.kairux.host.ImeActivity"
     exit 0
 fi
 
-adb -s "$SERIAL" install --no-incremental -r "$APK"
-echo "Abriendo $PACKAGE en $SERIAL ..."
+# Reuse the installed application when its compiled content is
+# unchanged (M06.4.1): compare the dex + native library hashes
+# of the APK about to install against the installed base.apk.
+# Zip metadata alone would differ on every repackaging, so the
+# fingerprint intentionally covers only compiled content. Any
+# failure to fingerprint falls back to a normal -r update,
+# which preserves app data and signing identity.
+apk_fingerprint() {
+    command -v unzip >/dev/null 2>&1 || return 1
+    local fp
+    fp="$({ unzip -p "$1" classes.dex 2>/dev/null; unzip -p "$1" "lib/arm64-v8a/libkairux_android_host.so" 2>/dev/null; } | sha256sum | cut -d' ' -f1)"
+    [ -n "$fp" ] || return 1
+    printf '%s\n' "$fp"
+}
+
+installed_fingerprint() {
+    local remote_path tmpdir fp
+    remote_path="$(adb -s "$SERIAL" shell pm path "$PACKAGE" 2>/dev/null | head -n 1 | tr -d '\r' | sed 's/^package://')"
+    [ -n "$remote_path" ] || return 1
+    tmpdir="$(mktemp -d)"
+    if adb -s "$SERIAL" pull "$remote_path" "$tmpdir/base.apk" >/dev/null 2>&1; then
+        fp="$(apk_fingerprint "$tmpdir/base.apk" || true)"
+    fi
+    rm -rf "$tmpdir"
+    [ -n "${fp:-}" ] || return 1
+    printf '%s\n' "$fp"
+}
+
+LOCAL_FP="$(apk_fingerprint "$APK" || true)"
+INSTALLED_FP="$(installed_fingerprint || true)"
+if [ -n "$LOCAL_FP" ] && [ "$LOCAL_FP" = "$INSTALLED_FP" ]; then
+    echo "Installed APK content is unchanged; reusing $PACKAGE on $SERIAL"
+else
+    adb -s "$SERIAL" install --no-incremental -r "$APK"
+fi
+echo "Launching $PACKAGE on $SERIAL…"
 launch="$(adb -s "$SERIAL" shell am start -W -n "$PACKAGE/org.kairux.host.ImeActivity" 2>&1)" || {
     printf '%s\n' "$launch" >&2
     exit 1
 }
 printf '%s\n' "$launch"
-grep -q '^Status: ok' <<< "$launch" || { echo "install-android: no se pudo abrir $PACKAGE" >&2; exit 1; }
+grep -q '^Status: ok' <<< "$launch" || { echo "install-android: Could not launch $PACKAGE" >&2; exit 1; }
