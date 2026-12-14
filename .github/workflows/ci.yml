@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install the X11 development library (linked by tests)
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -47,6 +49,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install the X11 development library (linked by tests)
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev
       - uses: dtolnay/rust-toolchain@1.88
       - name: Check and test on the declared minimum Rust version
         run: |
