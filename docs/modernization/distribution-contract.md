@@ -162,6 +162,54 @@ works mechanically (instrumented build, training run,
 measurable gain here, and a machine-specific profile must
 never become the universal default.
 
+## Android manifest contract (M06.9E)
+
+One canonical secure-defaults contract is shared by the
+framework host/probe manifests and every CLI-generated
+application manifest. `kairux build/run` only synchronizes
+package, version and label from `kairux.toml`; the generated
+`android/AndroidManifest.xml` (and
+`android/res/xml/data_extraction_rules.xml`) are owned by the
+application project — edit them there for app-specific
+needs (extra components, permissions an app truly requires,
+network security config). Secure defaults:
+
+| Attribute | Default | Rationale |
+|---|---|---|
+| `android:allowBackup` | `false` | No cloud backup of app data (pre-API-31 behavior made explicit). |
+| `android:dataExtractionRules` | `@xml/data_extraction_rules` excluding `root` for both cloud-backup and device-transfer | On targetSdk 31+, `allowBackup=false` alone does not stop device-to-device transfer on all OEMs; the rules file disables both modes entirely. |
+| `android:debuggable` | `false` | Release packaging; debug builds through `build.sh run` pass aapt2 `--debug-mode` and stay debuggable without weakening release manifests. |
+| `android:usesCleartextTraffic` | `false` | No cleartext HTTP by default; apps needing it opt in explicitly in their own manifest/network-security config. Debug networking is unaffected for apps that declare it. |
+| Permissions | none | Framework/CLI apps require none by default (no network, storage, or device APIs beyond the window itself). |
+| Launcher activity | `exported=true`, `launchMode="singleTask"`, MAIN/LAUNCHER only | Required for reinstall/launch behavior on targetSdk 31+; no other exported components, services, receivers or providers. Incoming intents beyond the launcher are never solicited. |
+| `uses-sdk` | minSdk 33 / targetSdk 33 | See SDK decision below. |
+
+Framework standalone builds (`build.sh host|probe`) compile
+the crate-local `res/` (canonical
+`data_extraction_rules.xml`); project builds use the
+project's `android/res/` (project wins; never both, to avoid
+duplicate resource definitions).
+
+SDK decision (deferred upgrade): compileSdk already tracks
+the installed SDK (35 default). Raising targetSdk 33 -> 35
+was evaluated against official Android 15 behavior changes
+and deferred: enforced edge-to-edge changes window/content-
+rect semantics for `NativeActivity` in ways that require an
+Android 15 physical device to validate (project policy
+forbids emulators for mobile validation; the authorized
+device runs Android 13), and 16 KB page-size generation
+likewise lacks a validation device here. This is unrelated
+to Google Play's target requirements. Developers with
+suitable hardware can raise it today via
+`KAIRUX_ANDROID_TARGET_SDK` (and the manifest declaration).
+
+CLI cache integrity (companion contract, kairux-cli
+`811a190`): the managed revision cache is reused only when
+its working tree is clean (see findings H-05 for the exact
+checks and residual same-user race limitation). Explicit
+`KAIRUX_ROOT` checkouts remain the trusted local-development
+mode and are not integrity-checked.
+
 ## Publication sequence (owner-authorized)
 
 Publication is blocked on explicit owner authorization. The safe

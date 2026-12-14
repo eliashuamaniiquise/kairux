@@ -763,6 +763,45 @@ authorization for kairux-cli. Framework-level M06.9 acceptance
 is granted; complete framework+CLI distribution acceptance
 awaits the authorized CLI corrections. M07 not started.
 
+##### M06.9E — Android Manifest Consolidation & Security (completed)
+
+Owner-authorized cross-repository increment closing H-05 and
+consolidating the Android manifest contract (framework
+`24b8685` + docs here; kairux-cli `811a190`). All manifests
+(framework host/probe and the CLI template) now share secure
+defaults: backup and device transfer fully disabled
+(`allowBackup=false` + `dataExtractionRules` excluding
+`root`), `debuggable=false` (debug builds stay debuggable
+via build.sh `--debug-mode`), `usesCleartextTraffic=false`,
+no permissions, launcher-only exported `singleTask`
+activity, identical `data_extraction_rules.xml` shipped by
+both repos (build.sh compiles standalone crate `res/` for
+host/probe; projects use their own `android/res/`). The CLI
+managed framework cache now verifies working-tree integrity
+(clean git status, no custom hooks/fsmonitor, real `.git`,
+regular-file `build.sh`) on every reuse and after clone,
+failing closed with an actionable error; explicit
+`KAIRUX_ROOT` remains the trusted local mode, and the
+residual same-user verification-to-execution race is
+documented rather than claimed away. SDK decision: targetSdk
+stays 33 (compileSdk 35 default unchanged) — the 35 upgrade
+is deferred with exact blockers in the distribution
+contract (Android 15 edge-to-edge content-rect semantics and
+16 KB page execution need physical-device validation that
+the authorized Android 13 device cannot provide; the
+`KAIRUX_ANDROID_TARGET_SDK` override already exists for
+developers who can validate). Validation: packaged host and
+probe APK manifests dumped with aapt2 (all defaults present,
+singleTask intact), CLI suite 27/27 including cache-tamper
+fixtures built on throwaway Git repos and generated-manifest
+assertions, physical Adreno 619 session over the rebuilt
+package (native present, errors=0), IME re-verified through
+the hardened JNI bridge in M06.9D's build lineage (unchanged
+host code paths here). M06.9 is now fully closed at
+framework level and, with the CLI commit, at distribution
+level except the documented H-05 same-user race residual.
+M07 not started.
+
 ##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
 
 Fallback resolution is now truly lazy (KPA-09A left one

@@ -1312,30 +1312,23 @@ ligature set). Representation stays an explicit glyph list
 (smallest change; compact ranges were unnecessary once
 overlap is rejected, since expansion is then bounded by the
 glyph space and by declared ranges present in the table).
-H-05 (CLI framework cache) = CONFIRMED by code reading in the
-CLI repo (reuse checks only `rev-parse HEAD`; tracked
-modifications and untracked executable inputs pass). Status
-after M06.9C: STILL OPEN — the fix lives in the secondary
-kairux-cli repository and per instructions was not modified
-without explicit owner authorization. Prepared implementation
-plan (exact): in `sdk_root()`'s managed-cache reuse branch,
-after the existing HEAD equality check, additionally require
-(1) `git -C <cache> status --porcelain` empty (tracked
-modifications, type changes/symlink swaps, and untracked
-files all fail); (2) no custom Git execution hooks:
-`git config core.hooksPath` unset/empty and `.git/hooks`
-containing only `*.sample` files; (3) `platforms/android/build.sh`
-in the cache is a regular file (not a symlink). On any
-mismatch return the existing actionable error naming the
-cache path and advising removal (the directory is tool-owned
-revision cache, safe to delete and re-download) or
-`KAIRUX_ROOT` for explicit local development (trusted mode,
-unchanged). Verification runs on every `sdk_root()` call,
-immediately before script execution; the residual same-user
-TOCTOU window is documented, not claimed race-free (write
-access to the user's cache directory already implies user-
-level execution capability, so the contract targets tampered/
-stale content, not a same-user adversary). H-06 (signing
+H-05 (CLI framework cache) = CONFIRMED and FIXED in M06.9E
+(kairux-cli `811a190`, owner-authorized): managed-cache reuse
+now additionally requires a clean `git status --porcelain`
+(hardened invocation), no custom Git hooks (`core.hooksPath`
+unset, no `core.fsmonitor`, `.git/hooks` samples only), a
+real `.git` directory, and a regular-file
+`platforms/android/build.sh`; the same check gates the
+post-clone validation. Mismatch fails closed with an
+actionable error (remove the tool-owned cache directory to
+re-download, or use explicit `KAIRUX_ROOT`); nothing is
+silently deleted or reset, and trusted local checkouts are
+unchanged. Regression tests build throwaway Git repos
+(clean/modified/untracked/hook/hooksPath) in temp dirs.
+Residual, documented: a same-user writer racing verification
+is out of scope (already user-level code execution), and
+ignored build residue without an execution role is not
+flagged. H-06 (signing
 credentials) = CONFIRMED and FIXED in M06.9C: the dev keystore
 was created 0644 by `keytool` under the default umask (the
 password file was already 0600 via `umask 077`). `build.sh`
@@ -1347,12 +1340,21 @@ machine keystore was chmodded in place (same identity, no
 regeneration) and verified by a successful signed build.
 H-08 (Android app security): launcher `exported=true` +
 `singleTask` are required behavior and stay; framework
-manifests (host + probe) now set `allowBackup="false"`
-explicitly (verified in the packaged APK manifest);
-targetSdk stays 33 (migration recorded separately, not
-attempted). The CLI template manifest needs the same
-attribute — pending the same secondary-repo authorization
-as H-05.
+manifests (host + probe) and the CLI template now share the
+canonical secure defaults (`allowBackup="false"` +
+`dataExtractionRules` excluding all cloud/device transfer,
+`debuggable="false"`, `usesCleartextTraffic="false"`, no
+permissions, launcher-only MAIN/LAUNCHER filter), verified
+in packaged APK manifests via `aapt2 dump xmltree`.
+targetSdk stays 33 for now: upgrading to 35 is deferred
+(not a Play-policy question) because Android 15's enforced
+edge-to-edge changes `NativeActivity` content-rect semantics
+in ways that cannot be physically validated without an
+Android 15 device (the authorized device runs Android 13;
+emulators are forbidden by project policy), together with
+16 KB page-size device validation. `KAIRUX_ANDROID_TARGET_SDK`
+already allows developers with such hardware to raise it.
+See distribution-contract.md for the canonical contract.
 H-11 (CI supply chain) = CONFIRMED and FIXED in M06.9C:
 actions/checkout pinned to commit `11d5960a` (v4.4.0) and
 dtolnay/rust-toolchain to the `stable`/`1.88` branch-tip
@@ -1379,7 +1381,8 @@ Linux graceful-shutdown detach execution check, the JNI
 exception-contract review, and the macOS physical-validation
 limitation.
 
-**Final classification (M06.9D acceptance).** H-01 FIXED
+**Final classification (M06.9D acceptance; H-05/H-08 completed
+in M06.9E, kairux-cli `811a190`).** H-01 FIXED
 (opaque NativeSurface, compile-fail pinned). H-02 FIXED
 (contained entries, exception clearing, poison circuit-breaker;
 device-verified IME). H-03 FIXED (bounded reads). H-04 FIXED
