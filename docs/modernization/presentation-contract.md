@@ -288,6 +288,33 @@ incorrect for that step and remain full by design (the raster
 work itself is scissor/filter-bounded). Text segment
 snapshot copies are already counted (`text_segment_*`).
 
+## ADR-P7: Application lifecycle (M06.4.1)
+
+- One `ImeActivity` per application with
+  `android:launchMode="singleTask"`: repeated launches bring
+  the existing instance/task forward instead of stacking
+  duplicate activities, runtimes or surfaces. Internal
+  navigation is the app's `Navigator`; the activity itself is
+  never re-launched per screen.
+- System Back enters Rust exactly once via the activity's
+  legacy `onBackPressed` (the framework
+  `OnBackPressedCallback` classes are not in the public SDK
+  stub jars — verified against API 34/35 `android.jar` — so
+  the modern callback API is not used). Dispatch order is
+  unchanged: IME, back bindings (overlays/navigator), app
+  `on_back`, focus clear; unconsumed Back finishes the
+  activity through the default dispatcher behavior.
+- No immersive/fullscreen forcing: the decor fits system
+  windows, status/navigation bars stay system-managed, and
+  `SafeArea` consumes the content-rect insets the host
+  reports. Cutout/display geometry arrives through the same
+  content-rect/configuration-change path as resize.
+- Deployment reuses the installed APK when its compiled
+  content (dex + native library) is unchanged; otherwise it
+  updates with `adb install -r` (data and signing identity
+  preserved, never an uninstall). Hot-reload patches never
+  reinstall.
+
 ## Measured presentation behavior (M06.1)
 
 POCO `e552b01b422a` (Adreno 619), Gallery, Auto→GPU:
