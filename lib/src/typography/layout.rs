@@ -1,6 +1,11 @@
 use std::fmt;
 
-use super::{FontId, FontParseError, FontParser, GlyphId, Kerning, SubpixelPosition, TextStyle};
+use std::sync::Arc;
+
+use super::{
+    FontId, FontParseError, FontParser, GlyphId, Kerning, ParsedFont, SubpixelPosition,
+    TextStyle,
+};
 
 /// Alineación horizontal del texto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -260,6 +265,103 @@ impl LineBuilder {
     }
 }
 
+/// Lazy font resolution for one layout call (KPA-04B):
+/// primary first, then pre-parsed fallbacks (compat slice
+/// path), then the lazy chain — fallback faces parse only
+/// when a character actually needs them, gated by the
+/// manager's cmap coverage check. Resolved parses are cached
+/// in `parsed` for the call's duration.
+pub(crate) struct FontLookup<'a> {
+    primary_id: FontId,
+    primary: FontParser<'a>,
+    pre_parsed: &'a [(FontId, &'a FontParser<'a>)],
+    chain: &'a [FontId],
+    covers: &'a mut dyn FnMut(FontId, char) -> bool,
+    parse: &'a mut dyn FnMut(FontId) -> Option<Arc<ParsedFont>>,
+    cached_resolution: &'a mut dyn FnMut(char) -> Option<Option<FontId>>,
+    store_resolution: &'a mut dyn FnMut(char, Option<FontId>),
+    parsed: Vec<(FontId, Arc<ParsedFont>)>,
+}
+
+impl FontLookup<'_> {
+    fn parser_for(&mut self, font_id: FontId) -> Option<FontParser<'_>> {
+        if font_id == self.primary_id {
+            return Some(self.primary.clone());
+        }
+        if let Some((_, parser)) = self.pre_parsed.iter().find(|(id, _)| *id == font_id) {
+            return Some((*parser).clone());
+        }
+        if let Some(idx) = self.parsed.iter().position(|(id, _)| *id == font_id) {
+            return Some(FontParser::from_parsed(&self.parsed[idx].1));
+        }
+        let arc = (self.parse)(font_id)?;
+        self.parsed.push((font_id, arc));
+        Some(FontParser::from_parsed(
+            &self.parsed.last().expect("just pushed").1,
+        ))
+    }
+
+    /// Resolves one character: primary first (errors
+    /// propagate exactly as before), then the manager
+    /// resolution cache, then ordered lazy probing
+    /// (pre-parsed slice, then coverage-gated chain).
+    /// Unmapped characters end at the primary `.notdef`.
+    fn resolve_char(
+        &mut self,
+        character: char,
+    ) -> Result<(FontId, GlyphId), LayoutError> {
+        match self.primary.glyph_id(character) {
+            Ok(Some(gid)) => return Ok((self.primary_id, gid)),
+            Ok(None) => {}
+            Err(error) => return Err(error.into()),
+        }
+        if let Some(cached) = (self.cached_resolution)(character) {
+            match cached {
+                None => return Ok((self.primary_id, GlyphId(0))),
+                Some(fid) => {
+                    if let Some(parser) = self.parser_for(fid)
+                        && let Ok(Some(gid)) = parser.glyph_id(character)
+                    {
+                        return Ok((fid, gid));
+                    }
+                    // Stale entry (font changed under us): fall
+                    // through to a full probe and re-store.
+                }
+            }
+        }
+        self.resolve_probe(character)
+    }
+
+    fn resolve_probe(
+        &mut self,
+        character: char,
+    ) -> Result<(FontId, GlyphId), LayoutError> {
+        for &(fid, parser) in self.pre_parsed {
+            if let Ok(Some(gid)) = parser.glyph_id(character) {
+                (self.store_resolution)(character, Some(fid));
+                return Ok((fid, gid));
+            }
+        }
+        for &fid in self.chain {
+            if fid == self.primary_id {
+                continue;
+            }
+            if !(self.covers)(fid, character) {
+                continue;
+            }
+            let Some(parser) = self.parser_for(fid) else {
+                continue;
+            };
+            if let Ok(Some(gid)) = parser.glyph_id(character) {
+                (self.store_resolution)(character, Some(fid));
+                return Ok((fid, gid));
+            }
+        }
+        (self.store_resolution)(character, None);
+        Ok((self.primary_id, GlyphId(0)))
+    }
+}
+
 /// Motor de composición tipográfica.
 pub struct TextLayout;
 
@@ -293,6 +395,58 @@ impl TextLayout {
         let Some(&(primary_id, parser)) = fonts.first() else {
             return Err(LayoutError::InvalidMetrics);
         };
+        let mut lookup = FontLookup {
+            primary_id,
+            primary: parser.clone(),
+            pre_parsed: &fonts[1..],
+            chain: &[],
+            covers: &mut |_, _| false,
+            parse: &mut |_| None,
+            cached_resolution: &mut |_| None,
+            store_resolution: &mut |_, _| {},
+            parsed: Vec::new(),
+        };
+        Self::layout_inner(&mut lookup, text, style, config)
+    }
+
+    /// Lazy-resolution layout (KPA-04B, manager entry point):
+    /// fallback faces parse on first actual need, gated by
+    /// the coverage callback; resolution results are cached
+    /// by the manager across layouts.
+    #[allow(clippy::too_many_arguments)] // internal entry; grouping is churn
+    pub(crate) fn layout_resolved(
+        primary_id: FontId,
+        primary: &FontParser<'_>,
+        chain: &[FontId],
+        covers: &mut dyn FnMut(FontId, char) -> bool,
+        parse: &mut dyn FnMut(FontId) -> Option<Arc<ParsedFont>>,
+        cached_resolution: &mut dyn FnMut(char) -> Option<Option<FontId>>,
+        store_resolution: &mut dyn FnMut(char, Option<FontId>),
+        text: &str,
+        style: &TextStyle,
+        config: &LayoutConfig,
+    ) -> Result<LayoutResult, LayoutError> {
+        let mut lookup = FontLookup {
+            primary_id,
+            primary: primary.clone(),
+            pre_parsed: &[],
+            chain,
+            covers,
+            parse,
+            cached_resolution,
+            store_resolution,
+            parsed: Vec::new(),
+        };
+        Self::layout_inner(&mut lookup, text, style, config)
+    }
+
+    fn layout_inner(
+        lookup: &mut FontLookup<'_>,
+        text: &str,
+        style: &TextStyle,
+        config: &LayoutConfig,
+    ) -> Result<LayoutResult, LayoutError> {
+        let parser = &lookup.primary;
         Self::validate(style, config)?;
 
         let font_size = style.size * config.density;
@@ -362,93 +516,115 @@ impl TextLayout {
         // (KPA-04A), not re-parsed per layout call.
         let grapheme_bounds = super::unicode::grapheme_boundaries(text);
 
-        let mut characters = text.char_indices().peekable();
-
-        while let Some((index, character)) = characters.next() {
-            match character {
-                '\n' | '\r' => {
-                    // CRLF cuenta como un solo salto.
-                    if character == '\r' && characters.peek().is_some_and(|entry| entry.1 == '\n') {
-                        characters.next();
-                    }
-
-                    Self::apply_ligatures(fonts, &mut paragraph, scale)?;
-                    Self::compose_paragraph(
-                        fonts,
-                        &grapheme_bounds,
-                        &paragraph,
-                        &mut current,
-                        &mut result,
-                        config,
-                        max_width,
-                        letter_spacing,
-                        first_baseline,
-                    )?;
-
-                    paragraph.clear();
-
-                    Self::finish_line(
-                        &mut current,
-                        &mut result,
-                        config,
-                        max_width,
-                        first_baseline,
+        // Shaping sweep by grapheme cluster (KPA-04B): the
+        // first character resolves through the full ordered
+        // chain (primary, then lazy fallbacks); remaining
+        // characters of the cluster prefer that font when it
+        // covers them (no cluster splitting when avoidable),
+        // otherwise resolve individually as before. Clusters
+        // longer than the stack buffer fall back to plain
+        // per-character resolution.
+        let mut cluster_index = 0;
+        while cluster_index + 1 < grapheme_bounds.len() {
+            let start = grapheme_bounds[cluster_index];
+            let end = grapheme_bounds[cluster_index + 1];
+            cluster_index += 1;
+            let cluster = &text[start..end];
+            if cluster == "\n" || cluster == "\r" || cluster == "\r\n" {
+                Self::apply_ligatures(lookup, &mut paragraph, scale)?;
+                Self::compose_paragraph(
+                    lookup,
+                    &grapheme_bounds,
+                    &paragraph,
+                    &mut current,
+                    &mut result,
+                    config,
+                    max_width,
+                    letter_spacing,
+                    first_baseline,
+                )?;
+                paragraph.clear();
+                Self::finish_line(
+                    &mut current,
+                    &mut result,
+                    config,
+                    max_width,
+                    first_baseline,
+                )?;
+                continue;
+            }
+            let mut buf = [('\0', 0usize); 16];
+            let mut n = 0usize;
+            let mut overflow = false;
+            for (rel, ch) in cluster.char_indices() {
+                if n < buf.len() {
+                    buf[n] = (ch, start + rel);
+                    n += 1;
+                } else {
+                    overflow = true;
+                    break;
+                }
+            }
+            if overflow {
+                for (rel, ch) in cluster.char_indices() {
+                    let mapped = if ch == '\t' { ' ' } else { ch };
+                    let (fid, gid) = lookup.resolve_char(mapped)?;
+                    Self::push_glyph_item(
+                        lookup,
+                        &mut paragraph,
+                        fid,
+                        gid,
+                        mapped,
+                        start + rel,
+                        ch,
+                        scale,
                     )?;
                 }
-
-                _ => {
-                    // Soporte inicial de tabulación:
-                    // cuatro espacios consecutivos.
-                    let repetitions = if character == '\t' { 4 } else { 1 };
-
-                    let mapped = if character == '\t' { ' ' } else { character };
-
-                    // Cross-font fallback (TYP-01, completed in
-                    // M06.5): the first font in the ordered list
-                    // mapping this character supplies the glyph;
-                    // only a character mapped by no font renders
-                    // the primary font's glyph 0 (.notdef). The
-                    // original char stays in the GlyphItem so
-                    // byte offsets, selection and cursor geometry
-                    // remain exact across font switches.
-                    let mut resolved: Option<(FontId, GlyphId, &FontParser<'_>)> = None;
-                    for &(candidate_id, candidate) in fonts {
-                        match candidate.glyph_id(mapped) {
-                            Ok(Some(gid)) => {
-                                resolved = Some((candidate_id, gid, candidate));
-                                break;
-                            }
-                            Ok(None) => continue,
-                            Err(error) => {
-                                if candidate_id == primary_id {
-                                    return Err(error.into());
-                                }
-                                continue;
-                            }
-                        }
-                    }
-                    let (font_id, id, font_parser) =
-                        resolved.unwrap_or((primary_id, GlyphId(0), parser));
-                    let horizontal = font_parser.horizontal_metrics(id)?;
-
-                    let advance = f32::from(horizontal.advance_width) * scale;
-
-                    for _ in 0..repetitions {
-                        paragraph.push(GlyphItem {
-                            id,
-                            font_id,
-                            character: mapped,
-                            byte_index: index,
-                            advance,
-                        });
-                    }
-                }
+                continue;
+            }
+            let (first_ch, first_byte) = buf[0];
+            let first_mapped = if first_ch == '\t' { ' ' } else { first_ch };
+            let (cluster_font, first_gid) = lookup.resolve_char(first_mapped)?;
+            Self::push_glyph_item(
+                lookup,
+                &mut paragraph,
+                cluster_font,
+                first_gid,
+                first_mapped,
+                first_byte,
+                first_ch,
+                scale,
+            )?;
+            for &(ch, byte_index) in &buf[1..n] {
+                let mapped = if ch == '\t' { ' ' } else { ch };
+                let same_font = lookup
+                    .parser_for(cluster_font)
+                    .and_then(|parser| match parser.glyph_id(mapped) {
+                        Ok(Some(gid)) => Some(gid),
+                        _ => None,
+                    });
+                let (fid, gid) = match same_font {
+                    Some(gid) => (cluster_font, gid),
+                    None => lookup.resolve_char(mapped)?,
+                };
+                Self::push_glyph_item(
+                    lookup,
+                    &mut paragraph,
+                    fid,
+                    gid,
+                    mapped,
+                    byte_index,
+                    ch,
+                    scale,
+                )?;
             }
         }
 
-        Self::apply_ligatures(fonts, &mut paragraph, scale)?;
+
+
+        Self::apply_ligatures(lookup, &mut paragraph, scale)?;
         Self::compose_paragraph(
-            fonts,
+            lookup,
             &grapheme_bounds,
             &paragraph,
             &mut current,
@@ -468,6 +644,37 @@ impl TextLayout {
         }
 
         Ok(result)
+    }
+
+    /// Pushes one shaped character (tab expands to four
+    /// spaces, as before) with metrics from its owning font.
+    #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
+    fn push_glyph_item(
+        lookup: &mut FontLookup<'_>,
+        paragraph: &mut Vec<GlyphItem>,
+        font_id: FontId,
+        id: GlyphId,
+        mapped: char,
+        byte_index: usize,
+        original: char,
+        scale: f32,
+    ) -> Result<(), LayoutError> {
+        let repetitions = if original == '\t' { 4 } else { 1 };
+        let parser = lookup
+            .parser_for(font_id)
+            .expect("resolved font has a parser");
+        let horizontal = parser.horizontal_metrics(id)?;
+        let advance = f32::from(horizontal.advance_width) * scale;
+        for _ in 0..repetitions {
+            paragraph.push(GlyphItem {
+                id,
+                font_id,
+                character: mapped,
+                byte_index,
+                advance,
+            });
+        }
+        Ok(())
     }
 
     fn validate(style: &TextStyle, config: &LayoutConfig) -> Result<(), LayoutError> {
@@ -504,7 +711,7 @@ impl TextLayout {
     /// and character, so cursor/selection geometry stays exact;
     /// the following item starts after the consumed chars.
     fn apply_ligatures(
-        fonts: &[(FontId, &FontParser<'_>)],
+        lookup: &mut FontLookup<'_>,
         items: &mut Vec<GlyphItem>,
         scale: f32,
     ) -> Result<(), LayoutError> {
@@ -525,11 +732,7 @@ impl TextLayout {
             while run_end < items.len() && items[run_end].font_id == font_id {
                 run_end += 1;
             }
-            let parser = fonts
-                .iter()
-                .find(|(id, _)| *id == font_id)
-                .map(|(_, parser)| *parser);
-            let set = parser.map(|p| p.ligature_set());
+            let set = lookup.parser_for(font_id).map(|p| p.ligature_set());
             let set = match set {
                 Some(set) if !set.is_empty() => Some(set),
                 _ => None,
@@ -551,7 +754,7 @@ impl TextLayout {
                 };
                 match matched {
                     Some((consumed, ligature)) => {
-                        let parser = parser.expect("font present in set");
+                        let parser = lookup.parser_for(font_id).expect("font present in set");
                         let advance =
                             f32::from(parser.horizontal_metrics(ligature)?.advance_width) * scale;
                         let out = out.get_or_insert_with(|| items[..index + pos].to_vec());
@@ -582,7 +785,7 @@ impl TextLayout {
 
     /// Calcula el espacio entre dos glifos.
     fn spacing(
-        fonts: &[(FontId, &FontParser<'_>)],
+        lookup: &mut FontLookup<'_>,
         previous: Option<GlyphItem>,
         next: GlyphItem,
         size: f32,
@@ -596,8 +799,8 @@ impl TextLayout {
         // Kerning applies only within one font (M06.5 fallback
         // runs never kern across a font switch).
         let adjustment = if kerning && previous.font_id == next.font_id {
-            match fonts.iter().find(|(id, _)| *id == next.font_id) {
-                Some((_, parser)) => Kerning::pixels(parser, previous.id, next.id, size)?,
+            match lookup.parser_for(next.font_id) {
+                Some(parser) => Kerning::pixels(&parser, previous.id, next.id, size)?,
                 None => 0.0,
             }
         } else {
@@ -610,7 +813,7 @@ impl TextLayout {
     /// Compone un párrafo aplicando su modo de ajuste.
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn compose_paragraph(
-        fonts: &[(FontId, &FontParser<'_>)],
+        lookup: &mut FontLookup<'_>,
         grapheme_bounds: &[usize],
         items: &[GlyphItem],
         current: &mut LineBuilder,
@@ -623,7 +826,7 @@ impl TextLayout {
         if config.wrap != TextWrap::Word {
             for &item in items {
                 Self::append_item(
-                    fonts,
+                    lookup,
                     grapheme_bounds,
                     item,
                     current,
@@ -657,7 +860,7 @@ impl TextLayout {
             if whitespace {
                 for &item in group {
                     Self::append_item(
-                        fonts,
+                        lookup,
                         grapheme_bounds,
                         item,
                         current,
@@ -684,7 +887,7 @@ impl TextLayout {
             for i in 1..group.len() {
                 if Self::break_opportunity_after(group[i - 1], group[i], grapheme_bounds) {
                     Self::compose_segment(
-                        fonts,
+                        lookup,
                         grapheme_bounds,
                         &group[seg_start..i],
                         current,
@@ -698,7 +901,7 @@ impl TextLayout {
                 }
             }
             Self::compose_segment(
-                fonts,
+                lookup,
                 grapheme_bounds,
                 &group[seg_start..],
                 current,
@@ -718,7 +921,7 @@ impl TextLayout {
     /// wrap inside `append_item`, grapheme/closing-aware).
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn compose_segment(
-        fonts: &[(FontId, &FontParser<'_>)],
+        lookup: &mut FontLookup<'_>,
         grapheme_bounds: &[usize],
         segment: &[GlyphItem],
         current: &mut LineBuilder,
@@ -734,7 +937,7 @@ impl TextLayout {
 
         for item in segment {
             width += Self::spacing(
-                fonts,
+                lookup,
                 previous,
                 *item,
                 result.font_size,
@@ -751,7 +954,7 @@ impl TextLayout {
 
         for &item in segment {
             Self::append_item(
-                fonts,
+                lookup,
                 grapheme_bounds,
                 item,
                 current,
@@ -798,7 +1001,7 @@ impl TextLayout {
 
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn append_item(
-        fonts: &[(FontId, &FontParser<'_>)],
+        lookup: &mut FontLookup<'_>,
         grapheme_bounds: &[usize],
         item: GlyphItem,
         current: &mut LineBuilder,
@@ -809,7 +1012,7 @@ impl TextLayout {
         first_baseline: f32,
     ) -> Result<(), LayoutError> {
         let mut spacing = Self::spacing(
-            fonts,
+            lookup,
             current.last_item(),
             item,
             result.font_size,

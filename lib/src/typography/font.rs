@@ -115,6 +115,28 @@ impl Font {
         self.data.get().clone()
     }
 
+    /// Reads a byte range without necessarily loading the
+    /// whole font (KPA-04B coverage extraction): owned fonts
+    /// copy the slice; path-backed fonts `pread` the range
+    /// (no full-file load). `None` on out-of-bounds or I/O
+    /// failure.
+    pub(crate) fn read_range(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
+        match &self.data {
+            Data::Owned(bytes) => bytes.get(offset..offset.checked_add(len)?).map(<[u8]>::to_vec),
+            Data::Lazy { path, loaded, .. } => {
+                if let Some(bytes) = loaded.get() {
+                    return bytes.get(offset..offset.checked_add(len)?).map(<[u8]>::to_vec);
+                }
+                use std::io::{Read, Seek, SeekFrom};
+                let mut file = std::fs::File::open(path).ok()?;
+                file.seek(SeekFrom::Start(offset as u64)).ok()?;
+                let mut buf = vec![0u8; len];
+                file.read_exact(&mut buf).ok()?;
+                Some(buf)
+            }
+        }
+    }
+
     /// Tamaño de la fuente en bytes.
     pub fn size_bytes(&self) -> usize {
         match &self.data {

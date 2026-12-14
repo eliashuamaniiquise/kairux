@@ -66,6 +66,7 @@ struct TableRecord {
 }
 
 /// Lector seguro de datos Big Endian.
+#[derive(Clone, Copy)]
 struct Reader<'a> {
     data: &'a [u8],
 }
@@ -103,6 +104,7 @@ impl<'a> Reader<'a> {
 }
 
 /// Parser de fuentes TrueType.
+#[derive(Clone)]
 pub struct FontParser<'a> {
     reader: Reader<'a>,
     tables: std::sync::Arc<HashMap<[u8; 4], TableRecord>>,
@@ -467,6 +469,119 @@ impl<'a> FontParser<'a> {
     }
 }
 
+/// Compact Unicode coverage ranges for `font`, extracted by
+/// reading only the sfnt directory and the `cmap` table
+/// (KPA-04B): path-backed fonts are never fully loaded for
+/// candidate rejection. Subtable selection mirrors
+/// `FontParser::glyph_id` exactly (last Unicode format-12,
+/// else last Unicode format-4); ranges are a superset filter
+/// (codes mapping to glyph 0 inside a range stay included —
+/// the subsequent `glyph_id` probe stays authoritative), so
+/// a covered=false answer is exact while covered=true may
+/// still miss at glyph level. `None` on any malformed or
+/// unsupported input (caller falls back to parse-and-probe).
+pub(crate) fn cmap_coverage_ranges(
+    font: &crate::typography::Font,
+) -> Option<std::sync::Arc<Vec<(u32, u32)>>> {
+    let header = font.read_range(0, 12)?;
+    if u32::from_be_bytes([header[0], header[1], header[2], header[3]]) != 0x0001_0000 {
+        return None;
+    }
+    let num_tables = usize::from(u16::from_be_bytes([header[4], header[5]]));
+    let dir_len = num_tables.checked_mul(16)?;
+    let directory = font.read_range(12, dir_len)?;
+    let dir = Reader::new(&directory);
+    let mut cmap_record = None;
+    for i in 0..num_tables {
+        let pos = i * 16;
+        if dir.bytes(pos, 4).ok()? == b"cmap" {
+            let offset = dir.u32(pos + 8).ok()? as usize;
+            let length = dir.u32(pos + 12).ok()? as usize;
+            cmap_record = Some((offset, length));
+            break;
+        }
+    }
+    let (cmap_offset, cmap_len) = cmap_record?;
+    let cmap_bytes = font.read_range(cmap_offset, cmap_len)?;
+    let cmap = Reader::new(&cmap_bytes);
+    let count = usize::from(cmap.u16(2).ok()?);
+    let mut format4: Option<Reader<'_>> = None;
+    let mut format12: Option<Reader<'_>> = None;
+    for index in 0..count {
+        let position = 4 + index * 8;
+        let platform = cmap.u16(position).ok()?;
+        let encoding = cmap.u16(position + 2).ok()?;
+        let offset = cmap.u32(position + 4).ok()? as usize;
+        let unicode = platform == 0 || (platform == 3 && matches!(encoding, 1 | 10));
+        if !unicode {
+            continue;
+        }
+        match cmap.u16(offset).ok()? {
+            4 => {
+                let length = usize::from(cmap.u16(offset + 2).ok()?);
+                format4 = Some(Reader::new(cmap.bytes(offset, length).ok()?));
+            }
+            12 => {
+                let length = cmap.u32(offset + 4).ok()? as usize;
+                format12 = Some(Reader::new(cmap.bytes(offset, length).ok()?));
+            }
+            _ => {}
+        }
+    }
+    fn format12_ranges(table: &Reader<'_>) -> Option<Vec<(u32, u32)>> {
+        let groups = table.u32(12).ok()? as usize;
+        let length = groups.checked_mul(12)?;
+        table.bytes(16, length).ok()?;
+        let mut ranges = Vec::with_capacity(groups);
+        for i in 0..groups {
+            let pos = 16 + i * 12;
+            let start = table.u32(pos).ok()?;
+            let end = table.u32(pos + 4).ok()?;
+            if start <= end {
+                ranges.push((start, end));
+            }
+        }
+        Some(ranges)
+    }
+
+    fn format4_ranges(table: &Reader<'_>) -> Option<Vec<(u32, u32)>> {
+        let seg_count_x2 = table.u16(6).ok()?;
+        if seg_count_x2 == 0 || seg_count_x2 % 2 != 0 {
+            return None;
+        }
+        let count = usize::from(seg_count_x2 / 2);
+        let end_codes = 14;
+        let start_codes = end_codes + count * 2 + 2;
+        table.bytes(start_codes, count * 2).ok()?;
+        let mut ranges = Vec::with_capacity(count);
+        for i in 0..count {
+            let end = u32::from(table.u16(end_codes + i * 2).ok()?);
+            let start = u32::from(table.u16(start_codes + i * 2).ok()?);
+            if start <= end {
+                ranges.push((start, end));
+            }
+        }
+        Some(ranges)
+    }
+
+    let mut ranges: Vec<(u32, u32)> = match (format12, format4) {
+        (Some(table), _) => format12_ranges(&table)?,
+        (None, Some(table)) => format4_ranges(&table)?,
+        (None, None) => return None,
+    };
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1.saturating_add(1) => {
+                last.1 = last.1.max(end);
+            }
+            _ => merged.push((start, end)),
+        }
+    }
+    Some(std::sync::Arc::new(merged))
+}
+
 /// Owned parsed-font cache entry (06B): table directory
 /// and metrics parsed once per registered font; the font
 /// bytes are shared with the registered `Font` via Arc.
@@ -516,6 +631,33 @@ mod tests {
                 let _ = parser.glyph_id('A');
                 let _ = parser.horizontal_metrics(GlyphId(1));
                 let _ = parser.glyph_id('\u{10FFFF}');
+            }
+        }
+    }
+
+    #[test]
+    fn coverage_ranges_agree_with_glyph_id_on_samples() {
+        // KPA-04B: coverage ranges are a superset filter —
+        // every char the parser maps must be inside a range,
+        // and chars the parser cannot map must be outside.
+        const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
+        let font = crate::typography::Font::new(crate::typography::FontFamily::Roboto, ROBOTO);
+        let ranges = cmap_coverage_ranges(&font).expect("roboto cmap readable");
+        let parser = FontParser::parse(&font).unwrap();
+        let contains = |code: u32| {
+            let idx = ranges.partition_point(|&(start, _)| start <= code);
+            idx > 0 && ranges[idx - 1].1 >= code
+        };
+        for ch in ['A', 'z', '0', ' ', '.', '\u{00E9}', '\u{0416}'] {
+            assert!(contains(ch as u32), "{ch:?} must be covered");
+            assert!(
+                parser.glyph_id(ch).unwrap().is_some(),
+                "{ch:?} must map in roboto"
+            );
+        }
+        for ch in ['\u{2713}', '\u{2603}', '\u{10FFFF}'] {
+            if parser.glyph_id(ch).unwrap().is_none() {
+                assert!(!contains(ch as u32), "{ch:?} must not be covered");
             }
         }
     }

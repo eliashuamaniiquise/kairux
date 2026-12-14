@@ -107,6 +107,16 @@ pub struct FontManager {
     /// on hit; bounded with incremental oldest-batch eviction.
     layout_cache: RefCell<HashMap<LayoutCacheKey, LayoutCacheEntry>>,
     layout_cache_order: RefCell<VecDeque<LayoutCacheKey>>,
+
+    /// Per-font cmap coverage ranges (KPA-04B), extracted
+    /// lazily by selective reads; `None` = extraction failed
+    /// (probe via parse+glyph_id instead).
+    coverage_cache: RefCell<CoverageCache>,
+
+    /// Fallback resolution memo (KPA-04B): (generation,
+    /// char+primary+fallbacks -> chosen font). Cleared when
+    /// the font generation moves.
+    resolution_cache: RefCell<(u64, ResolutionCache)>,
     layout_cache_hits: Cell<u64>,
     layout_cache_misses: Cell<u64>,
 
@@ -140,6 +150,14 @@ struct LayoutCacheKey {
     kerning: bool,
     fallbacks_hash: u64,
 }
+
+/// Per-font cmap coverage cache value (KPA-04B).
+type CoverageCache = HashMap<FontId, Option<Arc<Vec<(u32, u32)>>>>;
+
+/// Fallback resolution memo entries (KPA-04B):
+/// (char codepoint, primary font, fallbacks hash) -> chosen
+/// font (`None` = no font covers the char).
+type ResolutionCache = HashMap<(u32, FontId, u64), Option<FontId>>;
 
 /// Layout-cache capacity; overflow evicts the oldest batch
 /// (KPA-04A, replacing the former clear-all cliff).
@@ -211,6 +229,8 @@ impl FontManager {
             parsed_fonts: RefCell::new(HashMap::new()),
             layout_cache: RefCell::new(HashMap::new()),
             layout_cache_order: RefCell::new(VecDeque::new()),
+            coverage_cache: RefCell::new(HashMap::new()),
+            resolution_cache: RefCell::new((0, HashMap::new())),
             layout_cache_hits: Cell::new(0),
             layout_cache_misses: Cell::new(0),
             generation: Cell::new(0),
@@ -267,6 +287,7 @@ impl FontManager {
             self.layout_cache_order
                 .borrow_mut()
                 .retain(|key| key.font_id != id);
+            self.coverage_cache.borrow_mut().remove(&id);
             self.generation.set(self.generation.get() + 1);
 
             true
@@ -391,11 +412,11 @@ impl FontManager {
     }
 
     /// Discovers system TTF fonts in the platform font
-    /// directories and registers up to 16 of them (sorted by
+    /// directories and registers up to 256 of them (sorted by
     /// path) as the fallback chain. Registration is
-    /// path-only (KPA-09A): bytes load and parse lazily on
-    /// first fallback use; unparseable faces are skipped
-    /// then, exactly as eager registration skipped them here.
+    /// path-only (KPA-09A/KPA-04B): bytes load, coverage is
+    /// extracted and faces parse lazily on first fallback
+    /// use; unparseable faces are skipped at probe time.
     /// Only glyf/sfnt fonts the builtin parser accepts are
     /// usable; nothing is redistributed — fonts stay on the
     /// user's system. Returns how many were registered.
@@ -447,14 +468,14 @@ impl FontManager {
         // oversized faces (full CJK TTCs are .ttc and already
         // excluded by the .ttf filter above).
         const MAX_DISCOVERED_BYTES: u64 = 32 * 1024 * 1024;
-        // KPA-09A: registration is path-only (no reads, no
-        // parsing); bytes and parsed forms load on first
-        // fallback use. The cap stays at 16 because the first
-        // missing-glyph layout parses the probed chain once
-        // (measured ~13 ms worst case, once per process);
-        // raising it multiplies that one-time spike, so a
-        // higher cap waits for lazy per-character resolution.
-        const MAX_DISCOVERED_FONTS: usize = 16;
+        // KPA-09A/KPA-04B: registration is path-only (no
+        // reads, no parsing). The cap counts registered
+        // paths; with coverage-gated lazy resolution the
+        // first missing-glyph layout only reads cmaps of
+        // probed faces (cached afterwards), so a generous
+        // cap no longer implies eager loads. 256 covers the
+        // full Android /system/fonts set (188 faces).
+        const MAX_DISCOVERED_FONTS: usize = 256;
         let mut registered = 0usize;
         for path in files {
             if registered >= MAX_DISCOVERED_FONTS {
@@ -748,29 +769,36 @@ impl FontManager {
             .set(self.layout_cache_misses.get() + 1);
         let parsed = self.parsed_font(font_id)?;
         let parser = FontParser::from_parsed(&parsed);
-        // Ordered fallback parsers (primary first). Arcs are
-        // collected before any parser borrows them, so the
-        // vector of parsers outlives this call safely.
-        let mut fallback_parsed: Vec<Arc<ParsedFont>> = Vec::new();
-        let mut fallback_ids: Vec<FontId> = Vec::new();
-        for candidate in self.fallback_fonts.clone() {
-            if candidate == font_id {
-                continue;
-            }
-            if let Ok(parsed_fallback) = self.parsed_font(candidate) {
-                fallback_ids.push(candidate);
-                fallback_parsed.push(parsed_fallback);
-            }
-        }
-        let mut owned_fonts: Vec<(FontId, FontParser<'_>)> = vec![(font_id, parser)];
-        for (candidate_id, parsed_fallback) in fallback_ids.iter().zip(&fallback_parsed) {
-            owned_fonts.push((*candidate_id, FontParser::from_parsed(parsed_fallback)));
-        }
-        let fonts: Vec<(FontId, &FontParser<'_>)> = owned_fonts
+        // Truly lazy fallback resolution (KPA-04B): fallback
+        // faces parse only when a character actually misses
+        // the primary font (and passes the cmap coverage
+        // gate); resolution results memoize per generation.
+        let chain: Vec<FontId> = self
+            .fallback_fonts
             .iter()
-            .map(|(id, parser)| (*id, parser))
+            .copied()
+            .filter(|candidate| *candidate != font_id)
             .collect();
-        let layout = TextLayout::layout_with_fonts(&fonts, text, style, config)?;
+        let fallbacks_hash = self.fallbacks_hash();
+        let mut covers = |candidate: FontId, ch: char| self.coverage_contains(candidate, ch);
+        let mut parse = |candidate: FontId| self.parsed_font(candidate).ok();
+        let mut cached_resolution =
+            |ch: char| self.cached_resolution(font_id, fallbacks_hash, ch);
+        let mut store_resolution = |ch: char, choice: Option<FontId>| {
+            self.store_resolution(font_id, fallbacks_hash, ch, choice);
+        };
+        let layout = TextLayout::layout_resolved(
+            font_id,
+            &parser,
+            &chain,
+            &mut covers,
+            &mut parse,
+            &mut cached_resolution,
+            &mut store_resolution,
+            text,
+            style,
+            config,
+        )?;
         let shared = Arc::new(layout);
         {
             let mut cache = self.layout_cache.borrow_mut();
@@ -805,6 +833,75 @@ impl FontManager {
             font_id,
             layout: shared,
         })
+    }
+
+    /// Whether `font_id`'s cmap may cover `character`
+    /// (KPA-04B coverage gate): ranges are extracted lazily
+    /// via selective reads and cached; extraction failure
+    /// answers conservatively `true` (probe via parse).
+    fn coverage_contains(&self, font_id: FontId, character: char) -> bool {
+        let cached = self
+            .coverage_cache
+            .borrow()
+            .get(&font_id)
+            .cloned();
+        let ranges = match cached {
+            Some(ranges) => ranges,
+            None => {
+                let extracted = self
+                    .fonts
+                    .get(&font_id)
+                    .and_then(crate::typography::parser::cmap_coverage_ranges);
+                self.coverage_cache
+                    .borrow_mut()
+                    .insert(font_id, extracted.clone());
+                extracted
+            }
+        };
+        match ranges {
+            None => true,
+            Some(ranges) => {
+                let code = character as u32;
+                let idx = ranges.partition_point(|&(start, _)| start <= code);
+                idx > 0 && ranges[idx - 1].1 >= code
+            }
+        }
+    }
+
+    fn cached_resolution(
+        &self,
+        primary: FontId,
+        fallbacks_hash: u64,
+        character: char,
+    ) -> Option<Option<FontId>> {
+        let generation = self.generation.get();
+        let mut slot = self.resolution_cache.borrow_mut();
+        if slot.0 != generation {
+            slot.0 = generation;
+            slot.1.clear();
+        }
+        slot.1
+            .get(&(character as u32, primary, fallbacks_hash))
+            .copied()
+    }
+
+    fn store_resolution(
+        &self,
+        primary: FontId,
+        fallbacks_hash: u64,
+        character: char,
+        choice: Option<FontId>,
+    ) {
+        let generation = self.generation.get();
+        let mut slot = self.resolution_cache.borrow_mut();
+        if slot.0 != generation {
+            slot.0 = generation;
+            slot.1.clear();
+        }
+        if slot.1.len() >= 8192 {
+            slot.1.clear();
+        }
+        slot.1.insert((character as u32, primary, fallbacks_hash), choice);
     }
 
     /// Estadísticas del caché.
@@ -980,6 +1077,67 @@ mod tests {
         let font = manager.font(id).unwrap();
 
         assert_eq!(font.family(), &FontFamily::Roboto,);
+    }
+
+    #[test]
+    fn fallback_faces_parse_lazily_on_demand() {
+        // KPA-04B: text fully covered by the primary font must
+        // not parse any fallback face (the pre-KPA-04B code
+        // pre-parsed the whole chain on every first layout).
+        let mut manager = FontManager::with_builtin_fonts().unwrap();
+        let style = TextStyle::new(16.0);
+        let primary = regular_id(&manager);
+        let bold = manager
+            .resolve_with_fallback(
+                &FontFamily::Roboto,
+                &TextStyle::new(16.0).weight(FontWeight::Bold),
+            )
+            .unwrap();
+        if bold != primary {
+            manager.register_fallback(bold).unwrap();
+        }
+        let parsed_before = manager.parsed_fonts.borrow().len();
+        let _ = manager
+            .layout(
+                &FontFamily::Roboto,
+                "covered entirely by the primary font",
+                &style,
+                &LayoutConfig::default(),
+            )
+            .unwrap();
+        let parsed_after = manager.parsed_fonts.borrow().len();
+        assert_eq!(
+            parsed_after,
+            parsed_before + 1,
+            "ASCII layout parses only the primary face, no fallbacks"
+        );
+    }
+
+    #[test]
+    fn resolution_cache_invalidated_by_generation_change() {
+        // KPA-04B: negative/positive resolutions memoize per
+        // font generation; registering a fallback bumps the
+        // generation and must drop stale entries.
+        let mut manager = FontManager::with_builtin_fonts().unwrap();
+        let primary = regular_id(&manager);
+        let hash = manager.fallbacks_hash();
+        manager.store_resolution(primary, hash, '\u{10FFFF}', None);
+        assert_eq!(
+            manager.cached_resolution(primary, hash, '\u{10FFFF}'),
+            Some(None)
+        );
+        let other = manager
+            .resolve_with_fallback(
+                &FontFamily::Roboto,
+                &TextStyle::new(16.0).weight(FontWeight::Bold),
+            )
+            .unwrap();
+        manager.register_fallback(other).unwrap();
+        assert_eq!(
+            manager.cached_resolution(primary, manager.fallbacks_hash(), '\u{10FFFF}'),
+            None,
+            "generation bump must clear memoized resolutions"
+        );
     }
 
     fn regular_id(manager: &FontManager) -> FontId {
