@@ -214,8 +214,18 @@ fi
 UNSIGNED_APK="$BUILD_DIR/unsigned.apk"
 ALIGNED_APK="$OUT_DIR/$PREFIX-aligned.apk"
 RESOURCES=()
+# Project resources win; standalone crates (host/probe) fall
+# back to their own res/ (canonical manifest resources such
+# as data_extraction_rules.xml, M06.9E). Never both: duplicate
+# resource definitions would fail the link.
+RES_SRC=""
 if [ -n "$PROJECT_ROOT" ] && [ -d "$PROJECT_ROOT/android/res" ]; then
-    "$AAPT2" compile --dir "$PROJECT_ROOT/android/res" -o "$BUILD_DIR/resources.zip" \
+    RES_SRC="$PROJECT_ROOT/android/res"
+elif [ -d "$CRATE_DIR/res" ]; then
+    RES_SRC="$CRATE_DIR/res"
+fi
+if [ -n "$RES_SRC" ]; then
+    "$AAPT2" compile --dir "$RES_SRC" -o "$BUILD_DIR/resources.zip" \
         || die "aapt2 could not compile android/res"
     RESOURCES=(-R "$BUILD_DIR/resources.zip")
 fi

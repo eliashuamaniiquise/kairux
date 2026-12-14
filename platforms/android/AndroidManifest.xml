@@ -25,10 +25,14 @@
     <application
         android:label="Kairux Probe"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:debuggable="false"
+        android:usesCleartextTraffic="false"
         android:hasCode="false"
         android:extractNativeLibs="false">
         <activity
             android:name="android.app.NativeActivity"
+            android:launchMode="singleTask"
             android:exported="true"
             android:label="Kairux Probe">
             <intent-filter>
