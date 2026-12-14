@@ -591,6 +591,17 @@ shows cached layout at 0.016 ms vs 0.028 ms uncached — hashing
 cost exists (whole-tree walk before the reuse decision) but is
 not a demonstrated bottleneck at Gallery scale. Revisit only
 with larger-tree measurements (KPA-03).
+
+Update (KPA-01B): at depth 1000 the changed-path cost is
+hashing-dominated before cache effects (~107 ms alternating
+frames), and per-level skeleton capture duplicates descendant
+structure (O(depth^2) retained bytes, ~60 MB at depth 1000 for
+one variant). The layout cache now bounds entries (16384)
+and estimated skeleton bytes (64 MiB) with oldest-batch
+eviction, which fixes the wide-tree cliff (10k rows:
+52.6 -> 5.3 ms) while bounding deep-tree retention; shared
+skeleton arcs + hash memoization are the recorded KPA-03
+structural fix, not done here.
 `layout.rs:143` hashes per node; `layout_hash` recurses whole subtrees
 (`core/view.rs:350-468`) with fresh hashers per node. Root hit still O(n);
 frame adds two more full walks. Fix: hash once at construction/memoize.

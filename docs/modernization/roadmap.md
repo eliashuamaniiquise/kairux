@@ -508,6 +508,47 @@ win. AVX2 ratios do not transfer to NEON (128-bit lanes,
 mobile bandwidth); all figures above are physical-device
 medians with the scalar reference on the same hardware.
 
+##### KPA-01B — Memory & Scalability Architecture (completed)
+
+Measurement-first increment (two implemented improvements,
+both demonstrated cliffs, no broad restructures):
+
+1. **Glyph cache indexed LRU.** Storage moved from
+   `HashMap<GlyphKey, CacheEntry>` (eviction via full O(n)
+   min-scan per victim) to a slab (`Vec<Option<CacheEntry>>`
+   + index map + free list + doubly-linked LRU list): victim
+   selection is O(1) tail-pop with identical LRU victims to
+   the tick scan. Churn probe (256 KiB cap, ~512 entries):
+   median insert-at-full 0.0024 -> 0.0014 ms; the scan cost
+   grows linearly with entry count in the old design, the
+   slab's does not. Borrowed access (`get_ref`/`peek`,
+   KPA-04A) and public owned semantics preserved.
+2. **Engine layout cache byte+count bounds.** The former
+   1024-entry clear-all thrashed above the cap: a 10,000-row
+   tree re-measured everything every frame (52.6 ms layout).
+   Now: <=16384 entries and <=64 MiB estimated skeleton
+   bytes, oldest-batch eviction. Same probe: 10k-row text
+   change 52.6 -> 5.3 ms; 1k rows ~0.3 ms; deep-100 ~0.02 ms.
+
+Also closed: the KPA-06B NEON rounding follow-up — the
++0.5/FCVTZU finalize sequence verified byte-exact vs scalar
+round-half-away at every .5 boundary on device (dedicated
+aarch64 test enumerating below/at/above each boundary).
+
+Measured and deliberately not changed: resolution-cache
+clear-all at 8192 (no cliff under diverse-Unicode pressure —
+coverage hits dominate; after-cap layouts matched early
+ones); deep-chain (1000) alternating-variant layout remains
+~139 ms under the byte bound because per-level skeletons
+duplicate descendant structure (O(depth^2) capture memory,
+~60 MB at depth 1000 for one variant) — the structural fix
+(shared skeleton arcs / hash memoization) is recorded for
+KPA-03 with this evidence, as is LAY-17's quadratic hashing
+on deep chains (0.57 ms at depth 100 before bounds; hashing
+itself is linear along the changed path once entries hit).
+Struct sizes measured (View 640 B dominates per-node cost;
+no representation change justified by current evidence).
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan
