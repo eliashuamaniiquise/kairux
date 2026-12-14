@@ -38,7 +38,7 @@ jobs:
           cargo test --workspace --all-targets 2>&1 | tee test-default.log
           status=${PIPESTATUS[0]}
           grep -E '^test .* FAILED$' test-default.log | sed 's/^/::error title=Failing framework test::/' || true
-          tail -40 test-default.log | sed 's/^/::error title=Framework test log tail::/' || true
+          grep -E 'FAILED|panicked|^error|could not compile' test-default.log | head -30 | sed 's/^/::error title=Test failure detail::/' || true
           exit $status
       - name: Test (Vulkan feature)
         run: |
@@ -46,7 +46,7 @@ jobs:
           cargo test --features vulkan 2>&1 | tee test-vulkan.log
           status=${PIPESTATUS[0]}
           grep -E '^test .* FAILED$' test-vulkan.log | sed 's/^/::error title=Failing framework test::/' || true
-          tail -40 test-vulkan.log | sed 's/^/::error title=Framework test log tail::/' || true
+          grep -E 'FAILED|panicked|^error|could not compile' test-vulkan.log | head -30 | sed 's/^/::error title=Test failure detail::/' || true
           exit $status
       # Known debt (M06.2.1): the tree is not yet rustfmt-clean
       # (92 files reported by the current stable rustfmt). Keep this
@@ -70,7 +70,7 @@ jobs:
           cargo test --workspace --all-targets 2>&1 | tee test-msrv.log
           status=${PIPESTATUS[0]}
           grep -E '^test .* FAILED$' test-msrv.log | sed 's/^/::error title=Failing framework test::/' || true
-          tail -40 test-msrv.log | sed 's/^/::error title=Framework test log tail::/' || true
+          grep -E 'FAILED|panicked|^error|could not compile' test-msrv.log | head -30 | sed 's/^/::error title=Test failure detail::/' || true
           exit $status
 
   compile-portable:
