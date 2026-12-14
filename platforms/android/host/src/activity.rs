@@ -16,7 +16,7 @@ use std::{ffi::CStr, fs, io, path::PathBuf};
 #[cfg(target_os = "android")]
 use kairux::Color;
 use kairux::app::Application;
-use kairux::runtime::{Event, EventOutcome, Runtime};
+use kairux::runtime::{Event, EventOutcome, Invalidation, Runtime};
 
 use super::ffi::*;
 use super::input;
@@ -42,6 +42,13 @@ pub(super) struct HostState<A: Application> {
     pub(super) activity: *mut c_void,
     pub(super) ime_visible: bool,
     pub(super) ime_last_generation: u64,
+    /// Consecutive `tick` failures in `on_frame` (M06.6): a
+    /// one-shot deferred GPU error is consumed by `execute`
+    /// and succeeds on retry, so the vsync chain re-arms a
+    /// bounded number of times instead of dying until the
+    /// next unrelated input; a persistent fatal error stops
+    /// re-arming after the bound (input/resume re-arm).
+    tick_error_streak: u32,
     #[cfg(all(target_os = "android", debug_assertions))]
     reload_state: Option<(PathBuf, Option<Vec<u8>>)>,
     #[cfg(all(target_os = "android", debug_assertions))]
@@ -67,6 +74,7 @@ impl<A: Application> HostState<A> {
             activity: std::ptr::null_mut(),
             ime_visible: false,
             ime_last_generation: 0,
+            tick_error_streak: 0,
             #[cfg(all(target_os = "android", debug_assertions))]
             reload_state: None,
             #[cfg(all(target_os = "android", debug_assertions))]
@@ -132,7 +140,17 @@ impl<A: Application> HostState<A> {
     /// fresh render+present (05E.3 black-screen fix).
     pub(super) fn render_for_present(&mut self) {
         if self.runtime.is_active() && self.runtime.frame().presents_natively() {
-            if let Err(error) = self.render_timed() {
+            // M06.6: a plain render ignores a pending Rebuild
+            // (invalidations raised while suspended, e.g. a
+            // resize), so the first presented frame after
+            // resume would show the stale root. Rebuild first
+            // when one is pending; the rebuild also renders.
+            let result = if self.runtime.pending_invalidation() == Invalidation::Rebuild {
+                self.rebuild_timed(None)
+            } else {
+                self.render_timed()
+            };
+            if let Err(error) = result {
                 log_info(&format!("render for present failed: {error}"));
             }
         } else {
@@ -339,12 +357,25 @@ impl<A: Application> HostState<A> {
         };
         match self.runtime.tick(Instant::now()) {
             Ok(outcome) => {
+                self.tick_error_streak = 0;
                 if outcome.rendered {
                     self.present_current();
                 }
                 self.request_frame();
             }
-            Err(error) => log_info(&format!("tick failed: {error}")),
+            Err(error) => {
+                log_info(&format!("tick failed: {error}"));
+                // M06.6: do not let the vsync chain die on a
+                // transient error (the pending frame would
+                // never retry until unrelated input). Re-arm
+                // a bounded streak; `request_frame` still
+                // gates on pending work, and retries are
+                // vsync-paced, never a CPU spin.
+                self.tick_error_streak = self.tick_error_streak.saturating_add(1);
+                if self.tick_error_streak <= 5 {
+                    self.request_frame();
+                }
+            }
         }
         if let Some(start) = started {
             self.perf.record_tick(start.elapsed());
