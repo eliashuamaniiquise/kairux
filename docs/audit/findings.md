@@ -1529,6 +1529,14 @@ shared modifier struct in M07.
 `Button/Card/ListTile::themed(&MaterialTheme)` vs
 `Checkbox/Switch/TextField::themed()` no-arg (`button.rs:110` vs
 `checkbox.rs:77`). Fix: one signature in M07.
+Resolution (M07.1): one precedence contract (ADR-010 in
+component-contract.md) instead of one signature — explicit
+`themed(theme)`/`themed_with(theme)` > subtree theme >
+application root > light defaults. Pure widgets now resolve
+the context theme in `build_with_context` when variant/
+control-styled (previously light defaults); stateful widgets
+gained `themed_with` overrides over their context flag.
+Unstyled legacy paths are pixel-identical.
 
 **API-21 — Identity construction inconsistency (P3, confirmed, M01).**
 `new(key, button_id)` positional for stateful widgets vs Button's optional
@@ -1548,11 +1556,26 @@ spacing/padding/size; `size(12)` invalid for Text. Direct ui! blocker
 **API-23 — Design-token unit mix (P4, confirmed, M07).**
 `material.rs:30-36,53-58,136-142`: `SpacingScale` f32 vs Shape/Component
 tokens usize. Fix: align in M07 design-system pass.
+Resolution (M07.1): `ShapeTokens`/`ComponentTokens` are now
+logical-pixel `f32` like `SpacingScale`; conversion to the
+layout engine's integer logical pixels happens once at
+consumption (`logical_px`, clamped/rounded). Elevation
+(depth levels), opacity (alpha bytes) and motion (ms) keep
+their domain units by design; raster-engine values were not
+mechanically converted.
 
 **API-24 — Color/ColorA split (P3, confirmed, M07).**
 Opaque `Color` dominates widget APIs; `ColorA` only in drop_shadow/
 gradients/Paint; no `From<Color> for ColorA` in setters. Fix: accept
 `ColorA` (or `Into<ColorA>`) in paint setters in M07.
+Resolution (M07.1): `From<Color> for ColorA` added;
+`ComponentStyle`/`ResolvedStyle` store `ColorA` and their
+setters accept `impl Into<ColorA>`; box-modifier `background`/
+`outline` setters likewise. Opaque application is bit-identical;
+alpha < 255 folds into group opacity (pressed-overlay alpha
+into effective coverage) since core `View` surfaces stay
+opaque — documented in `style.rs`/`modifiers.rs`. Gradient
+stops and `ColorScheme` roles remain opaque `Color`.
 
 **API-25 — Ids: Hash/allocator divergence (P3, confirmed, M01).**
 `ButtonId` lacks `Hash` (`core/view.rs:28`) while ScrollId/OverlayId/

@@ -335,3 +335,67 @@ instead of at the next drain — the only visible timing change, and
 only on the rejection path. Accepted tasks always reach a terminal
 state under any submission burst, verified at 100/1,000/10,000
 submissions in `runtime::async_task::tests`.
+
+
+## ADR-010: Theme precedence and `ThemeMode` (M07.1)
+
+**Context.** Theme resolution had three divergent paths:
+pure widgets (`Button`/`Card`/`ListTile`) resolving an
+explicit `themed(&MaterialTheme)` clone or falling back to
+light defaults in ctx builds, stateful widgets
+(`Checkbox`/`Switch`/`TextField`) resolving only from
+`ctx.theme()` behind a no-arg `themed()` flag (legacy fixed
+palette otherwise), and no appearance mode at all (manual
+light/dark booleans in apps).
+
+**Decision.** One precedence contract everywhere: explicit
+component theme (`themed(theme)` on pure widgets,
+`themed_with(theme)` on stateful ones) > inherited subtree
+theme (`with_theme`/`with_derived_theme` stack) > application
+root theme (`AppConfig`/Runtime) > light defaults. Pure
+widgets resolve the context theme in `build_with_context`
+when they carry a variant or control style and no explicit
+theme; fully unstyled widgets keep their historical legacy
+look bit-for-bit. `ThemeMode::{Light, Dark, System}` lives
+on `AppConfig`; explicit `with_theme` always wins over mode
+resolution. `System` follows the host-reported appearance
+(Android `uiMode` via the existing JNI bridge; Linux via the
+documented `KAIRUX_SYSTEM_THEME` env contract read once at
+startup) with a deterministic light fallback — explicit
+`Light`/`Dark` are never overridden by the OS. Token units
+converged to logical-pixel `f32` (`ShapeTokens`,
+`ComponentTokens`); conversion to the layout engine's
+integer logical pixels happens once at consumption
+(`logical_px`). Style colors are `ColorA` (`From<Color>`
+opaque); alpha below 255 folds into the widget's group
+opacity at apply time (pressed-overlay alpha folds into
+effective coverage instead), because core `View` surfaces
+remain opaque by design — no renderer change was needed.
+
+**Alternatives considered and rejected.**
+
+1. *Forcing every widget to resolve the context theme
+   always:* rejected — it would silently retheme every
+   legacy-unstyled control in existing apps and Gallery
+   screens; the opt-in layers above preserve their pixels.
+2. *Breaking `themed()` signatures to one shape:* rejected —
+   pure widgets have no ctx in `build()` (the explicit clone
+   is their only chance to theme palettes), while stateful
+   widgets already resolve from ctx; the two spellings now
+   share one precedence contract instead of one signature.
+3. *A `Theme` trait / second theme type:* rejected — one
+   `MaterialTheme` value with derived clones already
+   expresses custom design systems; a trait would fork the
+   token/style resolution paths.
+4. *Linux D-Bus settings-portal detection:* rejected for
+   this increment — hand-rolling a D-Bus client violates the
+   smallest-compatible-change rule; the env contract plus
+   documented fallback is honest and deterministic.
+
+**Consequences.** `set_theme_middle`/`set_system_appearance`
+re-resolve and invalidate through the existing rebuild path
+(theme-dependent properties are ordinary `View` fields, so
+paint-key and layout-cache invalidation already cover them;
+no theme-specific scheduler exists). Apps using
+`App::theme_mode(...)` or `theme = system` in `app.rc` get
+host-driven appearance with zero per-widget code.

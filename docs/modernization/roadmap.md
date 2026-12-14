@@ -1230,6 +1230,35 @@ Accessibility blockers: AT-SPI Linux bridge and richer
 hierarchy/events (A11Y-02/03, M10); TalkBack validation
 remains device-gated (A11Y-01).
 
+### M07.1 — Unified Theme & Design Tokens (completed)
+
+API-20/23/24 resolved and `ThemeMode` introduced (see
+ADR-010 in component-contract.md for the precedence
+contract): the `BuildContext` is the authoritative theme
+source with explicit widget overrides on top; pure widgets
+resolve the context theme when variant/control-styled
+instead of light defaults, and stateful widgets gained
+`themed_with` on top of their context flag — legacy unstyled
+rendering is unchanged. `ShapeTokens`/`ComponentTokens`
+converged to logical-pixel `f32` with a single
+`logical_px` conversion boundary. Style colors are `ColorA`
+end to end at the style layer with documented alpha folding
+at application; gradients and scheme roles stay opaque.
+`ThemeMode::{Light, Dark, System}` lives on `AppConfig`
+(`theme = system` in app.rc, `with_theme_mode` builders);
+explicit themes always win; `System` resolves from host
+appearance (Android `uiMode` through the existing JNI
+bridge, verified on the physical device in night mode;
+Linux via the documented `KAIRUX_SYSTEM_THEME` env contract
+with deterministic light fallback) and never overrides
+explicit modes. Gallery Material page gained mode buttons,
+token readouts, a scoped derived-accent override and a
+control-state matrix (narrow-viewport fit re-verified).
+Validation: lib 314 + integration theming/styles suites,
+Clippy clean both feature sets, Rust 1.88 tests clean,
+Android build + on-device mode switching
+(light→dark→system-night) with errors=0.
+
 ## M08 — Animation & Navigation
 
 Goal: one transition vocabulary on the M04 runtime.
