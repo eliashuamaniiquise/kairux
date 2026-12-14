@@ -252,7 +252,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = crate::widgets::Container::new()
                     .child(content)
                     .background(theme.colors.elevated)
-                    .rounded(theme.tokens.shape.medium)
+                    .rounded(crate::widgets::logical_px(theme.tokens.shape.medium))
                     .build();
                 OverlayView::new(OverlayKind::Dialog, content)
             }
@@ -266,7 +266,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = crate::widgets::Container::new()
                     .child(content)
                     .background(theme.colors.elevated)
-                    .rounded(theme.tokens.shape.medium)
+                    .rounded(crate::widgets::logical_px(theme.tokens.shape.medium))
                     .build();
                 OverlayView::new(OverlayKind::BottomSheet, content)
             }
@@ -280,7 +280,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = crate::widgets::Container::new()
                     .child(content)
                     .background(theme.colors.elevated)
-                    .rounded(theme.tokens.shape.small)
+                    .rounded(crate::widgets::logical_px(theme.tokens.shape.small))
                     .build();
                 OverlayView::new(OverlayKind::PopupMenu, content)
                     .modal(false)
@@ -296,7 +296,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = crate::widgets::Container::new()
                     .child(content)
                     .background(theme.colors.primary)
-                    .rounded(theme.tokens.shape.medium)
+                    .rounded(crate::widgets::logical_px(theme.tokens.shape.medium))
                     .padding(12)
                     .build();
                 OverlayView::new(OverlayKind::Snackbar, content).modal(false)

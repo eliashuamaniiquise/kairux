@@ -115,6 +115,7 @@ pub struct TextField {
     selection_color: Color,
     cursor_color: Color,
     themed: bool,
+    theme_override: Option<crate::MaterialTheme>,
     control_style: ComponentStyle,
     state: ControlState,
     label_view: Option<View>,
@@ -142,6 +143,7 @@ impl TextField {
             selection_color: SELECTION,
             cursor_color: CURSOR,
             themed: false,
+            theme_override: None,
             control_style: ComponentStyle::new(),
             state: ControlState::default(),
             label_view: None,
@@ -149,7 +151,7 @@ impl TextField {
             prefix_view: None,
             suffix_view: None,
             template: None,
-            modifiers: ViewModifiers::with_surface(None, 8, 6),
+            modifiers: ViewModifiers::with_surface(None::<crate::ColorA>, 8, 6),
         }
     }
 
@@ -214,6 +216,14 @@ impl TextField {
 
     pub fn themed(mut self) -> Self {
         self.themed = true;
+        self
+    }
+
+    /// Explicit theme override (API-20 precedence: this
+    /// wins over the context/subtree theme; without it,
+    /// `themed()` resolves from the `BuildContext` theme).
+    pub fn themed_with(mut self, theme: &crate::MaterialTheme) -> Self {
+        self.theme_override = Some(theme.clone());
         self
     }
 
@@ -309,8 +319,8 @@ impl TextField {
         // the legacy palette and preset metrics pixel for
         // pixel; direct color/style setters are the
         // explicit layer on top of the themed layers.
-        let styled = self.themed || !self.control_style.is_empty();
-        let theme = ctx.theme().clone();
+        let styled = self.themed || self.theme_override.is_some() || !self.control_style.is_empty();
+        let theme = self.theme_override.clone().unwrap_or_else(|| ctx.theme().clone());
         let mut visual_state = self.state;
         visual_state.enabled = self.enabled;
         visual_state.focused = self.enabled && ctx.is_focused(&key);
@@ -322,8 +332,8 @@ impl TextField {
                 .background(theme.colors.elevated)
                 .content_color(theme.colors.on_surface)
                 .typography(theme.typography.body)
-                .padding(theme.tokens.component.input_padding)
-                .radius(theme.tokens.shape.small)
+                .padding(crate::widgets::logical_px(theme.tokens.component.input_padding))
+                .radius(crate::widgets::logical_px(theme.tokens.shape.small))
         } else {
             ComponentStyle::new()
         };
@@ -436,7 +446,7 @@ impl TextField {
             selection_color,
             cursor_color,
             color: if self.enabled {
-                resolved.foreground_color().unwrap_or(self.text_color)
+                resolved.foreground_color().map(|c| c.rgb()).unwrap_or(self.text_color)
             } else if styled {
                 theme.colors.on_surface_variant
             } else {

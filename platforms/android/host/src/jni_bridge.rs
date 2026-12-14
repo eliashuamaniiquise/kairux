@@ -1012,6 +1012,23 @@ fn semantics_class_name(role: kairux::widgets::AccessibilityRole) -> &'static st
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeReportSystemDark(
+    _env: JNIEnv,
+    _class: JClass,
+    dark: JBoolean,
+) {
+    // M07.1: host-reported system appearance (Android uiMode
+    // night mask, forwarded by ImeActivity). Contained like
+    // every other entry; no-op when no host state exists.
+    jni_guard!("nativeReportSystemDark", (), {
+        let _ = with_state_mut(|state| {
+            state.runtime.set_system_appearance(dark != JNI_FALSE);
+            true
+        });
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSemanticsSnapshot(
     env: JNIEnv,
     _class: JClass,

@@ -31,7 +31,7 @@ pub(super) fn build(
     let derived_demo = ctx.with_derived_theme(
         |theme| {
             theme.colors.primary = Color(214, 48, 49);
-            theme.tokens.shape.medium = 2;
+            theme.tokens.shape.medium = 2.0;
         },
         |ctx| {
             Card::new()

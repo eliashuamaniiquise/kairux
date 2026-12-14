@@ -156,6 +156,7 @@ impl GalleryScreen {
 pub struct GalleryApp {
     pub(crate) screen: State<GalleryScreen>,
     pub(crate) dark: bool,
+    pub(crate) theme_mode: crate::material::ThemeMode,
     pub(crate) last_event: State<String>,
     pub(crate) app_clicks: State<u32>,
     pub(crate) order: Vec<widgets::WidgetKey>,
@@ -211,6 +212,7 @@ impl GalleryApp {
         Self {
             screen: State::new(screen),
             dark: false,
+            theme_mode: crate::material::ThemeMode::Light,
             last_event: State::new("Sin eventos todavía".to_string()),
             app_clicks: State::new(0),
             order: vec![
@@ -495,10 +497,15 @@ impl Application for GalleryApp {
     }
 
     fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
-        let chosen = if self.dark {
-            MaterialTheme::dark()
-        } else {
-            theme.clone()
+        // M07.1: mode-driven resolution (System uses the
+        // host-reported appearance installed in the context;
+        // the legacy dark toggle mirrors into the mode).
+        let chosen = match self.theme_mode {
+            crate::material::ThemeMode::Light => theme.clone(),
+            crate::material::ThemeMode::Dark => MaterialTheme::dark(),
+            crate::material::ThemeMode::System => {
+                MaterialTheme::for_mode(crate::material::ThemeMode::System, ctx.system_dark())
+            }
         };
         let body = self.body(&chosen, ctx);
         crate::material::MaterialApp::new(&chosen).build(|theme| {
@@ -680,11 +687,30 @@ impl Application for GalleryApp {
             }
             ButtonId(91) => {
                 self.dark = !self.dark;
+                self.theme_mode = if self.dark {
+                    crate::material::ThemeMode::Dark
+                } else {
+                    crate::material::ThemeMode::Light
+                };
                 self.note(if self.dark {
                     "Tema oscuro"
                 } else {
                     "Tema claro"
                 });
+            }
+            ButtonId(93) => {
+                self.theme_mode = crate::material::ThemeMode::Light;
+                self.dark = false;
+                self.note("Modo de tema: claro");
+            }
+            ButtonId(94) => {
+                self.theme_mode = crate::material::ThemeMode::Dark;
+                self.dark = true;
+                self.note("Modo de tema: oscuro");
+            }
+            ButtonId(95) => {
+                self.theme_mode = crate::material::ThemeMode::System;
+                self.note("Modo de tema: sistema");
             }
             ButtonId(700..=739) => {
                 self.app_clicks.update(|v| v + 1);

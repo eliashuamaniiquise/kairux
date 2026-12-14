@@ -5,6 +5,7 @@ use super::style::{
 };
 use super::{Button, Widget};
 use crate::material::MaterialTheme;
+use crate::BuildContext;
 use crate::{ButtonId, View};
 
 /// Reusable list row: optional `leading`, a `title`/`subtitle`
@@ -55,7 +56,7 @@ impl ListTile {
             control_style: ComponentStyle::new(),
             state: ControlState::default(),
             template: None,
-            modifiers: ViewModifiers::with_surface(None, 8, 0),
+            modifiers: ViewModifiers::with_surface(None::<crate::ColorA>, 8, 0),
         }
     }
 
@@ -124,13 +125,26 @@ impl ListTile {
 
     box_modifiers!();
 
+    pub fn build_with_context(mut self, ctx: &BuildContext) -> View {
+        // API-20: explicit `themed(theme)` wins; otherwise a
+        // control-styled tile resolves from the context
+        // theme (subtree override or application root).
+        if self.theme.is_none()
+            && (!self.control_style.is_empty()
+                || self.state != ControlState::default())
+        {
+            self.theme = Some(ctx.theme().clone());
+        }
+        self.build()
+    }
+
     pub fn build(self) -> View {
         let explicit = self.modifiers.explicit_style();
         let resolved: ResolvedStyle = match &self.theme {
             Some(theme) => {
                 let token_layer = ComponentStyle::new()
                     .padding(theme.tokens.spacing.sm.round() as usize)
-                    .radius(theme.tokens.shape.small);
+                    .radius(crate::widgets::logical_px(theme.tokens.shape.small));
                 ResolvedStyle::resolve(&[
                     ComponentStyle::new(),
                     token_layer,
@@ -201,5 +215,9 @@ impl ListTile {
 impl Widget for ListTile {
     fn build(self) -> View {
         ListTile::build(self)
+    }
+
+    fn build_with_context(self, ctx: &mut BuildContext) -> View {
+        ListTile::build_with_context(self, ctx)
     }
 }

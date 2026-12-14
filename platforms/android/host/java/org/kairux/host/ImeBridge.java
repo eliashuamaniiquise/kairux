@@ -28,6 +28,7 @@ public final class ImeBridge {
     public static native boolean nativePerformSemanticsAction(long id, int code, String text, float value);
     public static native boolean nativePerformEditorAction(int action);
     public static native void nativeCloseConnection();
+    public static native void nativeReportSystemDark(boolean dark);
     public static native long[] nativeGetImeSession(); // [session, generation]
 
     public boolean isTextEditorActive() { return nativeIsTextEditorActive(); }

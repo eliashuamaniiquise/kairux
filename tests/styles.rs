@@ -77,12 +77,15 @@ fn resolution_precedence_is_fieldwise() {
         &ControlState::default(),
         &ComponentStyle::new(),
     );
-    assert_eq!(by_variant.background_color(), Some(theme.colors.primary));
+    assert_eq!(by_variant.background_color(), Some(theme.colors.primary.into()));
     assert_eq!(
         by_variant.padding_value(),
-        Some(theme.tokens.component.button_padding)
+        Some(14) // default button_padding token, logical px
     );
-    assert_eq!(by_variant.radius_value(), Some(theme.tokens.shape.medium));
+    assert_eq!(
+        by_variant.radius_value(),
+        Some(12) // default shape.medium token, logical px
+    );
     // A field only the defaults set survives every layer.
     assert_eq!(by_variant.min_width_value(), Some(9));
 
@@ -98,7 +101,7 @@ fn resolution_precedence_is_fieldwise() {
     );
     assert_eq!(
         by_state.background_color(),
-        Some(theme.colors.primary_container)
+        Some(theme.colors.primary_container.into())
     );
     let by_explicit = resolve_control_style(
         &theme,
@@ -108,25 +111,25 @@ fn resolution_precedence_is_fieldwise() {
         &selected,
         &ComponentStyle::new().background(YELLOW).padding(5),
     );
-    assert_eq!(by_explicit.background_color(), Some(YELLOW));
+    assert_eq!(by_explicit.background_color(), Some(YELLOW.into()));
     assert_eq!(by_explicit.padding_value(), Some(5));
     // Unset explicit fields keep the state layer's values.
     assert_eq!(
         by_explicit.foreground_color(),
-        Some(theme.colors.on_primary_container)
+        Some(theme.colors.on_primary_container.into())
     );
 }
 
 #[test]
 fn variant_styles_read_theme_roles_and_tokens() {
     let theme = MaterialTheme::light().derived(|theme| {
-        theme.tokens.component.button_padding = 20;
-        theme.tokens.shape.medium = 5;
-        theme.tokens.component.touch_target = 30;
+        theme.tokens.component.button_padding = 20.0;
+        theme.tokens.shape.medium = 5.0;
+        theme.tokens.component.touch_target = 30.0;
     });
     let primary = variant_style(&theme, ComponentVariant::Primary);
-    assert_eq!(primary.background_color(), Some(theme.colors.primary));
-    assert_eq!(primary.foreground_color(), Some(theme.colors.on_primary));
+    assert_eq!(primary.background_color(), Some(theme.colors.primary.into()));
+    assert_eq!(primary.foreground_color(), Some(theme.colors.on_primary.into()));
     assert_eq!(primary.padding_value(), Some(20));
     assert_eq!(primary.radius_value(), Some(5));
     assert_eq!(primary.min_height_value(), Some(30));
@@ -134,14 +137,14 @@ fn variant_styles_read_theme_roles_and_tokens() {
     let secondary = variant_style(&theme, ComponentVariant::Secondary);
     assert_eq!(
         secondary.background_color(),
-        Some(theme.colors.secondary_container)
+        Some(theme.colors.secondary_container.into())
     );
     let ghost = variant_style(&theme, ComponentVariant::Ghost);
     assert_eq!(ghost.background_color(), None, "ghost has no fill");
-    assert_eq!(ghost.foreground_color(), Some(theme.colors.primary));
+    assert_eq!(ghost.foreground_color(), Some(theme.colors.primary.into()));
     let danger = variant_style(&theme, ComponentVariant::Danger);
-    assert_eq!(danger.background_color(), Some(kairux::DANGER_BACKGROUND));
-    assert_eq!(danger.foreground_color(), Some(kairux::DANGER_CONTENT));
+    assert_eq!(danger.background_color(), Some(kairux::DANGER_BACKGROUND.into()));
+    assert_eq!(danger.foreground_color(), Some(kairux::DANGER_CONTENT.into()));
 }
 
 #[test]
@@ -165,19 +168,19 @@ fn combined_states_resolve_fieldwise_with_disabled_last() {
     // selected background survives (disabled sets no background)
     assert_eq!(
         resolved.background_color(),
-        Some(theme.colors.primary_container)
+        Some(theme.colors.primary_container.into())
     );
     // disabled content overrides selected content
     assert_eq!(
         resolved.foreground_color(),
-        Some(theme.colors.on_surface_variant)
+        Some(theme.colors.on_surface_variant.into())
     );
     // focused outline survives everything
-    assert_eq!(resolved.outline_color(), Some(theme.colors.primary));
+    assert_eq!(resolved.outline_color(), Some(theme.colors.primary.into()));
     // pressed overlay overrides hovered overlay
     assert_eq!(
         resolved.pressed_overlay_value(),
-        Some((theme.colors.primary, theme.tokens.opacity.pressed_overlay))
+        Some((theme.colors.primary.into(), theme.tokens.opacity.pressed_overlay))
     );
     assert_eq!(
         resolved.opacity_value(),
@@ -189,7 +192,7 @@ fn combined_states_resolve_fieldwise_with_disabled_last() {
     let hovered = state_style(&theme, &ControlState::new().hovered(true).pressed(true));
     assert_eq!(
         hovered.pressed_overlay_value(),
-        Some((theme.colors.primary, theme.tokens.opacity.pressed_overlay))
+        Some((theme.colors.primary.into(), theme.tokens.opacity.pressed_overlay))
     );
 }
 
@@ -200,7 +203,7 @@ fn resolved_layers_fold_in_order() {
         ComponentStyle::new().padding(2),
         ComponentStyle::new(),
     ]);
-    assert_eq!(resolved.background_color(), Some(RED));
+    assert_eq!(resolved.background_color(), Some(RED.into()));
     assert_eq!(resolved.padding_value(), Some(2));
 }
 

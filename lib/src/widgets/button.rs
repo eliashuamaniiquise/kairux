@@ -33,7 +33,7 @@ pub struct Button {
     callback: bool,
     label: String,
     label_style: Option<TextStyle>,
-    label_color: Option<Color>,
+    label_color: Option<crate::ColorA>,
     custom: Option<View>,
     leading: Option<View>,
     trailing: Option<View>,
@@ -140,8 +140,8 @@ impl Button {
 
     /// Color of the label (ignored with `child`).
     /// Explicit layer: wins over variant/state/component styles.
-    pub fn text_color(mut self, color: Color) -> Self {
-        self.label_color = Some(color);
+    pub fn text_color(mut self, color: impl Into<crate::ColorA>) -> Self {
+        self.label_color = Some(color.into());
         self
     }
 
@@ -194,6 +194,16 @@ impl Button {
     /// Explicit `.state(..)` values are OR-merged (an
     /// explicit `true` is never cleared by the snapshot).
     pub fn build_with_context(mut self, ctx: &BuildContext) -> View {
+        // API-20 precedence: an explicit `themed(theme)`
+        // wins; otherwise a variant/control-styled button
+        // resolves from the context theme (subtree override
+        // or application root) instead of light defaults.
+        // Fully unstyled buttons keep the legacy look.
+        if self.theme.is_none()
+            && (self.variant.is_some() || !self.control_style.is_empty())
+        {
+            self.theme = Some(ctx.theme().clone());
+        }
         if let Some(id) = self.id {
             if ctx.is_hovered(id) {
                 self.state.hovered = true;
@@ -285,7 +295,7 @@ impl Button {
             Some(view) => view,
             None => Text::new(self.label)
                 .style(resolved.text_style().unwrap_or_default())
-                .color(resolved.foreground_color().unwrap_or(LEGACY_LABEL_COLOR))
+                .color(resolved.foreground_color().map(|c| c.rgb()).unwrap_or(LEGACY_LABEL_COLOR))
                 .build(),
         };
         let parts = ButtonParts {
@@ -320,6 +330,14 @@ impl Button {
             base.gradient_end = None;
         }
         let mut modifiers = self.modifiers;
+        // Translucent label color (API-24): fold its alpha
+        // into the button's group opacity (documented
+        // style-layer semantics; opaque colors unchanged).
+        if let Some(fg) = resolved.foreground_color()
+            && fg.a < 255
+        {
+            modifiers.fold_opacity(fg.a);
+        }
         modifiers.apply_style(&resolved);
         let view = modifiers.apply(base);
         // Semantics (Phase 07G): text-labelled and

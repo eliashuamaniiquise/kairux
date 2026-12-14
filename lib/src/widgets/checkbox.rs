@@ -25,6 +25,7 @@ pub struct Checkbox {
     enabled: bool,
     size: usize,
     themed: bool,
+    theme_override: Option<crate::MaterialTheme>,
     control_style: ComponentStyle,
     state: ControlState,
     template: Option<Box<dyn CheckboxTemplate>>,
@@ -41,6 +42,7 @@ impl Checkbox {
             enabled: true,
             size: 22,
             themed: false,
+            theme_override: None,
             control_style: ComponentStyle::new(),
             state: ControlState::default(),
             template: None,
@@ -76,6 +78,14 @@ impl Checkbox {
     /// are kept.
     pub fn themed(mut self) -> Self {
         self.themed = true;
+        self
+    }
+
+    /// Explicit theme override (API-20 precedence: this
+    /// wins over the context/subtree theme; without it,
+    /// `themed()` resolves from the `BuildContext` theme).
+    pub fn themed_with(mut self, theme: &crate::MaterialTheme) -> Self {
+        self.theme_override = Some(theme.clone());
         self
     }
 
@@ -123,8 +133,8 @@ impl Checkbox {
         );
         // Style resolution (Phase 07B). Unstyled checkboxes
         // keep the legacy fixed palette pixel for pixel.
-        let styled = self.themed || !self.control_style.is_empty();
-        let theme = ctx.theme().clone();
+        let styled = self.themed || self.theme_override.is_some() || !self.control_style.is_empty();
+        let theme = self.theme_override.clone().unwrap_or_else(|| ctx.theme().clone());
         let mut state = self.state;
         state.enabled = self.enabled;
         // Automatic interaction state (Phase 07G): focus,
@@ -154,15 +164,15 @@ impl Checkbox {
         // do not recolor the indicator itself.
         let resolved: ResolvedStyle =
             ResolvedStyle::resolve(&[legacy, token_layer, self.control_style, state_layer]);
-        let checked_fill = resolved.background_color().unwrap_or(PRIMARY);
+        let checked_fill = resolved.background_color().map(|c| c.rgb()).unwrap_or(PRIMARY);
         let mark_color = if styled {
-            resolved.foreground_color().unwrap_or(Color(255, 255, 255))
+            resolved.foreground_color().map(|c| c.rgb()).unwrap_or(Color(255, 255, 255))
         } else {
             Color(255, 255, 255)
         };
         let (fill, outline) = if !self.enabled {
             let disabled = if styled {
-                resolved.outline_color().unwrap_or(DISABLED)
+                resolved.outline_color().map(|c| c.rgb()).unwrap_or(DISABLED)
             } else {
                 DISABLED
             };
@@ -173,7 +183,7 @@ impl Checkbox {
             (
                 Color(0, 0, 0),
                 if styled {
-                    resolved.outline_color().unwrap_or(OUTLINE)
+                    resolved.outline_color().map(|c| c.rgb()).unwrap_or(OUTLINE)
                 } else {
                     OUTLINE
                 },
@@ -203,7 +213,7 @@ impl Checkbox {
                 if styled {
                     resolved
                         .foreground_color()
-                        .unwrap_or(theme.colors.on_surface_variant)
+                        .map(|c| c.rgb()).unwrap_or(theme.colors.on_surface_variant)
                 } else {
                     DISABLED
                 }

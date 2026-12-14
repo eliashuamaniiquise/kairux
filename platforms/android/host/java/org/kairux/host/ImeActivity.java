@@ -76,9 +76,26 @@ public class ImeActivity extends NativeActivity {
         }
     };
 
+    // M07.1 appearance: report night-mode state to Rust so
+    // ThemeMode::System resolves. Called on create (after
+    // super, when the native host state is installed) and on
+    // every configuration change (manifest declares uiMode).
+    private void reportSystemAppearance(android.content.res.Configuration config) {
+        boolean dark = (config.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        ImeBridge.nativeReportSystemDark(dark);
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        reportSystemAppearance(newConfig);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        reportSystemAppearance(getResources().getConfiguration());
         editorView = new ImeEditorView(this);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
         editorView.setLayoutParams(lp);

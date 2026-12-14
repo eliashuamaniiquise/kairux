@@ -184,6 +184,7 @@ mod switch;
 mod sized_box;
 mod state;
 mod style;
+pub(crate) use style::logical_px;
 mod text;
 mod textfield;
 

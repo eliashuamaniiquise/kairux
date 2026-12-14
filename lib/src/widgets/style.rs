@@ -30,7 +30,18 @@
 //! representation cache.
 
 use crate::material::MaterialTheme;
-use crate::{Color, TextStyle, View};
+use crate::{Color, ColorA, TextStyle, View};
+
+/// Converts a logical-pixel token (`f32`, API-23) to the
+/// layout engine's integer logical pixels: clamped at zero
+/// and rounded once, here at the single conversion boundary.
+pub(crate) fn logical_px(value: f32) -> usize {
+    if value.is_finite() && value > 0.0 {
+        value.round() as usize
+    } else {
+        0
+    }
+}
 
 use super::{Column, Expanded, Row, container};
 
@@ -131,17 +142,22 @@ impl ControlState {
 /// opinion and lose to any lower layer during resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ComponentStyle {
-    background: Option<Color>,
-    content_color: Option<Color>,
+    // API-24: style colors are `ColorA` so translucency is
+    // expressible at the style layer; opaque `Color` values
+    // convert via `From` (alpha 255). Application to opaque
+    // `View` surfaces folds alpha < 255 into the widget's
+    // group opacity (see `ViewModifiers::apply_style`).
+    background: Option<ColorA>,
+    content_color: Option<ColorA>,
     text_style: Option<TextStyle>,
     padding: Option<usize>,
-    outline: Option<Color>,
+    outline: Option<ColorA>,
     radius: Option<usize>,
     elevation: Option<u8>,
     opacity: Option<u8>,
     min_width: Option<usize>,
     min_height: Option<usize>,
-    pressed_overlay: Option<(Color, u8)>,
+    pressed_overlay: Option<(ColorA, u8)>,
 }
 
 impl ComponentStyle {
@@ -149,14 +165,14 @@ impl ComponentStyle {
         Self::default()
     }
 
-    pub fn background(mut self, color: Color) -> Self {
-        self.background = Some(color);
+    pub fn background(mut self, color: impl Into<ColorA>) -> Self {
+        self.background = Some(color.into());
         self
     }
 
     /// Color of the textual content (label, field text...).
-    pub fn content_color(mut self, color: Color) -> Self {
-        self.content_color = Some(color);
+    pub fn content_color(mut self, color: impl Into<ColorA>) -> Self {
+        self.content_color = Some(color.into());
         self
     }
 
@@ -173,8 +189,8 @@ impl ComponentStyle {
 
     /// Border color. Named `outline` after the existing
     /// `View::outline` modifier.
-    pub fn outline(mut self, color: Color) -> Self {
-        self.outline = Some(color);
+    pub fn outline(mut self, color: impl Into<ColorA>) -> Self {
+        self.outline = Some(color.into());
         self
     }
 
@@ -204,16 +220,16 @@ impl ComponentStyle {
         self
     }
 
-    pub fn pressed_overlay(mut self, color: Color, coverage: u8) -> Self {
-        self.pressed_overlay = Some((color, coverage));
+    pub fn pressed_overlay(mut self, color: impl Into<ColorA>, coverage: u8) -> Self {
+        self.pressed_overlay = Some((color.into(), coverage));
         self
     }
 
-    pub fn background_color(&self) -> Option<Color> {
+    pub fn background_color(&self) -> Option<ColorA> {
         self.background
     }
 
-    pub fn foreground_color(&self) -> Option<Color> {
+    pub fn foreground_color(&self) -> Option<ColorA> {
         self.content_color
     }
 
@@ -225,7 +241,7 @@ impl ComponentStyle {
         self.padding
     }
 
-    pub fn outline_color(&self) -> Option<Color> {
+    pub fn outline_color(&self) -> Option<ColorA> {
         self.outline
     }
 
@@ -249,7 +265,7 @@ impl ComponentStyle {
         self.min_height
     }
 
-    pub fn pressed_overlay_value(&self) -> Option<(Color, u8)> {
+    pub fn pressed_overlay_value(&self) -> Option<(ColorA, u8)> {
         self.pressed_overlay
     }
 
@@ -329,11 +345,11 @@ impl ResolvedStyle {
         self.style
     }
 
-    pub fn background_color(&self) -> Option<Color> {
+    pub fn background_color(&self) -> Option<ColorA> {
         self.style.background_color()
     }
 
-    pub fn foreground_color(&self) -> Option<Color> {
+    pub fn foreground_color(&self) -> Option<ColorA> {
         self.style.foreground_color()
     }
 
@@ -345,7 +361,7 @@ impl ResolvedStyle {
         self.style.padding_value()
     }
 
-    pub fn outline_color(&self) -> Option<Color> {
+    pub fn outline_color(&self) -> Option<ColorA> {
         self.style.outline_color()
     }
 
@@ -369,7 +385,7 @@ impl ResolvedStyle {
         self.style.min_height_value()
     }
 
-    pub fn pressed_overlay_value(&self) -> Option<(Color, u8)> {
+    pub fn pressed_overlay_value(&self) -> Option<(ColorA, u8)> {
         self.style.pressed_overlay_value()
     }
 }
@@ -380,9 +396,9 @@ pub fn variant_style(theme: &MaterialTheme, variant: ComponentVariant) -> Compon
     let colors = &theme.colors;
     let common = ComponentStyle::new()
         .typography(theme.typography.label)
-        .padding(theme.tokens.component.button_padding)
-        .radius(theme.tokens.shape.medium)
-        .min_height(theme.tokens.component.touch_target);
+        .padding(logical_px(theme.tokens.component.button_padding))
+        .radius(logical_px(theme.tokens.shape.medium))
+        .min_height(logical_px(theme.tokens.component.touch_target));
     match variant {
         ComponentVariant::Primary => common
             .background(colors.primary)
@@ -442,9 +458,9 @@ pub fn state_style(theme: &MaterialTheme, state: &ControlState) -> ComponentStyl
 pub fn token_style(theme: &MaterialTheme) -> ComponentStyle {
     ComponentStyle::new()
         .typography(theme.typography.label)
-        .padding(theme.tokens.component.button_padding)
-        .radius(theme.tokens.shape.medium)
-        .min_height(theme.tokens.component.touch_target)
+        .padding(logical_px(theme.tokens.component.button_padding))
+        .radius(logical_px(theme.tokens.shape.medium))
+        .min_height(logical_px(theme.tokens.component.touch_target))
 }
 
 /// Resolves a control style with the documented precedence:

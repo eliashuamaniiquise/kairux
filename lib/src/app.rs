@@ -141,6 +141,7 @@ pub struct App<A: Application> {
     app: A,
     title: Option<String>,
     theme: Option<MaterialTheme>,
+    theme_mode: Option<crate::material::ThemeMode>,
     dimensions: Option<(usize, usize)>,
     backend: Option<BackendPreference>,
 }
@@ -151,6 +152,7 @@ impl<A: Application> App<A> {
             app,
             title: None,
             theme: None,
+            theme_mode: None,
             dimensions: None,
             backend: None,
         }
@@ -166,6 +168,12 @@ impl<A: Application> App<A> {
     /// Root theme override.
     pub fn theme(mut self, theme: MaterialTheme) -> Self {
         self.theme = Some(theme);
+        self
+    }
+
+    /// Appearance mode override (`Light`/`Dark`/`System`).
+    pub fn theme_mode(mut self, mode: crate::material::ThemeMode) -> Self {
+        self.theme_mode = Some(mode);
         self
     }
 
@@ -193,6 +201,9 @@ impl<A: Application> App<A> {
         }
         if let Some(theme) = &self.theme {
             config = config.with_theme(theme.clone());
+        }
+        if let Some(mode) = self.theme_mode {
+            config = config.with_theme_mode(mode);
         }
         if let Some((width, height)) = self.dimensions {
             config = config.with_dimensions(width, height);

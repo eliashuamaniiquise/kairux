@@ -8,13 +8,13 @@ use kairux::{Color, Frame};
 #[test]
 fn default_tokens_match_legacy_helper_values() {
     let theme = MaterialTheme::light();
-    assert_eq!(theme.tokens.shape.large, 16, "card radius");
-    assert_eq!(theme.tokens.shape.medium, 12, "button radius");
+    assert_eq!(theme.tokens.shape.large, 16.0, "card radius");
+    assert_eq!(theme.tokens.shape.medium, 12.0, "button radius");
     assert_eq!(theme.tokens.elevation.card, 2);
     assert_eq!(theme.tokens.opacity.pressed_overlay, 46);
-    assert_eq!(theme.tokens.component.button_padding, 14);
-    assert_eq!(theme.tokens.component.card_padding, 16);
-    assert_eq!(theme.tokens.component.avatar_size, 40);
+    assert_eq!(theme.tokens.component.button_padding, 14.0);
+    assert_eq!(theme.tokens.component.card_padding, 16.0);
+    assert_eq!(theme.tokens.component.avatar_size, 40.0);
     assert_eq!(theme.tokens.spacing.md, 16.0);
     assert_eq!(theme.tokens.motion.medium, 200);
     // Dark shares the same token scales.
@@ -62,13 +62,13 @@ fn derived_subtree_theme_does_not_mutate_parent() {
     let child = parent.derived(|theme| {
         theme.colors.primary = Color(255, 0, 0);
         theme.tokens.spacing.md = 4.0;
-        theme.tokens.shape.large = 2;
+        theme.tokens.shape.large = 2.0;
     });
     assert_eq!(parent.colors.primary, parent_primary, "parent untouched");
     assert_eq!(parent.tokens.spacing.md, 16.0);
     assert_eq!(child.colors.primary, Color(255, 0, 0));
     assert_eq!(child.tokens.spacing.md, 4.0);
-    assert_eq!(child.tokens.shape.large, 2);
+    assert_eq!(child.tokens.shape.large, 2.0);
 }
 
 fn render_card(theme: &MaterialTheme) -> Vec<Color> {
@@ -93,8 +93,8 @@ fn theme_change_repaints_and_back_restores_exactly() {
     assert_ne!(first, second, "accent change must repaint");
     // Compact spacing derivation also repaints (layout+paint).
     let compact = light.derived(|theme| {
-        theme.tokens.component.card_padding = 4;
-        theme.tokens.shape.large = 2;
+        theme.tokens.component.card_padding = 4.0;
+        theme.tokens.shape.large = 2.0;
     });
     assert_ne!(render_card(&compact), first);
     // Back to the original theme: pixel-exact restoration

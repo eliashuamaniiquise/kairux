@@ -6,7 +6,13 @@ use super::*;
 
 impl<A: Application> Runtime<A> {
     /// Builds and renders the first root with the configured theme.
-    pub fn new(config: AppConfig, application: A) -> io::Result<Self> {
+    pub fn new(mut config: AppConfig, application: A) -> io::Result<Self> {
+        // Initial mode resolution (M07.1): explicit themes
+        // are kept; otherwise resolve Light/Dark/System with
+        // no host report yet (deterministic light fallback).
+        if !config.theme_is_explicit() {
+            config.theme = config.effective_theme(None);
+        }
         let (width, height) = config.dimensions();
         let mut frame = Frame::with_backend_preference(
             width,
@@ -251,6 +257,7 @@ impl<A: Application> Runtime<A> {
             builder_constraints: builder_constraints.clone(),
             previous_detectors: std::collections::HashMap::new(),
             scroll_metrics: std::collections::HashMap::new(),
+            system_dark: None,
         };
         let mut built = build_with_store(
             &application,
@@ -334,6 +341,7 @@ impl<A: Application> Runtime<A> {
         scheduler.note_frame(Instant::now());
         Ok(Self {
             config,
+            system_dark: None,
             application,
             frame,
             root,

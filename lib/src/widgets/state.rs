@@ -905,6 +905,9 @@ pub struct BuildContext<'store> {
     /// Subtree theme overrides (`with_theme`); the top of the
     /// stack is the theme `theme()` resolves to.
     theme_stack: Vec<MaterialTheme>,
+    /// Host-reported system appearance for this build
+    /// (M07.1; installed by the Runtime, `None` = unknown).
+    system_dark: Option<bool>,
     /// Scroll offsets from the frame used to compute virtual row windows.
     scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
     /// New state staged for this pass. Failure drops these entries.
@@ -996,6 +999,7 @@ impl<'store> BuildContext<'store> {
             scroll_adjustments: Vec::new(),
             callbacks: HashMap::new(),
             root_theme: MaterialTheme::light(),
+            system_dark: None,
             theme_stack: Vec::new(),
             scroll_offsets: std::collections::HashMap::new(),
             diagnostics: DiagnosticsInfo::default(),
@@ -1213,6 +1217,18 @@ impl<'store> BuildContext<'store> {
     /// from the root theme.
     pub fn theme(&self) -> &MaterialTheme {
         self.theme_stack.last().unwrap_or(&self.root_theme)
+    }
+
+    /// Host-reported system appearance for this build
+    /// (M07.1): `Some(true)` dark, `Some(false)` light,
+    /// `None` when the host cannot report one. `ThemeMode`
+    /// resolution in the Runtime consumes the same value.
+    pub fn system_dark(&self) -> Option<bool> {
+        self.system_dark
+    }
+
+    pub(crate) fn set_system_dark(&mut self, dark: Option<bool>) {
+        self.system_dark = dark;
     }
 
     /// Installs the root theme of this context (the Runtime

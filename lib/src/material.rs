@@ -47,23 +47,27 @@ impl Default for SpacingScale {
     }
 }
 
-/// Corner-radius tokens (logical pixels). `full` is the
-/// pill/circle sentinel used by radius clamping.
+/// Corner-radius tokens (logical pixels as `f32`, API-23:
+/// layout-affecting tokens converge on logical units;
+/// widgets convert once at application with rounding,
+/// never twice, and density scaling stays in the layout
+/// engine). `full` is the pill/circle sentinel used by
+/// radius clamping.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeTokens {
-    pub small: usize,
-    pub medium: usize,
-    pub large: usize,
-    pub full: usize,
+    pub small: f32,
+    pub medium: f32,
+    pub large: f32,
+    pub full: f32,
 }
 
 impl Default for ShapeTokens {
     fn default() -> Self {
         Self {
-            small: 8,
-            medium: 12,
-            large: 16,
-            full: 999,
+            small: 8.0,
+            medium: 12.0,
+            large: 16.0,
+            full: 999.0,
         }
     }
 }
@@ -131,24 +135,59 @@ impl Default for MotionTokens {
     }
 }
 
-/// Per-component metric tokens.
+/// Per-component metric tokens (logical pixels as `f32`,
+/// API-23 — same convergence rule as `ShapeTokens`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ComponentTokens {
-    pub button_padding: usize,
-    pub card_padding: usize,
-    pub input_padding: usize,
-    pub touch_target: usize,
-    pub avatar_size: usize,
+    pub button_padding: f32,
+    pub card_padding: f32,
+    pub input_padding: f32,
+    pub touch_target: f32,
+    pub avatar_size: f32,
 }
 
 impl Default for ComponentTokens {
     fn default() -> Self {
         Self {
-            button_padding: 14,
-            card_padding: 16,
-            input_padding: 8,
-            touch_target: 44,
-            avatar_size: 40,
+            button_padding: 14.0,
+            card_padding: 16.0,
+            input_padding: 8.0,
+            touch_target: 44.0,
+            avatar_size: 40.0,
+        }
+    }
+}
+
+/// Which appearance a theme resolves to (M07.1): explicit
+/// `Light`/`Dark` are never overridden by the OS; `System`
+/// follows host-reported appearance with a deterministic
+/// light fallback when the host cannot report one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    #[default]
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemeMode {
+    /// Whether this mode resolves dark given an optional
+    /// host-reported system appearance (`None` = unknown,
+    /// falls back to light deterministically).
+    pub fn resolves_dark(self, system_dark: Option<bool>) -> bool {
+        match self {
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+            ThemeMode::System => system_dark.unwrap_or(false),
+        }
+    }
+
+    /// The stock theme this mode resolves to.
+    pub fn resolve(self, system_dark: Option<bool>) -> MaterialTheme {
+        if self.resolves_dark(system_dark) {
+            MaterialTheme::dark()
+        } else {
+            MaterialTheme::light()
         }
     }
 }
@@ -332,12 +371,20 @@ impl MaterialTheme {
 
     /// Tarjeta Material: superficie elevada con radio y padding
     /// de rol. El fondo lo fija el esquema, no el llamador.
+    /// Stock light/dark theme for a `ThemeMode` given the
+    /// host-reported system appearance, if any (M07.1).
+    pub fn for_mode(mode: ThemeMode, system_dark: Option<bool>) -> Self {
+        mode.resolve(system_dark)
+    }
+
     pub fn card(&self, child: View) -> View {
         Card::new()
             .child(child)
             .background(self.colors.elevated)
-            .rounded(self.tokens.shape.large)
-            .padding(self.tokens.component.card_padding)
+            .rounded(crate::widgets::logical_px(self.tokens.shape.large))
+            .padding(crate::widgets::logical_px(
+                self.tokens.component.card_padding,
+            ))
             .elevation(self.tokens.elevation.card)
             .build()
     }
@@ -376,8 +423,10 @@ impl MaterialTheme {
                 self.colors.on_primary_container,
                 self.tokens.opacity.pressed_overlay,
             )
-            .rounded(self.tokens.shape.medium)
-            .padding(self.tokens.component.button_padding)
+            .rounded(crate::widgets::logical_px(self.tokens.shape.medium))
+            .padding(crate::widgets::logical_px(
+                self.tokens.component.button_padding,
+            ))
             .stretch()
     }
 }
@@ -401,4 +450,97 @@ fn mix(a: Color, b: Color, amount: f32) -> Color {
             .clamp(0.0, 255.0) as u8
     };
     Color(channel(a.0, b.0), channel(a.1, b.1), channel(a.2, b.2))
+}
+
+#[cfg(test)]
+mod theme_mode_tests {
+    use super::*;
+    use crate::runtime::AppConfig;
+    use crate::widgets::{BuildContext, ComponentStyle, StateStore};
+    use crate::ColorA;
+    use std::str::FromStr;
+
+    #[test]
+    fn theme_mode_resolution_matrix() {
+        // Explicit modes never follow the system.
+        assert!(!ThemeMode::Light.resolves_dark(Some(true)));
+        assert!(ThemeMode::Dark.resolves_dark(Some(false)));
+        // System follows the host report; unknown falls
+        // back to light deterministically.
+        assert!(ThemeMode::System.resolves_dark(Some(true)));
+        assert!(!ThemeMode::System.resolves_dark(Some(false)));
+        assert!(!ThemeMode::System.resolves_dark(None));
+        assert_eq!(
+            MaterialTheme::for_mode(ThemeMode::Dark, Some(false)).colors.surface,
+            MaterialTheme::dark().colors.surface
+        );
+        assert_eq!(
+            MaterialTheme::for_mode(ThemeMode::System, None).colors.surface,
+            MaterialTheme::light().colors.surface
+        );
+    }
+
+    #[test]
+    fn scoped_theme_override_does_not_leak_to_siblings() {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        ctx.set_theme(MaterialTheme::dark());
+        let inside = ctx.with_theme(MaterialTheme::light(), |c| c.theme().colors.surface);
+        assert_eq!(inside, MaterialTheme::light().colors.surface);
+        // Sibling scope keeps the root theme.
+        assert_eq!(ctx.theme().colors.surface, MaterialTheme::dark().colors.surface);
+        // Derived themes mutate only the clone.
+        let derived = ctx.with_derived_theme(
+            |t| {
+                *t = t.clone().with_accent(Color(9, 9, 9));
+            },
+            |c| c.theme().colors.primary,
+        );
+        assert_eq!(derived, Color(9, 9, 9));
+        assert_eq!(ctx.theme().colors.primary, MaterialTheme::dark().colors.primary);
+    }
+
+    #[test]
+    fn app_config_theme_mode_parsing_and_explicit_precedence() {
+        let system = AppConfig::from_str("theme = system\n").unwrap();
+        assert_eq!(system.theme_mode(), ThemeMode::System);
+        // effective_theme is crate-private: exercise via the
+        // public resolution rule it wraps.
+        assert_eq!(
+            system.theme_mode().resolve(None).colors.surface,
+            MaterialTheme::light().colors.surface
+        );
+        let dark = AppConfig::from_str("theme = dark\n").unwrap();
+        assert_eq!(dark.theme_mode(), ThemeMode::Dark);
+        assert_eq!(dark.theme().colors.surface, MaterialTheme::dark().colors.surface);
+        // Explicit instances are accepted verbatim.
+        let custom = AppConfig::default().with_theme_mode(ThemeMode::Dark);
+        assert_eq!(custom.theme_mode(), ThemeMode::Dark);
+    }
+
+    #[test]
+    fn color_a_setters_accept_opaque_color() {
+        let style = ComponentStyle::new().background(Color(10, 20, 30));
+        assert_eq!(
+            style.background_color(),
+            Some(ColorA {
+                r: 10,
+                g: 20,
+                b: 30,
+                a: 255
+            })
+        );
+        let translucent = ComponentStyle::new().outline(ColorA::new(1, 2, 3, 128));
+        assert_eq!(translucent.outline_color().map(|c| c.a), Some(128));
+    }
+
+    #[test]
+    fn token_defaults_are_logical_pixels() {
+        let tokens = DesignTokens::default();
+        assert_eq!(tokens.shape.medium, 12.0);
+        assert_eq!(tokens.component.touch_target, 44.0);
+        assert_eq!(crate::widgets::logical_px(f32::NAN), 0);
+        assert_eq!(crate::widgets::logical_px(-3.0), 0);
+        assert_eq!(crate::widgets::logical_px(12.6), 13);
+    }
 }

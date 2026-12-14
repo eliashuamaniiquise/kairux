@@ -79,6 +79,19 @@ pub struct ColorA {
     pub a: u8,
 }
 
+impl From<Color> for ColorA {
+    /// Opaque conversion: alpha becomes 255 (API-24
+    /// compatibility shim for setters accepting `ColorA`).
+    fn from(color: Color) -> Self {
+        Self {
+            r: color.0,
+            g: color.1,
+            b: color.2,
+            a: 255,
+        }
+    }
+}
+
 impl ColorA {
     pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self { r, g, b, a }

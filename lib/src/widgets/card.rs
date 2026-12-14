@@ -90,14 +90,24 @@ impl Card {
 
     box_modifiers!();
 
+    pub fn build_with_context(mut self, ctx: &BuildContext) -> View {
+        // API-20: explicit `themed(theme)` wins; otherwise a
+        // control-styled card resolves from the context
+        // theme (subtree override or application root).
+        if self.theme.is_none() && !self.control_style.is_empty() {
+            self.theme = Some(ctx.theme().clone());
+        }
+        self.build()
+    }
+
     pub fn build(self) -> View {
         let explicit = self.modifiers.explicit_style();
         let resolved: ResolvedStyle = match &self.theme {
             Some(theme) => {
                 let token_layer = ComponentStyle::new()
                     .background(theme.colors.elevated)
-                    .radius(theme.tokens.shape.large)
-                    .padding(theme.tokens.component.card_padding)
+                    .radius(crate::widgets::logical_px(theme.tokens.shape.large))
+                    .padding(crate::widgets::logical_px(theme.tokens.component.card_padding))
                     .elevation(theme.tokens.elevation.card);
                 // Card token layer between defaults and the
                 // component style; state/explicit on top
@@ -130,5 +140,9 @@ impl Card {
 impl Widget for Card {
     fn build(self) -> View {
         Card::build(self)
+    }
+
+    fn build_with_context(self, ctx: &mut BuildContext) -> View {
+        Card::build_with_context(self, ctx)
     }
 }

@@ -51,7 +51,10 @@ use crate::widgets::{
     StateStore, ValueBinding, VirtualWindow, WidgetKey, dependency_owners_from,
     regions_from_outcome, visible_range,
 };
-use crate::{ButtonId, FontFamily, Frame, View, material::MaterialTheme};
+use crate::{
+    ButtonId, FontFamily, Frame, View,
+    material::{MaterialTheme, ThemeMode},
+};
 
 /// Application startup configuration.
 pub struct AppConfig {
@@ -60,6 +63,11 @@ pub struct AppConfig {
     height: usize,
     scale: usize,
     theme: MaterialTheme,
+    theme_mode: ThemeMode,
+    /// True once a concrete theme was installed explicitly
+    /// (`with_theme`): explicit themes win over `ThemeMode`
+    /// resolution (including system appearance changes).
+    theme_explicit: bool,
     backend_preference: crate::BackendPreference,
 }
 
@@ -80,10 +88,47 @@ impl AppConfig {
         &self.theme
     }
 
-    /// Replaces the root theme (builder style).
+    /// Replaces the root theme (builder style). An explicit
+    /// theme wins over `ThemeMode` resolution, including
+    /// host-reported system appearance changes.
     pub fn with_theme(mut self, theme: MaterialTheme) -> Self {
         self.theme = theme;
+        self.theme_explicit = true;
         self
+    }
+
+    /// Appearance mode (M07.1): explicit `Light`/`Dark` are
+    /// never overridden by the OS; `System` follows the
+    /// host-reported appearance with a light fallback.
+    pub fn theme_mode(&self) -> ThemeMode {
+        self.theme_mode
+    }
+
+    /// Sets the appearance mode and clears any explicit
+    /// theme installed by `with_theme` (mode resolution
+    /// takes over again).
+    pub fn with_theme_mode(mut self, mode: ThemeMode) -> Self {
+        self.theme_mode = mode;
+        self.theme_explicit = false;
+        self
+    }
+
+    /// Whether a concrete theme was installed explicitly
+    /// (wins over mode resolution).
+    pub(crate) fn theme_is_explicit(&self) -> bool {
+        self.theme_explicit
+    }
+
+    /// Effective theme for a host-reported system appearance
+    /// (`None` = unavailable: deterministic light fallback
+    /// for `System`). Typography family of the configured
+    /// theme is preserved across mode resolution.
+    pub(crate) fn effective_theme(&self, system_dark: Option<bool>) -> MaterialTheme {
+        if self.theme_explicit {
+            return self.theme.clone();
+        }
+        ThemeMode::resolve(self.theme_mode, system_dark)
+            .with_font_family(self.theme.typography.family.clone())
     }
 
     /// Backend preference for the app's `Frame` (builder
@@ -134,6 +179,8 @@ impl Default for AppConfig {
             height: 420,
             scale: 1,
             theme: MaterialTheme::light(),
+            theme_mode: ThemeMode::Light,
+            theme_explicit: false,
             backend_preference: crate::BackendPreference::Auto,
         }
     }
@@ -144,7 +191,7 @@ impl FromStr for AppConfig {
 
     fn from_str(contents: &str) -> io::Result<Self> {
         let mut config = Self::default();
-        let mut dark = false;
+        let mut mode = ThemeMode::Light;
         let mut font = FontFamily::default();
         let mut seen = std::collections::HashSet::new();
 
@@ -186,9 +233,10 @@ impl FromStr for AppConfig {
                 "height" => config.height = dimension()?,
                 "scale" => config.scale = dimension()?,
                 "theme" => match value {
-                    "light" => dark = false,
-                    "dark" => dark = true,
-                    _ => return Err(invalid("theme accepts light or dark")),
+                    "light" => mode = ThemeMode::Light,
+                    "dark" => mode = ThemeMode::Dark,
+                    "system" => mode = ThemeMode::System,
+                    _ => return Err(invalid("theme accepts light, dark or system")),
                 },
                 "font" => match value {
                     "roboto" => font = FontFamily::Roboto,
@@ -212,12 +260,8 @@ impl FromStr for AppConfig {
                 "app.rc: scaled window dimensions exceed 32767 pixels",
             ));
         }
-        config.theme = if dark {
-            MaterialTheme::dark()
-        } else {
-            MaterialTheme::light()
-        }
-        .with_font_family(font);
+        config.theme_mode = mode;
+        config.theme = ThemeMode::resolve(mode, None).with_font_family(font);
         Ok(config)
     }
 }
@@ -330,6 +374,10 @@ pub struct Runtime<A: Application> {
     live_text: Vec<(String, String)>,
     live_layouts: std::collections::BTreeMap<String, crate::live_layout::LiveLayout>,
     config: AppConfig,
+    /// Host-reported system appearance (`None` until a host
+    /// reports one; `ThemeMode::System` then falls back to
+    /// light deterministically).
+    system_dark: Option<bool>,
     application: A,
     frame: Frame,
     root: View,
@@ -550,6 +598,9 @@ struct BuildShared {
     previous_detectors: std::collections::HashMap<WidgetKey, u64>,
     /// Scroll metrics from the last render (M05.3 build snapshot).
     scroll_metrics: std::collections::HashMap<crate::ScrollId, crate::widgets::ScrollMetrics>,
+    /// Host-reported system appearance for this build
+    /// (M07.1 ThemeMode::System resolution input).
+    system_dark: Option<bool>,
 }
 
 fn build_with_store<A: Application>(
@@ -563,6 +614,7 @@ fn build_with_store<A: Application>(
 ) -> Result<(View, BuildOutcome), StateError> {
     let mut ctx = BuildContext::new(store);
     ctx.set_theme(theme.clone());
+    ctx.set_system_dark(shared.system_dark);
     ctx.set_pending_arc(shared.pending.clone());
     ctx.set_dirty_shared(shared.dirty.clone(), shared.dirty_snapshot.clone());
     ctx.set_task_hub(shared.hub.clone());
@@ -976,7 +1028,43 @@ impl<A: Application> Runtime<A> {
     /// from tokens) is re-resolved on the next frame.
     pub fn set_theme(&mut self, theme: MaterialTheme) {
         self.config.theme = theme;
+        self.config.theme_explicit = true;
         self.invalidate();
+    }
+
+    /// Switches the appearance mode at runtime (M07.1):
+    /// clears any explicit theme and re-resolves against
+    /// the last host-reported system appearance.
+    pub fn set_theme_mode(&mut self, mode: ThemeMode) {
+        self.config.theme_mode = mode;
+        self.config.theme_explicit = false;
+        self.config.theme = self.config.effective_theme(self.system_dark);
+        self.invalidate();
+    }
+
+    /// Host-reported system appearance (Android uiMode via
+    /// the JNI bridge; Linux via the documented
+    /// `KAIRUX_SYSTEM_THEME` env contract): stored, and when
+    /// the mode is `System` (and no explicit theme was
+    /// installed) the effective theme re-resolves and a
+    /// rebuild is scheduled; explicit `Light`/`Dark` modes
+    /// are never overridden.
+    pub fn set_system_appearance(&mut self, dark: bool) {
+        self.system_dark = Some(dark);
+        if self.config.theme_mode() == ThemeMode::System && !self.config.theme_is_explicit() {
+            let resolved = self.config.effective_theme(Some(dark));
+            if resolved.colors.surface != self.config.theme().colors.surface
+                || resolved.colors.primary != self.config.theme().colors.primary
+            {
+                self.config.theme = resolved;
+                self.invalidate();
+            }
+        }
+    }
+
+    /// Last host-reported system appearance, if any.
+    pub fn system_dark(&self) -> Option<bool> {
+        self.system_dark
     }
 
     /// Installs host-reported window insets (Phase 07C,
@@ -1311,7 +1399,8 @@ impl<A: Application> Runtime<A> {
                         .map(|(key, registration)| (key.clone(), registration.incarnation))
                         .collect(),
                     scroll_metrics: self.scroll_metrics_map(),
-                },
+                    system_dark: self.system_dark,
+                }
             );
             self.last_build_duration = build_started.elapsed();
             self.root_build_executions += 1;

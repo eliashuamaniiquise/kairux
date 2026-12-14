@@ -16,7 +16,7 @@ fn panel(theme: &MaterialTheme, label: &str, color: Color, on_color: Color) -> V
         .width(160)
         .height(48)
         .background(color)
-        .rounded(theme.tokens.shape.small)
+        .rounded(crate::widgets::logical_px(theme.tokens.shape.small))
         .child(Align::center(Text::new(label.to_string()).color(on_color)))
         .build()
 }
@@ -224,7 +224,7 @@ pub(super) fn build(
                     SizedBox::new()
                         .padding(viewport.insets.top.round().max(0.0) as usize)
                         .background(theme.colors.primary_container)
-                        .rounded(theme.tokens.shape.small)
+                        .rounded(crate::widgets::logical_px(theme.tokens.shape.small))
                         .child(Text::new(format!(
                             "Inset superior aplicado: {:.0}px",
                             viewport.insets.top

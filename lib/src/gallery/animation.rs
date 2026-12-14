@@ -419,7 +419,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = Container::new()
                     .child(content)
                     .background(theme.colors.elevated)
-                    .rounded(theme.tokens.shape.medium)
+                    .rounded(crate::widgets::logical_px(theme.tokens.shape.medium))
                     .padding(8)
                     .build();
                 (OverlayKind::Dialog, content)
@@ -434,7 +434,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = Container::new()
                     .child(content)
                     .background(theme.colors.elevated)
-                    .rounded(theme.tokens.shape.medium)
+                    .rounded(crate::widgets::logical_px(theme.tokens.shape.medium))
                     .padding(8)
                     .build();
                 (OverlayKind::BottomSheet, content)

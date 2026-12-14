@@ -21,7 +21,11 @@ use crate::{BoxConstraints, Color, CrossAxisAlignment, MainAxisAlignment, View};
 
 #[derive(Clone, Copy)]
 enum Background {
-    Solid(Color),
+    // API-24: solid fills accept alpha (`ColorA`); opaque
+    // `Color` converts via `From`. Alpha < 255 folds into
+    // the widget's group opacity at apply time (the core
+    // `View` background is opaque; see `apply`).
+    Solid(ColorA),
     Gradient(Color, Color),
 }
 
@@ -29,7 +33,7 @@ enum Background {
 #[derive(Default)]
 pub(crate) struct ViewModifiers {
     background: Option<Background>,
-    outline: Option<Color>,
+    outline: Option<ColorA>,
     elevation: u8,
     pressed_overlay: Option<(Color, u8)>,
     radius: usize,
@@ -65,9 +69,13 @@ impl ViewModifiers {
 
     /// Modificadores con fondo, padding y radio por defecto del
     /// componente (Chip/Badge); los setters del builder los pisan.
-    pub(crate) fn with_surface(background: Option<Color>, padding: usize, radius: usize) -> Self {
+    pub(crate) fn with_surface(
+        background: Option<impl Into<ColorA>>,
+        padding: usize,
+        radius: usize,
+    ) -> Self {
         Self {
-            background: background.map(Background::Solid),
+            background: background.map(|c| Background::Solid(c.into())),
             padding: Some(padding),
             radius,
             ..Self::default()
@@ -78,9 +86,21 @@ impl ViewModifiers {
         self.padding.unwrap_or(0)
     }
 
-    pub(crate) fn set_background(&mut self, color: Color) {
+    pub(crate) fn set_background(&mut self, color: ColorA) {
         self.background = Some(Background::Solid(color));
         self.background_explicit = true;
+    }
+
+    /// Folds an additional alpha factor (0..=255) into the
+    /// group opacity (API-24): translucent style colors
+    /// fade the widget layer instead of dropping alpha.
+    pub(crate) fn fold_opacity(&mut self, alpha: u8) {
+        if alpha == 255 {
+            return;
+        }
+        let current = self.layer_options_or_default().opacity;
+        let folded = ((u32::from(current) * u32::from(alpha) + 127) / 255) as u8;
+        self.layer_options_or_default().opacity = folded;
     }
 
     pub(crate) fn set_gradient(&mut self, top: Color, bottom: Color) {
@@ -153,12 +173,21 @@ impl ViewModifiers {
         if !self.has_gradient()
             && let Some(color) = style.background_color()
         {
+            // Translucent style backgrounds fade the widget
+            // layer (folded at apply time from the stored
+            // ColorA); opaque colors are unchanged.
+            if color.a < 255 {
+                self.fold_opacity(color.a);
+            }
             self.set_background(color);
         }
         if let Some(padding) = style.padding_value() {
             self.set_padding(padding);
         }
         if let Some(color) = style.outline_color() {
+            if color.a < 255 {
+                self.fold_opacity(color.a);
+            }
             self.set_outline(color);
         }
         if let Some(radius) = style.radius_value() {
@@ -168,7 +197,12 @@ impl ViewModifiers {
             self.elevation = elevation;
         }
         if let Some((color, coverage)) = style.pressed_overlay_value() {
-            self.set_pressed_overlay(color, coverage);
+            // Overlay alpha folds into effective coverage
+            // (the overlay is drawn at that coverage), so
+            // translucency is exact, not an opacity side
+            // effect on the whole widget.
+            let effective = ((u32::from(coverage) * u32::from(color.a) + 127) / 255) as u8;
+            self.set_pressed_overlay(color.rgb(), effective);
         }
         if let Some(opacity) = style.opacity_value() {
             self.set_opacity(opacity);
@@ -181,7 +215,7 @@ impl ViewModifiers {
         }
     }
 
-    pub(crate) fn set_outline(&mut self, color: Color) {
+    pub(crate) fn set_outline(&mut self, color: ColorA) {
         self.outline = Some(color);
     }
 
@@ -273,12 +307,12 @@ impl ViewModifiers {
     /// Aplica los modificadores en el orden documentado del módulo.
     pub(crate) fn apply(self, view: View) -> View {
         let view = match self.background {
-            Some(Background::Solid(color)) => view.background(color),
+            Some(Background::Solid(color)) => view.background(color.rgb()),
             Some(Background::Gradient(top, bottom)) => view.gradient(top, bottom),
             None => view,
         };
         let view = match self.outline {
-            Some(color) => view.outline(color),
+            Some(color) => view.outline(color.rgb()),
             None => view,
         };
         let view = if self.elevation > 0 {
@@ -365,7 +399,7 @@ impl ViewModifiers {
             .child(view)
             .build();
             let wrapped = match self.background {
-                Some(Background::Solid(color)) => wrapped.background(color),
+                Some(Background::Solid(color)) => wrapped.background(color.rgb()),
                 Some(Background::Gradient(top, bottom)) => wrapped.gradient(top, bottom),
                 None => wrapped,
             };
@@ -385,8 +419,8 @@ impl ViewModifiers {
 /// tienen efecto en pilas (columnas/filas).
 macro_rules! box_modifiers {
     () => {
-        pub fn background(mut self, color: $crate::Color) -> Self {
-            self.modifiers.set_background(color);
+        pub fn background(mut self, color: impl Into<$crate::ColorA>) -> Self {
+            self.modifiers.set_background(color.into());
             self
         }
 
@@ -395,8 +429,8 @@ macro_rules! box_modifiers {
             self
         }
 
-        pub fn outline(mut self, color: $crate::Color) -> Self {
-            self.modifiers.set_outline(color);
+        pub fn outline(mut self, color: impl Into<$crate::ColorA>) -> Self {
+            self.modifiers.set_outline(color.into());
             self
         }
 
@@ -496,8 +530,8 @@ macro_rules! box_modifiers {
 /// Como `box_modifiers!` más `gap`/`spacing` para pilas.
 macro_rules! stack_modifiers {
     () => {
-        pub fn background(mut self, color: $crate::Color) -> Self {
-            self.modifiers.set_background(color);
+        pub fn background(mut self, color: impl Into<$crate::ColorA>) -> Self {
+            self.modifiers.set_background(color.into());
             self
         }
 
@@ -506,8 +540,8 @@ macro_rules! stack_modifiers {
             self
         }
 
-        pub fn outline(mut self, color: $crate::Color) -> Self {
-            self.modifiers.set_outline(color);
+        pub fn outline(mut self, color: impl Into<$crate::ColorA>) -> Self {
+            self.modifiers.set_outline(color.into());
             self
         }
 
