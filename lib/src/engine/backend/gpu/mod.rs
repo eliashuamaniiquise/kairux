@@ -1034,7 +1034,17 @@ impl RenderBackend for GpuBackend {
     }
 
     fn set_present_offset(&mut self, x: i32, y: i32) {
-        self.present_offset = (x, y);
+        if self.present_offset != (x, y) {
+            self.present_offset = (x, y);
+            // M06.6: the persistent target's placement is
+            // captured at rebuild time, so an origin-only
+            // change (same size — the resize path no-ops)
+            // would present stale pixels at the wrong offset.
+            // Invalidate like the error path: next present
+            // rebuilds and clear-paints a full frame.
+            self.persistent_valid = false;
+            self.target_generation += 1;
+        }
     }
 
     fn set_vector_raster_mode(&mut self, mode: crate::engine::backend::VectorRasterMode) {

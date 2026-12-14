@@ -869,6 +869,36 @@ fn invalidations_during_suspension_survive_resume_as_one_flush() {
 }
 
 #[test]
+fn resize_while_suspended_rebuilds_once_on_resume() {
+    // M06.6: geometry changes during suspension must merge a
+    // Rebuild (the root was built against the old viewport),
+    // not a Paint — otherwise resume presents the stale root
+    // measured at the new size.
+    let mut runtime = counter_runtime();
+    assert_eq!(runtime.application().builds.get(), 1);
+
+    runtime.pause().unwrap();
+    runtime.resize_physical_with_density(320, 180, 1.0).unwrap();
+    assert_eq!(
+        runtime.pending_invalidation(),
+        Invalidation::Rebuild,
+        "suspended resize merges Rebuild"
+    );
+    assert_eq!(
+        runtime.application().builds.get(),
+        1,
+        "nothing builds while suspended"
+    );
+
+    runtime.resume().unwrap();
+    assert_eq!(runtime.application().builds.get(), 1, "resume alone builds nothing");
+    runtime.flush().unwrap();
+    assert_eq!(runtime.application().builds.get(), 2, "exactly one rebuild on resume");
+    assert_eq!(runtime.pending_invalidation(), Invalidation::None);
+    assert_eq!(runtime.dimensions(), (320, 180));
+}
+
+#[test]
 fn lifecycle_events_dispatch_like_the_methods() {
     let mut runtime = counter_runtime();
 

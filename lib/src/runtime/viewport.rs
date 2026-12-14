@@ -138,7 +138,15 @@ impl<A: Application> Runtime<A> {
             self.frame.density(),
         );
         if before != after && self.lifecycle == LifecycleState::Suspended {
-            self.merge_pending(Invalidation::Paint);
+            // M06.6: a geometry change while suspended must
+            // rebuild on resume, not merely repaint — the
+            // root was built against the old viewport
+            // (ctx.viewport(), LayoutBuilder allotments), so
+            // a Paint-only flush would present that stale
+            // root measured at the new size. Merging Rebuild
+            // defers the work (nothing builds while suspended)
+            // and the resume flush applies it once.
+            self.merge_pending(Invalidation::Rebuild);
         }
     }
 }
