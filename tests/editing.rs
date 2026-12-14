@@ -52,12 +52,12 @@ fn accents_multibyte_and_scalars_vs_graphemes() {
     assert_eq!(c.cursor(), 2);
 
     let combining = "e\u{301}";
-    assert_eq!(scalar_count(combining), 2, "2 escalares");
+    assert_eq!(scalar_count(combining), 2, "2 scalars");
     let mut c = TextEditingController::with_text(combining);
     assert!(c.move_left());
-    assert_eq!(c.cursor(), 1, "el cursor se mueve por escalares, no grafemas");
-    assert!(c.delete_backward());
-    assert_eq!(c.text(), "\u{301}", "queda el combinante solo (válido UTF-8)");
+    assert_eq!(c.cursor(), 0, "cursor moves by grapheme cluster, not scalar");
+    assert!(!c.delete_backward(), "nothing before the cluster to delete");
+    assert_eq!(c.text(), combining, "cluster is never split by ordinary editing");
     assert_invariants(&c);
 }
 
@@ -79,13 +79,18 @@ fn four_byte_and_emoji_sequences_by_scalar() {
 
     let family = "👨‍👩‍👧";
     assert_eq!(scalar_count(family), 5);
+    assert_eq!(
+        kairux::editing::grapheme_boundaries(family),
+        vec![0, family.len()],
+        "the ZWJ sequence is a single extended grapheme cluster"
+    );
     let mut c = TextEditingController::with_text(family);
     assert_eq!(c.cursor(), family.len());
     let mut steps = 0;
     while c.move_left() {
         steps += 1;
     }
-    assert_eq!(steps, 5);
+    assert_eq!(steps, 1, "one grapheme step crosses the whole ZWJ sequence");
     assert_eq!(c.cursor(), 0);
 }
 
@@ -732,4 +737,42 @@ fn canvas_draw_text_renders_glyphs() {
         .filter(|p| p.0 > 120 && p.1 > 120)
         .count();
     assert!(lit > 50, "draw_text must rasterize glyphs, lit={lit}");
+}
+
+#[test]
+fn grapheme_segmentation_matches_unicode_15_conformance_fixture() {
+    // Every case from the official GraphemeBreakTest-15.0.0
+    // (tests/fixtures/grapheme_break_test.txt): `÷` marks a
+    // break, `×` joins. This is the UAX #29 conformance gate
+    // for the pinned Unicode 15.0 property tables.
+    let fixture = include_str!("fixtures/grapheme_break_test.txt");
+    let mut cases = 0usize;
+    for line in fixture.lines() {
+        let body = line.split('#').next().unwrap_or("").trim();
+        if body.is_empty() {
+            continue;
+        }
+        let mut text = String::new();
+        let mut expected: Vec<usize> = Vec::new();
+        for token in body.split_whitespace() {
+            if token == "÷" {
+                expected.push(text.len());
+            } else if token == "×" {
+                continue;
+            } else {
+                let cp = u32::from_str_radix(token, 16).expect("hex code point");
+                let ch = char::from_u32(cp).unwrap_or_else(|| {
+                    panic!("fixture code point {cp:X} is not a valid scalar")
+                });
+                text.push(ch);
+            }
+        }
+        assert_eq!(
+            kairux::editing::grapheme_boundaries(&text),
+            expected,
+            "segmentation mismatch for {body}"
+        );
+        cases += 1;
+    }
+    assert!(cases > 500, "fixture should contain the full 15.0 suite, got {cases}");
 }

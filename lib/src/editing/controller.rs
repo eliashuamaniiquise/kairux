@@ -579,7 +579,7 @@ impl TextEditingController {
         let sel_end = self.selection.end();
         let mut start = sel_start;
         for _ in 0..before {
-            match prev_boundary(&self.text, start) {
+            match prev_scalar_boundary(&self.text, start) {
                 Some(p) => start = p,
                 None => break,
             }
@@ -587,7 +587,7 @@ impl TextEditingController {
         let mut end = sel_end;
         for _ in 0..after {
             if end >= self.text.len() { break; }
-            end = next_boundary(&self.text, end);
+            end = next_scalar_boundary(&self.text, end);
         }
         if start == sel_start && end == sel_end {
             return false;
@@ -634,6 +634,23 @@ impl TextEditingController {
     }
 }
 
+/// Grapheme-cluster boundaries for ordinary cursor movement
+/// and deletion (UAX #29, M06.5): combining marks, emoji ZWJ
+/// sequences and regional-indicator pairs move as one unit.
+/// Scalar helpers above remain for code-point/UTF-16 protocol
+/// paths (IME `deleteSurroundingTextInCodePoints`, selection
+/// synchronization), where scalar accuracy is the contract.
+fn prev_boundary(text: &str, offset: usize) -> Option<usize> {
+    if offset == 0 {
+        return None;
+    }
+    Some(super::unicode::prev_grapheme_boundary(text, offset))
+}
+
+fn next_boundary(text: &str, offset: usize) -> usize {
+    super::unicode::next_grapheme_boundary(text, offset)
+}
+
 fn cursor_from_android_position(start: usize, new_end: usize, new_cursor_position: i32, text: &str) -> usize {
     // Android: if > 0, relative to the end of the text - 1 (1 => just after inserted text).
     // if <= 0, relative to the start of the text (0 => start, -1 => one UTF-16 unit before start).
@@ -650,7 +667,7 @@ fn back_utf16_units(text: &str, from: usize, units: usize) -> usize {
     let mut pos = from.min(text.len());
     let mut remaining = units;
     while remaining > 0 {
-        let Some(prev) = prev_boundary(text, pos) else { break };
+        let Some(prev) = prev_scalar_boundary(text, pos) else { break };
         let ch = text[prev..pos].chars().next().unwrap();
         let w = ch.len_utf16();
         if w > remaining {
@@ -668,7 +685,7 @@ fn forward_utf16_units(text: &str, from: usize, units: usize) -> usize {
     let mut remaining = units;
     while remaining > 0 {
         if pos >= text.len() { break; }
-        let next = next_boundary(text, pos);
+        let next = next_scalar_boundary(text, pos);
         let ch = text[pos..next].chars().next().unwrap();
         let w = ch.len_utf16();
         if w > remaining {
@@ -762,7 +779,7 @@ fn advance_utf16_units(text: &str, from: usize, units: usize) -> usize {
 }
 
 
-fn prev_boundary(text: &str, offset: usize) -> Option<usize> {
+fn prev_scalar_boundary(text: &str, offset: usize) -> Option<usize> {
     if offset == 0 {
         return None;
     }
@@ -774,7 +791,7 @@ fn prev_boundary(text: &str, offset: usize) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-fn next_boundary(text: &str, offset: usize) -> usize {
+fn next_scalar_boundary(text: &str, offset: usize) -> usize {
     match text[offset.min(text.len())..].chars().next() {
         Some(ch) => offset + ch.len_utf8(),
         None => text.len(),

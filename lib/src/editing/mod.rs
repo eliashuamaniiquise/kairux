@@ -22,6 +22,7 @@ mod controller;
 mod geometry;
 mod selection;
 mod unicode;
+mod unicode_tables;
 
 pub use controller::{EditCommand, EditError, EditEvent, TextEditingController};
 pub use geometry::{
@@ -29,6 +30,6 @@ pub use geometry::{
 };
 pub use selection::TextSelection;
 pub use unicode::{
-    clamp_to_boundary, is_valid_offset, scalar_count, utf16_len, utf16_offset_to_utf8,
-    utf8_offset_to_utf16,
+    clamp_to_boundary, grapheme_boundaries, is_valid_offset, next_grapheme_boundary,
+    prev_grapheme_boundary, scalar_count, utf16_len, utf16_offset_to_utf8, utf8_offset_to_utf16,
 };
