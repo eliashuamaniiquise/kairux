@@ -158,6 +158,14 @@ pub(super) trait RenderBackend {
         false
     }
 
+    /// True when a previous finish/present error is waiting to
+    /// surface on the next execution (REN-03 deferred errors).
+    /// ReusePrevious must not skip past it: the retained pixels
+    /// were never successfully presented.
+    fn has_deferred_error(&self) -> bool {
+        false
+    }
+
     /// Rasterization duration of the last `execute`.
     fn last_raster_duration(&self) -> Duration;
 

@@ -18,6 +18,8 @@ pub(crate) struct CommandResources {
     pub(crate) buffer: VkCommandBuffer,
     pub(crate) fence: VkFence,
     pub(crate) submitted: bool,
+    /// Successful `vkQueueSubmit` calls (diagnostics).
+    submissions: u64,
     device: VkDevice,
     fns: CmdFns,
 }
@@ -88,6 +90,7 @@ impl CommandResources {
                 buffer,
                 fence,
                 submitted: false,
+                submissions: 0,
                 device: ctx.device,
                 fns: CmdFns {
                     destroy_pool: lib.destroy_command_pool,
@@ -178,7 +181,12 @@ impl CommandResources {
             )?;
         }
         self.submitted = true;
+        self.submissions += 1;
         Ok(())
+    }
+
+    pub(crate) fn submissions(&self) -> u64 {
+        self.submissions
     }
 }
 

@@ -434,13 +434,18 @@ impl CpuBackend {
                 }
             }
         } else {
-            let main_pixels = self.surface.pixels().to_vec();
-            for y in 0..height {
-                for x in 0..width {
-                    let device_x = (origin_x + x as i64) as usize;
-                    let device_y = (origin_y + y as i64) as usize;
-                    let value = Premultiplied::from_rgb(main_pixels[device_y * main_w + device_x]);
-                    snapshot.set_premult(x, y, value);
+            // Region copy only (REN-10): rows are read straight
+            // from the live surface slice — no full-frame clone.
+            {
+                let main_pixels = self.surface.pixels();
+                for y in 0..height {
+                    for x in 0..width {
+                        let device_x = (origin_x + x as i64) as usize;
+                        let device_y = (origin_y + y as i64) as usize;
+                        let value =
+                            Premultiplied::from_rgb(main_pixels[device_y * main_w + device_x]);
+                        snapshot.set_premult(x, y, value);
+                    }
                 }
             }
             blur::gaussian_blur(&mut snapshot, sigma * density);
@@ -468,6 +473,8 @@ impl CpuBackend {
             }
         }
         self.stats.filter_duration += started.elapsed();
+        self.stats.backdrop_snapshot_bytes =
+            self.stats.backdrop_snapshot_bytes.saturating_add(width * height * 4);
         self.stats.pixels_processed = self
             .stats
             .pixels_processed
@@ -697,6 +704,7 @@ impl RenderBackend for CpuBackend {
         self.stats.layers_completed = 0;
         self.stats.peak_intermediate_bytes = 0;
         self.stats.composite_duration = Duration::ZERO;
+        self.stats.backdrop_snapshot_bytes = 0;
         self.stats.filter_duration = Duration::ZERO;
         self.stats.pixels_processed = 0;
         self.sync_pool_counters();

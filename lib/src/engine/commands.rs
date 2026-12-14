@@ -645,6 +645,42 @@ pub(super) fn command_device_bounds(command: &DrawCommand) -> Option<CommandBoun
 /// Retained-byte estimate for a borrowed command, mirroring
 /// `OwnedDrawCommand::retained_bytes` without cloning. Used to
 /// decide retention eligibility before paying for the clone.
+/// Returns the subsequence of `commands` that can affect any
+/// damage rect, cloned (M06.4 GPU partial): structural commands
+/// and everything inside layers or opacity masks are always
+/// kept, so clip/layer/mask state and draw order are preserved
+/// exactly. Used only where the backend records every command
+/// it is given (GPU present path); the CPU backend filters
+/// in-loop instead and needs no clones.
+pub(super) fn filter_commands_for_damage(
+    commands: &[DrawCommand],
+    damage: &[(i32, i32, i32, i32)],
+) -> Vec<DrawCommand> {
+    let mut kept: Vec<DrawCommand> = Vec::with_capacity(commands.len());
+    let mut layers = 0usize;
+    let mut masks = 0usize;
+    for command in commands {
+        match command {
+            DrawCommand::BeginLayer { .. } => layers += 1,
+            DrawCommand::EndLayer => layers = layers.saturating_sub(1),
+            DrawCommand::PushOpacityMask(_) => masks += 1,
+            DrawCommand::PopOpacityMask => masks = masks.saturating_sub(1),
+            _ => {}
+        }
+        let skip = layers == 0
+            && masks == 0
+            && command_device_bounds(command).is_some_and(|b| {
+                !damage.iter().any(|d| {
+                    b.2 > d.0 && b.0 < d.2 && b.3 > d.1 && b.1 < d.3
+                })
+            });
+        if !skip {
+            kept.push(command.clone());
+        }
+    }
+    kept
+}
+
 pub(super) fn borrowed_retained_bytes(command: &DrawCommand) -> usize {
     let base = std::mem::size_of_val(command);
     let extra = match command {
@@ -1006,6 +1042,52 @@ mod tests {
             None
         );
         assert_eq!(command_device_bounds(&DrawCommand::EndLayer), None);
+    }
+
+    /// M06.4: damage filtering drops only disjoint draws at
+    /// layer depth zero; structural commands and layer
+    /// interiors are always kept, in order.
+    #[test]
+    fn damage_filter_keeps_structure_and_layer_interiors() {
+        let rect = |x: i128| DrawCommand::FillRoundedRect {
+            rect: RoundedRect {
+                x,
+                y: 0,
+                width: 10,
+                height: 10,
+                radius: 0,
+            },
+            top: Color(255, 0, 0),
+            bottom: Color(255, 0, 0),
+        };
+        let clip = Clip {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 100,
+        };
+        let commands = vec![
+            DrawCommand::Clear(Color(0, 0, 0)),
+            DrawCommand::PushClip(clip),
+            rect(0),
+            rect(500),
+            DrawCommand::BeginLayer {
+                options: crate::core::LayerOptions::default(),
+                bounds: None,
+            },
+            rect(500),
+            DrawCommand::EndLayer,
+            DrawCommand::PopClip,
+        ];
+        let kept = filter_commands_for_damage(&commands, &[(0, 0, 50, 50)]);
+        // Far rect outside the layer is dropped; the identical
+        // rect inside the layer is kept; structure preserved.
+        assert_eq!(kept.len(), commands.len() - 1);
+        assert!(matches!(kept[2], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 0));
+        assert!(matches!(kept[3], DrawCommand::BeginLayer { .. }));
+        assert!(matches!(kept[4], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 500));
+        assert!(matches!(kept[5], DrawCommand::EndLayer));
+        assert!(matches!(kept[6], DrawCommand::PopClip));
     }
 
     fn triangle_path() -> Path {

@@ -48,6 +48,33 @@ pub(crate) const MAX_GPU_COVERAGE_PIXELS: usize = 16_777_216;
 /// rasterization + upload (icons, small shapes).
 pub(crate) const MAX_AUTO_WORK: u64 = 8_000_000;
 
+/// Aggregate per-frame caps for packed GPU coverage work
+/// (REN-08): many individually-valid jobs must not sum past
+/// storage-buffer range limits or unbounded staging memory.
+/// Jobs beyond the aggregate route to Hybrid (counted), never
+/// clipped or dropped. 64 MiB stays below typical
+/// `maxStorageBufferRange` values on desktop and mobile GPUs
+/// while bounding worst-case coverage allocations.
+pub(crate) const MAX_AGGREGATE_EDGE_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_AGGREGATE_OUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Pure admission check for one more GPU job against the
+/// running per-frame aggregates (checked arithmetic; overflow
+/// is rejection, never wraparound).
+pub(crate) fn aggregate_fits(
+    running_edge_bytes: u64,
+    running_out_bytes: u64,
+    edge_bytes: usize,
+    out_bytes: usize,
+) -> bool {
+    running_edge_bytes
+        .checked_add(edge_bytes as u64)
+        .is_some_and(|total| total <= MAX_AGGREGATE_EDGE_BYTES)
+        && running_out_bytes
+            .checked_add(out_bytes as u64)
+            .is_some_and(|total| total <= MAX_AGGREGATE_OUT_BYTES)
+}
+
 /// One coverage edge in mask-local physical pixels.
 /// Matches the shader's `vec4` SSBO element exactly
 /// (std430 vec4 = 16 bytes, 16-byte alignment).
@@ -469,6 +496,12 @@ impl CoverageRuntime {
         Ok(())
     }
 
+    /// Current edge + output SSBO capacity bytes (0 before
+    /// the first grow).
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        self.edges_cap + self.output_cap
+    }
+
     /// Output SSBO handle for the caller's copy to image.
     pub(crate) fn output_buffer(&self) -> VkBuffer {
         self.output.as_ref().expect("ensured by dispatch").buffer
@@ -703,6 +736,23 @@ mod tests {
         // and uploads are byte copies at 16-byte offsets.
         assert_eq!(align_of::<GpuEdge>(), 4);
         assert_eq!(size_of::<CoveragePush>(), 28);
+    }
+
+    #[test]
+    fn aggregate_admission_bounds_total_coverage_work() {
+        // REN-08: many individually-valid jobs must not sum past
+        // the aggregate caps; overflow is rejection, not wrap.
+        assert!(aggregate_fits(0, 0, 1024, 1024));
+        assert!(aggregate_fits(
+            MAX_AGGREGATE_EDGE_BYTES - 16,
+            0,
+            16,
+            16
+        ));
+        assert!(!aggregate_fits(MAX_AGGREGATE_EDGE_BYTES, 0, 16, 16));
+        assert!(!aggregate_fits(0, MAX_AGGREGATE_OUT_BYTES, 16, 16));
+        assert!(!aggregate_fits(u64::MAX, 0, 16, 16));
+        assert!(!aggregate_fits(0, 0, usize::MAX, 16));
     }
 
     #[test]

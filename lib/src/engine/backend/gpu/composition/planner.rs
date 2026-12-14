@@ -389,13 +389,21 @@ pub(crate) fn plan_layers(
     // make pixels depend on per-process hash seeds.
     let mut retained_active: Vec<usize> = Vec::new();
 
+    // Pool exhaustion is recorded, not swallowed (REN-09): the
+    // caller turns it into a propagated error so Auto falls back
+    // to CPU and strict GPU fails loudly instead of silently
+    // omitting layer/backdrop/shadow content.
+    let mut acquire_failed = false;
     let mut acquire = |pool: &mut TargetPool, w: u32, h: u32| -> usize {
         if w == 0 || h == 0 {
             return NO_ENTRY;
         }
         match pool.acquire(params, w, h, frame) {
             Ok(idx) => idx,
-            Err(_) => NO_ENTRY,
+            Err(_) => {
+                acquire_failed = true;
+                NO_ENTRY
+            }
         }
     };
 
@@ -602,6 +610,9 @@ pub(crate) fn plan_layers(
     // Auto-close unclosed layers (CPU defensive behavior).
     while let Some(layer) = open.pop() {
         finish_layer(pool, &mut out, layer, commands.len(), frame, &mut acquire);
+    }
+    if acquire_failed {
+        out.unsupported = Some("LayerPoolExhausted");
     }
     out
 }

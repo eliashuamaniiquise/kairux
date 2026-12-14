@@ -108,6 +108,11 @@ struct GpuStats {
     targets_reused: u64,
     target_bytes_peak: usize,
     batches: usize,
+    /// Layer/backdrop/shadow pool acquisitions that failed
+    /// and propagated as errors (REN-09, lifetime).
+    layer_alloc_failures: u64,
+    /// Current coverage SSBO capacity in bytes.
+    coverage_ssbo_bytes: usize,
     errors: u64,
     last_error: String,
 }
@@ -972,6 +977,10 @@ impl RenderBackend for GpuBackend {
         self.last_execution_fallback
     }
 
+    fn has_deferred_error(&self) -> bool {
+        self.deferred_error.is_some()
+    }
+
     fn finish_frame(&mut self) {
         if self.swapchain.is_some() {
             self.present_pending();
@@ -1153,6 +1162,9 @@ impl RenderBackend for GpuBackend {
             texture_hits: self.texture_cache.hits(),
             texture_misses: self.texture_cache.misses(),
             batches: self.stats.batches,
+            submissions: self.commands.submissions(),
+            layer_alloc_failures: self.stats.layer_alloc_failures,
+            coverage_ssbo_bytes: self.stats.coverage_ssbo_bytes,
             errors: self.stats.errors,
             last_error: self.stats.last_error.clone(),
         }
@@ -4027,6 +4039,11 @@ impl GpuBackend {
         }
         let tess_started = Instant::now();
         let mut ready: Vec<ReadyMask> = Vec::new();
+        // Aggregate GPU coverage admission (REN-08): packed
+        // edge/output SSBO totals for this frame, budgeted
+        // before any buffer is sized.
+        let mut aggregate_edges: u64 = 0;
+        let mut aggregate_out: u64 = 0;
         for item in pending {
             let (path, transform, paint) = match &item.source {
                 RasterSource::Borrowed(path, transform, paint) => (*path, *transform, *paint),
@@ -4094,8 +4111,17 @@ impl GpuBackend {
             let mut gpu_payload: Option<ReadyPayload> = None;
             match choice {
                 self::vector::PathChoice::Gpu { samples }
-                    if self.coverage.get(&self.ctx).is_some() =>
+                    if self.coverage.get(&self.ctx).is_some()
+                        && self::vector::aggregate_fits(
+                            aggregate_edges,
+                            aggregate_out,
+                            geometry.segments.len() * std::mem::size_of::<self::vector::GpuEdge>(),
+                            geometry.width.div_ceil(4) * geometry.height * 4,
+                        ) =>
                 {
+                    aggregate_edges +=
+                        (geometry.segments.len() * std::mem::size_of::<self::vector::GpuEdge>()) as u64;
+                    aggregate_out += (geometry.width.div_ceil(4) * geometry.height * 4) as u64;
                     self.stats.vector_jobs_gpu += 1;
                     self.stats.vector_edges += geometry.segments.len() as u64;
                     self.stats.vector_geometry_bytes +=
@@ -4111,11 +4137,16 @@ impl GpuBackend {
                 }
                 self::vector::PathChoice::Gpu { .. } => {
                     // Runtime creation failed between the
-                    // capability check and here: counted
-                    // hybrid fallback, never silent.
+                    // capability check and here, or the aggregate
+                    // frame budget is exhausted: counted hybrid
+                    // fallback, never silent.
                     self.stats.vector_jobs_hybrid += 1;
                     self.stats.vector_fallbacks += 1;
-                    self.stats.vector_fallback_last = "no-compute";
+                    self.stats.vector_fallback_last = if self.coverage.get(&self.ctx).is_none() {
+                        "no-compute"
+                    } else {
+                        "aggregate-limit"
+                    };
                 }
                 self::vector::PathChoice::Hybrid { reason } => {
                     self.stats.vector_jobs_hybrid += 1;
@@ -4200,15 +4231,18 @@ impl GpuBackend {
                 let (mut total_edges, mut total_out) = (0usize, 0usize);
                 for item in &ready {
                     if let ReadyPayload::Gpu { edges, .. } = &item.payload {
-                        total_edges += edges.len() * std::mem::size_of::<self::vector::GpuEdge>();
+                        total_edges = total_edges.saturating_add(
+                            edges.len() * std::mem::size_of::<self::vector::GpuEdge>(),
+                        );
                         let row_words = (item.w as usize).div_ceil(4);
-                        total_out += row_words * item.h as usize * 4;
+                        total_out = total_out.saturating_add(row_words * item.h as usize * 4);
                     }
                 }
                 if total_edges > 0
                     && let Some(rt) = self.coverage.get(&self.ctx)
                 {
                     rt.ensure_buffers(&self.ctx, total_edges, total_out)?;
+                    self.stats.coverage_ssbo_bytes = rt.buffer_bytes();
                     let mut offset = 0u64;
                     let mut out_words = 0u32;
                     for (slot, item) in ready.iter().enumerate() {
@@ -4992,9 +5026,16 @@ impl GpuBackend {
             .stats
             .target_bytes_peak
             .max(self.target_pool.total_bytes());
-        if plan.unsupported.is_some() {
-            // Record will note it per-command; allocation
-            // failures above already surfaced as errors.
+        if matches!(plan.unsupported, Some("LayerPoolExhausted")) {
+            // REN-09: pool exhaustion must never silently omit
+            // layer/backdrop/shadow content. Propagating leaves
+            // Auto to its documented CPU fallback and strict GPU
+            // to an explicit error; degenerate (oversize/depth)
+            // layers keep their existing counted-drop behavior.
+            self.stats.layer_alloc_failures += 1;
+            return Err(GpuError::Unsupported(
+                "render target pool exhausted during layer planning".to_string(),
+            ));
         }
         // Effect/blend buffer capacities from the plan.
         self.ensure_effect_capacity(plan.effect_quads * 4 * 72 + 72, plan.effect_quads * 24 + 24)?;
