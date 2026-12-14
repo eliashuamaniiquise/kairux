@@ -22,7 +22,7 @@
 //! exactly as before).
 
 use crate::Color;
-use crate::core::{LayerOptions, OpacityMask, Paint, Path, Rect, Transform2D};
+use crate::core::{LayerOptions, OpacityMask, Paint, Path, Point, Rect, Transform2D};
 use crate::typography::{FontFamily, TextAlign, TextStyle, TextWrap};
 use crate::widgets::RgbImage;
 
@@ -411,18 +411,21 @@ impl OwnedDrawCommand {
         }
     }
 
-    /// Approximate retained bytes (text + path verbs +
-    /// fixed payload) for budget accounting.
+    /// Retained bytes for budget accounting: the enum payload
+    /// itself plus the heap payload this command owns clones of
+    /// (text storage, path verb storage). Shared static image
+    /// pixels are not owned and are not counted.
     pub(super) fn retained_bytes(&self) -> usize {
-        match self {
-            Self::DrawText { value, .. } => 96 + value.len(),
-            Self::DrawPath { path, .. } => 96 + path.verbs().len() * 24,
+        let base = std::mem::size_of_val(self);
+        let extra = match self {
+            Self::DrawText { value, .. } => value.len(),
+            Self::DrawPath { path, .. } => std::mem::size_of_val(path.verbs()),
             Self::PushOpacityMask(crate::core::OpacityMask::Path(path, _)) => {
-                96 + path.verbs().len() * 24
+                std::mem::size_of_val(path.verbs())
             }
-            Self::PushOpacityMask(_) => 160,
-            _ => 64,
-        }
+            _ => 0,
+        };
+        base + extra
     }
 
     /// Translates device-space geometry by (dx, dy).
@@ -486,6 +489,173 @@ impl OwnedDrawCommand {
             Self::PushOpacityMask(_) => true,
         }
     }
+}
+
+/// Device-space bounds `(x0, y0, x1, y1)` a draw command can
+/// affect, used by partial execution to skip raster work that
+/// cannot touch the damage region (M06.3). Returns `None` for
+/// structural commands (clip/layer/mask stack operations,
+/// clear, backdrop sampling) and whenever bounds cannot be
+/// established safely: callers must always execute those.
+/// Bounds are conservative: transformed corners, outward
+/// rounding, stroke/miter and antialiasing expansion included.
+pub(super) type CommandBounds = (i32, i32, i32, i32);
+
+fn transformed_bounds(
+    transform: Transform2D,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    expand: f32,
+) -> Option<CommandBounds> {
+    if !transform.is_finite()
+        || !x0.is_finite()
+        || !y0.is_finite()
+        || !x1.is_finite()
+        || !y1.is_finite()
+    {
+        return None;
+    }
+    let corners = [
+        transform.map_point(Point::new(x0, y0)),
+        transform.map_point(Point::new(x1, y0)),
+        transform.map_point(Point::new(x1, y1)),
+        transform.map_point(Point::new(x0, y1)),
+    ];
+    if corners.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return None;
+    }
+    // Conservative per-axis scale bound for the expansion.
+    let scale_x = transform.a.abs() + transform.b.abs();
+    let scale_y = transform.c.abs() + transform.d.abs();
+    let ex = expand * scale_x.max(1.0);
+    let ey = expand * scale_y.max(1.0);
+    let min_x = corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min) - ex;
+    let max_x = corners
+        .iter()
+        .map(|p| p.x)
+        .fold(f32::NEG_INFINITY, f32::max)
+        + ex;
+    let min_y = corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min) - ey;
+    let max_y = corners
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::NEG_INFINITY, f32::max)
+        + ey;
+    Some((
+        min_x.floor() as i32,
+        min_y.floor() as i32,
+        max_x.ceil() as i32,
+        max_y.ceil() as i32,
+    ))
+}
+
+pub(super) fn command_device_bounds(command: &DrawCommand) -> Option<CommandBounds> {
+    match command {
+        DrawCommand::FillRoundedRect { rect, .. } => transformed_bounds(
+            Transform2D::IDENTITY,
+            rect.x as f32,
+            rect.y as f32,
+            rect.x as f32 + rect.width as f32,
+            rect.y as f32 + rect.height as f32,
+            2.0,
+        ),
+        DrawCommand::DrawShadow { rect, depth } => transformed_bounds(
+            Transform2D::IDENTITY,
+            rect.x as f32,
+            rect.y as f32,
+            rect.x as f32 + rect.width as f32,
+            rect.y as f32 + rect.height as f32,
+            *depth as f32 * 2.0 + 8.0,
+        ),
+        DrawCommand::DrawImage {
+            rect, transform, ..
+        } => transformed_bounds(
+            *transform,
+            rect.x as f32,
+            rect.y as f32,
+            rect.x as f32 + rect.width as f32,
+            rect.y as f32 + rect.height as f32,
+            2.0,
+        ),
+        DrawCommand::DrawText {
+            x,
+            y,
+            value,
+            style,
+            transform,
+            ..
+        } => {
+            let size = style.size;
+            if !size.is_finite() || size <= 0.0 {
+                return None;
+            }
+            // Generous run-width bound: shaping stays in the
+            // backend, so this estimate must over-cover every
+            // glyph advance (wide glyphs, letter spacing).
+            let chars = value.chars().count() as f32;
+            let width = chars * size * 2.0 + style.letter_spacing.abs() * chars + size * 2.0;
+            transformed_bounds(
+                *transform,
+                *x as f32 - size,
+                *y as f32 - size * 2.0,
+                *x as f32 + width,
+                *y as f32 + size,
+                size * 0.5 + 2.0,
+            )
+        }
+        DrawCommand::DrawPath {
+            path,
+            transform,
+            paint,
+        } => {
+            let bounds = path.bounds();
+            let mut expand = 2.0f32;
+            if matches!(paint.style, crate::core::PaintStyle::Stroke) {
+                expand += paint.stroke_width * 2.0;
+                if matches!(paint.join, crate::core::StrokeJoin::Miter) {
+                    expand += paint.stroke_width * paint.miter_limit.max(1.0);
+                }
+            }
+            transformed_bounds(
+                *transform,
+                bounds.x,
+                bounds.y,
+                bounds.x + bounds.width.max(0.0),
+                bounds.y + bounds.height.max(0.0),
+                expand,
+            )
+        }
+        // Structural and destination-sampling commands are
+        // never skipped: clip/layer/mask state, clearing and
+        // backdrop reads affect later draws.
+        DrawCommand::Clear(_)
+        | DrawCommand::PushClip(_)
+        | DrawCommand::PushTransformedClip { .. }
+        | DrawCommand::PopClip
+        | DrawCommand::BeginLayer { .. }
+        | DrawCommand::EndLayer
+        | DrawCommand::DrawBackdropBlur { .. }
+        | DrawCommand::PushOpacityMask(_)
+        | DrawCommand::PopOpacityMask => None,
+    }
+}
+
+/// Retained-byte estimate for a borrowed command, mirroring
+/// `OwnedDrawCommand::retained_bytes` without cloning. Used to
+/// decide retention eligibility before paying for the clone.
+pub(super) fn borrowed_retained_bytes(command: &DrawCommand) -> usize {
+    let base = std::mem::size_of_val(command);
+    let extra = match command {
+        DrawCommand::DrawText { value, .. } => value.len(),
+        DrawCommand::DrawPath { path, .. } => std::mem::size_of_val(path.verbs()),
+        DrawCommand::PushOpacityMask(crate::core::OpacityMask::Path(path, _)) => {
+            std::mem::size_of_val(path.verbs())
+        }
+        _ => 0,
+    };
+    base + extra
 }
 
 /// Content hash over a command range (06C layer cache
@@ -779,6 +949,64 @@ mod tests {
     use super::*;
     use crate::core::{BlendMode, StrokeCap, StrokeJoin, Transform2D};
     use crate::{Color, FillRule, Paint, Path, Point};
+
+    /// M06.3: device bounds must cover rotated geometry and
+    /// stroke expansion, and structural commands must never
+    /// report bounds (they are never skipped).
+    #[test]
+    fn command_bounds_cover_rotation_stroke_and_structure() {
+        let rotated = Transform2D::from_rotation(0.7);
+        let path_cmd = DrawCommand::DrawPath {
+            path: triangle_path(),
+            transform: rotated,
+            paint: Paint {
+                style: crate::core::PaintStyle::Stroke,
+                stroke_width: 6.0,
+                ..Paint::default()
+            },
+        };
+        let bounds = command_device_bounds(&path_cmd).expect("path bounds");
+        // Every transformed corner of the raw triangle bounds
+        // (0,0)-(10,8) must lie inside the reported AABB.
+        for (x, y) in [(0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0)] {
+            let p = rotated.map_point(Point::new(x, y));
+            assert!(
+                p.x >= bounds.0 as f32
+                    && p.x <= bounds.2 as f32
+                    && p.y >= bounds.1 as f32
+                    && p.y <= bounds.3 as f32,
+                "corner {p:?} outside {bounds:?}"
+            );
+        }
+        // Stroke expansion widens the box beyond pure geometry.
+        let plain = DrawCommand::DrawPath {
+            path: triangle_path(),
+            transform: Transform2D::IDENTITY,
+            paint: Paint::default(),
+        };
+        let fill_bounds = command_device_bounds(&plain).expect("fill bounds");
+        let mut stroke_cmd = plain.clone();
+        if let DrawCommand::DrawPath { paint, .. } = &mut stroke_cmd {
+            paint.style = crate::core::PaintStyle::Stroke;
+            paint.stroke_width = 6.0;
+        }
+        let stroke_bounds = command_device_bounds(&stroke_cmd).expect("stroke bounds");
+        assert!(stroke_bounds.0 < fill_bounds.0 && stroke_bounds.2 > fill_bounds.2);
+        assert_eq!(
+            command_device_bounds(&DrawCommand::PushClip(Clip {
+                left: 0,
+                top: 0,
+                right: 10,
+                bottom: 10,
+            })),
+            None
+        );
+        assert_eq!(
+            command_device_bounds(&DrawCommand::Clear(Color(0, 0, 0))),
+            None
+        );
+        assert_eq!(command_device_bounds(&DrawCommand::EndLayer), None);
+    }
 
     fn triangle_path() -> Path {
         let mut path = Path::new();
