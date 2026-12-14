@@ -905,6 +905,38 @@ unsafe fn blur_alpha_neon(
     }
 }
 
+/// NEON rounding+clamp for one V-pass block (KPA-01B
+/// verification): `acc + 0.5` then FCVTZU truncation equals
+/// scalar round-half-away for acc >= 0 (blur accumulators are
+/// sums of positive weights over u8-sourced values, so this
+/// holds; values >255 clamp identically in both). RGB lanes
+/// are then min-clamped to the alpha lane and to 255,
+/// mirroring `clamp255` + `Premultiplied::new`.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn neon_round_clamp(
+    accs: [std::arch::aarch64::float32x4_t; 4],
+    half: std::arch::aarch64::float32x4_t,
+    max255: std::arch::aarch64::uint32x4_t,
+) -> [std::arch::aarch64::uint32x4_t; 4] {
+    use std::arch::aarch64::*;
+    // SAFETY: pure arithmetic intrinsics on registers; the
+    // caller guarantees NEON (dispatcher-detected).
+    unsafe {
+        let mut ir = [vdupq_n_u32(0); 4];
+        for c in 0..4 {
+            ir[c] = vcvtq_u32_f32(vaddq_f32(accs[c], half));
+        }
+        ir[0] = vminq_u32(ir[0], ir[3]);
+        ir[1] = vminq_u32(ir[1], ir[3]);
+        ir[2] = vminq_u32(ir[2], ir[3]);
+        for c in 0..4 {
+            ir[c] = vminq_u32(ir[c], max255);
+        }
+        ir
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn gaussian_blur_planar_neon(
@@ -992,16 +1024,9 @@ unsafe fn gaussian_blur_planar_neon(
                         accs[c] = vaddq_f32(accs[c], vmulq_f32(wl, vaddq_f32(up, down)));
                     }
                 }
-                let mut ir = [vdupq_n_u32(0); 4];
-                for c in 0..4 {
-                    ir[c] = vcvtq_u32_f32(vaddq_f32(accs[c], half));
-                }
-                ir[0] = vminq_u32(ir[0], ir[3]);
-                ir[1] = vminq_u32(ir[1], ir[3]);
-                ir[2] = vminq_u32(ir[2], ir[3]);
-                for c in 0..4 {
-                    ir[c] = vminq_u32(ir[c], max255);
-                }
+                // SAFETY: NEON detected by the dispatcher;
+                // pure register arithmetic (see helper docs).
+                let ir = unsafe { neon_round_clamp(accs, half, max255) };
                 let mut stacks = [[0u32; 4]; 4];
                 for c in 0..4 {
                     vst1q_u32(stacks[c].as_mut_ptr(), ir[c]);
@@ -1204,6 +1229,54 @@ mod tests {
                 "planes_a capacity after trim = {}",
                 scratch.planes_a.capacity()
             );
+        }
+    }
+
+    /// KPA-01B: NEON finalize rounding must match scalar
+    /// round-half-away at, below and above every .5 boundary
+    /// (runs on aarch64 targets; compiled out elsewhere).
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn neon_rounding_matches_scalar_at_boundaries() {
+        use std::arch::aarch64::*;
+        let mut values: Vec<f32> = Vec::new();
+        for k in 0..=255u32 {
+            let base = k as f32;
+            values.push(base.next_down());
+            values.push(base + 0.5);
+            values.push((base + 0.5).next_up());
+            values.push(base);
+        }
+        values.push(255.6);
+        values.push(300.0);
+        values.push(1.0e30);
+        // SAFETY: NEON is baseline on aarch64; pure register
+        // arithmetic on local stack arrays.
+        unsafe {
+        let half = vdupq_n_f32(0.5);
+        let max255 = vdupq_n_u32(255);
+        for chunk in values.chunks(4) {
+            let mut accs = [vdupq_n_f32(0.0); 4];
+            let mut expected = [0u32; 4];
+            let mut lanes = [0.0f32; 4];
+            for (i, &v) in chunk.iter().enumerate() {
+                expected[i] = v.round().clamp(0.0, 255.0) as u32;
+                lanes[i] = v;
+            }
+            accs[0] = vld1q_f32(lanes.as_ptr());
+            // Same value in every channel: alpha-min is identity.
+            accs[1] = accs[0];
+            accs[2] = accs[0];
+            accs[3] = accs[0];
+            // SAFETY: NEON is baseline on aarch64; pure
+            // register arithmetic in the helper.
+            let ir = unsafe { neon_round_clamp(accs, half, max255) };
+            let mut got = [0u32; 4];
+            vst1q_u32(got.as_mut_ptr(), ir[0]);
+            for i in 0..chunk.len() {
+                assert_eq!(got[i], expected[i], "value {} lane {}", chunk[i], i);
+            }
+        }
         }
     }
 
