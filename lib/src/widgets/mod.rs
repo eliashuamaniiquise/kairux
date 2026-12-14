@@ -273,7 +273,11 @@ pub(crate) use state::{
 pub(crate) use gesture_detector::GestureCallbackKind;
 pub(crate) use scroll_view::{ScrollCommand, ScrollControllerInner};
 pub use text::Text;
+mod icon;
 mod image;
+mod surface;
+pub use icon::{Icon, IconButton, IconGlyph};
+pub use surface::{Surface, SurfaceTone};
 pub use image::{Image, RgbImage};
 pub use textfield::{TextField, TextFieldState};
 

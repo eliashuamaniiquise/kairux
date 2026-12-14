@@ -24,6 +24,47 @@ use super::{Container, Padding, Row, SizedBox, Widget, WidgetKey};
 use crate::View;
 use crate::core::{Content, Flow};
 
+/// Generates a plain animated-modifier setter (API-19
+/// consolidation): stores the target value consumed by the
+/// widget's existing interpolation state machine. Generated
+/// code is identical to the hand-written setters it replaces.
+macro_rules! animated_setter {
+    ($name:ident, $field:ident, $ty:ty) => {
+        pub fn $name(mut self, value: $ty) -> Self {
+            self.$field = value;
+            self
+        }
+    };
+}
+
+/// Generates an optional-value animated setter:
+/// `value` is stored as `Some(value)` (background/size style
+/// targets whose absence means "leave unset").
+macro_rules! animated_setter_some {
+    ($name:ident, $field:ident, $ty:ty) => {
+        pub fn $name(mut self, value: $ty) -> Self {
+            self.$field = Some(value);
+            self
+        }
+    };
+}
+
+/// Generates the shared `spec`/`child` builder pair every
+/// animated widget exposes (identical declarations).
+macro_rules! animated_common {
+    () => {
+        pub fn spec(mut self, spec: AnimationSpec) -> Self {
+            self.spec = spec;
+            self
+        }
+
+        pub fn child(mut self, child: impl Widget) -> Self {
+            self.child = Some(child.build());
+            self
+        }
+    };
+}
+
 /// Timing curve applied to normalized progress.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Curve {
@@ -704,35 +745,11 @@ impl AnimatedContainer {
         }
     }
 
-    pub fn spec(mut self, spec: AnimationSpec) -> Self {
-        self.spec = spec;
-        self
-    }
-
-    pub fn child(mut self, child: impl Widget) -> Self {
-        self.child = Some(child.build());
-        self
-    }
-
-    pub fn background(mut self, color: Color) -> Self {
-        self.background = Some(color);
-        self
-    }
-
-    pub fn padding(mut self, pixels: usize) -> Self {
-        self.padding = pixels;
-        self
-    }
-
-    pub fn rounded(mut self, radius: usize) -> Self {
-        self.rounded = radius;
-        self
-    }
-
-    pub fn elevation(mut self, depth: u8) -> Self {
-        self.elevation = depth;
-        self
-    }
+    animated_common!();
+    animated_setter_some!(background, background, Color);
+    animated_setter!(padding, padding, usize);
+    animated_setter!(rounded, rounded, usize);
+    animated_setter!(elevation, elevation, u8);
 
     pub fn build(self, ctx: &mut BuildContext) -> View {
         let controller = ctx.animation(&anim_key(&self.key), self.spec);
@@ -812,20 +829,8 @@ impl AnimatedOpacity {
         }
     }
 
-    pub fn spec(mut self, spec: AnimationSpec) -> Self {
-        self.spec = spec;
-        self
-    }
-
-    pub fn opacity(mut self, opacity: u8) -> Self {
-        self.opacity = opacity;
-        self
-    }
-
-    pub fn child(mut self, child: impl Widget) -> Self {
-        self.child = Some(child.build());
-        self
-    }
+    animated_common!();
+    animated_setter!(opacity, opacity, u8);
 
     pub fn build(self, ctx: &mut BuildContext) -> View {
         let controller = ctx.animation(&anim_key(&self.key), self.spec);
@@ -879,29 +884,13 @@ impl AnimatedSize {
         }
     }
 
-    pub fn spec(mut self, spec: AnimationSpec) -> Self {
-        self.spec = spec;
-        self
-    }
-
-    pub fn width(mut self, pixels: usize) -> Self {
-        self.width = Some(pixels);
-        self
-    }
-
-    pub fn height(mut self, pixels: usize) -> Self {
-        self.height = Some(pixels);
-        self
-    }
+    animated_common!();
+    animated_setter_some!(width, width, usize);
+    animated_setter_some!(height, height, usize);
 
     pub fn size(mut self, width: usize, height: usize) -> Self {
         self.width = Some(width);
         self.height = Some(height);
-        self
-    }
-
-    pub fn child(mut self, child: impl Widget) -> Self {
-        self.child = Some(child.build());
         self
     }
 
@@ -979,20 +968,8 @@ impl AnimatedPadding {
         }
     }
 
-    pub fn spec(mut self, spec: AnimationSpec) -> Self {
-        self.spec = spec;
-        self
-    }
-
-    pub fn padding(mut self, pixels: usize) -> Self {
-        self.padding = pixels;
-        self
-    }
-
-    pub fn child(mut self, child: impl Widget) -> Self {
-        self.child = Some(child.build());
-        self
-    }
+    animated_common!();
+    animated_setter!(padding, padding, usize);
 
     pub fn build(self, ctx: &mut BuildContext) -> View {
         let controller = ctx.animation(&anim_key(&self.key), self.spec);
@@ -1041,20 +1018,8 @@ impl AnimatedTranslation {
         }
     }
 
-    pub fn spec(mut self, spec: AnimationSpec) -> Self {
-        self.spec = spec;
-        self
-    }
-
-    pub fn translation(mut self, translation: Point) -> Self {
-        self.translation = translation;
-        self
-    }
-
-    pub fn child(mut self, child: impl Widget) -> Self {
-        self.child = Some(child.build());
-        self
-    }
+    animated_common!();
+    animated_setter!(translation, translation, Point);
 
     pub fn build(self, ctx: &mut BuildContext) -> View {
         let controller = ctx.animation(&anim_key(&self.key), self.spec);

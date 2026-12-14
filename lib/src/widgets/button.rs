@@ -194,6 +194,15 @@ impl Button {
     /// Explicit `.state(..)` values are OR-merged (an
     /// explicit `true` is never cleared by the snapshot).
     pub fn build_with_context(mut self, ctx: &BuildContext) -> View {
+        // API-21 identity diagnostic: an interactive button
+        // with neither an id nor a callback can never be
+        // clicked (it builds as a plain column). Record it
+        // so diagnostics surface the misuse instead of
+        // silently rendering a dead control. Intentionally
+        // non-interactive visuals belong in Container/Text.
+        if self.id.is_none() && !self.callback {
+            ctx.record_interaction_warning();
+        }
         // API-20 precedence: an explicit `themed(theme)`
         // wins; otherwise a variant/control-styled button
         // resolves from the context theme (subtree override

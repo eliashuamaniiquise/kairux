@@ -378,6 +378,9 @@ pub struct Runtime<A: Application> {
     /// reports one; `ThemeMode::System` then falls back to
     /// light deterministically).
     system_dark: Option<bool>,
+    /// Interaction-identity warnings from the last applied
+    /// build (M07.2/API-21), surfaced in diagnostics.
+    last_interaction_warnings: usize,
     application: A,
     frame: Frame,
     root: View,
@@ -1500,6 +1503,7 @@ impl<A: Application> Runtime<A> {
         self.root = root;
         // Retained-boundary bookkeeping for the planner (M04.3), computed
         // before outcome fields move into the runtime registries.
+        self.last_interaction_warnings = outcome.interaction_warnings;
         let virtualized_items_constructed: usize = outcome
             .windows
             .values()

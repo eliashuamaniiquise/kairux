@@ -385,6 +385,7 @@ impl<A: Application> Runtime<A> {
         let started = Instant::now();
         let mut view = ctx.execute_retained(target, &ancestors, &region.factory);
         let mut outcome = ctx.finish(&view).map_err(|_| RegionalFailure::Build)?;
+        self.last_interaction_warnings = outcome.interaction_warnings;
         let elapsed = started.elapsed();
 
         // Post-checks run before any committed registry changes.

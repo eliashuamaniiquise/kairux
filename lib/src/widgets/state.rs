@@ -288,6 +288,10 @@ pub(crate) struct BuildOutcome {
     /// Layout debug configuration claimed in this build
     /// (Phase 07H.2), if any.
     pub(crate) layout_debug: Option<crate::LayoutDebugConfig>,
+    /// Interaction-identity diagnostics raised during this
+    /// build (M07.2/API-21): interactive controls built
+    /// without the identity they need to receive events.
+    pub(crate) interaction_warnings: usize,
 }
 
 /// Focus-directed editor binding for `TextInput` and `EditCommand`.
@@ -482,6 +486,9 @@ pub struct DiagnosticsInfo {
     /// Overflow reports collected by the last render
     /// (Phase 07H.2; debug inspector only, else 0).
     pub overflow_reports: usize,
+    /// Interactive controls built without required identity
+    /// in the last applied build (M07.2/API-21 count).
+    pub interaction_warnings: usize,
     /// Commands in the last rendered frame's DisplayList.
     pub draw_commands: usize,
     /// Bytes retained by the last frame's command Vec.
@@ -908,6 +915,10 @@ pub struct BuildContext<'store> {
     /// Host-reported system appearance for this build
     /// (M07.1; installed by the Runtime, `None` = unknown).
     system_dark: Option<bool>,
+    /// Interaction-identity diagnostics raised this build
+    /// (API-21 counter; interior because widget snapshot
+    /// builds receive `&BuildContext`).
+    interaction_warnings: std::cell::Cell<usize>,
     /// Scroll offsets from the frame used to compute virtual row windows.
     scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
     /// New state staged for this pass. Failure drops these entries.
@@ -1000,6 +1011,7 @@ impl<'store> BuildContext<'store> {
             callbacks: HashMap::new(),
             root_theme: MaterialTheme::light(),
             system_dark: None,
+            interaction_warnings: std::cell::Cell::new(0),
             theme_stack: Vec::new(),
             scroll_offsets: std::collections::HashMap::new(),
             diagnostics: DiagnosticsInfo::default(),
@@ -1229,6 +1241,16 @@ impl<'store> BuildContext<'store> {
 
     pub(crate) fn set_system_dark(&mut self, dark: Option<bool>) {
         self.system_dark = dark;
+    }
+
+    /// Records an interaction-identity diagnostic for this
+    /// build (API-21): an interactive control that cannot
+    /// receive events because its required identity was
+    /// never supplied. Surfaced via `BuildOutcome` and the
+    /// next `DiagnosticsInfo` snapshot; never fails the build.
+    pub(crate) fn record_interaction_warning(&self) {
+        self.interaction_warnings
+            .set(self.interaction_warnings.get() + 1);
     }
 
     /// Installs the root theme of this context (the Runtime
@@ -2060,6 +2082,7 @@ impl<'store> BuildContext<'store> {
         let retained_all: HashSet<WidgetKey> =
             self.present.union(&self.retained).cloned().collect();
         Ok(BuildOutcome {
+            interaction_warnings: self.interaction_warnings.get(),
             events,
             retained: retained_all,
             inserted,

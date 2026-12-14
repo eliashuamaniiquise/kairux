@@ -55,6 +55,7 @@ impl<A: Application> Runtime<A> {
                 reduced_motion: config.theme().tokens.motion.reduced_motion,
                 layout_debug: crate::LayoutDebugConfig::default(),
                 overflow_reports: 0,
+                interaction_warnings: 0,
                 retained_states: 0,
                 root_build_executions: 0,
                 regional_build_executions: 0,
@@ -341,6 +342,7 @@ impl<A: Application> Runtime<A> {
         scheduler.note_frame(Instant::now());
         Ok(Self {
             config,
+            last_interaction_warnings: 0,
             system_dark: None,
             application,
             frame,

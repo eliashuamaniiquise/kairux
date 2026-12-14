@@ -321,7 +321,7 @@ impl GalleryApp {
                 content_width,
                 theme,
                 GalleryScreen::Material,
-                material_screen::build(self, theme),
+                material_screen::build(self, theme, ctx),
             ),
             GalleryScreen::Diagnostics => self.with_header(
                 content_width,

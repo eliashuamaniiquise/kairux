@@ -29,6 +29,7 @@ impl<A: Application> Runtime<A> {
             reduced_motion: self.reduced_motion(),
             layout_debug: self.layout_debug_config,
             overflow_reports: self.frame.overflow_reports().len(),
+            interaction_warnings: self.last_interaction_warnings,
             framebuffer_bytes: physical_width
                 .saturating_mul(physical_height)
                 .saturating_mul(3),

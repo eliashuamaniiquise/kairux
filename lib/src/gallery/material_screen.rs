@@ -1,10 +1,12 @@
 use super::GalleryApp;
 use super::section;
 use crate::material::MaterialTheme;
-use crate::widgets::{Button, Column, Row, Text};
+use crate::widgets::{
+    BuildContext, Button, Column, Icon, IconButton, IconGlyph, Row, Surface, SurfaceTone, Text,
+};
 use crate::{ButtonId, Color, SizedBox, View};
 
-pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let colors = &theme.colors;
     let swatch = |name: &str, color: Color| {
         Row::new()
@@ -149,6 +151,86 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
                                 .id(ButtonId(100)),
                         ),
                 ),
+        ))
+        .child(section(
+            theme,
+            "Iconos (M07.2)",
+            "Catálogo inicial sobre la grilla de 24 unidades; el color se resuelve del tema vigente.",
+            Column::new()
+                .spacing(8)
+                .child({
+                    let mut row = Row::new().spacing(8);
+                    for glyph in IconGlyph::ALL.iter().take(10) {
+                        row = row.child_ctx(ctx, Icon::new(*glyph));
+                    }
+                    row
+                })
+                .child({
+                    let mut row = Row::new().spacing(8);
+                    for glyph in IconGlyph::ALL.iter().skip(10) {
+                        row = row.child_ctx(ctx, Icon::new(*glyph).size(32.0));
+                    }
+                    row
+                }),
+        ))
+        .child(section(
+            theme,
+            "IconButton",
+            "Identidad estable y etiqueta accesible obligatorias; estados del tema vigente.",
+            Row::new()
+                .spacing(8)
+                .child_ctx(
+                    ctx,
+                    IconButton::new(ButtonId(101), IconGlyph::Search, "Buscar")
+                        .tooltip("Buscar"),
+                )
+                .child_ctx(
+                    ctx,
+                    IconButton::new(ButtonId(102), IconGlyph::Settings, "Ajustes")
+                        .enabled(false),
+                )
+                .child_ctx(
+                    ctx,
+                    IconButton::new(ButtonId(103), IconGlyph::Moon, "Oscuro")
+                        .selected(true),
+                ),
+        ))
+        .child(section(
+            theme,
+            "Superficies",
+            "Tonos semánticos del tema y superficies anidadas.",
+            Column::new()
+                .spacing(8)
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child_ctx(
+                            ctx,
+                            Surface::new()
+                                .tone(SurfaceTone::PrimaryContainer)
+                                .padding(8)
+                                .child(Text::new("Primaria").color(theme.colors.on_primary_container)),
+                        )
+                        .child_ctx(
+                            ctx,
+                            Surface::new()
+                                .tone(SurfaceTone::SecondaryContainer)
+                                .padding(8)
+                                .child(Text::new("Secundaria").color(theme.colors.on_secondary_container)),
+                        ),
+                )
+                .child({
+                    let inner = Surface::new()
+                        .tone(SurfaceTone::TertiaryContainer)
+                        .padding(8)
+                        .child(Text::new("Anidada").color(theme.colors.on_tertiary_container))
+                        .build_with_context(ctx);
+                    Surface::new()
+                        .tone(SurfaceTone::Elevated)
+                        .padding(8)
+                        .child(inner)
+                        .build_with_context(ctx)
+                }),
         ))
         .child(section(
             theme,
