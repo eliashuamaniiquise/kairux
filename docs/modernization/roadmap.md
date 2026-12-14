@@ -480,6 +480,34 @@ marks resolve exactly as before. Regression pins: lazy
 parsing count, coverage-vs-glyph_id agreement, resolution
 invalidation on generation change.
 
+##### KPA-06B — Own ARM64 NEON Acceleration (completed)
+
+Padded alpha blur and planar Gaussian blur gain NEON kernels
+on aarch64 (runtime-detected, scalar fallback preserved),
+mirroring the AVX2 structure at 128-bit width with separate
+mul+add (no FMA), IEEE-exact vector division where used, and
+the same +0.5/truncate rounding and alpha clamping as the
+scalar reference. Physical validation was established before
+implementation: release test binaries for aarch64-linux-android
+execute on the authorized device via ADB push to
+/data/local/tmp (no APK install, no settings or property
+changes; temporary artifacts removed afterwards). On-device
+results (Snapdragon 695, Kryo 670): byte-exact parity vs the
+scalar reference across the equivalence suite shapes/sigmas;
+blur_alpha 200x160 sigma=8 dispatched 0.60 ms vs scalar
+2.38 ms (4.0x), sigma=1.2 0.135 vs 0.462 ms (3.4x); Gaussian
+180x150 sigma=10 3.54 vs 4.59 ms (1.3x), sigma=4 1.26x,
+sigma=3 1.11x, sigma=2 tie, sigma=1 slower (0.86x) — hence a
+measured dispatch threshold: NEON Gaussian only for kernel
+radius >= 9 (sigma >= 3), scalar AoS below. Sustained-run
+drift over 200 iterations was ~0% (no throttling observed in
+this burst). Mask-gradient NEON was evaluated and deferred:
+the scalar hoisted fast path already handles the common
+two-stop case on ARM, and blur kernels carry the measured
+win. AVX2 ratios do not transfer to NEON (128-bit lanes,
+mobile bandwidth); all figures above are physical-device
+medians with the scalar reference on the same hardware.
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan
