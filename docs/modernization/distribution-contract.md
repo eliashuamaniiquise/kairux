@@ -135,6 +135,33 @@ the resulting lockfile. Removing the local `paths` override for
 `kairux` in `~/.cargo/config.toml` is only needed to leave
 framework-development mode.
 
+## Release build profile recommendation (KPA-09B)
+
+Consumer workspaces compile Kairux with their own profile
+(dependency profiles do not propagate). The measured
+recommendation is thin LTO with the default optimization
+level and unwind panic strategy:
+
+```toml
+[profile.release]
+lto = "thin"
+```
+
+On the framework bench it cut binary size ~6% at neutral
+build time and runtime (checksums unchanged); fat LTO and
+`codegen-units = 1` cost more compile time for no consistent
+gain. Do not set `target-cpu=native`: distribution binaries
+stay portable and AVX2/NEON dispatch remains runtime-detected
+with scalar fallback. Framework project builds through
+`platforms/android/build.sh` additionally strip the packaged
+native library copy (~21% smaller `.so`, dynamic exports
+preserved) while keeping the unstripped cargo output for
+crash symbolication. PGO was evaluated and deferred: it
+works mechanically (instrumented build, training run,
+`llvm-profdata merge`, `profile-use`) but showed no
+measurable gain here, and a machine-specific profile must
+never become the universal default.
+
 ## Publication sequence (owner-authorized)
 
 Publication is blocked on explicit owner authorization. The safe

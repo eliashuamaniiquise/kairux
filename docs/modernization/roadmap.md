@@ -541,6 +541,41 @@ suite 19/19 with validation layers (0 errors) after the
 reporting fix; no production feature code changed by the
 gate itself.
 
+##### KPA-09B — Compiler, Binary & Release Optimization (completed)
+
+Compiler configuration measured and adopted where justified.
+Baseline had no release profile anywhere (Cargo defaults:
+opt-level 3, debuginfo stripped, symbols kept, no LTO,
+16 codegen units, unwind). Interleaved release runs of
+`pipeline_bench` (CPU vector scenes, GPU paths, glyphs,
+incremental layout; checksums identical in every
+configuration) showed no runtime difference beyond noise
+for thin LTO, fat LTO or `codegen-units = 1`, so selection
+rested on size and compile cost: thin LTO -6% bench binary
+at ~equal build time (23 s vs 25 s forced rebuild), fat LTO
+-13% at +20-30% build time, codegen-units=1 -7% at +60%
+build time. Adopted: `lto = "thin"` in the workspace root
+profile and in the Android host profile, plus symbol
+stripping of the *packaged* Android library copy in
+`build.sh` (host `.so` 4,816,912 -> 3,816,384 B, -21%;
+dynamic exports intact, unstripped cargo output retained
+for crash symbolication). PGO was exercised end-to-end
+(system `llvm-profdata` 23.1.7 merges rustc 23.1.5
+profiles): instrumented build + training run + merge +
+profile-use built fine and changed size +0.5% with runtime
+inside the noise band, so PGO is deferred — no universal
+profile is published, and the procedure is recorded in the
+distribution contract. Opt-level stays 3 (size-oriented
+levels were not competitive for these CPU raster kernels),
+panic strategy stays unwind, and no `target-cpu=native`
+anywhere: AVX2/NEON runtime dispatch with exact scalar
+fallback is untouched. Validation: lib 293 + vulkan 325
+release tests green under the adopted profile (SIMD
+parity included), Clippy clean in both feature sets,
+Rust 1.88 check clean, Android host build + on-device
+Gallery session (Adreno 619, native present, errors=0)
+over the stripped packaged library.
+
 ##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
 
 Fallback resolution is now truly lazy (KPA-09A left one
