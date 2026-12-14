@@ -1165,6 +1165,7 @@ impl Frame {
         let composition_started = Instant::now();
         {
             let mut compositor = Compositor {
+                semantics_ordinals: HashMap::new(),
                 semantics: &mut self.semantics_nodes,
                 list: &mut list,
                 hit_areas: &mut self.hit_areas,

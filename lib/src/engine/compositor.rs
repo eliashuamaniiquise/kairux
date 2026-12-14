@@ -14,7 +14,9 @@
 
 use std::collections::HashMap;
 
-use crate::core::{ImageFilter, LayerOptions, Paint, Path, Point, Rect, Transform2D};
+use crate::core::{
+    AccessibilityRole, ImageFilter, LayerOptions, Paint, Path, Point, Rect, Transform2D,
+};
 use crate::{Color, Content, ScrollId};
 
 use super::canvas::Canvas;
@@ -33,6 +35,10 @@ use super::surface::Clip;
 pub(super) struct Compositor<'list> {
     pub(super) list: &'list mut DisplayList,
     pub(super) semantics: &'list mut Vec<crate::widgets::SemanticsNode>,
+    /// Running per-(role, label) ordinal counters (M06.6):
+    /// replaces the former rescan of every already-pushed
+    /// semantics node per node (O(S²) per composition).
+    pub(super) semantics_ordinals: HashMap<(AccessibilityRole, Option<String>), usize>,
     pub(super) hit_areas: &'list mut Vec<HitArea>,
     pub(super) detector_areas: &'list mut Vec<DetectorArea>,
     pub(super) scroll_areas: &'list mut Vec<ScrollArea>,
@@ -310,11 +316,15 @@ impl<'list> Compositor<'list> {
         // keyless ids derive from role+label+ordinal so
         // the same tree shape yields stable ids.
         if let Some(desc) = &layout.view.semantics {
-            let ordinal = self
-                .semantics
-                .iter()
-                .filter(|node| node.role == desc.role && node.label == desc.label)
-                .count();
+            let ordinal = {
+                let entry = self
+                    .semantics_ordinals
+                    .entry((desc.role, desc.label.clone()))
+                    .or_insert(0);
+                let ordinal = *entry;
+                *entry += 1;
+                ordinal
+            };
             let id = crate::widgets::semantics_id(
                 desc.widget_key.as_ref(),
                 desc.role,
