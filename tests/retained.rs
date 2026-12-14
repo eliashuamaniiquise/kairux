@@ -98,6 +98,49 @@ fn reuse_skips_composition_and_keeps_registrations() {
     );
 }
 
+struct LabelApp {
+    label: &'static str,
+}
+
+impl Application for LabelApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        SizedBox::new()
+            .size(40, 40)
+            .background(Color(220, 30, 30))
+            .build()
+            .semantics(kairux::SemanticsDesc {
+                label: Some(self.label.to_string()),
+                ..Default::default()
+            })
+    }
+}
+
+#[test]
+fn semantics_only_change_busts_reuse_and_refreshes_tree() {
+    // M06.4 §5: a semantics-only change alters no pixel and no
+    // layout, but ReusePrevious would otherwise retain the stale
+    // semantics registrations from the previous composition.
+    let mut runtime = Runtime::new(cpu_config(120, 120), LabelApp { label: "before" }).unwrap();
+    let tree = runtime.semantics_tree();
+    assert!(tree.iter().any(|n| n.label.as_deref() == Some("before")));
+    runtime.application_mut().label = "after";
+    runtime.rebuild().unwrap();
+    let stats = runtime.frame().frame_stats();
+    assert!(
+        !stats.reused_frame && stats.executed_plan == "full",
+        "semantics-only change must recompose: plan={} fallback={}",
+        stats.executed_plan,
+        stats.fallback_reason
+    );
+    assert_eq!(stats.fallback_reason, "binding-changed");
+    let tree = runtime.semantics_tree();
+    assert!(
+        tree.iter().any(|n| n.label.as_deref() == Some("after")),
+        "semantics tree must carry the new label: {tree:?}"
+    );
+    assert!(!tree.iter().any(|n| n.label.as_deref() == Some("before")));
+}
+
 #[test]
 fn partial_skips_disjoint_commands_and_matches_full() {
     let mut frame = Frame::new(320, 760, Color(250, 250, 250)).unwrap();
