@@ -679,4 +679,42 @@ mod tests {
             Err(FontParseError::InvalidTable)
         ));
     }
+
+    /// Builds a minimal font carrying one `cmap` directory
+    /// record with the given declared offset/length (H-03
+    /// fixtures): header (12 B) + one record (16 B) = 28 B.
+    fn font_with_cmap_record(offset: u32, length: u32) -> Vec<u8> {
+        let mut data = vec![0u8; 28];
+        data[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        data[4..6].copy_from_slice(&1u16.to_be_bytes());
+        data[12..16].copy_from_slice(b"cmap");
+        data[20..24].copy_from_slice(&offset.to_be_bytes());
+        data[24..28].copy_from_slice(&length.to_be_bytes());
+        data
+    }
+
+    #[test]
+    fn cmap_record_offset_beyond_eof_is_rejected() {
+        let data = font_with_cmap_record(4096, 16);
+        let font = Font::new(FontFamily::Roboto, data.as_slice());
+        assert_eq!(cmap_coverage_ranges(&font), None);
+        assert!(FontParser::parse(&font).is_err());
+    }
+
+    #[test]
+    fn cmap_record_offset_length_overflow_is_rejected() {
+        let data = font_with_cmap_record(u32::MAX - 4, 32);
+        let font = Font::new(FontFamily::Roboto, data.as_slice());
+        assert_eq!(cmap_coverage_ranges(&font), None);
+        assert!(FontParser::parse(&font).is_err());
+    }
+
+    #[test]
+    fn cmap_record_huge_declared_length_is_rejected() {
+        // Declared 2 GiB cmap at a valid offset in a 28-byte
+        // file: must fail on bounds, never on allocation.
+        let data = font_with_cmap_record(28, 1 << 31);
+        let font = Font::new(FontFamily::Roboto, data.as_slice());
+        assert_eq!(cmap_coverage_ranges(&font), None);
+    }
 }

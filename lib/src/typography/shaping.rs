@@ -139,22 +139,112 @@ fn coverage_glyphs(coverage: &Reader<'_>) -> Option<Vec<GlyphId>> {
             Some(glyphs)
         }
         2 => {
+            // H-04 bounds: records must be ascending and
+            // non-overlapping (as the OpenType spec requires),
+            // each record's coverageIndex must equal the
+            // running glyph count (the sequential index GSUB
+            // consumers rely on), and the aggregate expansion
+            // is capped at the u16 glyph space. Without these,
+            // a tiny malformed table could expand overlapping
+            // ranges into unbounded memory/process work.
+            const MAX_COVERAGE_GLYPHS: usize = 65536;
             let count = usize::from(coverage.u16(2)?);
-            let mut glyphs = Vec::new();
+            let mut glyphs: Vec<GlyphId> = Vec::new();
+            let mut prev_end: Option<u16> = None;
             for index in 0..count {
                 let record = 4 + index * 6;
                 let start = coverage.u16(record)?;
                 let end = coverage.u16(record + 2)?;
-                let _coverage_index = coverage.u16(record + 4)?;
+                let coverage_index = usize::from(coverage.u16(record + 4)?);
                 if end < start {
                     return None;
                 }
+                if prev_end.is_some_and(|prev| start <= prev) {
+                    return None;
+                }
+                if coverage_index != glyphs.len() {
+                    return None;
+                }
+                let range_len = usize::from(end) - usize::from(start) + 1;
+                if glyphs.len() + range_len > MAX_COVERAGE_GLYPHS {
+                    return None;
+                }
+                glyphs.reserve(range_len);
                 for glyph in start..=end {
                     glyphs.push(GlyphId(glyph));
                 }
+                prev_end = Some(end);
             }
             Some(glyphs)
         }
         _ => None,
+    }
+}
+
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    fn format2(ranges: &[(u16, u16, u16)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&2u16.to_be_bytes());
+        bytes.extend_from_slice(&(ranges.len() as u16).to_be_bytes());
+        for &(start, end, index) in ranges {
+            bytes.extend_from_slice(&start.to_be_bytes());
+            bytes.extend_from_slice(&end.to_be_bytes());
+            bytes.extend_from_slice(&index.to_be_bytes());
+        }
+        bytes
+    }
+
+    fn glyphs_of(ranges: &[(u16, u16, u16)]) -> Option<Vec<u16>> {
+        let bytes = format2(ranges);
+        coverage_glyphs(&Reader::new(&bytes)).map(|v| v.iter().map(|g| g.0).collect())
+    }
+
+    #[test]
+    fn valid_ranges_expand_in_coverage_order() {
+        assert_eq!(
+            glyphs_of(&[(0, 2, 0), (5, 6, 3), (10, 10, 5)]),
+            Some(vec![0, 1, 2, 5, 6, 10])
+        );
+        // Adjacent (touching but not overlapping) is valid.
+        assert_eq!(glyphs_of(&[(0, 2, 0), (3, 4, 3)]), Some(vec![0, 1, 2, 3, 4]));
+        // Empty coverage is valid.
+        assert_eq!(glyphs_of(&[]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn reversed_range_is_rejected() {
+        assert_eq!(glyphs_of(&[(5, 2, 0)]), None);
+    }
+
+    #[test]
+    fn overlapping_ranges_are_rejected() {
+        // Pathological expansion vector: repeated full-space
+        // ranges in a tiny table must not expand repeatedly.
+        assert_eq!(glyphs_of(&[(0, 65535, 0), (0, 65535, 0)]), None);
+        assert_eq!(glyphs_of(&[(0, 10, 0), (5, 20, 11)]), None);
+        // Touching at a boundary glyph overlaps.
+        assert_eq!(glyphs_of(&[(0, 10, 0), (10, 20, 11)]), None);
+    }
+
+    #[test]
+    fn unsorted_ranges_are_rejected() {
+        assert_eq!(glyphs_of(&[(10, 20, 0), (0, 5, 11)]), None);
+    }
+
+    #[test]
+    fn inconsistent_coverage_index_is_rejected() {
+        assert_eq!(glyphs_of(&[(0, 2, 1)]), None);
+        assert_eq!(glyphs_of(&[(0, 2, 0), (5, 6, 4)]), None);
+    }
+
+    #[test]
+    fn truncated_records_are_rejected() {
+        let mut bytes = format2(&[(0, 2, 0), (5, 6, 3)]);
+        bytes.truncate(bytes.len() - 3);
+        assert_eq!(coverage_glyphs(&Reader::new(&bytes)), None);
     }
 }

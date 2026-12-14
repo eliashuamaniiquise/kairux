@@ -582,10 +582,12 @@ fn cpu_backend_rejects_native_surface_attach() {
     // must report false and stay in mirror mode (the
     // Android CPU path then presents via ANativeWindow_lock).
     let mut frame = Frame::new(16, 16, Color(0, 0, 0)).unwrap();
-    let surface = kairux::NativeSurface::Android {
-        window: std::ptr::null_mut(),
-        offset_x: 0,
-        offset_y: 0,
+    // SAFETY: the CPU backend rejects attachment without
+    // ever dereferencing the surface (default trait impl
+    // returns false), so a dangling handle suffices here
+    // and is never passed to a driver.
+    let surface = unsafe {
+        kairux::NativeSurface::android(std::ptr::NonNull::dangling().as_ptr(), 0, 0)
     };
     assert!(!frame.set_native_surface(&surface));
     assert!(!frame.presents_natively());

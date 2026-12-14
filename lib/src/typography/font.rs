@@ -127,10 +127,35 @@ impl Font {
                 if let Some(bytes) = loaded.get() {
                     return bytes.get(offset..offset.checked_add(len)?).map(<[u8]>::to_vec);
                 }
+                // H-03: validate against the *opened* file
+                // before allocating — the declared table
+                // length comes from untrusted font bytes and
+                // must never size an allocation by itself.
+                // The metadata of the opened handle is the
+                // authority (handles truncation/modification
+                // since discovery). A single range is also
+                // capped: legitimate consumers (directory,
+                // cmap table) are far below it, and larger
+                // requests degrade to `None` (callers fall
+                // back to full parse) instead of forcing a
+                // huge allocation.
+                const MAX_LAZY_RANGE: usize = 64 * 1024 * 1024;
+                if len > MAX_LAZY_RANGE {
+                    return None;
+                }
+                let end = offset.checked_add(len)?;
                 use std::io::{Read, Seek, SeekFrom};
                 let mut file = std::fs::File::open(path).ok()?;
+                let file_len = file.metadata().ok()?.len();
+                if u64::try_from(end).ok()? > file_len {
+                    return None;
+                }
                 file.seek(SeekFrom::Start(offset as u64)).ok()?;
-                let mut buf = vec![0u8; len];
+                let mut buf = Vec::new();
+                // Fallible reserve: allocation failure is a
+                // clean `None`, never an abort.
+                buf.try_reserve_exact(len).ok()?;
+                buf.resize(len, 0);
                 file.read_exact(&mut buf).ok()?;
                 Some(buf)
             }
@@ -147,5 +172,67 @@ impl Font {
 
     pub fn is_empty(&self) -> bool {
         self.size_bytes() == 0
+    }
+}
+
+
+#[cfg(test)]
+mod read_range_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_font(bytes: &[u8]) -> (Font, PathBuf) {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!(
+            "kairux-read-range-test-{}-{}.ttf",
+            std::process::id(),
+            n
+        ));
+        std::fs::write(&path, bytes).expect("write temp font");
+        (
+            Font::from_path(FontFamily::Roboto, path.clone(), bytes.len()),
+            path,
+        )
+    }
+
+    const DATA: [u8; 64] = [7u8; 64];
+
+    #[test]
+    fn lazy_range_within_file_reads_bytes() {
+        let (font, path) = temp_font(&DATA);
+        assert_eq!(font.read_range(2, 4).as_deref(), Some(&DATA[2..6][..]));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn lazy_range_beyond_eof_is_none_without_huge_allocation() {
+        let (font, path) = temp_font(&DATA);
+        // Declared lengths far beyond the 64-byte file must
+        // be rejected before any allocation sized by them.
+        assert_eq!(font.read_range(32, 1024), None);
+        assert_eq!(font.read_range(0, 1 << 31), None);
+        assert_eq!(font.read_range(0, usize::MAX), None);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn lazy_range_offset_overflow_is_none() {
+        let (font, path) = temp_font(&DATA);
+        assert_eq!(font.read_range(usize::MAX - 1, 16), None);
+        assert_eq!(font.read_range(usize::MAX, 0), None);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn lazy_range_after_truncation_uses_opened_file_metadata() {
+        let (font, path) = temp_font(&[9u8; 100]);
+        // File shrinks after registration: the opened
+        // handle's metadata is authoritative.
+        std::fs::write(&path, [9u8; 10]).expect("truncate temp font");
+        assert_eq!(font.read_range(0, 50), None);
+        assert_eq!(font.read_range(0, 10).map(|v| v.len()), Some(10));
+        let _ = std::fs::remove_file(path);
     }
 }
