@@ -1069,6 +1069,15 @@ Parser bounds-checked by inspection (`parser.rs:78-102,141-142,230-236`)
 but contains zero tests; no malformed-font suite (one truncated kern test).
 Edges: duplicate tags overwrite silently, checksums ignored.
 Fix: truncation sweep (every prefix → `Err`, never panic) + dup-tag reject.
+Update (M06.9B, `c5c383c`): malformed-input fixtures now cover
+the lazy read path (beyond-EOF, overflow, post-registration
+truncation), SFNT directory/cmap records (offset out of file,
+offset+length overflow, huge declared length), and GSUB
+coverage (reversed/overlapping/unsorted ranges, inconsistent
+coverage indexes, truncated records, valid expansion). The
+truncation sweep and duplicate-tag rejection from the original
+fix remain. Checksums are still ignored (accepted: directory
+bounds, not integrity, are the safety contract here).
 
 **TYP-16 — Hinting/gamma divergence (P3, by-design, M06).**
 Autohinter geometric-only, OFF by default (`manager.rs:179` overrides
@@ -1267,13 +1276,24 @@ H-07 JavaVM ABI = new verification item: the
 fixed (GetEnv version argument typed as pointer instead of
 `jint`). H-09 = SEC-08 + SEC-09 (fixed M06.9A). H-10 = SEC-06
 (fixed M06.9A). H-13 = PLA-03 (fixed M06.9A, cross-checked
-only). H-03 (font table reads) = pending M06.9B inspection;
-preliminary reading: the lazy branch of `Font::read_range`
-allocates `len` bytes before validating against the stored
-file size (allocation-before-validation on malformed tables).
-H-04 (GSUB expansion) = pending M06.9B; preliminary reading:
-coverage format 2 expands every range into a `Vec` with no
-aggregate cap (a 6-byte record can claim 65536 entries).
+only). H-03 (font table reads) = CONFIRMED and FIXED in
+M06.9B (`c5c383c`): the lazy branch of `Font::read_range`
+allocated the declared `len` before any validation. It now
+validates checked `offset+len` against the opened file's
+metadata length and a 64 MiB single-range budget (legitimate
+directory/cmap reads are far below it; larger requests
+degrade to `None` and the full-parse fallback), and reserves
+the buffer fallibly (`try_reserve_exact`) so allocation
+failure is a clean `None`, never an abort. H-04 (GSUB
+expansion) = CONFIRMED and FIXED in M06.9B (`c5c383c`):
+coverage format 2 now requires ascending non-overlapping
+ranges with sequential coverage indexes and caps aggregate
+expansion at the u16 glyph space (65536); malformed tables
+reject through the existing `Option` contract (empty
+ligature set). Representation stays an explicit glyph list
+(smallest change; compact ranges were unnecessary once
+overlap is rejected, since expansion is then bounded by the
+glyph space and by declared ranges present in the table).
 H-05 (CLI framework cache) = CONFIRMED by code reading in the
 CLI repo (reuse checks only `rev-parse HEAD`; tracked
 modifications and untracked executable inputs pass):

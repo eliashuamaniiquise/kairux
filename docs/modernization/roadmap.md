@@ -659,6 +659,41 @@ scopes in findings and belong to M06.9B/M06.9C; the CLI cache
 fix requires owner coordination (secondary repository) and
 was not modified here.
 
+##### M06.9B — Own Typography Parser Security Hardening (completed)
+
+H-03/H-04 fixed in `c5c383c` with bounded malformed-font
+fixtures (no uncontrolled exhaustion inputs). Lazy font reads
+now validate checked range arithmetic against the opened
+file's metadata before allocating, cap a single range at
+64 MiB (directory/cmap consumers are far below it; oversized
+requests degrade to the existing full-parse fallback), and
+reserve fallibly so OOM is `None`, not an abort — file
+truncation or modification after registration is handled by
+the opened handle's metadata. GSUB coverage format 2 now
+requires ascending, non-overlapping ranges whose coverage
+indexes match the running glyph count, with aggregate
+expansion capped at the u16 glyph space; rejected tables
+degrade to an empty ligature set through the existing
+contract, and valid coverage semantics (including the
+coverage-index mapping GSUB consumers rely on) are unchanged
+(the explicit glyph-list representation was kept: with
+overlap rejected, expansion is bounded by construction).
+Adjacent review of the shared parser helpers (`Reader` in
+parser/kerning, directory validation, cmap extraction)
+found the remaining allocations proportional to bytes
+actually present in the table. Validation: 13 new focused
+tests (lazy range bounds/overflow/truncation, directory and
+cmap record rejection, GSUB range/index/truncation cases,
+valid expansion), full lib suites green (306 default / 338
+Vulkan, ligature behavior unchanged on bundled fonts),
+Clippy clean, Rust 1.88 tests clean, and no measurable
+change to cold glyph shaping (bench cold glyphs within
+noise). M06.9A follow-ups for M06.9D are recorded in the
+task: Linux graceful-shutdown detach execution, JNI
+exception-contract review, macOS physical-validation
+limitation, SEC-07 and PLA-02 stay tracked. M06.9C
+(distribution/supply chain) is next and not started here.
+
 ##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
 
 Fallback resolution is now truly lazy (KPA-09A left one
