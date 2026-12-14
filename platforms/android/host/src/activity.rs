@@ -765,7 +765,7 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
     // KAIRUX_BACKEND select the experimental GPU backend
     // explicitly; Auto (default) keeps CPU.
     let config_result = app.config();
-    let runtime = match config_result.and_then(|config| {
+    let mut runtime = match config_result.and_then(|config| {
         let config = match super::ffi::backend_override() {
             Some(preference) => {
                 log_info(&format!("backend override: {preference:?}"));
@@ -806,6 +806,17 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
             return;
         }
     };
+    // M06.7 integration: register /system/fonts faces as the
+    // cross-font fallback chain (best-effort; see
+    // `FontManager::discover_system_fonts`).
+    match runtime
+        .frame_mut()
+        .typography_mut()
+        .discover_system_fonts()
+    {
+        Ok(count) => log_info(&format!("registered {count} system fallback fonts")),
+        Err(error) => log_info(&format!("system font discovery failed: {error}")),
+    }
 
     let mut state = HostState::new(runtime);
     #[cfg(all(target_os = "android", debug_assertions))]

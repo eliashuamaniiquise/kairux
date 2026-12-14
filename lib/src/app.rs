@@ -31,6 +31,18 @@ pub fn launch(application: impl Application) -> Result<(), AppError> {
     launch_inner(config, application)
 }
 
+/// Registers discovered system fonts as the cross-font
+/// fallback chain (M06.7 integration): builtins alone leave
+/// every glyph outside Roboto at `.notdef` in real apps even
+/// though `FontManager::discover_system_fonts` exists.
+/// Best-effort by design (unreadable dirs/parse failures are
+/// skipped inside discovery); wired at the real launch sites
+/// only, never in `Runtime::new`, so unit tests stay
+/// filesystem-independent.
+fn discover_fallback_fonts<A: Application>(runtime: &mut Runtime<A>) {
+    let _ = runtime.frame_mut().typography_mut().discover_system_fonts();
+}
+
 fn launch_inner(config: AppConfig, application: impl Application) -> Result<(), AppError> {
     let mut args = std::env::args_os().skip(1);
     match args.next() {
@@ -42,7 +54,8 @@ fn launch_inner(config: AppConfig, application: impl Application) -> Result<(), 
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "use --ppm file.ppm")
                 })?;
-            let runtime = Runtime::new(config, application)?;
+            let mut runtime = Runtime::new(config, application)?;
+            discover_fallback_fonts(&mut runtime);
             runtime
                 .frame()
                 .write_ppm(BufWriter::new(File::create(path)?))
@@ -76,7 +89,8 @@ pub fn render_app(config: &AppConfig, application: &impl Application) -> io::Res
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub fn run_with_config(config: AppConfig, application: impl Application) -> Result<(), AppError> {
     let scale = config.scale();
-    let runtime = Runtime::new(config, application)?;
+    let mut runtime = Runtime::new(config, application)?;
+    discover_fallback_fonts(&mut runtime);
     native::run(runtime, scale)
 }
 
