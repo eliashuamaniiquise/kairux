@@ -105,6 +105,13 @@ impl ScrollState {
     }
 }
 
+/// Retention budget for owned commands (M06.3): scenes whose
+/// retained list would exceed either bound skip retention (and
+/// therefore reuse/partial on the next frame) instead of growing
+/// memory without limit.
+const MAX_RETAINED_COMMANDS: usize = 100_000;
+const MAX_RETAINED_BYTES: usize = 8 * 1024 * 1024;
+
 /// Maximum visual overscroll in logical pixels (M05.3).
 pub(crate) const MAX_OVERSCROLL_LOGICAL_PX: f32 = 120.0;
 
@@ -228,6 +235,30 @@ pub struct FrameStats {
     pub retained_commands: usize,
     /// Approximate retained owned-command bytes.
     pub retained_bytes: usize,
+    /// Plan requested for this frame before backend gates:
+    /// "reuse", "partial" or "full".
+    pub requested_plan: &'static str,
+    /// Plan actually executed (differs from requested when a
+    /// gate or an execution fallback downgraded the frame).
+    pub executed_plan: &'static str,
+    /// Commands scanned by the backend this frame (0 on reuse:
+    /// composition is skipped entirely).
+    pub commands_scanned: usize,
+    /// Draw commands skipped by partial bounds filtering.
+    pub commands_skipped: usize,
+    /// Pixels covered by the damage union (viewport area when
+    /// the frame escalated to full damage).
+    pub damage_pixels: usize,
+    /// Why the executed plan was downgraded ("none" when the
+    /// requested plan executed as-is).
+    pub fallback_reason: &'static str,
+    /// Retention evictions caused by the byte/count budget
+    /// (backend lifetime).
+    pub retained_evictions: u64,
+    /// Backend render-target generation: increments whenever
+    /// retained pixels are invalidated by a resize, surface
+    /// recreation or device-loss class event.
+    pub render_target_generation: u64,
     /// Layer-cache hits (backend lifetime cumulative).
     pub layer_cache_hits: u64,
     /// Layer-cache misses (backend lifetime cumulative).
@@ -497,6 +528,11 @@ pub struct Frame {
     /// pressed hash, scroll hash) of the last executed frame.
     prev_owned: Vec<super::commands::OwnedDrawCommand>,
     prev_paint_key: Option<(u64, u64, u64, u64, u64, u8)>,
+    /// Command count of the last executed frame (valid even
+    /// when retention was evicted by the byte budget).
+    prev_draw_commands: usize,
+    /// Retention evictions by the byte/count budget (lifetime).
+    retained_evictions: u64,
     prev_scroll_offsets: HashMap<ScrollId, ScrollState>,
     /// Layout debug inspector configuration (Phase
     /// 07H.2); acted on only in debug builds.
@@ -631,6 +667,7 @@ impl Frame {
         self.backend_reason = "auto-fallback-unsupported";
         self.prev_owned.clear();
         self.prev_paint_key = None;
+        self.prev_draw_commands = 0;
         self.prev_bounds.clear();
     }
 
@@ -666,6 +703,8 @@ impl Frame {
             prev_had_transform: false,
             prev_owned: Vec::new(),
             prev_paint_key: None,
+            prev_draw_commands: 0,
+            retained_evictions: 0,
             prev_scroll_offsets: HashMap::new(),
             layout_debug: LayoutDebugConfig::default(),
             safe_insets: crate::widgets::WindowInsets::ZERO,
@@ -969,12 +1008,10 @@ impl Frame {
         let total_started = Instant::now();
         self.frame_counter += 1;
         let frame_id = self.frame_counter;
-        self.hit_areas.clear();
-        self.detector_areas.clear();
-        self.semantics_nodes.clear();
-        self.scroll_areas.clear();
-        self.text_areas.clear();
-        self.overflow_reports.clear();
+        // Hit/detector/semantics/scroll/text registrations are
+        // cleared only when composition actually runs below: a
+        // ReusePrevious frame keeps the previous registrations,
+        // which are exact because the visual state is unchanged.
         let (width, height) = self.backend.dimensions();
         let layout_started = Instant::now();
         let cache_hits_before = self.layout_cache.hits;
@@ -1001,11 +1038,103 @@ impl Frame {
             }
         }
         let layout_duration = layout_started.elapsed();
-        // Damage vs previous frame (06B): computed from the
-        // arranged tree; rasterization stays complete in
-        // 06B (partial raster needs retained pixels, 06C).
+        let scroll_changed = self.prev_scroll_offsets != self.scroll_states;
+        // Damage vs previous frame: computed from the arranged
+        // tree in device space (transform-aware since M06.3).
         let (damage_regions, damage_area_percent, damage_full, damage_rects) =
             self.compute_damage(&layout, width, height);
+        // Paint key (06C, computed before composition since
+        // M06.3): fingerprints are independent of emission, so
+        // an unchanged frame can skip the compositor walk —
+        // and its registration side effects — entirely.
+        let (paint_key, has_custom) = {
+            let (layout_hash, layout_custom) = root.layout_hash();
+            let (paint_hash, paint_custom) = root.paint_hash();
+            // Custom paint closures cannot be fingerprinted:
+            // their internal state may change without any View
+            // field changing (same policy as the 06B layout
+            // cache). Such scenes always execute in full.
+            let has_custom = layout_custom || paint_custom;
+            use std::hash::{Hash, Hasher};
+            let mut scroll_hasher = std::collections::hash_map::DefaultHasher::new();
+            let mut folded = 0u64;
+            for (id, state) in &self.scroll_states {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                id.0.hash(&mut h);
+                state.position.0.to_bits().hash(&mut h);
+                state.position.1.to_bits().hash(&mut h);
+                state.overscroll.0.to_bits().hash(&mut h);
+                state.overscroll.1.to_bits().hash(&mut h);
+                folded ^= h.finish();
+            }
+            folded.hash(&mut scroll_hasher);
+            // Inspector overlays change the emitted
+            // commands without changing any fingerprint;
+            // their config must key the plan (debug only).
+            #[cfg(debug_assertions)]
+            let debug_key = self.layout_debug.bits();
+            #[cfg(not(debug_assertions))]
+            let debug_key = 0u8;
+            (
+                (
+                    layout_hash,
+                    paint_hash,
+                    self.typography.generation(),
+                    self.pressed.map(|b| b.0).unwrap_or(0),
+                    scroll_hasher.finish(),
+                    debug_key,
+                ),
+                has_custom,
+            )
+        };
+        let can_reuse = self.prev_paint_key == Some(paint_key)
+            && damage_regions == 0
+            && !has_custom
+            && self.backend.retains_frame();
+        if can_reuse {
+            let retained_bytes: usize = self
+                .prev_owned
+                .iter()
+                .map(super::commands::OwnedDrawCommand::retained_bytes)
+                .sum();
+            self.last_stats = FrameStats {
+                frame_id,
+                total_duration: total_started.elapsed(),
+                layout_duration,
+                draw_commands: self.prev_draw_commands,
+                display_list_bytes: retained_bytes,
+                layout_cache_hits,
+                layout_cache_misses,
+                damage_regions,
+                damage_area_percent,
+                damage_full,
+                partial_raster: false,
+                reused_frame: true,
+                commands_reused: self.prev_draw_commands,
+                commands_executed: 0,
+                commands_scanned: 0,
+                commands_skipped: 0,
+                damage_pixels: 0,
+                requested_plan: "reuse",
+                executed_plan: "reuse",
+                fallback_reason: "none",
+                retained_commands: self.prev_owned.len(),
+                retained_bytes,
+                retained_evictions: self.retained_evictions,
+                render_target_generation: self.backend.render_target_generation(),
+                backend_reason: self.backend_reason,
+                ..FrameStats::default()
+            };
+            return Ok(());
+        }
+        // Composition runs from here: previous registrations
+        // are replaced wholesale by this frame's walk.
+        self.hit_areas.clear();
+        self.detector_areas.clear();
+        self.semantics_nodes.clear();
+        self.scroll_areas.clear();
+        self.text_areas.clear();
+        self.overflow_reports.clear();
         let clip = Clip {
             left: 0,
             top: 0,
@@ -1084,50 +1213,6 @@ impl Frame {
                 "GPU backend cannot execute this scene: unsupported operation {op} (see Graphics Diagnostics)"
             )));
         }
-        // Frame plan (06C): ReusePrevious when the whole
-        // visual state is unchanged and the backend
-        // retains pixels; Partial when only damage regions
-        // repaint (CPU); otherwise Full (reference path).
-        let (paint_key, has_custom) = {
-            let (layout_hash, layout_custom) = root.layout_hash();
-            let (paint_hash, paint_custom) = root.paint_hash();
-            // Custom paint closures cannot be fingerprinted:
-            // their internal state may change without any View
-            // field changing (same policy as the 06B layout
-            // cache). Such scenes always execute in full.
-            let has_custom = layout_custom || paint_custom;
-            use std::hash::{Hash, Hasher};
-            let mut scroll_hasher = std::collections::hash_map::DefaultHasher::new();
-            let mut folded = 0u64;
-            for (id, state) in &self.scroll_states {
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                id.0.hash(&mut h);
-                state.position.0.to_bits().hash(&mut h);
-                state.position.1.to_bits().hash(&mut h);
-                state.overscroll.0.to_bits().hash(&mut h);
-                state.overscroll.1.to_bits().hash(&mut h);
-                folded ^= h.finish();
-            }
-            folded.hash(&mut scroll_hasher);
-            // Inspector overlays change the emitted
-            // commands without changing any fingerprint;
-            // their config must key the plan (debug only).
-            #[cfg(debug_assertions)]
-            let debug_key = self.layout_debug.bits();
-            #[cfg(not(debug_assertions))]
-            let debug_key = 0u8;
-            (
-                (
-                    layout_hash,
-                    paint_hash,
-                    self.typography.generation(),
-                    self.pressed.map(|b| b.0).unwrap_or(0),
-                    scroll_hasher.finish(),
-                    debug_key,
-                ),
-                has_custom,
-            )
-        };
         let has_backdrop = list
             .commands()
             .iter()
@@ -1139,30 +1224,64 @@ impl Frame {
             .commands()
             .iter()
             .any(|c| matches!(c, DrawCommand::PushTransformedClip { .. }));
-        let can_reuse = self.prev_paint_key == Some(paint_key)
-            && damage_regions == 0
+        let requested_plan = if self.prev_paint_key.is_some() && damage_regions == 0 {
+            "reuse"
+        } else if self.prev_paint_key.is_some() && !damage_full && damage_regions > 0 {
+            "partial"
+        } else {
+            "full"
+        };
+        // Transformed clips rely on GPU stencil state rebuilt
+        // per frame, so they block GPU partial; the CPU backend
+        // replays clip regions exactly and may still go partial.
+        let gpu_backend = self.backend.is_gpu_backend();
+        let can_partial = requested_plan == "partial"
             && !has_custom
-            && self.backend.retains_frame();
-        let can_partial = !can_reuse
-            && !has_custom
-            && !damage_full
-            && damage_regions > 0
-            && self.prev_paint_key.is_some()
             && !has_backdrop
-            && !has_transformed_clip
+            && (!has_transformed_clip || !gpu_backend)
             && self.backend.supports_partial();
         // Inspector overlays are not damage-tracked;
         // repaint in full while any is on (debug only).
         #[cfg(debug_assertions)]
         let can_partial = can_partial && !self.layout_debug.any();
-        let mut reused_frame = false;
+        let mut fallback_reason: &'static str = "none";
+        if requested_plan == "partial" && !can_partial {
+            fallback_reason = if has_custom {
+                "custom-paint"
+            } else if scroll_changed {
+                "scroll-offset"
+            } else if damage_full {
+                "damage-full"
+            } else if has_backdrop {
+                "backdrop"
+            } else if has_transformed_clip && gpu_backend {
+                "transformed-clip"
+            } else if !self.backend.supports_partial() {
+                "backend-no-partial"
+            } else {
+                "inspector-overlay"
+            };
+        } else if requested_plan == "reuse" {
+            // Reaching composition means the early reuse check
+            // rejected this frame (custom paint cannot be
+            // fingerprinted, or the backend retains no pixels).
+            fallback_reason = if has_custom {
+                "custom-paint"
+            } else {
+                "backend-no-retention"
+            };
+        } else if requested_plan == "full" && damage_full {
+            fallback_reason = if scroll_changed {
+                "scroll-offset"
+            } else {
+                "damage-full"
+            };
+        }
         let mut partial_raster = false;
         let mut commands_executed = list.len();
-        let result = if can_reuse {
-            reused_frame = true;
-            commands_executed = 0;
-            Ok(())
-        } else if can_partial {
+        let mut commands_skipped = 0usize;
+        let mut executed_plan: &'static str = if can_partial { "partial" } else { "full" };
+        let result = if can_partial {
             partial_raster = true;
             self.backend.begin_frame();
             let rects: Vec<crate::core::Rect> = damage_rects
@@ -1180,6 +1299,11 @@ impl Frame {
                 .backend
                 .execute_partial(list.commands(), &rects, &mut self.typography);
             self.backend.finish_frame();
+            let (executed, skipped) = self.backend.partial_counts();
+            if executed + skipped > 0 {
+                commands_executed = executed;
+                commands_skipped = skipped;
+            }
             r
         } else {
             self.backend.begin_frame();
@@ -1189,10 +1313,8 @@ impl Frame {
         };
         // Auto execution-error recovery (REN-03, Phase
         // M00.1): a fallback-eligible GPU execution failure
-        // (device lost, OOM, surface lost, pool exhaustion)
         // transitions permanently to CPU and re-executes
-        // the same list once. Strict Gpu never falls back:
-        // the error propagates to the caller.
+        // the same list once. Strict Gpu never falls back.
         let result = if result.is_err()
             && self.backend_preference == crate::BackendPreference::Auto
             && !self.auto_resolved_cpu
@@ -1201,6 +1323,10 @@ impl Frame {
         {
             self.transition_to_cpu();
             partial_raster = false;
+            executed_plan = "full";
+            commands_executed = list.len();
+            commands_skipped = 0;
+            fallback_reason = "gpu-error-fallback";
             self.backend.begin_frame();
             let r = self.backend.execute(list.commands(), &mut self.typography);
             self.backend.finish_frame();
@@ -1208,10 +1334,18 @@ impl Frame {
         } else {
             result
         };
-        if result.is_ok() && !reused_frame {
-            // Retain an owned copy of what was executed
-            // (bounded: oversized lists are not retained).
-            if list.len() <= 100_000 {
+        if result.is_ok() {
+            // Retain an owned copy of what was executed, bounded
+            // by count and bytes: over-budget scenes drop
+            // retention (and with it next-frame reuse) instead of
+            // growing memory frame after frame.
+            self.prev_draw_commands = list.len();
+            let estimated_bytes: usize = list
+                .commands()
+                .iter()
+                .map(super::commands::borrowed_retained_bytes)
+                .sum();
+            if list.len() <= MAX_RETAINED_COMMANDS && estimated_bytes <= MAX_RETAINED_BYTES {
                 self.prev_owned = list
                     .commands()
                     .iter()
@@ -1219,6 +1353,9 @@ impl Frame {
                     .collect();
                 self.prev_paint_key = Some(paint_key);
             } else {
+                if self.prev_paint_key.is_some() || !self.prev_owned.is_empty() {
+                    self.retained_evictions += 1;
+                }
                 self.prev_owned.clear();
                 self.prev_paint_key = None;
             }
@@ -1272,8 +1409,8 @@ impl Frame {
             damage_area_percent,
             damage_full,
             partial_raster,
-            reused_frame,
-            commands_reused: if reused_frame { list.len() } else { 0 },
+            reused_frame: false,
+            commands_reused: 0,
             commands_executed,
             retained_commands: self.prev_owned.len(),
             retained_bytes: self
@@ -1281,6 +1418,23 @@ impl Frame {
                 .iter()
                 .map(super::commands::OwnedDrawCommand::retained_bytes)
                 .sum(),
+            requested_plan,
+            executed_plan,
+            commands_scanned: list.len(),
+            commands_skipped,
+            damage_pixels: if damage_full {
+                width * height
+            } else {
+                damage_rects
+                    .iter()
+                    .map(|r| {
+                        ((r.2 - r.0).max(0) as usize).saturating_mul((r.3 - r.1).max(0) as usize)
+                    })
+                    .sum()
+            },
+            fallback_reason,
+            retained_evictions: self.retained_evictions,
+            render_target_generation: self.backend.render_target_generation(),
             layer_cache_hits: gpu.layer_cache_hits,
             layer_cache_misses: gpu.layer_cache_misses,
             vector_mode: gpu.vector_mode,
@@ -1776,11 +1930,16 @@ impl Frame {
 /// bounds for damage purposes: elevation shadow, layer
 /// filter spread, backdrop blur radius.
 fn effect_margin(view: &View) -> i32 {
-    let mut margin = i32::from(view.elevation) * 2;
+    // Saturating throughout: user-supplied sigmas can be huge,
+    // and the margin is later scaled by transform norms. The
+    // 16k logical-px cap only guards arithmetic; damage rects
+    // are clipped to the surface before use, so a blur whose
+    // true margin exceeds the viewport simply damages all of it.
+    let mut margin = i32::from(view.elevation).saturating_mul(2);
     if let Some(options) = &view.layer_options {
         match &options.filter {
             Some(crate::core::ImageFilter::GaussianBlur { sigma }) => {
-                margin += (sigma * 3.0).ceil() as i32;
+                margin = margin.saturating_add((sigma * 3.0).ceil() as i32);
             }
             Some(crate::core::ImageFilter::DropShadow {
                 offset,
@@ -1788,18 +1947,19 @@ fn effect_margin(view: &View) -> i32 {
                 spread,
                 ..
             }) => {
-                margin += offset.x.abs().ceil() as i32
-                    + offset.y.abs().ceil() as i32
-                    + (blur_sigma * 3.0).ceil() as i32
-                    + spread.ceil() as i32;
+                margin = margin
+                    .saturating_add(offset.x.abs().ceil() as i32)
+                    .saturating_add(offset.y.abs().ceil() as i32)
+                    .saturating_add((blur_sigma * 3.0).ceil() as i32)
+                    .saturating_add(spread.ceil() as i32);
             }
             None => {}
         }
     }
     if let Some(sigma) = view.backdrop_blur {
-        margin += (sigma * 3.0).ceil() as i32;
+        margin = margin.saturating_add((sigma * 3.0).ceil() as i32);
     }
-    margin.min(256)
+    margin.min(16_384)
 }
 
 fn bounds_identity(path: &[usize], kind_tag: u8) -> u64 {
@@ -1830,17 +1990,21 @@ fn paints_self(view: &View) -> bool {
     )
 }
 
-/// Whether the layout tree contains any render-transform node
-/// with a non-identity, finite matrix (M06.2 damage fallback).
-fn layout_has_transform(layout: &Layout<'_>) -> bool {
-    let own = matches!(&layout.view.content, crate::Content::Transform { transform, .. } if transform.is_finite() && !transform.is_identity());
-    own || layout.children.iter().any(|(_, _, child)| layout_has_transform(child))
+/// Whether any render-transform node carries a non-finite
+/// matrix (M06.3): device bounds cannot be established for such
+/// subtrees, so damage falls back to the full viewport. Finite
+/// (even singular) transforms get exact device-space bounds via
+/// `collect_bounds`, including the previous frame's tree.
+fn layout_transform_unbounded(layout: &Layout<'_>) -> bool {
+    let own = matches!(&layout.view.content, crate::Content::Transform { transform, .. } if !transform.is_finite());
+    own || layout.children.iter().any(|(_, _, child)| layout_transform_unbounded(child))
 }
 
 fn collect_bounds(
     layout: &Layout<'_>,
     abs_x: i32,
     abs_y: i32,
+    to_device: crate::core::Transform2D,
     path: &mut Vec<usize>,
     out: &mut NodeBoundsMap,
 ) {
@@ -1854,12 +2018,40 @@ fn collect_bounds(
     ) {
         margin += 6;
     }
-    let rect = (
-        abs_x - margin,
-        abs_y - margin,
-        abs_x + layout.width as i32 + margin,
-        abs_y + layout.height as i32 + margin,
+    // Effective device-space bounds (M06.3): transform the
+    // layout rect's corners by the accumulated matrix (the same
+    // composition the compositor applies) and expand by the
+    // effect margin scaled by the transform's row norms, with
+    // outward rounding. Finite transforms — including
+    // reflections and singular collapses — stay exact enough
+    // that moved/rotated content damages only where it paints.
+    let (x0, y0) = (abs_x as f32, abs_y as f32);
+    let (x1, y1) = (
+        abs_x as f32 + layout.width as f32,
+        abs_y as f32 + layout.height as f32,
     );
+    let corners = [
+        to_device.map_point(crate::core::Point::new(x0, y0)),
+        to_device.map_point(crate::core::Point::new(x1, y0)),
+        to_device.map_point(crate::core::Point::new(x1, y1)),
+        to_device.map_point(crate::core::Point::new(x0, y1)),
+    ];
+    let scale_x = to_device.a.abs() + to_device.b.abs();
+    let scale_y = to_device.c.abs() + to_device.d.abs();
+    let expand_x = margin as f32 * scale_x + 1.0;
+    let expand_y = margin as f32 * scale_y + 1.0;
+    let rect = if corners.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        (
+            (corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min) - expand_x).floor() as i32,
+            (corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min) - expand_y).floor() as i32,
+            (corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max) + expand_x).ceil() as i32,
+            (corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max) + expand_y).ceil() as i32,
+        )
+    } else {
+        // Non-finite corners: cover the whole plane; the caller
+        // escalates this frame to full damage before comparing.
+        (i32::MIN, i32::MIN, i32::MAX, i32::MAX)
+    };
     out.insert(
         bounds_identity(path, layout.view.kind_tag()),
         (
@@ -1868,6 +2060,27 @@ fn collect_bounds(
             paints_self(layout.view),
         ),
     );
+    // Accumulated transform for children, mirroring the
+    // compositor: a Transform node wraps its local matrix
+    // around the resolved origin at its absolute position.
+    let child_to_device = match &layout.view.content {
+        crate::Content::Transform {
+            transform,
+            origin,
+            ..
+        } if transform.is_finite() => {
+            let local = *transform;
+            let (ox, oy) = origin.resolve(layout.width as f32, layout.height as f32);
+            let wrap = crate::core::Transform2D::from_translation(ox, oy)
+                .concat(local)
+                .concat(crate::core::Transform2D::from_translation(-ox, -oy));
+            to_device
+                .concat(crate::core::Transform2D::from_translation(abs_x as f32, abs_y as f32))
+                .concat(wrap)
+                .concat(crate::core::Transform2D::from_translation(-abs_x as f32, -abs_y as f32))
+        }
+        _ => to_device,
+    };
     let pad = layout.view.padding as i32;
     for (index, (dx, dy, child)) in layout.children.iter().enumerate() {
         path.push(index);
@@ -1875,6 +2088,7 @@ fn collect_bounds(
             child,
             abs_x + pad + *dx as i32,
             abs_y + pad + *dy as i32,
+            child_to_device,
             path,
             out,
         );
@@ -1894,19 +2108,27 @@ impl Frame {
         width: usize,
         height: usize,
     ) -> (usize, f64, bool, Vec<DamageRect>) {
-        // Transformed subtrees (M06.2 §17): layout-space damage
-        // rects cannot bound device pixels, so any frame whose
-        // current or previous tree contains a Transform node
-        // takes the full-damage fallback until transforms leave
-        // the tree again. Correctness over partial savings.
-        let had_transform = layout_has_transform(layout);
-        if had_transform || self.prev_had_transform {
+        // Non-finite transforms (M06.3): device bounds cannot
+        // be established, so current-or-previous presence takes
+        // the full-damage fallback for this frame. Finite
+        // transforms (M06.2 trees included) now produce exact
+        // device-space bounds in `collect_bounds`, so small
+        // changes inside transformed subtrees stay partial.
+        let unbounded_transform = layout_transform_unbounded(layout);
+        if unbounded_transform || self.prev_had_transform {
             let mut new_bounds: NodeBoundsMap = HashMap::new();
             let mut path = Vec::new();
-            collect_bounds(layout, 0, 0, &mut path, &mut new_bounds);
+            collect_bounds(
+                layout,
+                0,
+                0,
+                crate::core::Transform2D::IDENTITY,
+                &mut path,
+                &mut new_bounds,
+            );
             self.prev_bounds = new_bounds;
             self.prev_scroll_offsets = self.scroll_states.clone();
-            self.prev_had_transform = had_transform;
+            self.prev_had_transform = unbounded_transform;
             return (1, 100.0, true, Vec::new());
         }
         self.prev_had_transform = false;
@@ -1915,28 +2137,51 @@ impl Frame {
         if self.prev_scroll_offsets != self.scroll_states {
             let mut new_bounds: NodeBoundsMap = HashMap::new();
             let mut path = Vec::new();
-            collect_bounds(layout, 0, 0, &mut path, &mut new_bounds);
+            collect_bounds(
+                layout,
+                0,
+                0,
+                crate::core::Transform2D::IDENTITY,
+                &mut path,
+                &mut new_bounds,
+            );
             self.prev_bounds = new_bounds;
             self.prev_scroll_offsets = self.scroll_states.clone();
             return (1, 100.0, true, Vec::new());
         }
         let mut new_bounds: NodeBoundsMap = HashMap::new();
         let mut path = Vec::new();
-        collect_bounds(layout, 0, 0, &mut path, &mut new_bounds);
+        collect_bounds(
+                layout,
+                0,
+                0,
+                crate::core::Transform2D::IDENTITY,
+                &mut path,
+                &mut new_bounds,
+            );
         let (vw, vh) = (width as i64, height as i64);
         let clip_rect = |r: DamageRect| {
             let x0 = (r.0 as i64).clamp(0, vw);
             let y0 = (r.1 as i64).clamp(0, vh);
-            let x1 = (r.2 as i64).clamp(0, vw);
-            let y1 = (r.3 as i64).clamp(0, vh);
+            let x1 = (r.2 as i64).clamp(0, vw).max(x0);
+            let y1 = (r.3 as i64).clamp(0, vh).max(y0);
             (x0, y0, x1.max(x0), y1.max(y0))
+        };
+        // Rects clipped to nothing (content moved entirely
+        // off-screen) contribute no damage: dropping them lets
+        // an invisible change correctly reuse the frame instead
+        // of degrading partial execution to a silent full pass.
+        let push_rect = |rects: &mut Vec<(i64, i64, i64, i64)>, r: (i64, i64, i64, i64)| {
+            if r.2 > r.0 && r.3 > r.1 {
+                rects.push(r);
+            }
         };
         let mut rects: Vec<(i64, i64, i64, i64)> = Vec::new();
         for (id, (rect, shallow, paints)) in &new_bounds {
             match self.prev_bounds.get(id) {
                 None => {
                     if *paints {
-                        rects.push(clip_rect(*rect));
+                        push_rect(&mut rects, clip_rect(*rect));
                     }
                 }
                 Some((old, old_shallow, _)) => {
@@ -1946,15 +2191,15 @@ impl Frame {
                     // painted descendants already contributed
                     // their own rects above/below.
                     if *paints && (new_clipped != old_clipped || old_shallow != shallow) {
-                        rects.push(old_clipped);
-                        rects.push(new_clipped);
+                        push_rect(&mut rects, old_clipped);
+                        push_rect(&mut rects, new_clipped);
                     }
                 }
             }
         }
         for (id, (rect, _, paints)) in &self.prev_bounds {
             if *paints && !new_bounds.contains_key(id) {
-                rects.push(clip_rect(*rect));
+                push_rect(&mut rects, clip_rect(*rect));
             }
         }
         self.prev_bounds = new_bounds;
