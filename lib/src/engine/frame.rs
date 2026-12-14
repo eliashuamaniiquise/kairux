@@ -1325,25 +1325,30 @@ impl Frame {
                 })
                 .collect();
             // GPU present records every command it is given, so
-            // filter (cloning only the kept subset) before the
-            // call; CPU filters in-loop and needs no clones.
-            let filtered;
-            let partial_commands: &[DrawCommand] = if gpu_backend {
-                filtered = super::commands::filter_commands_for_damage(
+            // it receives kept-command indices and skips the
+            // rest during prepare/record (KPA-07A: no cloned
+            // subset); CPU filters in-loop and needs neither.
+            let filtered_indices;
+            let keep: Option<&[u32]> = if gpu_backend {
+                filtered_indices = super::commands::filter_command_indices(
                     list.commands(),
                     &damage_rects,
                 );
-                &filtered
+                Some(&filtered_indices)
             } else {
-                list.commands()
+                None
             };
-            let r = self
-                .backend
-                .execute_partial(partial_commands, &rects, &mut self.typography);
+            let kept_count = keep.map_or(0, <[u32]>::len);
+            let r = self.backend.execute_partial(
+                list.commands(),
+                &rects,
+                keep,
+                &mut self.typography,
+            );
             self.backend.finish_frame();
             if gpu_backend {
-                commands_executed = partial_commands.len();
-                commands_skipped = list.len() - partial_commands.len();
+                commands_executed = kept_count;
+                commands_skipped = list.len() - kept_count;
             } else {
                 let (executed, skipped) = self.backend.partial_counts();
                 if executed + skipped > 0 {

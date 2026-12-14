@@ -201,6 +201,11 @@ pub(crate) struct GpuBackend {
     present_offset: (i32, i32),
     /// Active partial-render logical clip (06C.5).
     partial_logical_clip: Option<Clip>,
+    /// Kept command indices for the in-flight partial frame
+    /// (KPA-07A): `None` outside `execute_partial`. Prepare and
+    /// record phases skip non-kept commands instead of the
+    /// frame cloning a filtered command subset.
+    partial_keep: Option<Vec<u32>>,
     framebuffers_off: [VkFramebuffer; 3],
     passes_off: GpuRenderPasses,
     passes_present: Option<GpuRenderPasses>,
@@ -340,6 +345,15 @@ pub(crate) struct GpuBackend {
 }
 
 impl GpuBackend {
+    /// Whether command `idx` belongs to the in-flight partial
+    /// frame's kept set (always true outside partial frames).
+    fn partial_keeps(&self, idx: usize) -> bool {
+        match &self.partial_keep {
+            None => true,
+            Some(kept) => kept.binary_search(&(idx as u32)).is_ok(),
+        }
+    }
+
     pub(crate) fn new(
         logical_width: usize,
         logical_height: usize,
@@ -388,6 +402,7 @@ impl GpuBackend {
             target_generation: 0,
             present_offset: (0, 0),
             partial_logical_clip: None,
+            partial_keep: None,
             framebuffers_off: [VK_NULL_HANDLE; 3],
             depth_image: None,
             passes_off,
@@ -1201,6 +1216,7 @@ impl RenderBackend for GpuBackend {
         &mut self,
         commands: &[DrawCommand],
         damage: &[crate::core::Rect],
+        keep: Option<&[u32]>,
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError> {
         if self.swapchain.is_none() || self.persistent.is_none() {
@@ -1232,7 +1248,9 @@ impl RenderBackend for GpuBackend {
             })
         });
         self.partial_logical_clip = bbox;
+        self.partial_keep = keep.map(<[u32]>::to_vec);
         let result = self.execute_present(commands, fonts);
+        self.partial_keep = None;
         self.partial_logical_clip = None;
         match result {
             Ok(()) => Ok(()),
@@ -2278,7 +2296,10 @@ impl GpuBackend {
     }
 
     fn prepare_textures(&mut self, commands: &[DrawCommand]) -> GpuResult<()> {
-        for command in commands {
+        for (idx, command) in commands.iter().enumerate() {
+            if !self.partial_keeps(idx) {
+                continue;
+            }
             if let DrawCommand::DrawImage { image, .. } = command {
                 let key = texture_key(image);
                 if self.texture_cache.peek(&key) {
@@ -2665,6 +2686,9 @@ impl GpuBackend {
             std::collections::HashSet::new();
 
         for (idx, command) in commands.iter().enumerate() {
+            if !self.partial_keeps(idx) {
+                continue;
+            }
             let DrawCommand::DrawText {
                 x,
                 y,
@@ -3861,6 +3885,9 @@ impl GpuBackend {
         };
         let solid_white = Paint::solid(Color(255, 255, 255));
         for (idx, command) in commands.iter().enumerate() {
+            if !self.partial_keeps(idx) {
+                continue;
+            }
             match command {
                 DrawCommand::PushClip(clip) => axis_stack.push(*clip),
                 DrawCommand::PopClip => {
@@ -4043,6 +4070,9 @@ impl GpuBackend {
             if !main_scratch_view.is_null() {
                 let mut depth = 0usize;
                 for (idx, command) in commands.iter().enumerate() {
+                    if !self.partial_keeps(idx) {
+                        continue;
+                    }
                     match command {
                         DrawCommand::BeginLayer { .. } => depth += 1,
                         DrawCommand::EndLayer => depth = depth.saturating_sub(1),
@@ -4972,7 +5002,10 @@ impl GpuBackend {
         let mut vector_quads = 0usize;
         let mut clip_quads = 0usize;
         let mut blend_quads = 0usize;
-        for command in commands {
+        for (idx, command) in commands.iter().enumerate() {
+            if !self.partial_keeps(idx) {
+                continue;
+            }
             match command {
                 DrawCommand::Clear(_) | DrawCommand::FillRoundedRect { .. } => quads += 1,
                 DrawCommand::DrawImage { .. } => image_quads += 1,
@@ -5688,6 +5721,9 @@ impl GpuBackend {
             for (local_idx, command) in commands.iter().enumerate() {
                 let cmd_idx = base + local_idx;
                 if (cmd_idx as i64) <= skip_until {
+                    continue;
+                }
+                if !self.partial_keeps(cmd_idx) {
                     continue;
                 }
                 let was_text = in_text;

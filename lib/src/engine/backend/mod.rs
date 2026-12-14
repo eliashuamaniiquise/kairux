@@ -255,6 +255,7 @@ pub(super) trait RenderBackend {
         &mut self,
         commands: &[DrawCommand],
         _damage: &[crate::core::Rect],
+        _keep: Option<&[u32]>,
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError> {
         self.execute(commands, fonts)

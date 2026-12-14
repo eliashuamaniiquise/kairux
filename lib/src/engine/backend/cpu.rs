@@ -738,6 +738,7 @@ impl RenderBackend for CpuBackend {
         &mut self,
         commands: &[DrawCommand],
         damage: &[crate::core::Rect],
+        _keep: Option<&[u32]>,
         fonts: &mut FontManager,
     ) -> Result<(), FontManagerError> {
         // Per-rectangle repaint (06C.4): for each damage

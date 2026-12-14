@@ -346,14 +346,20 @@ pub(super) fn command_device_bounds(command: &DrawCommand) -> Option<CommandBoun
 /// exactly. Used only where the backend records every command
 /// it is given (GPU present path); the CPU backend filters
 /// in-loop instead and needs no clones.
-pub(super) fn filter_commands_for_damage(
+/// Kept-command indices for damage filtering
+/// (KPA-07A): same selection, but computed without cloning
+/// payloads. The GPU partial path executes from the full
+/// slice + these indices, so text/path payloads are never
+/// duplicated per partial frame. Structural commands and
+/// everything inside layers/masks are always kept.
+pub(super) fn filter_command_indices(
     commands: &[DrawCommand],
     damage: &[(i32, i32, i32, i32)],
-) -> Vec<DrawCommand> {
-    let mut kept: Vec<DrawCommand> = Vec::with_capacity(commands.len());
+) -> Vec<u32> {
+    let mut kept: Vec<u32> = Vec::with_capacity(commands.len());
     let mut layers = 0usize;
     let mut masks = 0usize;
-    for command in commands {
+    for (idx, command) in commands.iter().enumerate() {
         match command {
             DrawCommand::BeginLayer { .. } => layers += 1,
             DrawCommand::EndLayer => layers = layers.saturating_sub(1),
@@ -369,7 +375,7 @@ pub(super) fn filter_commands_for_damage(
                 })
             });
         if !skip {
-            kept.push(command.clone());
+            kept.push(idx as u32);
         }
     }
     kept
@@ -773,15 +779,16 @@ mod tests {
             DrawCommand::EndLayer,
             DrawCommand::PopClip,
         ];
-        let kept = filter_commands_for_damage(&commands, &[(0, 0, 50, 50)]);
-        // Far rect outside the layer is dropped; the identical
-        // rect inside the layer is kept; structure preserved.
-        assert_eq!(kept.len(), commands.len() - 1);
-        assert!(matches!(kept[2], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 0));
-        assert!(matches!(kept[3], DrawCommand::BeginLayer { .. }));
-        assert!(matches!(kept[4], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 500));
-        assert!(matches!(kept[5], DrawCommand::EndLayer));
-        assert!(matches!(kept[6], DrawCommand::PopClip));
+        let kept = filter_command_indices(&commands, &[(0, 0, 50, 50)]);
+        // Far rect outside the layer (index 3) is dropped; the
+        // identical rect inside the layer is kept; structure
+        // preserved, in order, without cloning payloads.
+        assert_eq!(kept, vec![0, 1, 2, 4, 5, 6, 7]);
+        assert!(matches!(commands[kept[2] as usize], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 0));
+        assert!(matches!(commands[kept[3] as usize], DrawCommand::BeginLayer { .. }));
+        assert!(matches!(commands[kept[4] as usize], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 500));
+        assert!(matches!(commands[kept[5] as usize], DrawCommand::EndLayer));
+        assert!(matches!(commands[kept[6] as usize], DrawCommand::PopClip));
     }
 
     fn triangle_path() -> Path {
@@ -879,3 +886,5 @@ mod tests {
         assert_ne!(h1, h2);
     }
 }
+
+
