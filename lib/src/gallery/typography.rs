@@ -1,5 +1,5 @@
 use super::GalleryApp;
-use super::section;
+use super::{section, wrapped_text};
 use crate::material::MaterialTheme;
 use crate::widgets::Text;
 use crate::{Color, Column, FontStyle, FontWeight, FontWidth, View};
@@ -170,10 +170,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
                     Text::new("Combining: e\u{301} o\u{308} a\u{301} n\u{303}")
                         .color(on_surface),
                 )
-                .child(
-                    Text::new("Emoji ZWJ sequence: 👨‍👩‍👧 (tofu where unsupported)")
-                        .color(on_surface),
-                )
+                .child(wrapped_text(
+                    theme,
+                    "Emoji ZWJ sequence: 👨‍👩‍👧 (tofu where unsupported)",
+                ))
                 .child(
                     Text::new("Ligature: office file flow")
                         .color(on_surface),
@@ -182,12 +182,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
                     Text::new("Fallback probe: OK ✓ done")
                         .color(on_surface),
                 )
-                .child(
-                    Text::new(
-                        "A well-known multiline paragraph that wraps at spaces and after hyphens while keeping closing punctuation attached to its word, even across several lines of narrow text.",
-                    )
-                    .color(on_surface),
-                ),
+                .child(wrapped_text(
+                    theme,
+                    "A well-known multiline paragraph that wraps at spaces and after hyphens while keeping closing punctuation attached to its word, even across several lines of narrow text.",
+                )),
         ))
         .build()
 }
