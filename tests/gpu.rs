@@ -921,18 +921,24 @@ fn gpu_coverage_matches_hybrid_and_cpu() {
     let mut cpu = Frame::new(320, 240, Color(14, 14, 18)).unwrap();
     cpu.render(&view).unwrap();
     let make_gpu = |mode: VectorRasterMode| {
+        // Documented outcome on Vulkan-less machines (see the module
+        // header): creation error skips the comparison, as in the
+        // other GPU tests above. Devices that do appear must then
+        // support compute, asserted below.
         let mut gpu = Frame::with_backend_preference(
             320,
             240,
             Color(14, 14, 18),
             BackendPreference::Gpu,
         )
-        .expect("gpu frame");
+        .ok()?;
         gpu.set_vector_raster_mode(mode);
         gpu.render(&view).expect("gpu render");
-        gpu
+        Some(gpu)
     };
-    let hybrid = make_gpu(VectorRasterMode::Hybrid);
+    let Some(hybrid) = make_gpu(VectorRasterMode::Hybrid) else {
+        return;
+    };
     let (mean, max_err, over) = channel_error(hybrid.pixels(), cpu.pixels());
     assert!(mean < 2.0, "hybrid vs cpu mean {mean} (max {max_err})");
     assert!(
@@ -942,7 +948,9 @@ fn gpu_coverage_matches_hybrid_and_cpu() {
     assert_eq!(hybrid.gpu_info().vector_jobs_hybrid, 5);
     assert_eq!(hybrid.gpu_info().vector_jobs_gpu, 0);
 
-    let gpu = make_gpu(VectorRasterMode::Gpu);
+    let Some(gpu) = make_gpu(VectorRasterMode::Gpu) else {
+        return;
+    };
     let info = gpu.gpu_info();
     assert_eq!(info.vector_mode, "gpu");
     assert!(
@@ -971,7 +979,9 @@ fn gpu_coverage_matches_hybrid_and_cpu() {
     assert_eq!(px[60 * 320 + 270], Color(240, 220, 80), "rotated fill");
     // Auto routes the small jobs to GPU and records the
     // large ones as hybrid fallbacks (calibrated work limit).
-    let auto = make_gpu(VectorRasterMode::Auto);
+    let Some(auto) = make_gpu(VectorRasterMode::Auto) else {
+        return;
+    };
     let auto_info = auto.gpu_info();
     assert!(
         auto_info.vector_jobs_gpu >= 1,
