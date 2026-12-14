@@ -189,6 +189,9 @@ fn registry_matches_expected_inventory_exactly() {
         "Tooltip",
         "Reduced motion",
         "Button.build_with_context",
+        "Select",
+        "SearchField",
+        "SegmentedControl",
     ]
     .into_iter()
     .collect();

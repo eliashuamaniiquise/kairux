@@ -213,6 +213,10 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("Tooltip", "Accessibility & Interaction"),
     entry!("Reduced motion", "Accessibility & Interaction"),
     entry!("Button.build_with_context", "Accessibility & Interaction"),
+    // Forms & Input (M07.3)
+    entry!("Select", "Forms & Input"),
+    entry!("SearchField", "Forms & Input"),
+    entry!("SegmentedControl", "Forms & Input"),
 ];
 
 /// Número de demostraciones registradas.
