@@ -768,8 +768,7 @@ impl RenderBackend for CpuBackend {
             // is skipped inside layers or opacity masks, whose
             // filtered/grouped results can depend on pixels
             // outside the damage region.
-            if self.partial_clip.is_some() {
-                let area = self.partial_clip.expect("checked above");
+            if let Some(area) = self.partial_clip {
                 let disjoint = self.layers.is_empty()
                     && self.masks.is_empty()
                     && command_device_bounds(command).is_some_and(|bounds| {
