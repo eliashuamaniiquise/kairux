@@ -105,6 +105,11 @@ register as audited; resolution status lives in the table's Status column.
 | REN-14 | Rendering | P3 | **Fixed in M06.3** (margin cap raised with saturating math; device-space bounds; σ=120 test) | M06 | Damage bounds can under-cover large effects/overflow |
 | REN-15 | Rendering | P3 | By-design | M06 | CPU approximations and cross-backend parity tolerances |
 | REN-16 | Rendering | P2 | **Fixed in M00.1** (`98377c4`) | M06 | CPU layer nesting has no depth cap (GPU caps at 8) |
+| REN-17 | Rendering | P2 | **Fixed in M06.6** (blurred silhouette layer; translation keeps analytic path) | M06 | Transformed elevation shadow renders as a hard-edged halo (blur dropped) |
+| REN-18 | Rendering | P2 | **Fixed in M06.6** (frame+3 drain in `prepare_glyphs`) | M06 | Retired glyph-atlas pages never destroyed; atlas memory grows per flush |
+| REN-19 | Rendering | P3 | **Fixed in M06.6** (offset change invalidates persistent target) | M06 | `set_present_offset` leaves stale persistent placement |
+| RT-23 | Runtime/Android | P2 | **Fixed in M06.6** (bounded vsync re-arm after tick errors) | M06 | `on_frame` tick error permanently stops the vsync chain |
+| RT-24 | Runtime/Android | P2 | **Fixed in M06.6** (suspended resize merges Rebuild; resume rebuilds pending root) | M06 | Resize while suspended presents the pre-resize root at the new size |
 | TYP-01 | Typography | P1 | **Fixed in M06.5** (ordered cross-font fallback chain + `.notdef` endpoint) | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
 | TYP-02 | Typography | P2 | Partially resolved in M06.5 (GSUB `liga` subset; other lookups/mark attachment pending) | M06 | No shaping engine (GSUB absent) |
 | TYP-03 | Typography | P3 | **Fixed in M06.5** (per-font pair cache in ParsedFont) | M06 | Kerning subset rescanned per pair |
@@ -416,6 +421,24 @@ live-region patching `runtime/mod.rs:1356-1370`, hashes, layout cache) but
 `observe()` records no element owner and builders aren't retained. Staged
 path in framework-audit §6 / roadmap M04. Acceptance per stage defined there.
 
+**RT-23 — Android vsync chain dies on a tick error (P2, confirmed, M06.6).**
+Location: `platforms/android/host/src/activity.rs` `on_frame`: the `Err`
+arm logged but never re-armed, while the `Ok` arm and `after_outcome`
+always do. A one-shot deferred GPU error (consumed by `execute`, would
+succeed on retry) froze the last presented frame until unrelated
+input/resume. Fix: bounded re-arm (5 consecutive errors, reset on
+success), still gated by `request_frame`'s pending-work check and
+vsync-paced — never a CPU spin.
+
+**RT-24 — Suspended Android resize leaves a stale root (P2, confirmed, M06.6).**
+Location: `lib/src/runtime/viewport.rs` `after_resize` merged only
+`Paint` while suspended, and the host resume path rendered without
+rebuilding. The root had been built against the old viewport
+(`ctx.viewport()`, LayoutBuilder), so the first post-resume frame was
+that stale root measured at the new size. Fix: suspended geometry
+changes merge `Rebuild` (deferred, applied by the resume flush), and
+`render_for_present` rebuilds first when a Rebuild is pending.
+
 ### Layout
 
 **LAY-01 — Minimums never propagated (P2, confirmed, M03).**
@@ -722,6 +745,34 @@ unlike GPU `MAX_LAYER_DEPTH=8`. Deeply nested CustomPaint can allocate
 unbounded live surfaces (pool bounds retained, not live). Fix: cap parity
 with GPU, degrade + count. Acceptance: depth-9+ nested test doesn't allocate
 beyond cap.
+
+**REN-17 — Transformed elevation shadow is a hard-edged halo (P2, confirmed, M06.6).**
+Location: `engine/compositor.rs` `push_shadow`: any non-identity
+accumulated transform (even pure translation) dropped the blur and
+emitted a flat-alpha expanded rounded rect; both backends painted the
+cliff. Fix: pure translations keep the native analytic `DrawShadow`
+(rect moved); rotation/scale/mirror rasterize the silhouette into
+its own `BeginLayer`+`GaussianBlur` (sigma 0.6*depth) with the native
+shadow colour, and `effect_margin` budgets the fringe extent
+(3.3*depth). Regressions in `tests/transforms.rs`/`tests/gpu.rs`
+(softness on CPU and Vulkan, no stale fringe after elevation shrink).
+
+**REN-18 — Retired glyph-atlas pages never destroyed (P2, confirmed, M06.6).**
+Location: `backend/gpu/glyph_atlas.rs`: `flush_all`/pack-overflow moved
+pages into `retired` (frame+3), but `take_retired` had no caller —
+unlike textures/masks (`take_ready` per prepare). Each flush retained
+up to 8 (mobile 4) 1 MiB pages forever; `total_bytes` counted them, so
+the leak was visible as unbounded atlas growth. Fix: `prepare_glyphs`
+drains ready pages right after freeing the previous generation's text
+descriptor sets (same frame+3 discipline as textures/masks).
+
+**REN-19 — `set_present_offset` does not invalidate the persistent target (P3, latent, M06.6).**
+Location: `backend/gpu/mod.rs`: the setter only assigned the offset,
+while placement is captured at `rebuild_persistent` time. An
+origin-only content-rect change (same size, so resize no-ops) could
+present stale pixels at the wrong offset. Fix: an offset change marks
+the persistent target invalid and bumps the target generation (next
+present rebuilds with a full clear pass).
 
 ### Typography & editing
 

@@ -263,6 +263,30 @@ format matrix, hinting/gamma defaults, hot paths).
 Exit: fault-injection tests for device-lost; validation-layer-clean
 present-mode run on hardware; CPU↔GPU parity within documented budget.
 
+#### M06.6 — Practical Rendering Optimization (completed)
+
+Confirmed rendering defects fixed with the existing architecture:
+transformed elevation shadows now blur through a silhouette
+layer (pure translations keep the analytic path; damage budgets
+the fringe — REN-17), retired glyph-atlas pages are drained
+every frame instead of growing unboundedly (REN-18),
+`set_present_offset` invalidates the persistent target
+(REN-19), the Android vsync chain re-arms after transient tick
+errors instead of freezing (RT-23), and a resize during
+suspension merges Rebuild so resume never presents a stale
+root (RT-24). The one demonstrated composition hotspot
+(per-node rescan for semantics ordinals, O(S^2)) is now an
+incremental counter. Idle behaviour was verified rather than
+assumed changed: Linux blocks in `select`, Android posts no
+vsync callbacks at idle (0% CPU measured on device), and the
+Gallery's full-render paths (Custom paint, retained-clone
+accounting) remain documented by-design costs — no speculative
+optimization, tiled rasterization or segment replay was added.
+Deferred items (multiline TextField, advanced shaping/bidi,
+cursor-anchor, predictive Back, full APK fingerprint, vector
+tiling, segment replay) remain documented limitations.
+Distribution unchanged.
+
 #### M06.5 — Typography Engine & Unicode (completed)
 
 UAX #29 grapheme segmentation (pinned Unicode 15.0.0 tables,

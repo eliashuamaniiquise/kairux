@@ -124,10 +124,20 @@ data are not invalidated by transform changes.
 
 ## Shadows under transforms
 
-Elevation shadows (`DrawShadow`) cannot blur under a
-transform in either rasterizer today; they render as an
-expanded rounded-rect path with the shadow peak alpha
-(geometry exact, blur dropped — documented approximation).
+Elevation shadows stay soft under transforms (M06.6). For a
+pure translation the compositor still emits the native
+analytic `DrawShadow` with the rect moved. Under rotation,
+scale or mirror — where the analytic path cannot follow —
+it rasterizes the expanded silhouette into its own layer
+and Gaussian-blurs it (sigma 0.6*depth, the in-layer shadow
+precedent in both backends) before the card fill paints
+over the center. Damage budgeting reserves the matching
+extent (`effect_margin`: expanded silhouette fringe plus
+3*sigma). Regression coverage:
+`transformed_elevation_shadow_falls_off_gradually` (CPU),
+`transformed_elevation_shadow_is_soft_on_gpu` (Vulkan),
+and `transformed_shadow_shrink_leaves_no_stale_fringe`
+(Partial damage covers the whole fringe).
 
 ## Evidence
 
