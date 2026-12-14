@@ -379,7 +379,11 @@ impl<'a> Layout<'a> {
                 let config = if *multiline {
                     let mut config = LayoutConfig::new().density(density).wrap(TextWrap::Word);
                     if let Some(inner) = inner_avail.filter(|inner| *inner > 0) {
-                        config = config.max_width(inner as f32 * density);
+                        // `LayoutConfig::max_width` is logical
+                        // (the layout engine scales it by the
+                        // config density internally), matching
+                        // the painter's configuration exactly.
+                        config = config.max_width(inner as f32);
                     }
                     config
                 } else {
@@ -398,6 +402,18 @@ impl<'a> Layout<'a> {
                     };
                 text_line_height = line_height_logical.ceil().max(1.0) as usize;
                 text_height = managed.layout.logical_height().ceil().max(0.0) as usize;
+                if *multiline {
+                    // The painter re-lays-out at its own line
+                    // step; sizing the box to whole measured
+                    // lines keeps the last visual line from
+                    // clipping at the box edge.
+                    let lines_px = managed
+                        .layout
+                        .lines
+                        .len()
+                        .saturating_mul(text_line_height);
+                    text_height = text_height.max(lines_px.max(1));
+                }
                 if *multiline {
                     for (index, line) in managed.layout.lines.iter().enumerate() {
                         let y = index as f32 * line_height_logical;
