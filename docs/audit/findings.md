@@ -781,6 +781,26 @@ serialization preserved; retained staging equals the
 largest batch). Texture admission is per batch against the
 unchanged caps (`retire_for_batch`).
 
+Update (KPA-05/KPA-08 decision gate): measured stage splits
+show DisplayList generation never dominates (unchanged =
+reuse with composition skipped; paint-only partial executes
+14/40 commands; layers compose 0.04 ms vs raster 5.3-14.1 ms
+CPU). Persistent composition segments and a cost-model
+planner are therefore not justified: current plans
+(reuse/partial/full) escalate only on correctness gates
+(scroll, backdrop, custom, full damage), never on a
+demonstrated wrong choice. Vector rasterization already
+combines CPU row-bucketed scanline evaluated only on rows
+with edges, GPU coverage with Auto work-capped routing to
+that scanline, and mask caching; GPU spatial binning is
+deferred (only large GPU-routed paths would benefit, and
+Auto routes those away), tile binning/sparse coverage
+rejected at current scales. Follow-up from KPA-07B: the
+retained staging buffer was missing from the GPU memory
+breakdown (under-reported residency); fixed in `d0faa18`.
+A texture batch larger than the residency caps retires all
+residents and is admitted whole (see `retire_for_batch`).
+
 **REN-07 — Partial does not skip execution (P2, confirmed/by-design limit, M06).**
 CPU re-executes full list per damage rect (≤8×, text re-shaped each time,
 `backend/cpu.rs:630-637`); GPU partial repaints bbox and full-copies

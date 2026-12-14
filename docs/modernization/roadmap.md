@@ -497,6 +497,50 @@ identity; a length sentinel now separates them (regression
 test in `core/view.rs`). Coverage, child order and
 determinism of the layout hasher otherwise stand.
 
+##### KPA-05/KPA-08 — Final Graphics Optimization Decision Gate (completed, no implementation)
+
+Measured decision gate over persistent composition, adaptive
+planning and spatial vector rasterization; no candidate met
+the IMPLEMENT bar, so M06.8 closes these lines and proceeds
+to KPA-09B. Stage-split probes (Gallery-like scene, release,
+CPU and RADV offscreen): unchanged frames reuse wholesale
+(composition skipped, ~0.03 ms total); localized paint
+updates plan partial on CPU (14/40 commands executed) with
+composition at 0.009 ms against 0.071 ms raster; geometry
+changes that shift siblings correctly escalate to full via
+damage, not planner error; scroll escalates by contract
+(`scroll-offset` fallback, virtualized window raster
+0.26 ms); backdrop/custom scenes stay full by gate. Across
+every workload DisplayList generation is 1-2 orders of
+magnitude below raster (layers CPU: compose 0.04 ms vs
+raster 5.3-14.1 ms), so persistent segments/DisplayList
+reuse would optimize a non-dominant stage: KPA-05 is
+ALREADY SOLVED by paint-key reuse + partial skipping, and
+a cost-model planner is REJECTED (no incorrect decision
+demonstrated; the remaining full-plan cases are correctness
+gates, not heuristics). Vector: the CPU scanline already
+buckets edges by pixel row and never visits empty rows; the
+GPU coverage shader is brute-force per sample but Auto
+routing caps estimated work (8M samples) and falls back to
+the CPU scanline counted, with mask-cache hits serving
+Gallery-class icons warm. GPU y-binning/strips are DEFERRED
+(benefit only for large GPU-routed paths that Auto already
+avoids; revisit if a profile shows them dominating), tile
+binning/prefix-winding/sparse coverage are REJECTED at this
+scale (rewrite complexity and bin memory against dense-mask
+downstream needs). KPA-07B follow-ups closed: a texture
+batch exceeding the residency caps retires every resident
+and is admitted whole (documented on `retire_for_batch`);
+ordered-cursor assumptions hold at all six call sites
+(ascending traversals; reset on reversal); staging is only
+refilled after its submit's fence wait at every call site;
+frame+3 deferred destruction still rides the REN-04 slot
+fence waits; retained staging capacity is now included in
+the GPU memory breakdown (`d0faa18`). Validation: GPU
+suite 19/19 with validation layers (0 errors) after the
+reporting fix; no production feature code changed by the
+gate itself.
+
 ##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
 
 Fallback resolution is now truly lazy (KPA-09A left one
