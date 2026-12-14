@@ -422,13 +422,14 @@ unsafe fn request_frame_from_vm(vm: usize, activity: usize) {
         }
         let get_env: GetEnvFn = std::mem::transmute_copy(&get_env_raw);
         let mut env: *mut c_void = ptr::null_mut();
-        let attached_here;
         // GetEnv takes the desired JNI version by value
         // (JNI_VERSION_1_6); passing 0 fails with EVERSION
         // and would wrongly take the attach path on the
         // main thread (then detach it: fatal).
-        if get_env(vm_ptr, &mut env, 0x0001_0006usize as *mut c_void) == 0 && !env.is_null() {
-            attached_here = false;
+        let attached_here = if get_env(vm_ptr, &mut env, 0x0001_0006usize as *mut c_void) == 0
+            && !env.is_null()
+        {
+            false
         } else {
             let attach_raw = table.add(4).read();
             if attach_raw.is_null() {
@@ -438,8 +439,8 @@ unsafe fn request_frame_from_vm(vm: usize, activity: usize) {
             if attach(vm_ptr, &mut env, ptr::null_mut()) != 0 || env.is_null() {
                 return;
             }
-            attached_here = true;
-        }
+            true
+        };
         request_frame_with_env(activity as *mut crate::ffi::ANativeActivity, env as JNIEnv);
         if attached_here {
             let detach_raw = table.add(5).read();

@@ -29,6 +29,20 @@ use std::ffi::c_void;
 #[cfg(target_os = "android")]
 use std::panic::AssertUnwindSafe;
 
+/// Entrada que busca `NativeActivity` en esta biblioteca.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "C" fn ANativeActivity_onCreate(
+    activity: *mut c_void,
+    _saved_state: *mut c_void,
+    _saved_state_size: usize,
+) {
+    let app = HostApp::new();
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        activity::install(activity.cast::<ffi::ANativeActivity>(), app);
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use kairux::app::Application;
@@ -85,18 +99,4 @@ mod tests {
         assert_eq!(runtime.application().screen(), GalleryScreen::Overview);
         assert_eq!(runtime.local_state_len(), 0);
     }
-}
-
-/// Entrada que busca `NativeActivity` en esta biblioteca.
-#[cfg(target_os = "android")]
-#[unsafe(no_mangle)]
-pub extern "C" fn ANativeActivity_onCreate(
-    activity: *mut c_void,
-    _saved_state: *mut c_void,
-    _saved_state_size: usize,
-) {
-    let app = HostApp::new();
-    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        activity::install(activity.cast::<ffi::ANativeActivity>(), app);
-    }));
 }

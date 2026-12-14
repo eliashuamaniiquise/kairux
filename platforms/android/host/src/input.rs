@@ -60,13 +60,12 @@ impl TouchTranslator {
         }
     }
 
-    /// First tracked contact (the primary), if any.
+    /// First tracked contact (the primary), if any. Test-only
+    /// observation point: production translation is per-contact
+    /// by stable id and never needs the first contact.
+    #[cfg(test)]
     pub(super) fn active_pointer(&self) -> Option<i32> {
         self.contacts.first().map(|(id, _, _)| *id)
-    }
-
-    pub(super) fn is_active(&self) -> bool {
-        !self.contacts.is_empty()
     }
 
     pub(super) fn tracked(&self, pointer_id: i32) -> bool {
