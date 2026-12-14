@@ -760,6 +760,10 @@ impl GpuBackend {
             &self.effect_index_buffer,
             &self.vector_blend_vertex_buffer,
             &self.vector_blend_index_buffer,
+            // Retained reusable staging (KPA-07B): its
+            // capacity is largest-batch resident memory and
+            // must count toward reported GPU memory.
+            &self.staging_buffer,
         ]
         .into_iter()
         .flatten()
