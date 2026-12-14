@@ -611,6 +611,22 @@ bottom-up per measure. Deep-1000 alternating variants:
 fresh Layout nodes with cloned text positions per hit
 (~4-6 ms at 10k unchanged nodes) — Arc-shared positions /
 measure-time skeleton return are the recorded follow-up.
+
+Update (KPA-03B): text positions are `Arc`-shared (no
+per-restore deep clone), restore no longer allocates a
+child-reference `Vec` per node, the bottom-up hash map is
+built lazily on the first miss only (root-hit frames skip
+it; capacity retained and reused), hashing traverses
+children allocation-free, and SafeArea capture looks
+children up by the insets they were actually measured
+with. Retention accounting covers evicted-but-referenced
+skeletons via a detached registry (counted once until the
+last retained parent releases them). Flat-10000 unchanged
+layout ~6.3 ms -> ~4 ms; deep-1000 preserved at ~0.5 ms.
+Remaining floor: the root streaming hash walks every
+node's own fields and restore materializes the `Layout`
+tree per hit (arrange included) — direct shared-skeleton
+consumption is the recorded follow-up, not done here.
 `layout.rs:143` hashes per node; `layout_hash` recurses whole subtrees
 (`core/view.rs:350-468`) with fresh hashers per node. Root hit still O(n);
 frame adds two more full walks. Fix: hash once at construction/memoize.

@@ -580,6 +580,53 @@ if profiles demand them. KPA-02 (reactive runtime) evidence
 from KPA-01B stands: damage-proportional repaint already,
 hashing walk is the flat-tree floor.
 
+##### KPA-03B — Own Zero-Copy Layout Restoration & Persistent Geometry (completed)
+
+Zero-copy restoration within the KPA-03 architecture:
+`text_positions` became shared immutable storage
+(`Arc<[(usize, f32)]>` in both `Layout` and `CachedLayout`,
+with a shared empty singleton for non-text nodes), so
+capture and restore clone a pointer instead of allocating
+and copying the position list of every text field.
+Restoration walks the live `View` children in place — the
+per-node `Vec<&View>` collection is gone (80 KiB of child
+references at a 10000-row root, one small allocation per
+wrapper on deep chains). Hash preparation is lazy: the
+pointer-keyed subtree map is cleared at the top-level
+measure (allocation retained) and rebuilt bottom-up only on
+the first cache miss of the pass, reusing its capacity via
+`fill_subtree_layout_hashes`; a root-hit frame never builds
+it. Child traversal for hashing is allocation-free
+(`ChildViews` iterator), and layout-identity hashing uses a
+small rotate-xor-multiply hasher instead of SipHash —
+identical field coverage, process-local values. SafeArea
+sharing is closed: every measured node records the key of
+the insets it was measured with, and capture looks each
+child up by that real identity (hash, constraints,
+generation, density, insets) instead of the parent's.
+Memory accounting now covers reachable allocations, not
+just direct entries: a skeleton whose direct entry was
+evicted but which a retained parent still references moves
+to a `detached` registry and stays counted exactly once
+until its last retained reference is released (bounds
+unchanged: <=16384 direct entries, <=64 MiB estimated
+including detached bytes). Measured (release, interleaved
+against the KPA-03 baseline on the same machine): flat
+10000 unchanged layout ~6.3 ms -> ~4 ms, localized change
+~6 ms -> ~4 ms; 1000 text fields unchanged/change within
+noise-to-better (~0.3-0.6 ms); deep-1000 alternating
+preserved at ~0.5 ms. The aspirational <2 ms / <1.5 ms
+flat targets are not met: the remaining floor is the
+root streaming hash over every node's own fields plus
+materializing the `Layout` tree (and arranging it) per hit.
+Direct skeleton consumption (measure returning shared
+geometry instead of a fresh `Layout`) remains the recorded
+next step if profiles demand it; it needs a compositor /
+arrange contract change, not another cache layer. KPA-02
+evidence stands: layout is not the dominant frame cost in
+these workloads (raster and damage-proportional repaint
+are), so no reactive-runtime work is justified yet.
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan
