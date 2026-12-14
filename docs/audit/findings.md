@@ -1402,6 +1402,13 @@ Cargo `0.1.0` vs pseudo-version `0.0.0-1w`. Fix: tag releases, pin
 `rev=`/version in cli+templates+web. Acceptance: generated project records
 real framework version/rev.
 
+Resolution (HOTFIX-001): the framework baseline is `0.0.2` and the
+CLI baseline is `0.0.2`; generated projects use framework revision
+`b752fb280fab3b224c0e4d5d4df6532d5414070c` by default. `KAIRUX_ROOT`
+is retained as explicit local-development mode, while existing
+application manifests and lockfiles are never rewritten by a CLI
+update. No tag or release has been created.
+
 **ECO-10 — Discord header doc lag (P4, confirmed, M11).**
 `discord-client/lib/src/app.rs:1` says 07A–07C; code implements 07D.
 
