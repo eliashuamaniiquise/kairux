@@ -33,9 +33,21 @@ jobs:
       - name: Clippy (Vulkan feature, warnings denied)
         run: cargo clippy --workspace --all-targets --features vulkan -- -D warnings
       - name: Test (default features)
-        run: cargo test --workspace --all-targets
+        run: |
+          set +e
+          cargo test --workspace --all-targets 2>&1 | tee test-default.log
+          status=${PIPESTATUS[0]}
+          grep -E '^test .* FAILED$' test-default.log | sed 's/^/::error title=Failing framework test::/' || true
+          tail -40 test-default.log | sed 's/^/::error title=Framework test log tail::/' || true
+          exit $status
       - name: Test (Vulkan feature)
-        run: cargo test --features vulkan
+        run: |
+          set +e
+          cargo test --features vulkan 2>&1 | tee test-vulkan.log
+          status=${PIPESTATUS[0]}
+          grep -E '^test .* FAILED$' test-vulkan.log | sed 's/^/::error title=Failing framework test::/' || true
+          tail -40 test-vulkan.log | sed 's/^/::error title=Framework test log tail::/' || true
+          exit $status
       # Known debt (M06.2.1): the tree is not yet rustfmt-clean
       # (92 files reported by the current stable rustfmt). Keep this
       # step visible and non-blocking until a dedicated mechanical
@@ -54,7 +66,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.88
       - name: Check and test on the declared minimum Rust version
         run: |
-          cargo test --workspace --all-targets
+          set +e
+          cargo test --workspace --all-targets 2>&1 | tee test-msrv.log
+          status=${PIPESTATUS[0]}
+          grep -E '^test .* FAILED$' test-msrv.log | sed 's/^/::error title=Failing framework test::/' || true
+          tail -40 test-msrv.log | sed 's/^/::error title=Framework test log tail::/' || true
+          exit $status
 
   compile-portable:
     name: Compile (${{ matrix.os }})
