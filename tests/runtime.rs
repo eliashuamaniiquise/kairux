@@ -931,7 +931,7 @@ fn lifecycle_events_dispatch_like_the_methods() {
 }
 
 #[test]
-fn resize_while_suspended_becomes_pending_paint() {
+fn resize_while_suspended_becomes_pending_rebuild() {
     let mut runtime = counter_runtime();
 
     runtime.pause().unwrap();
@@ -948,7 +948,9 @@ fn resize_while_suspended_becomes_pending_paint() {
         "no render while suspended"
     );
     assert_eq!(runtime.dimensions(), (120, 90));
-    assert_eq!(runtime.pending_invalidation(), Invalidation::Paint);
+    // M06.6: the root was built against the old viewport, so
+    // a suspended resize merges Rebuild, not Paint.
+    assert_eq!(runtime.pending_invalidation(), Invalidation::Rebuild);
 
     let resumed = runtime.dispatch(Event::Resumed).unwrap();
     assert!(resumed.render_needed);
@@ -956,8 +958,8 @@ fn resize_while_suspended_becomes_pending_paint() {
     assert_eq!(runtime.pending_invalidation(), Invalidation::None);
     assert_eq!(
         runtime.application().builds.get(),
-        1,
-        "Paint never rebuilds"
+        2,
+        "resume flush rebuilds the root at the new viewport"
     );
 }
 
