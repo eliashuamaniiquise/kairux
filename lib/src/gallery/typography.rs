@@ -160,5 +160,34 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
             "Acentos, signos y dígitos reales de Roboto (sin emojis ni shaping avanzado).",
             Text::new("ÁÉÍÓÚ áéíóú ñ ¡Hola! ¿Qué tal? 0123456789 +-=()").color(on_surface),
         ))
+        .child(section(
+            theme,
+            "Unicode (M06.5)",
+            "UAX #29 grapheme clusters (Unicode 15.0), GSUB liga subset, and cross-font fallback to .notdef where the font lacks a glyph.",
+            Column::new()
+                .spacing(4)
+                .child(
+                    Text::new("Combining: e\u{301} o\u{308} a\u{301} n\u{303}")
+                        .color(on_surface),
+                )
+                .child(
+                    Text::new("Emoji ZWJ sequence: 👨‍👩‍👧 (tofu where unsupported)")
+                        .color(on_surface),
+                )
+                .child(
+                    Text::new("Ligature: office file flow")
+                        .color(on_surface),
+                )
+                .child(
+                    Text::new("Fallback probe: OK ✓ done")
+                        .color(on_surface),
+                )
+                .child(
+                    Text::new(
+                        "A well-known multiline paragraph that wraps at spaces and after hyphens while keeping closing punctuation attached to its word, even across several lines of narrow text.",
+                    )
+                    .color(on_surface),
+                ),
+        ))
         .build()
 }
