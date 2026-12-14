@@ -36,7 +36,7 @@ The JBR is resolved per process (`JAVA_HOME`/PATH only inside the
 script): `~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr`.
 
 Test device: **2201116PG** (Android 13, API 33, ARM64-v8a,
-1080×2400, 440 dpi = 2.75×), serial `e552b01b422a`, authorized over USB.
+1080×2400, 440 dpi = 2.75×), authorized over USB (select your own unit with `adb devices -l`).
 
 ## Path resolution (not tied to one machine)
 
@@ -170,7 +170,7 @@ It is packaged with the same pipeline in host mode:
 
 ```bash
 platforms/android/build.sh host   # target/android/kairux-android-host.apk (signed, if there's a JDK)
-platforms/android/install.sh target/android/kairux-android-host.apk e552b01b422a
+platforms/android/install.sh target/android/kairux-android-host.apk <device-serial>
 ```
 
 `platforms/android/build.sh counter` reuses the host and packages
@@ -293,7 +293,7 @@ rustc --edition=2024 --target aarch64-linux-android \
     -C linker="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" \
     --test tests/typography/main.rs -o target/typography_tests_android
 
-SERIAL=e552b01b422a
+SERIAL=<your-device-serial>  # from `adb devices -l`
 adb -s "$SERIAL" shell mkdir -p /data/local/tmp/kairux-tests
 # push each generated executable and run it directly, e.g.:
 adb -s "$SERIAL" push <executable> /data/local/tmp/kairux-tests/<name>
