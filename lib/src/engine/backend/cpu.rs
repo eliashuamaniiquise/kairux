@@ -65,6 +65,10 @@ pub(in super::super) struct CpuBackend {
     partial_skipped: usize,
     /// Increments on every successful surface resize.
     target_generation: u64,
+    /// KPA-06A reusable filter scratch (blur tmp + shadow
+    /// temporaries); contents overwritten per call.
+    blur_scratch: blur::BlurScratch,
+    shadow_scratch: shadow::ShadowScratch,
 }
 
 impl CpuBackend {
@@ -82,6 +86,8 @@ impl CpuBackend {
             partial_executed: 0,
             partial_skipped: 0,
             target_generation: 0,
+            blur_scratch: blur::BlurScratch::new(),
+            shadow_scratch: shadow::ShadowScratch::new(),
         }
     }
 
@@ -199,7 +205,7 @@ impl CpuBackend {
         let filter_started = Instant::now();
         match state.options.filter {
             Some(ImageFilter::GaussianBlur { sigma }) => {
-                blur::gaussian_blur(&mut surface, sigma * density);
+                blur::gaussian_blur_scratch(&mut surface, sigma * density, &mut self.blur_scratch);
                 self.stats.pixels_processed = self
                     .stats
                     .pixels_processed
@@ -211,7 +217,7 @@ impl CpuBackend {
                 blur_sigma,
                 spread,
             }) => {
-                let processed = shadow::apply_drop_shadow(
+                let processed = shadow::apply_drop_shadow_scratch(
                     &mut surface,
                     color,
                     (
@@ -220,6 +226,7 @@ impl CpuBackend {
                     ),
                     blur_sigma * density,
                     spread * density,
+                    &mut self.shadow_scratch,
                 );
                 self.stats.pixels_processed = self.stats.pixels_processed.saturating_add(processed);
             }
@@ -241,76 +248,73 @@ impl CpuBackend {
         if let Some(parent) = self.layers.last_mut() {
             if let Some(parent_surface) = parent.surface.as_mut() {
                 let (parent_w, parent_h) = parent_surface.pixel_dimensions();
-                for y in 0..height {
-                    for x in 0..width {
-                        let source = surface.premult_at(x, y);
-                        if source.a == 0
-                            && matches!(
-                                mode,
-                                BlendMode::SourceOver
-                                    | BlendMode::DestinationOver
-                                    | BlendMode::Multiply
-                                    | BlendMode::Screen
-                            )
-                        {
+                let skip_transparent = matches!(
+                    mode,
+                    BlendMode::SourceOver
+                        | BlendMode::DestinationOver
+                        | BlendMode::Multiply
+                        | BlendMode::Screen
+                );
+                // Intersection of the layer rect (device space)
+                // with the parent surface, in layer-local coords.
+                let dx0 = state.origin_x - parent.origin_x;
+                let dy0 = state.origin_y - parent.origin_y;
+                let x_lo = (-dx0).max(0) as usize;
+                let y_lo = (-dy0).max(0) as usize;
+                let x_hi = (parent_w as i64 - dx0).min(width as i64).max(0) as usize;
+                let y_hi = (parent_h as i64 - dy0).min(height as i64).max(0) as usize;
+                let src_pixels = surface.pixels();
+                let dst_pixels = parent_surface.pixels_mut();
+                for y in y_lo..y_hi {
+                    let src_row = &src_pixels[y * width + x_lo..y * width + x_hi];
+                    let dst_row = &mut dst_pixels
+                        [(dy0 as usize + y) * parent_w + (dx0 as usize + x_lo)
+                            ..(dy0 as usize + y) * parent_w + (dx0 as usize + x_hi)];
+                    for (dst_px, &source) in dst_row.iter_mut().zip(src_row.iter()) {
+                        if source.a == 0 && skip_transparent {
                             continue;
                         }
-                        let device_x = state.origin_x + x as i64;
-                        let device_y = state.origin_y + y as i64;
-                        let local_x = device_x - parent.origin_x;
-                        let local_y = device_y - parent.origin_y;
-                        if local_x >= 0
-                            && local_y >= 0
-                            && (local_x as usize) < parent_w
-                            && (local_y as usize) < parent_h
-                        {
-                            parent_surface.blend_pixel(
-                                local_x as usize,
-                                local_y as usize,
-                                source,
-                                mode,
-                            );
-                            processed += 1;
-                        }
+                        *dst_px = source.blend(mode, *dst_px);
+                        processed += 1;
                     }
                 }
             }
         } else {
             let (main_w, main_h) = self.surface.pixel_dimensions();
-            for y in 0..height {
-                for x in 0..width {
-                    let source = surface.premult_at(x, y);
-                    if source.a == 0
-                        && matches!(
-                            mode,
-                            BlendMode::SourceOver
-                                | BlendMode::DestinationOver
+            let skip_transparent = matches!(
+                mode,
+                BlendMode::SourceOver
+                    | BlendMode::DestinationOver
                                 | BlendMode::Multiply
                                 | BlendMode::Screen
-                        )
-                    {
+            );
+            let dx0 = state.origin_x;
+            let dy0 = state.origin_y;
+            let x_lo = (-dx0).max(0) as usize;
+            let y_lo = (-dy0).max(0) as usize;
+            let x_hi = (main_w as i64 - dx0).min(width as i64).max(0) as usize;
+            let y_hi = (main_h as i64 - dy0).min(height as i64).max(0) as usize;
+            let background = self.surface.background();
+            let src_pixels = surface.pixels();
+            let dst_pixels = self.surface.pixels_mut();
+            for y in y_lo..y_hi {
+                let src_row = &src_pixels[y * width + x_lo..y * width + x_hi];
+                let dst_row = &mut dst_pixels
+                    [(dy0 as usize + y) * main_w + (dx0 as usize + x_lo)
+                        ..(dy0 as usize + y) * main_w + (dx0 as usize + x_hi)];
+                for (dst_px, &source) in dst_row.iter_mut().zip(src_row.iter()) {
+                    if source.a == 0 && skip_transparent {
                         continue;
                     }
-                    let device_x = state.origin_x + x as i64;
-                    let device_y = state.origin_y + y as i64;
-                    if device_x < 0
-                        || device_y < 0
-                        || device_x as usize >= main_w
-                        || device_y as usize >= main_h
-                    {
-                        continue;
-                    }
-                    let index = device_y as usize * main_w + device_x as usize;
-                    let dst = self.surface.pixels()[index];
-                    let blended = source.blend(mode, Premultiplied::from_rgb(dst));
+                    let blended = source.blend(mode, Premultiplied::from_rgb(*dst_px));
                     // Alpha-reducing modes erase toward
                     // transparent; present over the frame
                     // background instead of black.
-                    self.surface.pixels_mut()[index] = if blended.a == 255 {
+                    *dst_px = if blended.a == 255 {
                         blended.to_color_a().rgb()
                     } else {
                         blended
-                            .source_over(Premultiplied::from_rgb(self.surface.background()))
+                            .source_over(Premultiplied::from_rgb(background))
                             .to_color_a()
                             .rgb()
                     };
@@ -410,7 +414,7 @@ impl CpuBackend {
                     snapshot.set_premult(x, y, value);
                 }
             }
-            blur::gaussian_blur(&mut snapshot, sigma * density);
+            blur::gaussian_blur_scratch(&mut snapshot, sigma * density, &mut self.blur_scratch);
             if opacity < 255 {
                 snapshot.scale_alpha(opacity);
             }
@@ -448,7 +452,7 @@ impl CpuBackend {
                     }
                 }
             }
-            blur::gaussian_blur(&mut snapshot, sigma * density);
+            blur::gaussian_blur_scratch(&mut snapshot, sigma * density, &mut self.blur_scratch);
             if opacity < 255 {
                 snapshot.scale_alpha(opacity);
             }
@@ -891,10 +895,11 @@ impl RenderBackend for CpuBackend {
                             density,
                             device_clip,
                         );
+                        let mut blur_tmp = std::mem::take(self.shadow_scratch.blur_tmp());
                         if let Some(layer) = self.layers.last_mut()
                             && let Some(surface) = layer.surface.as_mut()
                         {
-                            let processed = shadow::composite_coverage_shadow(
+                            let processed = shadow::composite_coverage_shadow_scratch(
                                 surface,
                                 &mut coverage,
                                 mw,
@@ -903,10 +908,12 @@ impl RenderBackend for CpuBackend {
                                 my as i64 - layer.origin_y,
                                 ColorA::new(0, 15, 11, 200),
                                 expand * density * 0.6,
+                                &mut blur_tmp,
                             );
                             self.stats.pixels_processed =
                                 self.stats.pixels_processed.saturating_add(processed);
                         }
+                        *self.shadow_scratch.blur_tmp() = blur_tmp;
                     }
                 }
                 DrawCommand::DrawImage {

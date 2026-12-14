@@ -10,7 +10,7 @@
 //! phases are untouched (masks compose with clips, they do
 //! not replace them).
 
-use crate::core::{Paint, Point};
+use crate::core::{Brush, GradientStop, Paint, Point};
 
 use super::super::surface::RgbaSurface;
 
@@ -26,6 +26,158 @@ pub(crate) enum MaskEntry {
         height: usize,
         alphas: Vec<u8>,
     },
+}
+
+/// Alpha channel of `interpolate_stops` for a multi-stop
+/// linear gradient, with identical per-pixel arithmetic
+/// (premultiplied alpha is the stop alpha identity).
+fn gradient_alpha_at(stops: &[GradientStop], t: f32) -> u8 {
+    if stops.is_empty() {
+        return 0;
+    }
+    let t = t.clamp(0.0, 1.0);
+    if t <= stops[0].position || stops.len() == 1 {
+        return stops[0].alpha;
+    }
+    if t >= stops[stops.len() - 1].position {
+        return stops[stops.len() - 1].alpha;
+    }
+    for window in stops.windows(2) {
+        let (a, b) = (&window[0], &window[1]);
+        if t >= a.position && t <= b.position {
+            let span = b.position - a.position;
+            let local = if span > 0.0 {
+                (t - a.position) / span
+            } else {
+                0.0
+            };
+            return (f32::from(a.alpha) + (f32::from(b.alpha) - f32::from(a.alpha)) * local)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    stops[stops.len() - 1].alpha
+}
+
+/// Precomputed two-stop gradient constants for the AVX2 row
+/// kernel (axis/denominator/stop endpoints hoisted out of
+/// the per-pixel loop; values identical to the scalar path).
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+struct Gradient2Stop {
+    from_x: f32,
+    axis_x: f32,
+    row_term: f32,
+    len2: f32,
+    p0: f32,
+    p1: f32,
+    a0: u8,
+    a1: u8,
+}
+
+/// AVX2 evaluation of a two-stop linear gradient alpha over
+/// one row segment: `logical_xs[x0..x0+8]` against the axis
+/// constants, returning alpha factors. Division and lerp use
+/// IEEE-exact vector ops in the same order as the scalar path
+/// (bit-identical); stop-edge selections use blends mirroring
+/// `interpolate_stops` branch order.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn gradient_alpha_2stop_avx2(
+    logical_xs: &[f32],
+    x0: usize,
+    params: &Gradient2Stop,
+    out: &mut [i32; 8],
+) {
+    let Gradient2Stop {
+        from_x,
+        axis_x,
+        row_term,
+        len2,
+        p0,
+        p1,
+        a0,
+        a1,
+    } = *params;
+    use std::arch::x86_64::*;
+    unsafe {
+        let lx = _mm256_loadu_ps(logical_xs.as_ptr().add(x0));
+        let rel = _mm256_sub_ps(lx, _mm256_set1_ps(from_x));
+        let dot = _mm256_add_ps(
+            _mm256_mul_ps(rel, _mm256_set1_ps(axis_x)),
+            _mm256_set1_ps(row_term),
+        );
+        let t = _mm256_div_ps(dot, _mm256_set1_ps(len2));
+        let tc = _mm256_min_ps(_mm256_max_ps(t, _mm256_setzero_ps()), _mm256_set1_ps(1.0));
+        let span = p1 - p0;
+        let local = _mm256_div_ps(
+            _mm256_sub_ps(tc, _mm256_set1_ps(p0)),
+            _mm256_set1_ps(span),
+        );
+        let a0f = f32::from(a0);
+        let a1f = f32::from(a1);
+        let lerp = _mm256_add_ps(
+            _mm256_set1_ps(a0f),
+            _mm256_mul_ps(local, _mm256_set1_ps(a1f - a0f)),
+        );
+        let mut alpha = _mm256_cvttps_epi32(_mm256_add_ps(lerp, _mm256_set1_ps(0.5)));
+        let ge_last = _mm256_cmp_ps(tc, _mm256_set1_ps(p1), _CMP_GE_OQ);
+        alpha = _mm256_blendv_epi8(alpha, _mm256_set1_epi32(i32::from(a1)), _mm256_castps_si256(ge_last));
+        let le_first = _mm256_cmp_ps(tc, _mm256_set1_ps(p0), _CMP_LE_OQ);
+        alpha = _mm256_blendv_epi8(alpha, _mm256_set1_epi32(i32::from(a0)), _mm256_castps_si256(le_first));
+        _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, alpha);
+    }
+}
+
+/// Fills `out` with per-column alpha factors for one row of
+/// a two-stop linear gradient (AVX2 blocks + scalar tail with
+/// the identical scalar formula).
+#[cfg(target_arch = "x86_64")]
+fn gradient_factors_2stop_avx2(
+    logical_xs: &[f32],
+    from_x: f32,
+    axis_x: f32,
+    row_term: f32,
+    len2: f32,
+    stops: &[GradientStop],
+    out: &mut Vec<u8>,
+) {
+    out.clear();
+    out.resize(logical_xs.len(), 0);
+    let (p0, p1) = (stops[0].position, stops[1].position);
+    let (a0, a1) = (stops[0].alpha, stops[1].alpha);
+    let mut x = 0usize;
+    while x + 8 <= logical_xs.len() {
+        let mut tmp = [0i32; 8];
+        // SAFETY: AVX2 detected by the caller; x+8 <= len and
+        // the kernel only reads logical_xs[x..x+8].
+        unsafe {
+            gradient_alpha_2stop_avx2(
+                logical_xs,
+                x,
+                &Gradient2Stop {
+                    from_x,
+                    axis_x,
+                    row_term,
+                    len2,
+                    p0,
+                    p1,
+                    a0,
+                    a1,
+                },
+                &mut tmp,
+            );
+        }
+        for lane in 0..8 {
+            out[x + lane] = tmp[lane] as u8;
+        }
+        x += 8;
+    }
+    while x < logical_xs.len() {
+        let t = ((logical_xs[x] - from_x) * axis_x + row_term) / len2;
+        out[x] = gradient_alpha_at(stops, t);
+        x += 1;
+    }
 }
 
 impl MaskEntry {
@@ -70,25 +222,145 @@ impl MaskEntry {
         density: f32,
     ) -> u64 {
         let (width, height) = surface.pixel_dimensions();
-        let mut processed = 0u64;
-        for y in 0..height {
-            for x in 0..width {
-                let device = (origin_x + x as i64, origin_y + y as i64);
-                let logical = Point::new(
-                    (device.0 as f32 + 0.5) / density,
-                    (device.1 as f32 + 0.5) / density,
-                );
-                let factor = self.factor_at(device, logical);
-                if factor == 0 {
-                    surface.set_premult(x, y, crate::core::Premultiplied::TRANSPARENT);
-                } else if factor < 255 {
-                    let scaled = surface.premult_at(x, y).scaled(factor);
-                    surface.set_premult(x, y, scaled);
+        let pixels = surface.pixels_mut();
+        match self {
+            // Raster masks: row-span iteration over slices (no
+            // per-pixel bounds-checked accessors). Semantics
+            // match `factor_at` exactly: outside the raster
+            // rect the factor is 0 (transparent), inside it
+            // scales by the stored alpha.
+            MaskEntry::Raster {
+                origin_x: mask_x,
+                origin_y: mask_y,
+                width: mask_w,
+                height: mask_h,
+                alphas,
+            } => {
+                for y in 0..height {
+                    let row = &mut pixels[y * width..(y + 1) * width];
+                    let src_y = origin_y + y as i64 - *mask_y;
+                    if src_y < 0 || src_y as usize >= *mask_h {
+                        row.fill(crate::core::Premultiplied::TRANSPARENT);
+                        continue;
+                    }
+                    let src_row = src_y as usize * *mask_w;
+                    // Surface columns whose device x lands inside
+                    // the mask rect: [mask_x-origin_x, +mask_w).
+                    let lo = (*mask_x - origin_x).max(0) as usize;
+                    let hi = (*mask_x - origin_x + *mask_w as i64).min(width as i64).max(0) as usize;
+                    if lo > 0 {
+                        row[..lo.min(width)].fill(crate::core::Premultiplied::TRANSPARENT);
+                    }
+                    if hi > lo && lo < width {
+                        let src_lo = (origin_x + lo as i64 - *mask_x) as usize;
+                        let span = &mut row[lo..hi.min(width)];
+                        let factors = &alphas[src_row + src_lo..src_row + src_lo + span.len()];
+                        for (pixel, &factor) in span.iter_mut().zip(factors.iter()) {
+                            if factor == 0 {
+                                *pixel = crate::core::Premultiplied::TRANSPARENT;
+                            } else if factor < 255 {
+                                *pixel = pixel.scaled(factor);
+                            }
+                        }
+                    }
+                    if hi < width {
+                        row[hi..].fill(crate::core::Premultiplied::TRANSPARENT);
+                    }
                 }
-                processed += 1;
+            }
+            MaskEntry::Gradient(paint) => {
+                // KPA-06A fast path for multi-stop linear
+                // gradients: hoist axis/length and interpolate
+                // only the alpha channel (premultiplied alpha is
+                // the stop alpha identity). Per-pixel arithmetic
+                // (logical point, dot, division, lerp rounding)
+                // is identical to `Paint::sample_alpha`, so
+                // factors are bit-identical.
+                if let Brush::LinearGradientMulti { from, to, stops } = &paint.brush {
+                    let axis_x = to.x - from.x;
+                    let axis_y = to.y - from.y;
+                    let len2 = axis_x * axis_x + axis_y * axis_y;
+                    let len2_ok = len2 > 0.0 && len2.is_finite();
+                    // Logical x per column, computed once with
+                    // the exact same division (values reused
+                    // across rows are bit-identical).
+                    let logical_xs: Vec<f32> = (0..width)
+                        .map(|x| ((origin_x + x as i64) as f32 + 0.5) / density)
+                        .collect();
+                    #[cfg(target_arch = "x86_64")]
+                    let avx2_fast = len2_ok
+                        && stops.len() == 2
+                        && stops[1].position > stops[0].position
+                        && std::arch::is_x86_feature_detected!("avx2");
+                    #[cfg(not(target_arch = "x86_64"))]
+                    let avx2_fast = false;
+                    #[cfg(target_arch = "x86_64")]
+                    let mut factors: Vec<u8> = Vec::new();
+                    for y in 0..height {
+                        let row = &mut pixels[y * width..(y + 1) * width];
+                        let logical_y = (origin_y + y as i64) as f32 + 0.5;
+                        let logical_y = logical_y / density;
+                        if avx2_fast {
+                            #[cfg(target_arch = "x86_64")]
+                            {
+                                let row_term = (logical_y - from.y) * axis_y;
+                                gradient_factors_2stop_avx2(
+                                    &logical_xs,
+                                    from.x,
+                                    axis_x,
+                                    row_term,
+                                    len2,
+                                    stops,
+                                    &mut factors,
+                                );
+                                for (pixel, &factor) in row.iter_mut().zip(factors.iter()) {
+                                    if factor == 0 {
+                                        *pixel = crate::core::Premultiplied::TRANSPARENT;
+                                    } else if factor < 255 {
+                                        *pixel = pixel.scaled(factor);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                        for (x, pixel) in row.iter_mut().enumerate() {
+                            let logical_x = logical_xs[x];
+                            let t = if len2_ok {
+                                ((logical_x - from.x) * axis_x
+                                    + (logical_y - from.y) * axis_y)
+                                    / len2
+                            } else {
+                                0.0
+                            };
+                            let factor = gradient_alpha_at(stops, t);
+                            if factor == 0 {
+                                *pixel = crate::core::Premultiplied::TRANSPARENT;
+                            } else if factor < 255 {
+                                *pixel = pixel.scaled(factor);
+                            }
+                        }
+                    }
+                } else {
+                    for y in 0..height {
+                        let row = &mut pixels[y * width..(y + 1) * width];
+                        for (x, pixel) in row.iter_mut().enumerate() {
+                            let device = (origin_x + x as i64, origin_y + y as i64);
+                            let logical = Point::new(
+                                (device.0 as f32 + 0.5) / density,
+                                (device.1 as f32 + 0.5) / density,
+                            );
+                            let factor = self.factor_at(device, logical);
+                            if factor == 0 {
+                                *pixel = crate::core::Premultiplied::TRANSPARENT;
+                            } else if factor < 255 {
+                                *pixel = pixel.scaled(factor);
+                            }
+                        }
+                    }
+                }
             }
         }
-        processed
+        (width * height) as u64
     }
 }
 
@@ -117,6 +389,56 @@ mod tests {
             factor_right < 40,
             "right edge should fade out: {factor_right}"
         );
+    }
+
+    #[test]
+    fn gradient_apply_matches_factor_at_reference() {
+        // KPA-06A: the dispatched (AVX2 fast path on capable
+        // hosts, scalar fast path otherwise) gradient apply
+        // must match the per-pixel `factor_at` reference exactly.
+        let paint = Paint {
+            brush: crate::core::Brush::LinearGradientMulti {
+                from: Point::new(3.0, 5.0),
+                to: Point::new(61.0, 37.0),
+                stops: vec![
+                    GradientStop::new(0.1, Color(255, 255, 255)),
+                    GradientStop::with_alpha(0.85, Color(255, 255, 255), 40),
+                ],
+            },
+            ..Paint::default()
+        };
+        let mask = MaskEntry::Gradient(paint.clone());
+        let make = || {
+            let mut surface = RgbaSurface::new_transparent_physical(37, 23).unwrap();
+            for (i, p) in surface.pixels_mut().iter_mut().enumerate() {
+                let a = 40 + (i % 200) as u8;
+                *p = Premultiplied::new((i % 251) as u8, (i % 241) as u8, (i % 231) as u8, a);
+            }
+            surface
+        };
+        let mut got = make();
+        mask.apply_to(&mut got, 4, -3, 2.75);
+        let mut expected = make();
+        for y in 0..23 {
+            for x in 0..37 {
+                let device = (4 + x as i64, -3 + y as i64);
+                let logical = Point::new(
+                    (device.0 as f32 + 0.5) / 2.75,
+                    (device.1 as f32 + 0.5) / 2.75,
+                );
+                let factor = paint.sample_alpha(logical);
+                let px = expected.premult_at(x, y);
+                let scaled = if factor == 0 {
+                    Premultiplied::TRANSPARENT
+                } else if factor < 255 {
+                    px.scaled(factor)
+                } else {
+                    px
+                };
+                expected.set_premult(x, y, scaled);
+            }
+        }
+        assert_eq!(got.pixels(), expected.pixels());
     }
 
     #[test]

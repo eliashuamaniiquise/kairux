@@ -120,6 +120,7 @@ impl ColorA {
 /// (each `<= a` when built via helpers). The form source-over
 /// composition is exact and associative in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)] // byte order r,g,b,a is load-bearing for SIMD span kernels (KPA-06A)
 pub struct Premultiplied {
     pub r: u8,
     pub g: u8,

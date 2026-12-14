@@ -12,6 +12,12 @@
 //! radius to `MAX_RADIUS`, so a hostile sigma cannot turn a
 //! frame into an unbounded CPU/memory sink. Sigma 0 (or
 //! non-finite) is the identity.
+//!
+//! KPA-06A: interior pixels take a clamp-free fast path with
+//! the exact accumulation order of the clamped reference
+//! loops, the horizontal pass reads the surface directly (no
+//! full-surface clone), and callers reuse the scratch buffer
+//! across calls (`CpuBackend` does).
 
 use crate::core::Premultiplied;
 
@@ -51,13 +57,94 @@ pub(crate) fn gaussian_kernel(sigma: f32) -> Vec<f32> {
     kernel
 }
 
+/// Resizes `v` to `n` elements without zeroing when capacity
+/// suffices. Callers must write every element before reading
+/// any (true for all blur scratch uses: pad fills and pass
+/// outputs cover the whole buffer). `f32` has no drop glue, so
+/// exposing the uninitialized span pre-write is sound here.
+pub(crate) fn ensure_len_f32(v: &mut Vec<f32>, n: usize) {
+    if v.capacity() < n {
+        v.resize(n, 0.0);
+    } else {
+        v.clear();
+        // SAFETY: capacity >= n; every element is written by
+        // the caller before any read (pad fills / pass outputs
+        // cover the whole buffer).
+        unsafe {
+            v.set_len(n);
+        }
+    }
+}
+
 fn clamp_index(index: i64, max: usize) -> usize {
     index.clamp(0, max.saturating_sub(1) as i64) as usize
 }
 
+/// Reusable blur scratch owned by the CPU backend: the AoS
+/// f32 buffer for the scalar path and two planar f32 buffers
+/// (deinterleaved source + horizontal-pass result) for the
+/// AVX2 path. Contents are overwritten on every call.
+#[derive(Default)]
+pub(crate) struct BlurScratch {
+    aos: Vec<[f32; 4]>,
+    /// Planar buffers for the AVX2 path (x86_64 only; other
+    /// targets run the AoS scalar path and never touch these).
+    #[cfg(target_arch = "x86_64")]
+    planes_a: Vec<f32>,
+    #[cfg(target_arch = "x86_64")]
+    planes_b: Vec<f32>,
+    /// Edge-replicated padded planes for the AVX2 paths
+    /// (sized for the largest radius seen; contents per call).
+    #[cfg(target_arch = "x86_64")]
+    planes_pad: Vec<f32>,
+}
+
+impl BlurScratch {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// Runtime AVX2 detection (x86_64 only; every other target
+/// uses the portable scalar paths, including ARM64 where a
+/// NEON kernel is future work — the scalar planar/AoS loops
+/// are correct there).
+#[cfg(target_arch = "x86_64")]
+fn avx2_available() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+}
+
 /// Blurs a single-channel coverage buffer in place (separable,
-/// clamped edges). Used for shadow silhouettes.
-pub(crate) fn blur_alpha(values: &mut [f32], width: usize, height: usize, sigma: f32) {
+/// clamped edges) with a caller-owned scratch buffer (reused
+/// across calls by the CPU backend; contents are overwritten).
+/// Used for shadow silhouettes.
+pub(crate) fn blur_alpha_scratch(
+    values: &mut [f32],
+    width: usize,
+    height: usize,
+    sigma: f32,
+    tmp: &mut Vec<f32>,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if avx2_available() {
+        // SAFETY: AVX2 presence just detected; the kernel
+        // only reads/writes the slices it is handed, with all
+        // indices derived from width/height bounds above.
+        unsafe {
+            blur_alpha_avx2(values, width, height, sigma, tmp);
+        }
+        return;
+    }
+    blur_alpha_scalar(values, width, height, sigma, tmp);
+}
+
+fn blur_alpha_scalar(
+    values: &mut [f32],
+    width: usize,
+    height: usize,
+    sigma: f32,
+    tmp: &mut Vec<f32>,
+) {
     if width == 0 || height == 0 || values.len() < width * height {
         return;
     }
@@ -66,36 +153,86 @@ pub(crate) fn blur_alpha(values: &mut [f32], width: usize, height: usize, sigma:
     if radius == 0 {
         return;
     }
-    let mut tmp = vec![0.0f32; width * height];
+    ensure_len_f32(tmp, width * height);
+    // Horizontal pass (interior fast path, clamped edges).
+    let x_interior = radius..width.saturating_sub(radius);
     for y in 0..height {
+        let row = y * width;
         for x in 0..width {
-            let mut acc = values[y * width + x] * kernel[0];
-            for (i, &weight) in kernel.iter().enumerate().skip(1) {
-                let offset = i as i64;
-                acc += weight
-                    * (values[y * width + clamp_index(x as i64 - offset, width)]
-                        + values[y * width + clamp_index(x as i64 + offset, width)]);
-            }
-            tmp[y * width + x] = acc;
+            let acc = if x_interior.contains(&x) {
+                let mut acc = values[row + x] * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    acc += weight * (values[row + x - i] + values[row + x + i]);
+                }
+                acc
+            } else {
+                let mut acc = values[row + x] * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let offset = i as i64;
+                    acc += weight
+                        * (values[row + clamp_index(x as i64 - offset, width)]
+                            + values[row + clamp_index(x as i64 + offset, width)]);
+                }
+                acc
+            };
+            tmp[row + x] = acc;
         }
     }
+    // Vertical pass back into `values`.
+    let y_interior = radius..height.saturating_sub(radius);
     for y in 0..height {
+        let row = y * width;
         for x in 0..width {
-            let mut acc = tmp[y * width + x] * kernel[0];
-            for (i, &weight) in kernel.iter().enumerate().skip(1) {
-                let offset = i as i64;
-                acc += weight
-                    * (tmp[clamp_index(y as i64 - offset, height) * width + x]
-                        + tmp[clamp_index(y as i64 + offset, height) * width + x]);
-            }
-            values[y * width + x] = acc;
+            let acc = if y_interior.contains(&y) {
+                let mut acc = tmp[row + x] * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    acc += weight * (tmp[row - i * width + x] + tmp[row + i * width + x]);
+                }
+                acc
+            } else {
+                let mut acc = tmp[row + x] * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let offset = i as i64;
+                    acc += weight
+                        * (tmp[clamp_index(y as i64 - offset, height) * width + x]
+                            + tmp[clamp_index(y as i64 + offset, height) * width + x]);
+                }
+                acc
+            };
+            values[row + x] = acc;
         }
     }
 }
 
-/// Gaussian-blurs a premultiplied surface in place. `sigma` is
-/// in physical pixels; 0/non-finite leaves it untouched.
-pub(crate) fn gaussian_blur(surface: &mut RgbaSurface, sigma: f32) {
+/// Gaussian-blurs a premultiplied surface in place (`sigma`
+/// in physical pixels; 0/non-finite leaves it untouched) with
+/// caller-owned scratch buffers (contents overwritten on
+/// every call). The horizontal pass reads the surface
+/// directly (no full-surface clone); on AVX2-capable x86_64 a
+/// planar SIMD path runs instead (bit-identical results: same
+/// accumulation order, separate mul+add, no FMA).
+pub(crate) fn gaussian_blur_scratch(
+    surface: &mut RgbaSurface,
+    sigma: f32,
+    scratch: &mut BlurScratch,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if avx2_available() {
+        // SAFETY: AVX2 presence just detected; see the planar
+        // kernel's index invariants.
+        unsafe {
+            gaussian_blur_planar_avx2(surface, sigma, scratch);
+        }
+        return;
+    }
+    gaussian_blur_scalar_aos(surface, sigma, &mut scratch.aos);
+}
+
+fn gaussian_blur_scalar_aos(
+    surface: &mut RgbaSurface,
+    sigma: f32,
+    tmp: &mut Vec<[f32; 4]>,
+) {
     let (width, height) = surface.pixel_dimensions();
     if width == 0 || height == 0 {
         return;
@@ -105,56 +242,427 @@ pub(crate) fn gaussian_blur(surface: &mut RgbaSurface, sigma: f32) {
     if radius == 0 {
         return;
     }
-    let clamp255 = |v: f32| v.round().clamp(0.0, 255.0) as u8;
-    let source = surface.pixels().to_vec();
-    let mut tmp = vec![[0.0f32; 4]; width * height];
-    // Horizontal pass into f32 premultiplied space.
+    tmp.clear();
+    tmp.resize(width * height, [0.0; 4]);
+    // Horizontal pass: surface (read-only) -> AoS scratch.
+    // Accumulation order per pixel matches the reference loop
+    // exactly (center, then left_tap, right_tap per radius);
+    // interior columns skip the clamp (identical indices).
+    let x_interior = radius..width.saturating_sub(radius);
+    let source = surface.pixels();
     for y in 0..height {
+        let row = y * width;
         for x in 0..width {
+            let idx = row + x;
             let mut acc = [0.0f32; 4];
-            let add = |acc: &mut [f32; 4], pixel: Premultiplied, weight: f32| {
-                acc[0] += f32::from(pixel.r) * weight;
-                acc[1] += f32::from(pixel.g) * weight;
-                acc[2] += f32::from(pixel.b) * weight;
-                acc[3] += f32::from(pixel.a) * weight;
-            };
-            add(&mut acc, source[y * width + x], kernel[0]);
-            for (i, &weight) in kernel.iter().enumerate().skip(1) {
-                let offset = i as i64;
-                add(
-                    &mut acc,
-                    source[y * width + clamp_index(x as i64 - offset, width)],
-                    weight,
-                );
-                add(
-                    &mut acc,
-                    source[y * width + clamp_index(x as i64 + offset, width)],
-                    weight,
-                );
-            }
-            tmp[y * width + x] = acc;
-        }
-    }
-    // Vertical pass back into the surface (single rounding).
-    let pixels = surface.pixels_mut();
-    for y in 0..height {
-        for x in 0..width {
-            let mut acc = tmp[y * width + x].map(|v| v * kernel[0]);
-            for (i, &weight) in kernel.iter().enumerate().skip(1) {
-                let offset = i as i64;
-                let up = tmp[clamp_index(y as i64 - offset, height) * width + x];
-                let down = tmp[clamp_index(y as i64 + offset, height) * width + x];
-                for channel in 0..4 {
-                    acc[channel] += (up[channel] + down[channel]) * weight;
+            if x_interior.contains(&x) {
+                let c = source[idx];
+                acc[0] = f32::from(c.r) * kernel[0];
+                acc[1] = f32::from(c.g) * kernel[0];
+                acc[2] = f32::from(c.b) * kernel[0];
+                acc[3] = f32::from(c.a) * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let l = source[idx - i];
+                    let r = source[idx + i];
+                    acc[0] += f32::from(l.r) * weight;
+                    acc[1] += f32::from(l.g) * weight;
+                    acc[2] += f32::from(l.b) * weight;
+                    acc[3] += f32::from(l.a) * weight;
+                    acc[0] += f32::from(r.r) * weight;
+                    acc[1] += f32::from(r.g) * weight;
+                    acc[2] += f32::from(r.b) * weight;
+                    acc[3] += f32::from(r.a) * weight;
+                }
+            } else {
+                let c = source[idx];
+                acc[0] = f32::from(c.r) * kernel[0];
+                acc[1] = f32::from(c.g) * kernel[0];
+                acc[2] = f32::from(c.b) * kernel[0];
+                acc[3] = f32::from(c.a) * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let offset = i as i64;
+                    let l = source[row + clamp_index(x as i64 - offset, width)];
+                    let r = source[row + clamp_index(x as i64 + offset, width)];
+                    acc[0] += f32::from(l.r) * weight;
+                    acc[1] += f32::from(l.g) * weight;
+                    acc[2] += f32::from(l.b) * weight;
+                    acc[3] += f32::from(l.a) * weight;
+                    acc[0] += f32::from(r.r) * weight;
+                    acc[1] += f32::from(r.g) * weight;
+                    acc[2] += f32::from(r.b) * weight;
+                    acc[3] += f32::from(r.a) * weight;
                 }
             }
-            pixels[y * width + x] = Premultiplied::new(
+            tmp[idx] = acc;
+        }
+    }
+    // Vertical pass: AoS scratch -> surface (single rounding,
+    // channels clamped to alpha by `Premultiplied::new`).
+    let clamp255 = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+    let y_interior = radius..height.saturating_sub(radius);
+    let pixels = surface.pixels_mut();
+    for y in 0..height {
+        let row = y * width;
+        for x in 0..width {
+            let idx = row + x;
+            let mut acc = tmp[idx].map(|v| v * kernel[0]);
+            if y_interior.contains(&y) {
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let up = tmp[idx - i * width];
+                    let down = tmp[idx + i * width];
+                    for channel in 0..4 {
+                        acc[channel] += (up[channel] + down[channel]) * weight;
+                    }
+                }
+            } else {
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let offset = i as i64;
+                    let up = tmp[clamp_index(y as i64 - offset, height) * width + x];
+                    let down = tmp[clamp_index(y as i64 + offset, height) * width + x];
+                    for channel in 0..4 {
+                        acc[channel] += (up[channel] + down[channel]) * weight;
+                    }
+                }
+            }
+            pixels[idx] = Premultiplied::new(
                 clamp255(acc[0]),
                 clamp255(acc[1]),
                 clamp255(acc[2]),
                 clamp255(acc[3]),
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------
+// AVX2 kernels (x86_64, runtime-detected). Every kernel preserves
+// the scalar accumulation order and grouping exactly (separate
+// mul+add, no FMA), so results are bit-identical to the scalar
+// reference paths. Interior blocks are 8 pixels wide; edges and
+// tails fall back to the same scalar formulas inline.
+// ---------------------------------------------------------------------
+
+/// Horizontal convolution over an edge-replicated padded
+/// source (`pw = width + 2*radius`): every output pixel is a
+/// full interior tap set, so no clamping is needed. Exact
+/// same values/order as the clamped reference.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn hconv_padded_avx2<const GROUPED: bool>(
+    src: &[f32],
+    dst: &mut [f32],
+    pw: usize,
+    width: usize,
+    height: usize,
+    kernel: &[f32],
+    radius: usize,
+) {
+    use std::arch::x86_64::*;
+    unsafe {
+        for y in 0..height {
+            let prow = y * pw;
+            let row = y * width;
+            let mut x = 0usize;
+            while x + 8 <= width {
+                let cx = prow + x + radius;
+                let mut acc = _mm256_mul_ps(
+                    _mm256_loadu_ps(src.as_ptr().add(cx)),
+                    _mm256_set1_ps(kernel[0]),
+                );
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let wl = _mm256_set1_ps(weight);
+                    let l = _mm256_loadu_ps(src.as_ptr().add(cx - i));
+                    let r = _mm256_loadu_ps(src.as_ptr().add(cx + i));
+                    acc = if GROUPED {
+                        _mm256_add_ps(acc, _mm256_mul_ps(wl, _mm256_add_ps(l, r)))
+                    } else {
+                        _mm256_add_ps(
+                            _mm256_add_ps(acc, _mm256_mul_ps(wl, l)),
+                            _mm256_mul_ps(wl, r),
+                        )
+                    };
+                }
+                _mm256_storeu_ps(dst.as_mut_ptr().add(row + x), acc);
+                x += 8;
+            }
+            while x < width {
+                let cx = prow + x + radius;
+                let mut acc = src[cx] * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let l = src[cx - i];
+                    let r = src[cx + i];
+                    if GROUPED {
+                        acc += weight * (l + r);
+                    } else {
+                        acc += l * weight;
+                        acc += r * weight;
+                    }
+                }
+                dst[row + x] = acc;
+                x += 1;
+            }
+        }
+    }
+}
+
+/// Vertical convolution over an edge-replicated padded source
+/// (`ph = height + 2*radius` rows of `width`): see
+/// `hconv_padded_avx2`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn vconv_padded_avx2<const GROUPED: bool>(
+    src: &[f32],
+    dst: &mut [f32],
+    width: usize,
+    height: usize,
+    kernel: &[f32],
+    radius: usize,
+) {
+    use std::arch::x86_64::*;
+    unsafe {
+        for y in 0..height {
+            let prow = (y + radius) * width;
+            let row = y * width;
+            let mut x = 0usize;
+            while x + 8 <= width {
+                let cx = prow + x;
+                let mut acc = _mm256_mul_ps(
+                    _mm256_loadu_ps(src.as_ptr().add(cx)),
+                    _mm256_set1_ps(kernel[0]),
+                );
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let wl = _mm256_set1_ps(weight);
+                    let up = _mm256_loadu_ps(src.as_ptr().add(cx - i * width));
+                    let down = _mm256_loadu_ps(src.as_ptr().add(cx + i * width));
+                    acc = if GROUPED {
+                        _mm256_add_ps(acc, _mm256_mul_ps(wl, _mm256_add_ps(up, down)))
+                    } else {
+                        _mm256_add_ps(
+                            _mm256_add_ps(acc, _mm256_mul_ps(wl, up)),
+                            _mm256_mul_ps(wl, down),
+                        )
+                    };
+                }
+                _mm256_storeu_ps(dst.as_mut_ptr().add(row + x), acc);
+                x += 8;
+            }
+            while x < width {
+                let cx = prow + x;
+                let mut acc = src[cx] * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let up = src[cx - i * width];
+                    let down = src[cx + i * width];
+                    if GROUPED {
+                        acc += weight * (up + down);
+                    } else {
+                        acc += up * weight;
+                        acc += down * weight;
+                    }
+                }
+                dst[row + x] = acc;
+                x += 1;
+            }
+        }
+    }
+}
+
+/// Builds an edge-replicated horizontally padded copy of one
+/// plane into `pad` (row stride `width + 2*radius`).
+#[cfg(target_arch = "x86_64")]
+fn pad_h(src: &[f32], pad: &mut [f32], width: usize, height: usize, radius: usize) {
+    let pw = width + 2 * radius;
+    for y in 0..height {
+        let srow = y * width;
+        let prow = y * pw;
+        pad[prow + radius..prow + radius + width].copy_from_slice(&src[srow..srow + width]);
+        pad[prow..prow + radius].fill(src[srow]);
+        pad[prow + radius + width..prow + pw].fill(src[srow + width - 1]);
+    }
+}
+
+/// Builds an edge-replicated vertically padded copy of one
+/// plane into `pad` (row stride `width`, `height + 2*radius`
+/// rows).
+#[cfg(target_arch = "x86_64")]
+fn pad_v(src: &[f32], pad: &mut [f32], width: usize, height: usize, radius: usize) {
+    for yy in 0..height + 2 * radius {
+        let sy = yy.saturating_sub(radius).min(height - 1);
+        pad[yy * width..(yy + 1) * width].copy_from_slice(&src[sy * width..(sy + 1) * width]);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blur_alpha_avx2(
+    values: &mut [f32],
+    width: usize,
+    height: usize,
+    sigma: f32,
+    tmp: &mut Vec<f32>,
+) {
+    if width == 0 || height == 0 || values.len() < width * height {
+        return;
+    }
+    let kernel = gaussian_kernel(sigma);
+    let radius = kernel.len() - 1;
+    if radius == 0 {
+        return;
+    }
+    // SAFETY: AVX2 detected by the dispatcher; padded buffers
+    // are sized exactly and indices stay within them.
+    unsafe {
+        ensure_len_f32(tmp, (width + 2 * radius) * height);
+        pad_h(values, tmp, width, height, radius);
+        hconv_padded_avx2::<true>(tmp, values, width + 2 * radius, width, height, &kernel, radius);
+        ensure_len_f32(tmp, width * (height + 2 * radius));
+        pad_v(values, tmp, width, height, radius);
+        vconv_padded_avx2::<true>(tmp, values, width, height, &kernel, radius);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn gaussian_blur_planar_avx2(
+    surface: &mut RgbaSurface,
+    sigma: f32,
+    scratch: &mut BlurScratch,
+) {
+    use std::arch::x86_64::*;
+    unsafe {
+    let (width, height) = surface.pixel_dimensions();
+    if width == 0 || height == 0 {
+        return;
+    }
+    let kernel = gaussian_kernel(sigma);
+    let radius = kernel.len() - 1;
+    if radius == 0 {
+        return;
+    }
+    let plane = width * height;
+    ensure_len_f32(&mut scratch.planes_a, plane * 4);
+    ensure_len_f32(&mut scratch.planes_b, plane * 4);
+    // Deinterleave surface pixels into four f32 planes.
+    for (i, p) in surface.pixels().iter().enumerate() {
+        scratch.planes_a[i] = f32::from(p.r);
+        scratch.planes_a[plane + i] = f32::from(p.g);
+        scratch.planes_a[2 * plane + i] = f32::from(p.b);
+        scratch.planes_a[3 * plane + i] = f32::from(p.a);
+    }
+    // Horizontal pass per channel over edge-replicated
+    // padded planes (separate left/right taps: GROUPED=false
+    // matches the scalar surface reference order).
+    let pw = width + 2 * radius;
+    ensure_len_f32(&mut scratch.planes_pad, 4 * pw * height);
+    for (src_c, pad_c) in scratch
+        .planes_a
+        .chunks(plane)
+        .zip(scratch.planes_pad.chunks_mut(pw * height))
+    {
+        pad_h(src_c, pad_c, width, height, radius);
+    }
+    for (pad_c, dst_c) in scratch
+        .planes_pad
+        .chunks(pw * height)
+        .zip(scratch.planes_b.chunks_mut(plane))
+    {
+        hconv_padded_avx2::<false>(pad_c, dst_c, pw, width, height, &kernel, radius);
+    }
+    // Vertical pass: pad all four planes, then convolute with
+    // scalar finalize (identical rounding via clamp255 and
+    // the Premultiplied::new alpha clamp, vectorized in the
+    // tap loop and the pack).
+    let ph = height + 2 * radius;
+    let plane_p = width * ph;
+    ensure_len_f32(&mut scratch.planes_pad, 4 * plane_p);
+    for (src_c, pad_c) in scratch
+        .planes_b
+        .chunks(plane)
+        .zip(scratch.planes_pad.chunks_mut(plane_p))
+    {
+        pad_v(src_c, pad_c, width, height, radius);
+    }
+    let (b_rgb, b_alpha) = scratch.planes_pad.split_at_mut(plane_p * 3);
+    let (b_rg, b_b) = b_rgb.split_at_mut(plane_p * 2);
+    let (b_r, b_g) = b_rg.split_at_mut(plane_p);
+    let planes: [&[f32]; 4] = [b_r, b_g, b_b, b_alpha];
+    let clamp255 = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+    let pixels = surface.pixels_mut();
+    for y in 0..height {
+        let prow = (y + radius) * width;
+        let row = y * width;
+        let mut x = 0usize;
+        while x + 8 <= width {
+            let mut accs = [_mm256_setzero_ps(); 4];
+            for c in 0..4 {
+                accs[c] = _mm256_mul_ps(
+                    _mm256_loadu_ps(planes[c].as_ptr().add(prow + x)),
+                    _mm256_set1_ps(kernel[0]),
+                );
+            }
+            for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                let wl = _mm256_set1_ps(weight);
+                for c in 0..4 {
+                    let up = _mm256_loadu_ps(planes[c].as_ptr().add(prow + x - i * width));
+                    let down = _mm256_loadu_ps(planes[c].as_ptr().add(prow + x + i * width));
+                    accs[c] = _mm256_add_ps(
+                        accs[c],
+                        _mm256_mul_ps(wl, _mm256_add_ps(up, down)),
+                    );
+                }
+            }
+            // Round half-away (acc >= 0: positive weights over
+            // u8-sourced values) via +0.5 and truncation, clamp
+            // rgb to alpha in the i32 domain (mirrors
+            // `Premultiplied::new`), saturating-pack to RGBA
+            // bytes and interleave into pixel order with one
+            // per-lane shuffle. Bit-identical to the scalar
+            // finalize (verified by the equivalence tests).
+            let half = _mm256_set1_ps(0.5);
+            let mut ir = [_mm256_setzero_si256(); 4];
+            for c in 0..4 {
+                ir[c] = _mm256_cvttps_epi32(_mm256_add_ps(accs[c], half));
+            }
+            ir[0] = _mm256_min_epi32(ir[0], ir[3]);
+            ir[1] = _mm256_min_epi32(ir[1], ir[3]);
+            ir[2] = _mm256_min_epi32(ir[2], ir[3]);
+            let packed_x = _mm256_packus_epi32(ir[0], ir[1]);
+            let packed_y = _mm256_packus_epi32(ir[2], ir[3]);
+            let channels = _mm256_packus_epi16(packed_x, packed_y);
+            let interleave = _mm256_setr_epi8(
+                0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
+                0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
+            );
+            let px = _mm256_shuffle_epi8(channels, interleave);
+            _mm256_storeu_si256(
+                pixels.as_mut_ptr().add(row + x) as *mut __m256i,
+                px,
+            );
+            x += 8;
+        }
+        while x < width {
+            let idx = prow + x;
+            let mut acc = [
+                planes[0][idx] * kernel[0],
+                planes[1][idx] * kernel[0],
+                planes[2][idx] * kernel[0],
+                planes[3][idx] * kernel[0],
+            ];
+            for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                let up = idx - i * width;
+                let down = idx + i * width;
+                for c in 0..4 {
+                    acc[c] += (planes[c][up] + planes[c][down]) * weight;
+                }
+            }
+            pixels[row + x] = Premultiplied::new(
+                clamp255(acc[0]),
+                clamp255(acc[1]),
+                clamp255(acc[2]),
+                clamp255(acc[3]),
+            );
+            x += 1;
+        }
+    }
     }
 }
 
@@ -185,9 +693,9 @@ mod tests {
     fn sigma_zero_and_non_finite_are_identity() {
         let mut surface = solid(5, 5, ColorA::new(200, 100, 50, 128));
         let before = surface.pixels().to_vec();
-        gaussian_blur(&mut surface, 0.0);
-        gaussian_blur(&mut surface, f32::NAN);
-        gaussian_blur(&mut surface, f32::INFINITY);
+        gaussian_blur_scratch(&mut surface, 0.0, &mut BlurScratch::new());
+        gaussian_blur_scratch(&mut surface, f32::NAN, &mut BlurScratch::new());
+        gaussian_blur_scratch(&mut surface, f32::INFINITY, &mut BlurScratch::new());
         assert_eq!(surface.pixels(), before.as_slice());
     }
 
@@ -195,7 +703,7 @@ mod tests {
     fn uniform_image_is_unchanged_by_blur() {
         // Energy conservation: a flat field blurs to itself.
         let mut surface = solid(16, 16, ColorA::new(90, 160, 220, 200));
-        gaussian_blur(&mut surface, 3.0);
+        gaussian_blur_scratch(&mut surface, 3.0, &mut BlurScratch::new());
         for pixel in surface.pixels() {
             let straight = pixel.to_color_a();
             assert!((i32::from(straight.r) - 90).abs() <= 1, "{pixel:?}");
@@ -210,7 +718,7 @@ mod tests {
         // and no channel exceeds its alpha (premultiplied sanity).
         let mut surface = RgbaSurface::new_transparent_physical(9, 9).unwrap();
         surface.set_premult(4, 4, Premultiplied::from_rgb(crate::Color(255, 255, 255)));
-        gaussian_blur(&mut surface, 1.5);
+        gaussian_blur_scratch(&mut surface, 1.5, &mut BlurScratch::new());
         let center = surface.premult_at(4, 4);
         // 2-D center weight is kernel[0]^2 (~0.27^2 for sigma
         // 1.5), so alpha lands near 18: spread, but not flat.
@@ -233,10 +741,69 @@ mod tests {
         assert_eq!(surface.premult_at(0, 0), Premultiplied::TRANSPARENT);
     }
 
+    /// Deterministic pseudo-random surface (LCG) in valid
+    /// premultiplied form (channels clamped to alpha).
+    fn noisy(width: usize, height: usize, seed: u32) -> RgbaSurface {
+        let mut surface = RgbaSurface::new_transparent_physical(width, height).unwrap();
+        let mut state = seed;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        for pixel in surface.pixels_mut() {
+            let a = next();
+            *pixel = Premultiplied::new(next(), next(), next(), a);
+        }
+        surface
+    }
+
+    #[test]
+    fn dispatched_blur_matches_scalar_reference_exactly() {
+        // On AVX2 machines this compares SIMD vs scalar output
+        // byte-for-byte; elsewhere it compares the scalar path
+        // against itself (still a regression pin).
+        for (w, h) in [(1usize, 1usize), (3, 2), (7, 5), (16, 16), (31, 17), (64, 48)] {
+            for sigma in [0.5f32, 1.5, 3.0, 10.0] {
+                let mut via_dispatch = noisy(w, h, 0xC0FFEE);
+                let mut via_scalar = noisy(w, h, 0xC0FFEE);
+                gaussian_blur_scratch(&mut via_dispatch, sigma, &mut BlurScratch::new());
+                gaussian_blur_scalar_aos(&mut via_scalar, sigma, &mut Vec::new());
+                assert_eq!(
+                    via_dispatch.pixels(),
+                    via_scalar.pixels(),
+                    "gaussian {w}x{h} sigma={sigma}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dispatched_blur_alpha_matches_scalar_reference_exactly() {
+        for (w, h) in [(1usize, 1usize), (5, 3), (16, 16), (33, 19)] {
+            for sigma in [0.7f32, 2.5, 10.0] {
+                let mut state = 0xBEE5u32;
+                let base: Vec<f32> = (0..w * h)
+                    .map(|_| {
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        (state >> 24) as f32 / 255.0
+                    })
+                    .collect();
+                let mut via_dispatch = base.clone();
+                let mut via_scalar = base;
+                blur_alpha_scratch(&mut via_dispatch, w, h, sigma, &mut Vec::new());
+                blur_alpha_scalar(&mut via_scalar, w, h, sigma, &mut Vec::new());
+                let db: Vec<u32> = via_dispatch.iter().map(|v| v.to_bits()).collect();
+                let sb: Vec<u32> = via_scalar.iter().map(|v| v.to_bits()).collect();
+                assert_eq!(db, sb, "blur_alpha {w}x{h} sigma={sigma}");
+            }
+        }
+    }
+
     #[test]
     fn blur_alpha_preserves_flat_field() {
         let mut values = vec![0.5f32; 8 * 8];
-        blur_alpha(&mut values, 8, 8, 2.0);
+        blur_alpha_scratch(&mut values, 8, 8, 2.0, &mut Vec::new());
         assert!(values.iter().all(|v| (v - 0.5).abs() < 1e-5));
     }
 }
+
