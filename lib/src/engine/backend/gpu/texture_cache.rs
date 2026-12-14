@@ -167,6 +167,41 @@ impl TextureCache {
         }
     }
 
+    /// Retires least-recently-used entries until admitting a
+    /// whole batch (`incoming_count` textures,
+    /// `incoming_bytes` total) respects both caps
+    /// (KPA-07B batched uploads): the batch is admitted
+    /// against the caps as a unit, so a frame uploading many
+    /// textures neither exceeds the byte bound nor finds its
+    /// just-uploaded textures evicted by later batch items.
+    /// If the batch alone exceeds a cap, everything else is
+    /// retired and the batch is admitted anyway (its working
+    /// set cannot be represented under the caps); the next
+    /// uploads trim back down.
+    pub(crate) fn retire_for_batch(
+        &mut self,
+        incoming_count: usize,
+        incoming_bytes: usize,
+        frame: u64,
+    ) {
+        loop {
+            let over_count = self.entries.len() + incoming_count > self.max_entries;
+            let over_bytes = self.bytes + incoming_bytes > self.max_bytes;
+            if !over_count && !over_bytes {
+                break;
+            }
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, texture)| texture.last_used)
+                .map(|(key, _)| *key);
+            let Some(victim) = victim else { break };
+            let texture = self.entries.remove(&victim).expect("victim present");
+            self.bytes -= texture.bytes;
+            self.retired.push((frame + 3, texture));
+        }
+    }
+
     /// Takes every retired texture regardless of frame
     /// (caller idles the device first, then frees sets).
     pub(crate) fn take_all_retired(&mut self) -> Vec<GpuTexture> {
@@ -230,6 +265,32 @@ mod tests {
         let ready = cache.take_ready(13);
         assert_eq!(ready.len(), 2, "both retired at frame+3 = 13");
         assert!(cache.take_ready(99).is_empty());
+    }
+
+    #[test]
+    fn retire_for_batch_admits_the_batch_as_a_unit() {
+        let mut cache = TextureCache::with_limits(4, 1000);
+        let k1 = (1usize, 12usize, 2u32, 2u32);
+        let k2 = (2usize, 12usize, 2u32, 2u32);
+        cache.insert(k1, fake_texture(400, 1));
+        cache.insert(k2, fake_texture(400, 2));
+        // Batch of 3 textures / 600 B: over count (2+3 > 4)
+        // and bytes (800+600 > 1000) — retire the LRU
+        // resident (k1); the batch then fits exactly
+        // alongside k2 (1+3 = 4 entries, 400+600 = 1000 B).
+        cache.retire_for_batch(3, 600, 10);
+        assert!(!cache.peek(&k1), "LRU resident retired for the batch");
+        assert!(cache.peek(&k2));
+        assert_eq!(cache.bytes(), 400);
+        assert_eq!(cache.retired.len(), 1);
+        // A batch that fits retires nothing.
+        cache.retire_for_batch(2, 100, 11);
+        assert_eq!(cache.retired.len(), 1);
+        // A batch larger than the caps retires everything
+        // resident and is still admitted whole.
+        cache.insert(k1, fake_texture(10, 12));
+        cache.retire_for_batch(9, 5000, 12);
+        assert!(cache.entries.is_empty());
     }
 
     #[test]

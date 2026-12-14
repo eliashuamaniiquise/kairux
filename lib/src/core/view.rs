@@ -548,6 +548,12 @@ impl std::hash::Hasher for FxHasher {
         for chunk in bytes.chunks(8) {
             let mut buf = [0u8; 8];
             buf[..chunk.len()].copy_from_slice(chunk);
+            if chunk.len() < 8 {
+                // Length sentinel (KPA-07B review): without it,
+                // trailing zero bytes pad to the same word, so
+                // e.g. "a" and "a\0" hashed identically.
+                buf[chunk.len()] = 1;
+            }
             self.add(u64::from_le_bytes(buf));
         }
     }
@@ -1969,6 +1975,20 @@ mod subtree_hash_tests {
         let (a_children, c_children) = (child_hashes(&a), child_hashes(&c));
         assert_eq!(a_children[0], c_children[0], "unchanged sibling keeps its hash");
         assert_ne!(a_children[1], c_children[1], "changed subtree rehashes");
+    }
+
+    #[test]
+    fn trailing_nul_texts_hash_differently() {
+        // KPA-07B hasher review: byte-slice hashing must mix
+        // the length, or texts differing only by trailing
+        // NULs collide into the same layout identity and
+        // could reuse each other's skeletons.
+        let a = Text::new("a").build();
+        let b = Text::new("a\0").build();
+        assert_ne!(a.layout_hash(), b.layout_hash());
+        let c = Text::new("a\0\0").build();
+        assert_ne!(a.layout_hash(), c.layout_hash());
+        assert_ne!(b.layout_hash(), c.layout_hash());
     }
 
     #[test]

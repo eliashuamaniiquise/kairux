@@ -206,6 +206,14 @@ pub(crate) struct GpuBackend {
     /// record phases skip non-kept commands instead of the
     /// frame cloning a filtered command subset.
     partial_keep: Option<Vec<u32>>,
+    /// Ordered cursor into `partial_keep` (KPA-07B): every
+    /// prepare/record phase traverses command indices in
+    /// ascending order, so membership is answered by advancing
+    /// a cursor instead of binary-searching per command.
+    /// `partial_last` is the last queried index (`None` at the
+    /// start of a traversal); a smaller query resets the cursor.
+    partial_cursor: usize,
+    partial_last: Option<u32>,
     framebuffers_off: [VkFramebuffer; 3],
     passes_off: GpuRenderPasses,
     passes_present: Option<GpuRenderPasses>,
@@ -338,6 +346,12 @@ pub(crate) struct GpuBackend {
     image_vertices: Vec<f32>,
     image_indices: Vec<u32>,
     staging_scratch: Vec<u8>,
+    /// Reusable synchronous staging buffer (KPA-07B): grown
+    /// to the largest batch seen, never shrunk, and only
+    /// refilled after the previous upload's submit+wait
+    /// completed, so its regions are never overwritten while
+    /// GPU execution still references them.
+    staging_buffer: Option<GpuBuffer>,
     frame_no: u64,
     /// Aggregate cache/pool ceilings (05E.0 budget).
     budget: self::budget::MemoryBudget,
@@ -347,11 +361,65 @@ pub(crate) struct GpuBackend {
 impl GpuBackend {
     /// Whether command `idx` belongs to the in-flight partial
     /// frame's kept set (always true outside partial frames).
-    fn partial_keeps(&self, idx: usize) -> bool {
-        match &self.partial_keep {
-            None => true,
-            Some(kept) => kept.binary_search(&(idx as u32)).is_ok(),
+    fn partial_keeps(&mut self, idx: usize) -> bool {
+        if self.partial_keep.is_none() {
+            return true;
         }
+        let target = idx as u32;
+        // A smaller index than the previous query means a new
+        // traversal started (phases run back to back); restart
+        // the cursor. Within a traversal queries only advance.
+        if matches!(self.partial_last, Some(last) if target < last) {
+            self.partial_cursor = 0;
+        }
+        self.partial_last = Some(target);
+        loop {
+            let kept = self.partial_keep.as_ref().expect("checked above");
+            match kept.get(self.partial_cursor) {
+                Some(&next) if next < target => self.partial_cursor += 1,
+                Some(&next) => return next == target,
+                None => return false,
+            }
+        }
+    }
+
+    /// Ensures the reusable staging buffer holds
+    /// `staging_scratch` and returns its handle. Grows the
+    /// buffer only when the batch exceeds its capacity.
+    /// Contract: every caller submits and fence-waits its
+    /// transfer before returning (prepare-phase uploads on
+    /// `self.commands`), so no pending GPU work can still
+    /// reference the previous contents when this refills.
+    /// Memory is host-visible + host-coherent (the existing
+    /// staging memory type), so no flush/invalidate ranges
+    /// are required.
+    fn refill_staging(&mut self) -> GpuResult<VkBuffer> {
+        let needed = self.staging_scratch.len().max(1) as VkDeviceSize;
+        if self
+            .staging_buffer
+            .as_ref()
+            .is_none_or(|buffer| buffer.size < needed)
+        {
+            self.staging_buffer = Some(GpuBuffer::create(
+                &self.ctx,
+                needed,
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            )?);
+        }
+        let buffer = self.staging_buffer.as_mut().expect("just ensured");
+        let mapped = buffer.map(&self.ctx)?;
+        // SAFETY: scratch length <= buffer size (ensured
+        // above); the mapped range is the whole allocation.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.staging_scratch.as_ptr(),
+                mapped,
+                self.staging_scratch.len(),
+            );
+        }
+        buffer.unmap(&self.ctx);
+        Ok(buffer.buffer)
     }
 
     pub(crate) fn new(
@@ -403,6 +471,8 @@ impl GpuBackend {
             present_offset: (0, 0),
             partial_logical_clip: None,
             partial_keep: None,
+            partial_cursor: 0,
+            partial_last: None,
             framebuffers_off: [VK_NULL_HANDLE; 3],
             depth_image: None,
             passes_off,
@@ -525,6 +595,7 @@ impl GpuBackend {
             image_vertices: Vec::new(),
             image_indices: Vec::new(),
             staging_scratch: Vec::new(),
+            staging_buffer: None,
             frame_no: 0,
             budget,
             ctx,
@@ -1249,8 +1320,12 @@ impl RenderBackend for GpuBackend {
         });
         self.partial_logical_clip = bbox;
         self.partial_keep = keep.map(<[u32]>::to_vec);
+        self.partial_cursor = 0;
+        self.partial_last = None;
         let result = self.execute_present(commands, fonts);
         self.partial_keep = None;
+        self.partial_cursor = 0;
+        self.partial_last = None;
         self.partial_logical_clip = None;
         match result {
             Ok(()) => Ok(()),
@@ -2296,6 +2371,15 @@ impl GpuBackend {
     }
 
     fn prepare_textures(&mut self, commands: &[DrawCommand]) -> GpuResult<()> {
+        // Collect misses first (deduplicated by identity):
+        // the batch transfers in one staging submit below
+        // instead of one create+submit+fence per texture
+        // (KPA-07B). Cache residency policy is unchanged:
+        // the batch is admitted against the caps as a unit
+        // (`retire_for_batch`) and retired textures keep
+        // their frame+3 deferred destruction.
+        let mut pending: Vec<(TextureKey, crate::widgets::RgbImage)> = Vec::new();
+        let mut seen: std::collections::HashSet<TextureKey> = std::collections::HashSet::new();
         for (idx, command) in commands.iter().enumerate() {
             if !self.partial_keeps(idx) {
                 continue;
@@ -2304,11 +2388,174 @@ impl GpuBackend {
                 let key = texture_key(image);
                 if self.texture_cache.peek(&key) {
                     self.texture_cache.get_mut(&key, self.frame_no);
-                } else {
-                    self.upload_texture(image)?;
+                } else if seen.insert(key) {
+                    pending.push((key, *image));
                 }
             }
         }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let total_bytes: usize = pending
+            .iter()
+            .map(|(_, image)| image.width * image.height * 4)
+            .sum();
+        self.texture_cache
+            .retire_for_batch(pending.len(), total_bytes, self.frame_no);
+        self.process_retired_textures();
+
+        // Expand RGB -> RGBA into the reusable scratch and
+        // create every target before the single transfer.
+        struct Job {
+            key: TextureKey,
+            image: GpuImage,
+            offset: u64,
+            width: u32,
+            height: u32,
+            bytes: usize,
+        }
+        self.staging_scratch.clear();
+        let mut jobs: Vec<Job> = Vec::with_capacity(pending.len());
+        for &(key, image) in &pending {
+            let (width, height) = (image.width as u32, image.height as u32);
+            let bytes = image.width * image.height * 4;
+            let offset = self.staging_scratch.len() as u64;
+            for px in image.pixels.as_chunks::<3>().0 {
+                self.staging_scratch
+                    .extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            let gpu_image = GpuImage::create_texture(&self.ctx, width, height)?;
+            jobs.push(Job {
+                key,
+                image: gpu_image,
+                offset,
+                width,
+                height,
+                bytes,
+            });
+        }
+        let staging_buffer = self.refill_staging()?;
+
+        // One transfer submit for the whole batch on the
+        // offscreen command resources (idle here: prepare
+        // runs after the previous frame's fence wait, and
+        // the wait below completes before any refill).
+        unsafe {
+            self.commands.wait_previous(&self.ctx)?;
+            self.commands.begin(&self.ctx)?;
+            let cmd = self.commands.buffer;
+            let lib = &self.ctx.lib;
+            let barrier_fn = lib.dev(&lib.cmd_pipeline_barrier, "vkCmdPipelineBarrier")?;
+            for job in &jobs {
+                let range = VkImageSubresourceRange {
+                    aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                };
+                let barrier_to_dst = VkImageMemoryBarrier {
+                    s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    p_next: std::ptr::null(),
+                    src_access_mask: 0,
+                    dst_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
+                    old_layout: VK_IMAGE_LAYOUT_UNDEFINED,
+                    new_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    src_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+                    dst_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
+                    image: job.image.image,
+                    subresource_range: range,
+                };
+                barrier_fn(
+                    cmd,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    1,
+                    &barrier_to_dst,
+                );
+                let copy = VkBufferImageCopy {
+                    buffer_offset: job.offset,
+                    buffer_row_length: 0,
+                    buffer_image_height: 0,
+                    image_subresource: VkImageSubresourceLayers {
+                        aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    },
+                    image_offset: VkOffset3D { x: 0, y: 0, z: 0 },
+                    image_extent: VkExtent3D {
+                        width: job.width,
+                        height: job.height,
+                        depth: 1,
+                    },
+                };
+                lib.dev(&lib.cmd_copy_buffer_to_image, "vkCmdCopyBufferToImage")?(
+                    cmd,
+                    staging_buffer,
+                    job.image.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    1,
+                    &copy,
+                );
+                let barrier_to_read = VkImageMemoryBarrier {
+                    dst_access_mask: VK_ACCESS_SHADER_READ_BIT,
+                    old_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    new_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    ..barrier_to_dst
+                };
+                barrier_fn(
+                    cmd,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    1,
+                    &barrier_to_read,
+                );
+            }
+            self.commands.submit(&self.ctx)?;
+            self.commands.wait_previous(&self.ctx)?;
+        }
+
+        // Descriptor sets for every uploaded texture (plain
+        // + stencil pipeline layouts), then cache insertion.
+        for job in jobs {
+            let set = {
+                let layout = self
+                    .image_pipeline
+                    .as_ref()
+                    .expect("created in new")
+                    .set_layout;
+                self.alloc_sampler_set(layout, job.image.view)?
+            };
+            let set_stencil = match self.image_stencil_pipeline.as_ref() {
+                Some(pipe) => {
+                    let layout = pipe.set_layout;
+                    self.alloc_sampler_set(layout, job.image.view)?
+                }
+                None => VK_NULL_HANDLE,
+            };
+            self.texture_cache.insert(
+                job.key,
+                GpuTexture {
+                    image: job.image,
+                    set,
+                    set_stencil,
+                    bytes: job.bytes,
+                    last_used: self.frame_no,
+                },
+            );
+        }
+        self.refresh_memory_stat();
         Ok(())
     }
 
@@ -2373,164 +2620,6 @@ impl GpuBackend {
                 "vkUpdateDescriptorSets",
             )?(self.ctx.device, 1, &write, 0, std::ptr::null());
         }
-        Ok(set)
-    }
-
-    /// Uploads one static RGB image as a GPU texture
-    /// (synchronous staging transfer; called only from the
-    /// prepare phase after the previous frame's fence wait).
-    fn upload_texture(&mut self, image: &crate::widgets::RgbImage) -> GpuResult<VkDescriptorSet> {
-        let key = texture_key(image);
-        if let Some(texture) = self.texture_cache.get_mut(&key, self.frame_no) {
-            return Ok(texture.set);
-        }
-        let (width, height) = (image.width as u32, image.height as u32);
-        let bytes = (width as usize) * (height as usize) * 4;
-        self.texture_cache.retire_to_fit(bytes, &key, self.frame_no);
-        self.process_retired_textures();
-
-        // Expand RGB -> RGBA into the reusable scratch.
-        self.staging_scratch.clear();
-        self.staging_scratch.reserve(image.width * image.height * 4);
-        for px in image.pixels.as_chunks::<3>().0 {
-            self.staging_scratch
-                .extend_from_slice(&[px[0], px[1], px[2], 255]);
-        }
-        let mut staging = GpuBuffer::create(
-            &self.ctx,
-            self.staging_scratch.len() as VkDeviceSize,
-            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-        )?;
-        {
-            let mapped = staging.map(&self.ctx)?;
-            // SAFETY: scratch length == staging buffer size.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    self.staging_scratch.as_ptr(),
-                    mapped,
-                    self.staging_scratch.len(),
-                );
-            }
-            staging.unmap(&self.ctx);
-        }
-        let gpu_image = GpuImage::create_texture(&self.ctx, width, height)?;
-
-        // Transfer submit on the offscreen command resources
-        // (idle here: prepare runs after the fence wait).
-        unsafe {
-            self.commands.wait_previous(&self.ctx)?;
-            self.commands.begin(&self.ctx)?;
-            let cmd = self.commands.buffer;
-            let lib = &self.ctx.lib;
-            let range = VkImageSubresourceRange {
-                aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            };
-            let barrier_to_dst = VkImageMemoryBarrier {
-                s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                p_next: std::ptr::null(),
-                src_access_mask: 0,
-                dst_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
-                old_layout: VK_IMAGE_LAYOUT_UNDEFINED,
-                new_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                src_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
-                dst_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
-                image: gpu_image.image,
-                subresource_range: range,
-            };
-            let barrier_fn = lib.dev(&lib.cmd_pipeline_barrier, "vkCmdPipelineBarrier")?;
-            barrier_fn(
-                cmd,
-                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0,
-                0,
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                1,
-                &barrier_to_dst,
-            );
-            let copy = VkBufferImageCopy {
-                buffer_offset: 0,
-                buffer_row_length: 0,
-                buffer_image_height: 0,
-                image_subresource: VkImageSubresourceLayers {
-                    aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                },
-                image_offset: VkOffset3D { x: 0, y: 0, z: 0 },
-                image_extent: VkExtent3D {
-                    width,
-                    height,
-                    depth: 1,
-                },
-            };
-            lib.dev(&lib.cmd_copy_buffer_to_image, "vkCmdCopyBufferToImage")?(
-                cmd,
-                staging.buffer,
-                gpu_image.image,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                1,
-                &copy,
-            );
-            let barrier_to_read = VkImageMemoryBarrier {
-                dst_access_mask: VK_ACCESS_SHADER_READ_BIT,
-                old_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                new_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                ..barrier_to_dst
-            };
-            barrier_fn(
-                cmd,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                0,
-                0,
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                1,
-                &barrier_to_read,
-            );
-            self.commands.submit(&self.ctx)?;
-            self.commands.wait_previous(&self.ctx)?;
-        }
-        drop(staging);
-
-        // Descriptor sets for the texture (plain + stencil
-        // pipeline layouts).
-        let set = {
-            let layout = self
-                .image_pipeline
-                .as_ref()
-                .expect("created in new")
-                .set_layout;
-            self.alloc_sampler_set(layout, gpu_image.view)?
-        };
-        let set_stencil = match self.image_stencil_pipeline.as_ref() {
-            Some(pipe) => {
-                let layout = pipe.set_layout;
-                self.alloc_sampler_set(layout, gpu_image.view)?
-            }
-            None => VK_NULL_HANDLE,
-        };
-        self.texture_cache.insert(
-            key,
-            GpuTexture {
-                image: gpu_image,
-                set,
-                set_stencil,
-                bytes,
-                last_used: self.frame_no,
-            },
-        );
-        self.refresh_memory_stat();
         Ok(set)
     }
 
@@ -2874,24 +2963,7 @@ impl GpuBackend {
             self.staging_scratch
                 .extend_from_slice(pending[idx].1.coverage());
         }
-        let mut staging = GpuBuffer::create(
-            &self.ctx,
-            self.staging_scratch.len().max(1) as VkDeviceSize,
-            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-        )?;
-        {
-            let mapped = staging.map(&self.ctx)?;
-            // SAFETY: scratch length == staging buffer size.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    self.staging_scratch.as_ptr(),
-                    mapped,
-                    self.staging_scratch.len(),
-                );
-            }
-            staging.unmap(&self.ctx);
-        }
+        let staging_buffer = self.refill_staging()?;
         // SAFETY: own command resources; pages' layouts are
         // tracked by the atlas; copies stay inside regions.
         unsafe {
@@ -2971,7 +3043,7 @@ impl GpuBackend {
                     };
                     lib.dev(&lib.cmd_copy_buffer_to_image, "vkCmdCopyBufferToImage")?(
                         cmd,
-                        staging.buffer,
+                        staging_buffer,
                         page.image,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         1,
@@ -3000,7 +3072,6 @@ impl GpuBackend {
             self.commands.submit(&self.ctx)?;
             self.commands.wait_previous(&self.ctx)?;
         }
-        drop(staging);
         for &page_idx in &touched {
             self.atlas.mark_uploaded(page_idx);
         }
@@ -3860,12 +3931,17 @@ impl GpuBackend {
         let mut axis_stack: Vec<Clip> = Vec::new();
         let mut layer_depth: usize = 0;
         let full_clip = (0u32, 0u32, self.physical.0 as u32, self.physical.1 as u32);
-        let device_clip = |axis_stack: &[Clip]| -> (u32, u32, u32, u32) {
+        // Copied out so the closure does not borrow `self`
+        // across the loop's `partial_keeps` calls (KPA-07B).
+        let (logical_w, logical_h) = self.logical;
+        let (physical_w, physical_h) = self.physical;
+        let density = self.density;
+        let device_clip = move |axis_stack: &[Clip]| -> (u32, u32, u32, u32) {
             let mut clip = Clip {
                 left: 0,
                 top: 0,
-                right: self.logical.0,
-                bottom: self.logical.1,
+                right: logical_w,
+                bottom: logical_h,
             };
             for entry in axis_stack {
                 clip.left = clip.left.max(entry.left);
@@ -3873,9 +3949,7 @@ impl GpuBackend {
                 clip.right = clip.right.min(entry.right);
                 clip.bottom = clip.bottom.min(entry.bottom);
             }
-            let scaled = clip
-                .scaled_f32(self.density)
-                .clamped(self.physical.0, self.physical.1);
+            let scaled = clip.scaled_f32(density).clamped(physical_w, physical_h);
             (
                 scaled.left as u32,
                 scaled.top as u32,
@@ -4281,24 +4355,7 @@ impl GpuBackend {
             }
         }
         if images.iter().any(Option::is_some) {
-            let mut staging = GpuBuffer::create(
-                &self.ctx,
-                self.staging_scratch.len().max(1) as VkDeviceSize,
-                VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            )?;
-            {
-                let mapped = staging.map(&self.ctx)?;
-                // SAFETY: scratch length == staging buffer size.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.staging_scratch.as_ptr(),
-                        mapped,
-                        self.staging_scratch.len(),
-                    );
-                }
-                staging.unmap(&self.ctx);
-            }
+            let staging_buffer = self.refill_staging()?;
             // Grow coverage buffers BEFORE recording any
             // dispatch/copy (recreating a buffer here
             // would destroy a handle an already-recorded
@@ -4429,7 +4486,7 @@ impl GpuBackend {
                         // compute output buffer (pass 1 above
                         // recorded every dispatch of the chunk).
                         let (src_buffer, src_offset, row_length) = match &item.payload {
-                            ReadyPayload::Cpu(_) => (staging.buffer, offsets[slot], item.w),
+                            ReadyPayload::Cpu(_) => (staging_buffer, offsets[slot], item.w),
                             ReadyPayload::Gpu { .. } => {
                                 let rt = self
                                     .coverage
@@ -4494,7 +4551,6 @@ impl GpuBackend {
             if any_gpu {
                 self.stats.vector_coverage_duration += coverage_started.elapsed();
             }
-            drop(staging);
         }
         // Descriptor sets + cache insertion.
         for (item, image) in ready.into_iter().zip(images) {
