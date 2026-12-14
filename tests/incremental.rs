@@ -218,7 +218,10 @@ fn cpu_partial_matches_full_render_after_mutations() {
     // CPU partial raster is the feature under test: force
     // the CPU backend (Auto may now resolve to GPU, 06F).
     fn cpu_config() -> AppConfig {
-        "width = 320\nheight = 300\ntheme = light\nfont = roboto\nbackend = cpu"
+        // Tall enough that every row (including the moved last
+        // row at step 20) is inside the viewport: off-screen
+        // changes correctly reuse instead of going partial.
+        "width = 320\nheight = 520\ntheme = light\nfont = roboto\nbackend = cpu"
             .parse()
             .unwrap()
     }
