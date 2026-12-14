@@ -689,6 +689,17 @@ fn draw_text_rgba(
 }
 
 impl RenderBackend for CpuBackend {
+    fn release_gpu_caches(&mut self) {
+        // CPU has no GPU caches; pausing is the lifecycle
+        // point to release excess scratch capacity (KPA-09A).
+        self.trim_scratch_caches();
+    }
+
+    fn trim_scratch_caches(&mut self) {
+        self.blur_scratch.trim();
+        self.shadow_scratch.trim();
+    }
+
     fn name(&self) -> &'static str {
         "cpu"
     }

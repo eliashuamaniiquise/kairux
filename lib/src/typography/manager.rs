@@ -230,7 +230,18 @@ impl FontManager {
     /// Registra una fuente después de validar su formato.
     pub fn register(&mut self, font: Font) -> Result<FontId, FontManagerError> {
         FontParser::parse(&font)?;
+        self.register_unvalidated(font)
+    }
 
+    /// Registers without parsing (KPA-09A lazy discovery):
+    /// the font is parsed on first actual use via
+    /// `parsed_font`, so discovery pays only file I/O. A
+    /// malformed face registered this way errors at use time
+    /// (fallback resolution skips it; see layout paths).
+    pub(crate) fn register_unvalidated(
+        &mut self,
+        font: Font,
+    ) -> Result<FontId, FontManagerError> {
         let id = FontId(self.next_id);
 
         self.next_id = self
@@ -381,7 +392,10 @@ impl FontManager {
 
     /// Discovers system TTF fonts in the platform font
     /// directories and registers up to 16 of them (sorted by
-    /// path, parse failures skipped) as the fallback chain.
+    /// path) as the fallback chain. Registration is
+    /// path-only (KPA-09A): bytes load and parse lazily on
+    /// first fallback use; unparseable faces are skipped
+    /// then, exactly as eager registration skipped them here.
     /// Only glyf/sfnt fonts the builtin parser accepts are
     /// usable; nothing is redistributed — fonts stay on the
     /// user's system. Returns how many were registered.
@@ -433,9 +447,17 @@ impl FontManager {
         // oversized faces (full CJK TTCs are .ttc and already
         // excluded by the .ttf filter above).
         const MAX_DISCOVERED_BYTES: u64 = 32 * 1024 * 1024;
+        // KPA-09A: registration is path-only (no reads, no
+        // parsing); bytes and parsed forms load on first
+        // fallback use. The cap stays at 16 because the first
+        // missing-glyph layout parses the probed chain once
+        // (measured ~13 ms worst case, once per process);
+        // raising it multiplies that one-time spike, so a
+        // higher cap waits for lazy per-character resolution.
+        const MAX_DISCOVERED_FONTS: usize = 16;
         let mut registered = 0usize;
         for path in files {
-            if registered >= 16 {
+            if registered >= MAX_DISCOVERED_FONTS {
                 break;
             }
             let Ok(metadata) = std::fs::metadata(&path) else {
@@ -444,15 +466,16 @@ impl FontManager {
             if metadata.len() > MAX_DISCOVERED_BYTES {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
             let stem = path
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let font = Font::new(FontFamily::custom(stem), bytes);
-            if let Ok(id) = self.register(font) {
+            let font = Font::from_path(
+                FontFamily::custom(stem),
+                path,
+                metadata.len() as usize,
+            );
+            if let Ok(id) = self.register_unvalidated(font) {
                 let _ = self.register_fallback(id);
                 registered += 1;
             }

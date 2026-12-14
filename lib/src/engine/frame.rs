@@ -980,6 +980,7 @@ impl Frame {
     /// density, theme, font registration) call this through
     /// the normal invalidation paths; manual use is safe.
     pub fn invalidate_incremental_caches(&mut self) {
+        self.backend.trim_scratch_caches();
         self.layout_cache.clear();
         self.prev_bounds.clear();
         self.prev_retained_commands = 0;

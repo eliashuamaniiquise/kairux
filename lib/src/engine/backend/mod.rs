@@ -227,6 +227,12 @@ pub(super) trait RenderBackend {
     /// caches. Never affects correctness of future frames.
     fn release_gpu_caches(&mut self) {}
 
+    /// Lifecycle trim hook (KPA-09A): backends with large
+    /// reusable scratch (CPU blur/shadow buffers) shrink
+    /// excess capacity here. Called at cache-invalidation
+    /// lifecycle points only, never per frame.
+    fn trim_scratch_caches(&mut self) {}
+
     /// True when the backend keeps the last frame's pixels
     /// available for a ReusePrevious plan (CPU mirror,
     /// GPU offscreen target). Native swapchain images are

@@ -16,7 +16,7 @@
 use crate::core::ColorA;
 
 use super::super::surface::RgbaSurface;
-use super::blur::{blur_alpha_scratch, ensure_len_f32};
+use super::blur::{blur_alpha_scratch, ensure_len_f32, trim_scratch_vec};
 
 /// Reusable full-surface f32 temporaries for shadow work
 /// (owned by the CPU backend; contents overwritten per call).
@@ -35,6 +35,20 @@ impl ShadowScratch {
     /// Blur scratch shared with `composite_coverage_shadow_scratch`.
     pub(crate) fn blur_tmp(&mut self) -> &mut Vec<f32> {
         &mut self.tmp
+    }
+
+    /// Lifecycle trim (KPA-09A): same policy as `BlurScratch`.
+    pub(crate) fn trim(&mut self) {
+        let total: usize = (self.silhouette.capacity()
+            + self.shifted.capacity()
+            + self.tmp.capacity())
+            * size_of::<f32>();
+        if total <= 16 * 1024 * 1024 {
+            return;
+        }
+        trim_scratch_vec(&mut self.silhouette);
+        trim_scratch_vec(&mut self.shifted);
+        trim_scratch_vec(&mut self.tmp);
     }
 }
 

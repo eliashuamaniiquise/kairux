@@ -1,6 +1,34 @@
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use super::{FontFamily, FontStyle, FontWeight, FontWidth};
+
+/// Font byte storage (KPA-09A): owned bytes, or a filesystem
+/// path loaded on first use (system-font discovery registers
+/// paths only, so startup pays a directory walk, not file
+/// reads or parses).
+#[derive(Debug, Clone)]
+enum Data {
+    Owned(Arc<[u8]>),
+    Lazy {
+        path: PathBuf,
+        len: usize,
+        loaded: OnceLock<Arc<[u8]>>,
+    },
+}
+
+impl Data {
+    fn get(&self) -> &Arc<[u8]> {
+        match self {
+            Data::Owned(bytes) => bytes,
+            Data::Lazy { path, loaded, .. } => loaded.get_or_init(|| {
+                std::fs::read(path)
+                    .map(Arc::from)
+                    .unwrap_or_else(|_| Arc::from(&[][..]))
+            }),
+        }
+    }
+}
 
 /// Representación de una fuente tipográfica.
 #[derive(Debug, Clone)]
@@ -9,7 +37,7 @@ pub struct Font {
     weight: FontWeight,
     style: FontStyle,
     width: FontWidth,
-    data: Arc<[u8]>,
+    data: Data,
 }
 
 impl Font {
@@ -20,7 +48,23 @@ impl Font {
             weight: FontWeight::Regular,
             style: FontStyle::Normal,
             width: FontWidth::Normal,
-            data: data.into(),
+            data: Data::Owned(data.into()),
+        }
+    }
+
+    /// Lazy font backed by a filesystem path (KPA-09A
+    /// discovery): bytes are read on first `data()` access.
+    pub(crate) fn from_path(family: FontFamily, path: PathBuf, len: usize) -> Self {
+        Self {
+            family,
+            weight: FontWeight::Regular,
+            style: FontStyle::Normal,
+            width: FontWidth::Normal,
+            data: Data::Lazy {
+                path,
+                len,
+                loaded: OnceLock::new(),
+            },
         }
     }
 
@@ -59,22 +103,27 @@ impl Font {
         self.width
     }
 
-    /// Datos originales de la fuente.
+    /// Datos originales de la fuente. For path-backed fonts
+    /// this loads the file on first call.
     pub fn data(&self) -> &[u8] {
-        self.data.as_ref()
+        self.data.get().as_ref()
     }
 
-    /// Shared font bytes (for parsed-font caching).
+    /// Shared font bytes (for parsed-font caching). Loads
+    /// path-backed fonts on first call.
     pub fn data_arc(&self) -> std::sync::Arc<[u8]> {
-        self.data.clone()
+        self.data.get().clone()
     }
 
     /// Tamaño de la fuente en bytes.
     pub fn size_bytes(&self) -> usize {
-        self.data.len()
+        match &self.data {
+            Data::Owned(bytes) => bytes.len(),
+            Data::Lazy { len, .. } => *len,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
+        self.size_bytes() == 0
     }
 }

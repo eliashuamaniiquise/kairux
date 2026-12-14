@@ -103,6 +103,43 @@ impl BlurScratch {
     pub(crate) fn new() -> Self {
         Self::default()
     }
+
+    /// Lifecycle trim (KPA-09A): release excess capacity when
+    /// the retained scratch is large relative to its last use.
+    /// Called only at lifecycle points (pause / cache
+    /// invalidation), never per frame, so no oscillation.
+    pub(crate) fn trim(&mut self) {
+        // Mutated only on x86_64 (planar fields are cfg-gated).
+        #[allow(unused_mut)]
+        let mut total: usize = self.aos.capacity() * size_of::<[f32; 4]>();
+        #[cfg(target_arch = "x86_64")]
+        {
+            total += self.planes_a.capacity() * size_of::<f32>()
+                + self.planes_b.capacity() * size_of::<f32>()
+                + self.planes_pad.capacity() * size_of::<f32>();
+        }
+        if total <= SCRATCH_TRIM_THRESHOLD_BYTES {
+            return;
+        }
+        trim_scratch_vec(&mut self.aos);
+        #[cfg(target_arch = "x86_64")]
+        {
+            trim_scratch_vec(&mut self.planes_a);
+            trim_scratch_vec(&mut self.planes_b);
+            trim_scratch_vec(&mut self.planes_pad);
+        }
+    }
+}
+
+/// Retained-scratch budget above which lifecycle trims engage.
+const SCRATCH_TRIM_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Shrinks `v` when its capacity is more than twice its
+/// length (with a small floor for tiny buffers).
+pub(crate) fn trim_scratch_vec<T>(v: &mut Vec<T>) {
+    if v.capacity() > 2 * v.len().max(1024) {
+        v.shrink_to_fit();
+    }
 }
 
 /// Runtime AVX2 detection (x86_64 only; every other target
@@ -796,6 +833,37 @@ mod tests {
                 let sb: Vec<u32> = via_scalar.iter().map(|v| v.to_bits()).collect();
                 assert_eq!(db, sb, "blur_alpha {w}x{h} sigma={sigma}");
             }
+        }
+    }
+
+    #[test]
+    fn scratch_trim_releases_excess_capacity() {
+        // KPA-09A: after a large request, a small one leaves
+        // mostly-unused capacity; trim (lifecycle points only)
+        // releases it down to the used length.
+        let mut v: Vec<f32> = Vec::new();
+        ensure_len_f32(&mut v, 5_000_000);
+        assert!(v.capacity() >= 5_000_000);
+        ensure_len_f32(&mut v, 16);
+        assert!(v.capacity() >= 5_000_000, "capacity retained before trim");
+        trim_scratch_vec(&mut v);
+        assert!(
+            v.capacity() <= 2 * 1024,
+            "capacity after trim = {}",
+            v.capacity()
+        );
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            let mut scratch = BlurScratch::new();
+            ensure_len_f32(&mut scratch.planes_a, 5_000_000);
+            ensure_len_f32(&mut scratch.planes_a, 16);
+            scratch.trim();
+            assert!(
+                scratch.planes_a.capacity() <= 2 * 1024,
+                "planes_a capacity after trim = {}",
+                scratch.planes_a.capacity()
+            );
         }
     }
 
