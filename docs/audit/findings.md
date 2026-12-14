@@ -129,7 +129,7 @@ register as audited; resolution status lives in the table's Status column.
 | TYP-14 | Typography | P3 | Confirmed mismatch | M07 | 5 embedded faces vs 9 weights; 54 files unused |
 | TYP-15 | Typography | P3 | Confirmed gap | M09 | Parser robust by inspection, zero malformed-input tests |
 | TYP-16 | Typography | P3 | By-design divergence | M06 | Hinting off by default; gamma differs in layers |
-| TYP-17 | Typography | P3 | Confirmed risks | M06 | O(n·scan) layout hot paths; cliff-edged caches |
+| TYP-17 | Typography | P3 | Confirmed risks; KPA-00 measured (warm cache-fast, cold duplication remains) | M06 | O(n·scan) layout hot paths; cliff-edged caches |
 | TYP-18 | Editing | P4 | Confirmed | M07 | Density footguns in geometry helpers |
 | TYP-19 | Controls | P4 | Confirmed | M07 | `Text::align` without wrap is a no-op |
 | TYP-20 | Tests | P3 | Confirmed gaps | M09 | Typography test-shape gaps (stub suite, manual visual) |
@@ -580,12 +580,27 @@ default 320); module doc claims no height propagation (stale since 07H.2).
 Fix: consume allotment via LayoutBuilder-style pass or update doc + flex support.
 
 **LAY-17 — Quadratic hashing per measure (P4, confirmed, M03).**
+
+KPA-00 measurement (release, 40-row scene): layout phase is
+~0.011 ms even when only one row changes, and the bench scene
+shows cached layout at 0.016 ms vs 0.028 ms uncached — hashing
+cost exists (whole-tree walk before the reuse decision) but is
+not a demonstrated bottleneck at Gallery scale. Revisit only
+with larger-tree measurements (KPA-03).
 `layout.rs:143` hashes per node; `layout_hash` recurses whole subtrees
 (`core/view.rs:350-468`) with fresh hashers per node. Root hit still O(n);
 frame adds two more full walks. Fix: hash once at construction/memoize.
 Acceptance: deep-chain scaling linear.
 
 **LAY-18 — Per-node allocations (P4, confirmed, M03).**
+
+KPA-00 measurement: the retained owned-command clone runs on
+every executed frame with no execution consumer (Performance
+Lab scene: 1,073 commands / ~435 KiB retained cloned per
+frame) — the largest confirmed allocation hotspot, sized for
+KPA-01. Text is shaped at measure time and again in the
+backend, but warm layout-cache hits bring re-shaping to
+~0.001–0.002 ms per string in release probes.
 Fresh children/text-position vecs per node, discarded flex first-pass,
 cache capture/restore clones, arrange scratch vecs, compositor string/family
 clones per frame, typography cache clones whole results. Fix: Cow text in
@@ -940,6 +955,16 @@ painter linear tables vs CPU layer text skipping gamma
 tolerance-test layered text. Acceptance: layered vs flat within tolerance test.
 
 **TYP-17 — Layout hot-path costs (P3, confirmed risks, M06).**
+
+KPA-00 measurement (release): cold paragraph layout (540
+chars) 0.53 ms vs warm 0.002 ms; grapheme segmentation
+~25 µs per 540-char paragraph; glyph fetch warm ~0.001 ms
+(cache-hit median, incl. clone); system discovery parses 16
+faces in ~16 ms. Kerning is cached per font (TYP-03 fix).
+Remaining cold-path duplication is measure+backend shaping
+(same string laid out twice before caches warm) — sized for
+KPA-04. Cache memory at Gallery steady state: ~865 text-layout
+entries / ~175 KiB, glyph cache entries in the low hundreds.
 Per-char cmap rescans (`parser.rs:303-355,410-436`), GPOS re-walks (TYP-03),
 compositor clones every text string per frame (`compositor.rs:243,385`),
 cliff-edged clear-all caches at 2048/1024 entries, O(n) LRU eviction scan,

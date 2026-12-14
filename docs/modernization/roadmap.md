@@ -263,6 +263,63 @@ format matrix, hinting/gamma defaults, hot paths).
 Exit: fault-injection tests for device-lost; validation-layer-clean
 present-mode run on hardware; CPU↔GPU parity within documented budget.
 
+#### M06.8 — Kairux Performance Architecture (KPA)
+
+Performance work follows the technological-independence
+rules: zero external crates in the core, own engines
+throughout, standard library / intrinsics / OS APIs / direct
+Vulkan only, portable scalar references for any acceleration,
+and measurements before architectural change. The block
+order below is provisional and re-ranked by measured cost:
+
+- KPA-00 Core Performance Baseline (completed, see below).
+- KPA-01 Memory & Data-Oriented Architecture.
+- KPA-02 Reactive Runtime Optimization.
+- KPA-03 Incremental Layout Engine.
+- KPA-04 High-Performance Typography.
+- KPA-05 Persistent Compositor.
+- KPA-06 Own CPU Acceleration.
+- KPA-07 Vulkan & Memory Transfers.
+- KPA-08 Adaptive Vector Rasterization.
+- KPA-09 Compiler & Startup Optimization.
+- KPA-10 Performance Acceptance.
+
+##### KPA-00 — Core Performance Baseline (completed)
+
+Release-build measurements on Linux (RADV) and physical
+Android (Adreno 619), reusing FrameStats/DiagnosticsInfo and
+`pipeline_bench`. Headline findings: unchanged frames reuse
+at ~0.05 ms (layout hashing still walks the tree, ~0.011 ms
+for 40 rows); localized updates are genuinely proportional
+(partial damage, 8–27 of ~44 commands executed, totals
+0.07–0.26 ms; transforms cost ~0.66 ms by repainting their
+region); CPU rasterization dominates complex scenes
+(blur regions 100 @ 190 ms, mask layers 1000 @ 193 ms,
+backdrop 100 @ 105 ms on CPU vs GPU warm totals an order of
+magnitude lower for the same classes); GPU timestamp queries
+report real execution (e.g. LayersEffects mirror frame
+~1.7–2.0 ms execution vs ~3.5 ms readback CPU time); warm
+typography is cache-fast (paragraph layout ~0.002 ms warm vs
+0.53 ms cold; glyph fetch ~0.001 ms warm) while system-font
+discovery parses 16 faces in ~16 ms at startup; Android
+Gallery cold start ~1.27 s to first frame with ~111 MiB PSS
+(~51 MiB GPU-tracked swapchain/targets at 1080x2310, ~24 MiB
+native heap including parsed fonts and caches), dropping to
+~64 MiB PSS while suspended (GPU released, fonts/caches
+retained). Largest confirmed unnecessary work: the per-frame
+owned-command clone for retained accounting (no execution
+consumer; ~435 KiB cloned per PerformanceLab frame) and
+repeated typography work on cold paths (measure + backend
+shaping). Cold/warm and driver-overhead caveats are recorded
+in the M06.8 baseline notes in `docs/audit/findings.md`
+(LAY-17/LAY-18/TYP-17 updates). Recommended order by
+demonstrated cost: KPA-06 (CPU blur/effects acceleration)
+first, then KPA-04 (cold typography), KPA-01 (retained-clone
+and cache-memory bounds), KPA-09 (startup/discovery cost),
+KPA-03/KPA-02 (layout hashing at larger tree sizes), with
+KPA-05/KPA-08 deferred until measurements demand them.
+No speculative optimizations were implemented in KPA-00.
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan
