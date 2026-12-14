@@ -172,6 +172,13 @@ impl<'a> Layout<'a> {
         density: f32,
         cache: Option<&mut LayoutCache>,
     ) -> Result<Self, FontManagerError> {
+        let mut cache = cache;
+        if let Some(cache) = cache.as_deref_mut() {
+            // Bottom-up subtree hashes for this tree (KPA-03):
+            // measure_entry consults them instead of
+            // re-hashing every subtree per node.
+            cache.hashes = view.subtree_layout_hashes();
+        }
         Self::measure_entry(
             view,
             BoxConstraints::new(0, Some(width), 0, height),
@@ -196,7 +203,11 @@ impl<'a> Layout<'a> {
             1.0
         };
         if let Some(cache) = cache.as_deref_mut() {
-            let (hash, has_custom) = view.layout_hash();
+            let (hash, has_custom) = cache
+                .hashes
+                .get(&(view as *const View))
+                .copied()
+                .unwrap_or_else(|| view.layout_hash());
             // Key includes the height bound and the safe
             // insets: both can change measured sizes
             // (LayoutBuilder subtrees are never cached;
@@ -220,6 +231,7 @@ impl<'a> Layout<'a> {
                 }
                 h
             }
+            let safe_key_value = safe_key(safe);
             let key = (
                 hash,
                 constraints.max_width.map_or(u64::MAX, |w| w as u64),
@@ -228,7 +240,7 @@ impl<'a> Layout<'a> {
                 density.to_bits(),
                 constraints.max_height.map_or(u64::MAX, |h| h as u64),
                 constraints.min_height as u64,
-                safe_key(safe),
+                safe_key_value,
             );
             if !has_custom && let Some(cached) = cache.get(key) {
                 return Ok(cached.restore(view));
@@ -242,7 +254,13 @@ impl<'a> Layout<'a> {
                 &mut Some(&mut *cache),
             )?;
             if !has_custom {
-                let (captured, captured_bytes) = CachedLayout::capture(&layout);
+                let (captured, captured_bytes) = CachedLayout::capture_shared(
+                    &layout,
+                    cache,
+                    fonts.generation(),
+                    density.to_bits(),
+                    safe_key_value,
+                );
                 cache.insert(key, captured, captured_bytes);
             }
             return Ok(layout);

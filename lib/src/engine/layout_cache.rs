@@ -13,6 +13,7 @@
 //! full-reference path (`Frame::set_layout_cache_enabled`).
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use crate::Content;
 use crate::core::Axis;
@@ -24,7 +25,11 @@ pub(crate) struct CachedLayout {
     width: usize,
     height: usize,
     axis: Option<Axis>,
-    children: Vec<CachedLayout>,
+    /// Shared child skeletons (KPA-03): descendants are the
+    /// same allocations as their own cache entries, so deep
+    /// trees retain O(n) unique skeleton memory instead of
+    /// O(n^2) duplicated subtrees.
+    children: Vec<Arc<CachedLayout>>,
     text_positions: Vec<(usize, f32)>,
     measured_width: usize,
     measured_height: usize,
@@ -41,20 +46,55 @@ pub(crate) struct CachedLayout {
 pub(crate) type LayoutCacheKey = (u64, u64, u64, u64, u32, u64, u64, u64);
 
 impl CachedLayout {
-    /// Captures the skeleton and its estimated byte size
-    /// (node structs + text-position pairs, KPA-01B byte
-    /// budget accounting).
-    pub(crate) fn capture(layout: &Layout<'_>) -> (Self, usize) {
-        let mut bytes = size_of::<Self>()
-            + layout.text_positions.len() * size_of::<(usize, f32)>();
+    /// Builds the shared skeleton for `layout`, reusing the
+    /// cache's already-inserted child skeletons (by child
+    /// cache key) wherever they match — freshly measured
+    /// children were inserted during the same measure pass,
+    /// so ancestors normally share them instead of copying
+    /// the whole subtree again (KPA-03). Returns the skeleton
+    /// plus the bytes this capture uniquely owns (own struct,
+    /// text positions and the child-pointer vec, plus any
+    /// fresh descendant captures; shared descendants are
+    /// already accounted under their own entries).
+    pub(crate) fn capture_shared(
+        layout: &Layout<'_>,
+        cache: &LayoutCache,
+        generation: u64,
+        density_bits: u32,
+        safe_key: u64,
+    ) -> (Arc<CachedLayout>, usize) {
+        let mut bytes = size_of::<CachedLayout>()
+            + layout.text_positions.len() * size_of::<(usize, f32)>()
+            + layout.children.len() * size_of::<Arc<CachedLayout>>();
         let mut children = Vec::with_capacity(layout.children.len());
         for (_, _, child) in &layout.children {
-            let (captured, child_bytes) = Self::capture(child);
-            bytes += child_bytes;
-            children.push(captured);
+            let shared = cache.hashes.get(&(child.view as *const crate::View)).and_then(|&(h, _)| {
+                let c = &child.local_constraints;
+                let key = (
+                    h,
+                    c.max_width.map_or(u64::MAX, |w| w as u64),
+                    c.min_width as u64,
+                    generation,
+                    density_bits,
+                    c.max_height.map_or(u64::MAX, |h| h as u64),
+                    c.min_height as u64,
+                    safe_key,
+                );
+                cache.peek_arc(&key)
+            });
+            let child_arc = match shared {
+                Some(arc) => arc,
+                None => {
+                    let (arc, fresh_bytes) =
+                        Self::capture_shared(child, cache, generation, density_bits, safe_key);
+                    bytes += fresh_bytes;
+                    arc
+                }
+            };
+            children.push(child_arc);
         }
         (
-            Self {
+            Arc::new(CachedLayout {
                 width: layout.width,
                 height: layout.height,
                 axis: layout.axis,
@@ -65,7 +105,7 @@ impl CachedLayout {
                 safe_pad: layout.safe_pad,
                 baseline: layout.baseline,
                 local_constraints: layout.local_constraints,
-            },
+            }),
             bytes,
         )
     }
@@ -111,10 +151,15 @@ fn child_views(view: &crate::View) -> Vec<&crate::View> {
 /// widths are taken at presentation density.
 #[derive(Default)]
 pub(crate) struct LayoutCache {
-    map: HashMap<LayoutCacheKey, (CachedLayout, usize)>,
+    map: HashMap<LayoutCacheKey, (Arc<CachedLayout>, usize)>,
     /// Insertion order for batch eviction (KPA-01B).
     order: VecDeque<LayoutCacheKey>,
     used_bytes: usize,
+    /// Per-measure subtree hashes (KPA-03), rebuilt by
+    /// `measure_sized` before each top-level measure; only
+    /// consulted during that measure (keys are pointers into
+    /// the live tree).
+    pub(super) hashes: HashMap<*const crate::View, (u64, bool)>,
     pub(crate) hits: u64,
     pub(crate) misses: u64,
 }
@@ -145,7 +190,13 @@ impl LayoutCache {
         }
     }
 
-    pub(crate) fn insert(&mut self, key: LayoutCacheKey, cached: CachedLayout, bytes: usize) {
+    /// Shared skeleton lookup without hit/miss accounting
+    /// (capture-time reuse; measure hits go through `get`).
+    pub(crate) fn peek_arc(&self, key: &LayoutCacheKey) -> Option<Arc<CachedLayout>> {
+        self.map.get(key).map(|(arc, _)| arc.clone())
+    }
+
+    pub(crate) fn insert(&mut self, key: LayoutCacheKey, cached: Arc<CachedLayout>, bytes: usize) {
         if bytes > MAX_BYTES {
             return;
         }
@@ -175,6 +226,7 @@ impl LayoutCache {
     pub(crate) fn clear(&mut self) {
         self.map.clear();
         self.order.clear();
+        self.hashes.clear();
         self.used_bytes = 0;
         self.hits = 0;
         self.misses = 0;

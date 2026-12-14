@@ -920,21 +920,20 @@ unsafe fn neon_round_clamp(
     max255: std::arch::aarch64::uint32x4_t,
 ) -> [std::arch::aarch64::uint32x4_t; 4] {
     use std::arch::aarch64::*;
-    // SAFETY: pure arithmetic intrinsics on registers; the
-    // caller guarantees NEON (dispatcher-detected).
-    unsafe {
-        let mut ir = [vdupq_n_u32(0); 4];
-        for c in 0..4 {
-            ir[c] = vcvtq_u32_f32(vaddq_f32(accs[c], half));
-        }
-        ir[0] = vminq_u32(ir[0], ir[3]);
-        ir[1] = vminq_u32(ir[1], ir[3]);
-        ir[2] = vminq_u32(ir[2], ir[3]);
-        for c in 0..4 {
-            ir[c] = vminq_u32(ir[c], max255);
-        }
-        ir
+    // Pure register arithmetic; NEON is baseline on the
+    // targeted aarch64 platforms (the dispatcher additionally
+    // detects it), so no unsafe block is needed here.
+    let mut ir = [vdupq_n_u32(0); 4];
+    for c in 0..4 {
+        ir[c] = vcvtq_u32_f32(vaddq_f32(accs[c], half));
     }
+    ir[0] = vminq_u32(ir[0], ir[3]);
+    ir[1] = vminq_u32(ir[1], ir[3]);
+    ir[2] = vminq_u32(ir[2], ir[3]);
+    for c in 0..4 {
+        ir[c] = vminq_u32(ir[c], max255);
+    }
+    ir
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1026,7 +1025,7 @@ unsafe fn gaussian_blur_planar_neon(
                 }
                 // SAFETY: NEON detected by the dispatcher;
                 // pure register arithmetic (see helper docs).
-                let ir = unsafe { neon_round_clamp(accs, half, max255) };
+                let ir = neon_round_clamp(accs, half, max255);
                 let mut stacks = [[0u32; 4]; 4];
                 for c in 0..4 {
                     vst1q_u32(stacks[c].as_mut_ptr(), ir[c]);

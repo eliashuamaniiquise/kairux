@@ -528,199 +528,258 @@ impl View {
     /// (colors, radius, elevation, layer options, button,
     /// pressed overlay, backdrop) are deliberately
     /// excluded: changing them reuses the cached measure.
+/// Hashes one view's own layout-affecting fields (everything
+/// `layout_hash` mixed before recursing into children) and
+/// returns whether the node itself is Custom paint. Shared
+/// by the streaming `layout_hash` and the bottom-up
+/// `subtree_layout_hashes` so both cover identical inputs.
+fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
+    use std::hash::{Hash, Hasher};
+    fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
+        value.hash(hasher);
+    }
+    fn disc<T>(value: &T) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::mem::discriminant(value).hash(&mut h);
+        h.finish()
+    }
+    fn family_hash(family: &FontFamily) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        match family {
+            FontFamily::Roboto => 0u8.hash(&mut h),
+            FontFamily::Custom(name) => {
+                1u8.hash(&mut h);
+                name.as_ref().hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+    fn style_hash(style: &crate::typography::TextStyle) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        style.size.to_bits().hash(&mut h);
+        style.weight.value().hash(&mut h);
+        disc(&style.style).hash(&mut h);
+        disc(&style.width).hash(&mut h);
+        style.letter_spacing.to_bits().hash(&mut h);
+        style.line_height.map(|v| v.to_bits()).hash(&mut h);
+        h.finish()
+    }
+    fn length_mix<H: Hasher>(hasher: &mut H, value: &Option<super::Length>) {
+        use super::Length;
+        match value {
+            None => 0u8.hash(hasher),
+            Some(Length::Auto) => 1u8.hash(hasher),
+            Some(Length::Fixed(v)) => {
+                2u8.hash(hasher);
+                v.to_bits().hash(hasher);
+            }
+            Some(Length::Fill) => 3u8.hash(hasher),
+            Some(Length::Percent(v)) => {
+                4u8.hash(hasher);
+                v.to_bits().hash(hasher);
+            }
+        }
+    }
+    mix(hasher, view.padding);
+    mix(hasher, view.gap);
+    mix(hasher, view.flex);
+    mix(hasher, view.stretch);
+    mix(hasher, disc(&view.main_alignment));
+    mix(hasher, disc(&view.cross_alignment));
+    mix(hasher, view.content_max_width);
+    length_mix(hasher, &view.width_length);
+    length_mix(hasher, &view.height_length);
+    length_mix(hasher, &view.min_width_length);
+    length_mix(hasher, &view.max_width_length);
+    length_mix(hasher, &view.min_height_length);
+    length_mix(hasher, &view.max_height_length);
+    match &view.content {
+        Content::Image(_, w, h, opacity) => {
+            mix(hasher, 1u8);
+            mix(hasher, *w);
+            mix(hasher, *h);
+            // Opacity changes paint only, but the layout
+            // cache skeleton is shared with paint-keyed
+            // reuse: excluding it made opacity-only changes
+            // invisible (REN-01).
+            mix(hasher, *opacity);
+            false
+        }
+        Content::Stack(flow, children) => {
+            mix(hasher, 2u8);
+            match flow {
+                Flow::Fixed(Axis::Horizontal) => mix(hasher, 0u8),
+                Flow::Fixed(Axis::Vertical) => mix(hasher, 1u8),
+                Flow::RowOrColumn => mix(hasher, 2u8),
+                Flow::Overlay => mix(hasher, 3u8),
+                Flow::Wrap => mix(hasher, 4u8),
+            }
+            mix(hasher, children.len());
+            false
+        }
+        Content::Scroll { .. } => {
+            mix(hasher, 3u8);
+            false
+        }
+        Content::Box {
+            width,
+            height,
+            min_width,
+            max_width,
+            min_height,
+            max_height,
+            ..
+        } => {
+            mix(hasher, 4u8);
+            mix(hasher, *width);
+            mix(hasher, *height);
+            mix(hasher, *min_width);
+            mix(hasher, *max_width);
+            mix(hasher, *min_height);
+            mix(hasher, *max_height);
+            false
+        }
+        Content::Typography {
+            value,
+            style,
+            family,
+            wrap,
+            align,
+            ..
+        } => {
+            mix(hasher, 5u8);
+            mix(hasher, value.as_str());
+            mix(hasher, style_hash(style));
+            mix(hasher, family_hash(family));
+            mix(hasher, disc(wrap));
+            mix(hasher, disc(align));
+            false
+        }
+        Content::TextField {
+            text,
+            placeholder,
+            style,
+            family,
+            ..
+        } => {
+            mix(hasher, 6u8);
+            let shown: &str = if text.is_empty() {
+                placeholder.as_deref().unwrap_or("")
+            } else {
+                text
+            };
+            mix(hasher, shown);
+            mix(hasher, style_hash(style));
+            mix(hasher, family_hash(family));
+            false
+        }
+        Content::Reveal(progress, _) => {
+            mix(hasher, 7u8);
+            mix(hasher, *progress);
+            false
+        }
+        Content::Transform { .. } => {
+            // Render-only: excluded from the layout identity
+            // so transform-only changes reuse cached
+            // measurements (M06.2 section 5).
+            mix(hasher, 10u8);
+            false
+        }
+        Content::Custom(_) => {
+            mix(hasher, 8u8);
+            true
+        }
+        Content::SafeArea {
+            left,
+            top,
+            right,
+            bottom,
+            minimum,
+            ..
+        } => {
+            mix(hasher, 9u8);
+            mix(hasher, *left);
+            mix(hasher, *top);
+            mix(hasher, *right);
+            mix(hasher, *bottom);
+            mix(hasher, minimum.left);
+            mix(hasher, minimum.top);
+            mix(hasher, minimum.right);
+            mix(hasher, minimum.bottom);
+            false
+        }
+    }
+}
+
     pub(crate) fn layout_hash(&self) -> (u64, bool) {
-        use std::hash::{Hash, Hasher};
-        fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
-            value.hash(hasher);
-        }
-        fn disc<T>(value: &T) -> u64 {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            std::mem::discriminant(value).hash(&mut h);
-            h.finish()
-        }
-        fn family_hash(family: &FontFamily) -> u64 {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            match family {
-                FontFamily::Roboto => 0u8.hash(&mut h),
-                FontFamily::Custom(name) => {
-                    1u8.hash(&mut h);
-                    name.as_ref().hash(&mut h);
-                }
-            }
-            h.finish()
-        }
-        fn style_hash(style: &crate::typography::TextStyle) -> u64 {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            style.size.to_bits().hash(&mut h);
-            style.weight.value().hash(&mut h);
-            disc(&style.style).hash(&mut h);
-            disc(&style.width).hash(&mut h);
-            style.letter_spacing.to_bits().hash(&mut h);
-            style.line_height.map(|v| v.to_bits()).hash(&mut h);
-            h.finish()
-        }
-        fn hash_node(view: &View, hasher: &mut impl Hasher) -> bool {
-            let mut has_custom = false;
-            mix(hasher, view.padding);
-            mix(hasher, view.gap);
-            mix(hasher, view.flex);
-            mix(hasher, view.stretch);
-            mix(hasher, disc(&view.main_alignment));
-            mix(hasher, disc(&view.cross_alignment));
-            mix(hasher, view.content_max_width);
-            // Desired/min/max lengths affect measurement
-            // (Phase M03): part of the layout identity.
-            fn length_mix<H: Hasher>(hasher: &mut H, value: &Option<super::Length>) {
-                use super::Length;
-                match value {
-                    None => 0u8.hash(hasher),
-                    Some(Length::Auto) => 1u8.hash(hasher),
-                    Some(Length::Fixed(v)) => {
-                        2u8.hash(hasher);
-                        v.to_bits().hash(hasher);
-                    }
-                    Some(Length::Fill) => 3u8.hash(hasher),
-                    Some(Length::Percent(v)) => {
-                        4u8.hash(hasher);
-                        v.to_bits().hash(hasher);
-                    }
-                }
-            }
-            length_mix(hasher, &view.width_length);
-            length_mix(hasher, &view.height_length);
-            length_mix(hasher, &view.min_width_length);
-            length_mix(hasher, &view.max_width_length);
-            length_mix(hasher, &view.min_height_length);
-            length_mix(hasher, &view.max_height_length);
-            match &view.content {
-                Content::Image(_, w, h, opacity) => {
-                    mix(hasher, 1u8);
-                    mix(hasher, *w);
-                    mix(hasher, *h);
-                    // Opacity changes paint only, but the
-                    // layout cache skeleton is shared with
-                    // paint-keyed reuse: excluding it made
-                    // opacity-only changes invisible (REN-01).
-                    mix(hasher, *opacity);
-                }
-                Content::Stack(flow, children) => {
-                    mix(hasher, 2u8);
-                    // The flow *axis* must be hashed, not
-                    // just the variant: Column and Row with
-                    // identical children otherwise collide
-                    // in the layout cache (Phase 07H.2,
-                    // exposed by LayoutBuilder flow switches).
-                    match flow {
-                        Flow::Fixed(Axis::Horizontal) => mix(hasher, 0u8),
-                        Flow::Fixed(Axis::Vertical) => mix(hasher, 1u8),
-                        Flow::RowOrColumn => mix(hasher, 2u8),
-                        Flow::Overlay => mix(hasher, 3u8),
-                        Flow::Wrap => mix(hasher, 4u8),
-                    }
-                    mix(hasher, children.len());
-                    for child in children {
-                        has_custom |= hash_node(child, hasher);
-                    }
-                }
-                Content::Scroll { child, .. } => {
-                    mix(hasher, 3u8);
-                    has_custom |= hash_node(child, hasher);
-                }
-                Content::Box {
-                    child,
-                    width,
-                    height,
-                    min_width,
-                    max_width,
-                    min_height,
-                    max_height,
-                    ..
-                } => {
-                    mix(hasher, 4u8);
-                    mix(hasher, *width);
-                    mix(hasher, *height);
-                    mix(hasher, *min_width);
-                    mix(hasher, *max_width);
-                    mix(hasher, *min_height);
-                    mix(hasher, *max_height);
-                    has_custom |= hash_node(child, hasher);
-                }
-                Content::Typography {
-                    value,
-                    style,
-                    family,
-                    wrap,
-                    align,
-                    ..
-                } => {
-                    mix(hasher, 5u8);
-                    mix(hasher, value.as_str());
-                    mix(hasher, style_hash(style));
-                    mix(hasher, family_hash(family));
-                    mix(hasher, disc(wrap));
-                    mix(hasher, disc(align));
-                }
-                Content::TextField {
-                    text,
-                    placeholder,
-                    style,
-                    family,
-                    ..
-                } => {
-                    mix(hasher, 6u8);
-                    let shown: &str = if text.is_empty() {
-                        placeholder.as_deref().unwrap_or("")
-                    } else {
-                        text
-                    };
-                    mix(hasher, shown);
-                    mix(hasher, style_hash(style));
-                    mix(hasher, family_hash(family));
-                }
-                Content::Reveal(progress, child) => {
-                    mix(hasher, 7u8);
-                    mix(hasher, *progress);
-                    has_custom |= hash_node(child, hasher);
-                }
-                Content::Transform { child, .. } => {
-                    // Render-only: excluded from the layout
-                    // identity so transform-only changes reuse
-                    // cached measurements (M06.2 §5).
-                    mix(hasher, 10u8);
-                    has_custom |= hash_node(child, hasher);
-                }
-                Content::Custom(_) => {
-                    mix(hasher, 8u8);
-                    has_custom = true;
-                }
-                Content::SafeArea {
-                    child,
-                    left,
-                    top,
-                    right,
-                    bottom,
-                    minimum,
-                } => {
-                    mix(hasher, 9u8);
-                    mix(hasher, *left);
-                    mix(hasher, *top);
-                    mix(hasher, *right);
-                    mix(hasher, *bottom);
-                    mix(hasher, minimum.left);
-                    mix(hasher, minimum.top);
-                    mix(hasher, minimum.right);
-                    mix(hasher, minimum.bottom);
-                    has_custom |= hash_node(child, hasher);
-                }
+        use std::hash::Hasher;
+        fn hash_node(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
+            let mut has_custom = View::layout_own_mix(view, hasher);
+            for child in view.children_views() {
+                has_custom |= hash_node(child, hasher);
             }
             has_custom
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let has_custom = hash_node(self, &mut hasher);
         (hasher.finish(), has_custom)
+    }
+
+    /// Direct children in layout traversal order (shared by
+    /// hashing, capture and restore walks).
+    pub(crate) fn children_views(&self) -> Vec<&View> {
+        match &self.content {
+            Content::Stack(_, children) => children.iter().collect(),
+            Content::Scroll { child, .. }
+            | Content::Reveal(_, child)
+            | Content::Box { child, .. }
+            | Content::SafeArea { child, .. }
+            | Content::Transform { child, .. } => vec![child.as_ref()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Bottom-up subtree layout hashes for every node in this
+    /// tree (KPA-03): one O(n) pass computing each node's hash
+    /// from its own fields (`layout_own_mix`, identical inputs
+    /// to `layout_hash`) combined with child hashes in order.
+    /// Unlike the streaming `layout_hash`, combined values
+    /// differ — only internal consistency within a tree and
+    /// across frames built by the same code matters (the
+    /// layout cache is process-local). Iterative post-order:
+    /// deep trees must not recurse.
+    pub(crate) fn subtree_layout_hashes(
+        &self,
+    ) -> std::collections::HashMap<*const View, (u64, bool)> {
+        use std::collections::HashMap;
+        use std::hash::Hasher;
+        let mut order: Vec<&View> = Vec::new();
+        let mut stack: Vec<(&View, bool)> = vec![(self, false)];
+        while let Some((view, expanded)) = stack.pop() {
+            if expanded {
+                order.push(view);
+                continue;
+            }
+            stack.push((view, true));
+            for child in view.children_views() {
+                stack.push((child, false));
+            }
+        }
+        let mut map: HashMap<*const View, (u64, bool)> =
+            HashMap::with_capacity(order.len());
+        for view in order {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            let mut has_custom = Self::layout_own_mix(view, &mut hasher);
+            let mut h = hasher.finish();
+            for child in view.children_views() {
+                let (child_hash, child_custom) = map[&(child as *const View)];
+                has_custom |= child_custom;
+                h = (h ^ child_hash).wrapping_mul(0x0000_0100_0000_01b3);
+                h ^= h >> 29;
+            }
+            map.insert(view as *const View, (h, has_custom));
+        }
+        map
     }
 
     /// Content-kind discriminant (reconciliation: same
@@ -1575,7 +1634,7 @@ impl View {
                 }
             }
         }
-        fn hash_node(view: &View, hasher: &mut impl Hasher) -> bool {
+        fn hash_node(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             let mut has_custom = false;
             color(hasher, view.background);
             color(hasher, view.gradient_end);
@@ -1770,5 +1829,65 @@ impl View {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let has_custom = hash_node(self, &mut hasher);
         (hasher.finish(), has_custom)
+    }
+}
+
+#[cfg(test)]
+mod subtree_hash_tests {
+    use super::*;
+    use crate::widgets::{Column, Text};
+
+    fn tree(leaf: &str) -> View {
+        Column::new()
+            .child(Text::new("a").build())
+            .child(Column::new().child(Text::new(leaf).build()))
+            .build()
+    }
+
+    fn root_hash(view: &View) -> (u64, bool) {
+        view.subtree_layout_hashes()[&(view as *const View)]
+    }
+
+    fn child_hashes(view: &View) -> Vec<(u64, bool)> {
+        let map = view.subtree_layout_hashes();
+        view.children_views()
+            .iter()
+            .map(|c| map[&(*c as *const View)])
+            .collect()
+    }
+
+    #[test]
+    fn subtree_hashes_are_deterministic_and_localized() {
+        // KPA-03: identical trees hash identically at every
+        // node; changing one leaf invalidates only its own
+        // subtree and ancestors, never siblings.
+        let a = tree("b");
+        let b = tree("b");
+        assert_eq!(root_hash(&a), root_hash(&b));
+        assert_eq!(child_hashes(&a), child_hashes(&b));
+
+        let c = tree("c");
+        assert_ne!(root_hash(&a), root_hash(&c));
+        let (a_children, c_children) = (child_hashes(&a), child_hashes(&c));
+        assert_eq!(a_children[0], c_children[0], "unchanged sibling keeps its hash");
+        assert_ne!(a_children[1], c_children[1], "changed subtree rehashes");
+    }
+
+    #[test]
+    fn subtree_hash_propagates_custom_flag() {
+        struct Stub;
+        impl crate::CustomPaint for Stub {
+            fn measure(&self) -> (usize, usize) {
+                (10, 10)
+            }
+            fn paint(&self, _canvas: &mut dyn crate::PaintSink) {}
+        }
+        let plain = tree("b");
+        assert!(!root_hash(&plain).1);
+        let custom = Column::new()
+            .child(Text::new("a").build())
+            .child(crate::widgets::Custom::from_paint(Stub))
+            .build();
+        assert!(root_hash(&custom).1, "Custom anywhere taints the root");
     }
 }
