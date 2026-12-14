@@ -3124,9 +3124,13 @@ impl GpuBackend {
         let sets: Vec<VkDescriptorSet> = self.text_fb_sets.values().copied().collect();
         self.text_fb_sets.clear();
         if let Some(free_sets) = self.ctx.lib.free_descriptor_sets {
-            // SAFETY: sets allocated from this pool; callers
-            // invoke this only after idle (resize/recreate/
-            // drop) or at generation changes in prepare.
+            // SAFETY: sets allocated from this pool. Callers
+            // run either after `idle()` (resize/recreate/drop)
+            // or inside prepare, where every frame slot's
+            // fence has just been waited (present path) or the
+            // single command buffer's previous submission has
+            // completed (offscreen path) — so no in-flight
+            // submission can still reference these sets.
             unsafe {
                 free_sets(
                     self.ctx.device,
