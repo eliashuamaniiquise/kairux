@@ -117,7 +117,7 @@ suites (`gesture_arena`, `gesture_recognizers`, `scroll_engine`,
 
 ## Native validation (physical device only)
 
-POCO `e552b01b422a` (Android, Gallery host): vertical and
+the authorized physical POCO device (Android, Gallery host): vertical and
 horizontal drags, page fling settling to identical frames,
 contact interruption of a fling, deferred tap, stationary long
 press, controller Jump/Animate with the horizontal tail painted,

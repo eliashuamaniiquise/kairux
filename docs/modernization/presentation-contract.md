@@ -317,7 +317,7 @@ snapshot copies are already counted (`text_segment_*`).
 
 ## Measured presentation behavior (M06.1)
 
-POCO `e552b01b422a` (Adreno 619), Gallery, Auto→GPU:
+the authorized physical POCO device (Adreno 619), Gallery, Auto→GPU:
 `gpu attach: attached=true`, `mode=native`, 5 swapchain images,
 0 errors; Engine Diagnostics reports acquire ≈0.10 ms CPU and
 present call ≈0.61 ms CPU (API durations, not display latency).

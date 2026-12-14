@@ -602,7 +602,7 @@ PSS 83 MB cold / 42 MB warm (page-sharing variance), idle CPU
 ~0.4% over 5 s. Texture residency contract verified: an
 oversized batch retires all residents and admits whole
 (soft budgets, not process limits); retained staging now
-reported. Native validation on Adreno 619 (`e552b01b422a`,
+reported. Native validation on Adreno 619 (the authorized physical device,
 package `com.example.androidapp`, pre-existing GPU override
 untouched): cold launch Displayed in 1.09 s, native Vulkan
 present with errors=0, navigation, VirtualList scrolling,
@@ -693,6 +693,40 @@ task: Linux graceful-shutdown detach execution, JNI
 exception-contract review, macOS physical-validation
 limitation, SEC-07 and PLA-02 stay tracked. M06.9C
 (distribution/supply chain) is next and not started here.
+
+##### M06.9C — Distribution & Supply Chain Security (completed except H-05 authorization)
+
+Framework-owned findings fixed: signing credentials are
+created at 0700/0600 from creation (`umask 077` around
+keytool and password generation) and pre-existing default
+dev paths are tightened at signing time with fatal-on-failure
+handling, never touching explicitly configured locations or
+regenerating identities (existing machine keystore chmodded
+in place and re-verified by signed builds). Framework
+Android manifests (host + probe) set
+`android:allowBackup="false"` explicitly (verified in the
+packaged APK; launcher `exported=true` and `singleTask`
+unchanged, targetSdk stays 33). CI actions are pinned to
+immutable commits (checkout v4.4.0 `11d5960a`, rust-toolchain
+stable/1.88 branch tips) with workflow-level
+`permissions: contents: read`. The physical test-device
+serial was removed from all tracked documentation (generic
+authorized-device wording; published history not rewritten).
+H-05 (CLI framework cache integrity) is CONFIRMED still open:
+cache reuse checks only `rev-parse HEAD`, so modified tracked
+or untracked executable inputs (e.g. a tampered cached
+`build.sh`) would execute. The exact CLI implementation plan
+(clean `git status --porcelain`, hook/symlink checks,
+actionable recovery error, trusted `KAIRUX_ROOT` unchanged)
+is recorded in findings and awaits explicit owner
+authorization for the secondary repository; the CLI template
+manifest `allowBackup` change rides the same authorization.
+M06.9D follow-up recorded: the 64 MiB lazy-range cap does not
+bound the full-load path (`Data::get()` reads the whole file,
+sized by the OS file — no declared-length trust — and cmap
+extraction falls back to full parse); whether an explicit
+full-font budget at registration is warranted is a 9D
+determination, with SEC-07/PLA-02 still tracked.
 
 ##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
 

@@ -106,7 +106,7 @@ timings only: no FPS, layout or rasterization claim follows.
   arrives`): idle runtime reports `frame_wait == None`; a queued
   completion makes it `Some(ZERO)`; after consumption it returns to
   `None`. No permanent polling.
-- Physical Android (POCO `e552b01b422a`, arm64, Adreno 619): Gallery
+- Physical Android (the authorized physical POCO device, arm64, Adreno 619): Gallery
   identifies Vulkan; host resize logs report the CPU-mirror
   presentation path (assigned to M06 — unchanged by M04.4). Regional
   counter tap rebuilt only that boundary and the shared total;

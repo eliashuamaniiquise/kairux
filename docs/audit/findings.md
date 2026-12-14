@@ -1296,26 +1296,70 @@ overlap is rejected, since expansion is then bounded by the
 glyph space and by declared ranges present in the table).
 H-05 (CLI framework cache) = CONFIRMED by code reading in the
 CLI repo (reuse checks only `rev-parse HEAD`; tracked
-modifications and untracked executable inputs pass):
-prepared scope for M06.9C with owner coordination — on cache
-reuse require HEAD match *and* empty `git status --porcelain`
-(clean tracked + untracked), rejecting symlinked build inputs;
-never execute an unverified cached script; the cache dir is
-tool-owned so re-clone on mismatch is safe. H-06 (signing
-credentials) = CONFIRMED on this machine: the dev keystore is
-mode 0644 while its password file is 0600 (fix in M06.9C:
-restrictive modes from creation and on existing files; no
-credential regeneration). H-08 (Android app security):
-launcher `exported=true` + `singleTask` are required behavior
-and stay; no explicit `allowBackup` (targetSdk 33 defaults it
-off) — M06.9C adds the explicit attribute in templates.
-H-11 (CI supply chain) = CONFIRMED: actions are referenced by
-mutable tags (`@v4`, `@stable`) with no `permissions:` block;
-pin to immutable commits in M06.9C. H-12 (device identifiers)
-= CONFIRMED present in current docs (11 occurrences of the
-unit serial across 5 files, plus published history);
-M06.9C removes them from the current tree with generic
-examples and does not rewrite published history.
+modifications and untracked executable inputs pass). Status
+after M06.9C: STILL OPEN — the fix lives in the secondary
+kairux-cli repository and per instructions was not modified
+without explicit owner authorization. Prepared implementation
+plan (exact): in `sdk_root()`'s managed-cache reuse branch,
+after the existing HEAD equality check, additionally require
+(1) `git -C <cache> status --porcelain` empty (tracked
+modifications, type changes/symlink swaps, and untracked
+files all fail); (2) no custom Git execution hooks:
+`git config core.hooksPath` unset/empty and `.git/hooks`
+containing only `*.sample` files; (3) `platforms/android/build.sh`
+in the cache is a regular file (not a symlink). On any
+mismatch return the existing actionable error naming the
+cache path and advising removal (the directory is tool-owned
+revision cache, safe to delete and re-download) or
+`KAIRUX_ROOT` for explicit local development (trusted mode,
+unchanged). Verification runs on every `sdk_root()` call,
+immediately before script execution; the residual same-user
+TOCTOU window is documented, not claimed race-free (write
+access to the user's cache directory already implies user-
+level execution capability, so the contract targets tampered/
+stale content, not a same-user adversary). H-06 (signing
+credentials) = CONFIRMED and FIXED in M06.9C: the dev keystore
+was created 0644 by `keytool` under the default umask (the
+password file was already 0600 via `umask 077`). `build.sh`
+now creates the config dir/keystore/password under
+`umask 077` and tightens pre-existing *default* dev paths to
+0700/0600 at signing time (explicitly configured locations
+are never touched; failures are fatal). The existing
+machine keystore was chmodded in place (same identity, no
+regeneration) and verified by a successful signed build.
+H-08 (Android app security): launcher `exported=true` +
+`singleTask` are required behavior and stay; framework
+manifests (host + probe) now set `allowBackup="false"`
+explicitly (verified in the packaged APK manifest);
+targetSdk stays 33 (migration recorded separately, not
+attempted). The CLI template manifest needs the same
+attribute — pending the same secondary-repo authorization
+as H-05.
+H-11 (CI supply chain) = CONFIRMED and FIXED in M06.9C:
+actions/checkout pinned to commit `11d5960a` (v4.4.0) and
+dtolnay/rust-toolchain to the `stable`/`1.88` branch-tip
+commits at pin time, with readable version comments and a
+workflow-level `permissions: contents: read`. H-12 (device identifiers)
+= CONFIRMED and FIXED in the current tree (M06.9C): all
+occurrences of the unit serial in tracked documentation were
+replaced with generic authorized-device wording. Published
+history still contains the identifier and was not rewritten,
+per instructions.
+
+M06.9D follow-up recorded in M06.9C (parser full-load path):
+the 64 MiB `read_range` cap bounds only the lazy partial-read
+path. `Data::get()` (full parse and cmap fallback) loads the
+entire file with `fs::read`, sized by the actual OS file —
+no declared-length trust, so no allocation-before-validation
+defect — but a single huge font file is then resident whole,
+and aggregate retention is bounded only by the downstream
+caches (glyph LRU, atlas, parsed-font entries). Determination
+for M06.9D: decide whether registration/discovery needs an
+explicit full-font size budget; keep SEC-07 (device-lost) and
+PLA-02 (Windows bitmap lifetime) tracked alongside the
+Linux graceful-shutdown detach execution check, the JNI
+exception-contract review, and the macOS physical-validation
+limitation.
 
 Platform classification (evidence-based): Linux/X11 **interaction** (real
 host, resize/DPI-scaled paths, XIM, hover/cursor/wake; visual verification
@@ -2284,7 +2328,7 @@ contract in `docs/modernization/reactive-runtime-contract.md`.
   1.281 ms / p95 1.847 ms; root executions unchanged during the regional
   loop, sibling factory executions unchanged, 0 fallbacks, 40 retained
   factories. Harness: `regional_build_measurements` (ignored test).
-- **Physical Android evidence** (POCO `e552b01b422a`, arm64, Adreno 619;
+- **Physical Android evidence** (the authorized physical POCO device, arm64, Adreno 619;
   Gallery reports Vulkan, host resize logs report CPU mirror — no direct
   presentation claim): tapping Amber advanced only Amber's factory
   counter and the shared-total region while the displayed root-build
@@ -2375,7 +2419,7 @@ Gallery), `5b13822` (finger-follow sign + Android action-index bits).
   documented source break with constructor migration helpers; all
   in-repo sites migrated mechanically. `editor-codigo` migration is
   recorded for M11; secondary repositories untouched.
-- **Physical Android evidence** (POCO `e552b01b422a`, arm64, Adreno
+- **Physical Android evidence** (the authorized physical POCO device, arm64, Adreno
   619; Gallery identifies Vulkan, presentation is CPU mirror per
   M06): cold start renders; finger-follow vertical drags scroll the
   overview and inner regions; the Gallery arena demo counts a tap
@@ -2434,7 +2478,7 @@ collective-start accumulation fix found by the pinch test.
   { key: …, on_tap: …, Container { … } })` form compiles and fires
   through the generic custom-component expansion — no macro changes
   were needed.
-- **Device evidence** (POCO `e552b01b422a`): single tap deferred and
+- **Device evidence** (the authorized physical POCO device): single tap deferred and
   released at expiry (`Arena clicks: 1`), long press fired during a
   stationary hold (`long 1`, clicks unchanged), pan updates counted
   on a slow swipe (`pans 4`). The two-ADB-tap double tap missed the
@@ -2498,7 +2542,7 @@ horizontal tail past one viewport width paints).
   Detector incarnations (§20) are enforced at fire time: a
   removed-and-reinserted detector never inherits an in-flight
   gesture by key alone.
-- **Device evidence** (POCO `e552b01b422a`, Gallery Scrolling
+- **Device evidence** (the authorized physical POCO device, Gallery Scrolling
   screen): vertical page drags, horizontal drag (boxes advance,
   observer label follows), `Jump to end` (offset 1087 with the tail
   window H13–H16 painted after `39f6545`), and `Animate to start`
@@ -2565,7 +2609,7 @@ ballistic displacement is sampling-rate independent within
 tolerances at simulated 60/90/120 Hz; nested fling residual
 transfers once to the outer container and settles to idle.
 
-Native validation (POCO `e552b01b422a`): vertical/horizontal
+Native validation (the authorized physical POCO device): vertical/horizontal
 drag, page fling settling to identical frames, contact
 interruption of a fling, deferred tap (`Arena clicks: 1`),
 stationary long press (`long 1`), controller Jump (offset 1087,
@@ -2631,7 +2675,7 @@ Contract: `docs/modernization/presentation-contract.md`
   the CPU `Surface::resize_checked` contract. Regression test
   `gpu_same_size_resize_keeps_mirror_after_reused_frame` fails
   pre-fix and passes post-fix. Verified over repeated HOME/HOT
-  cycles on POCO `e552b01b422a` under both mirror and native
+  cycles on the authorized physical POCO device under both mirror and native
   presentation. The M05 handoff note blaming BufferQueueProducer
   counters is corrected above: those lines were another
   process's surface.
@@ -2697,7 +2741,7 @@ Contract: `docs/modernization/transformation-contract.md`
   full-damage fallback (layout rects cannot bound transformed
   pixels); retained-rendering optimization remains M06.3.
 - **Native evidence**: Gallery Layout transform section under
-  direct Vulkan presentation on POCO `e552b01b422a` — rotated
+  direct Vulkan presentation on the authorized physical POCO device — rotated
   box/button render and tap correctly, gesture-driven scale is
   proven deterministically (synthetic) rather than by ADB drag
   (page-scroll arbitration/sequential input), HOT-resume intact.
