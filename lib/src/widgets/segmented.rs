@@ -185,7 +185,12 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
             }
         }
 
-        // Bindings and per-option focus destinations/keys.
+        // Bindings. The group is a single Tab stop (its
+        // focus destination points at the selected/first
+        // enabled segment button), so arrow keys bound to
+        // the group key move the selection between enabled
+        // neighbours; Enter/Space activate the focused
+        // segment through the normal button path.
         if master_enabled {
             for (index, option) in options.iter().enumerate() {
                 if !option.enabled {
@@ -201,33 +206,24 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
                         true
                     }
                 });
-                let option_key = WidgetKey::new(
-                    key.scope().to_string(),
-                    format!("{}:segment:{index}", key.name()),
-                );
-                ctx.register_focus(&option_key, true, Some(option_id));
-
-                // Arrow keys move the selection across
-                // enabled neighbours while this segment is
-                // focused (radio-group pattern; focus itself
-                // stays put -- there is no focus-move API in
-                // state handlers).
+            }
+            if options.iter().any(|option| option.enabled) {
                 let flags: Vec<bool> = options.iter().map(|o| o.enabled).collect();
-                let values: Vec<V> = options.iter().map(|o| o.value.clone()).collect();
-                let left_values = values.clone();
+                let left_values = options.iter().map(|o| o.value.clone()).collect::<Vec<V>>();
                 let left_flags = flags.clone();
                 ctx.bind_focused_key(
                     KeyChord::new(KeyCode::ArrowLeft),
-                    option_key.clone(),
+                    key.clone(),
                     move |state: &mut SegmentedState<V>| {
-                        step_selection(state, &left_values, &left_flags, index, false)
+                        step_from_selection(state, &left_values, &left_flags, false)
                     },
                 );
+                let right_values = options.iter().map(|o| o.value.clone()).collect::<Vec<V>>();
                 ctx.bind_focused_key(
                     KeyChord::new(KeyCode::ArrowRight),
-                    option_key,
+                    key.clone(),
                     move |state: &mut SegmentedState<V>| {
-                        step_selection(state, &values, &flags, index, true)
+                        step_from_selection(state, &right_values, &flags, true)
                     },
                 );
             }
@@ -304,19 +300,35 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
     }
 }
 
-/// Moves the selection to the previous/next enabled option
-/// relative to `from`; returns whether it changed.
-fn step_selection<V: Clone + PartialEq>(
+/// Moves the selection to the previous/next enabled
+/// option relative to the current selection (or to the
+/// nearest end when nothing is selected); returns whether
+/// it changed.
+fn step_from_selection<V: Clone + PartialEq>(
     state: &mut SegmentedState<V>,
     values: &[V],
     flags: &[bool],
-    from: usize,
     forward: bool,
 ) -> bool {
-    let target = if forward {
-        (from + 1..values.len()).find(|index| flags[*index])
-    } else {
-        (0..from).rev().find(|index| flags[*index])
+    let current = state
+        .selected
+        .as_ref()
+        .and_then(|selected| values.iter().position(|value| value == selected));
+    let target = match current {
+        None => {
+            if forward {
+                flags.iter().position(|flag| *flag)
+            } else {
+                flags.iter().rposition(|flag| *flag)
+            }
+        }
+        Some(index) => {
+            if forward {
+                (index + 1..values.len()).find(|candidate| flags[*candidate])
+            } else {
+                (0..index).rev().find(|candidate| flags[*candidate])
+            }
+        }
     };
     let Some(index) = target else {
         return false;

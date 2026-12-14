@@ -7,7 +7,10 @@
 
 use super::style::ComponentStyle;
 use super::state::{BuildContext, StateStore};
-use super::{Icon, IconButton, IconGlyph, TextField, TextFieldState, Widget, WidgetKey};
+use super::{
+    Icon, IconButton, IconGlyph, TextField, TextFieldState, Widget, WidgetKey,
+    sanitize_for_mode,
+};
 use crate::{ButtonId, View};
 
 /// Search input: leading `Search` icon, trailing clear
@@ -110,30 +113,14 @@ impl SearchField {
         let key = self.key.clone();
         let initial = self.initial.clone();
         let enabled = self.enabled;
-        // Claim the shared editor state first so the clear
-        // binding below targets the same entry the inner
-        // TextField uses.
-        let text = {
-            let state = ctx.state::<TextFieldState>(&key, || {
-                TextFieldState::new_enabled(initial.clone(), enabled, false)
-            });
-            state.sync_mode(false);
-            state.sync_flags(enabled, false);
-            state.controller().text().to_string()
-        };
-        if enabled {
-            ctx.bind_button(
-                self.clear_button_id,
-                key.clone(),
-                |state: &mut TextFieldState| {
-                    let changed = state.clear_text();
-                    if changed {
-                        state.note_action("search cleared");
-                    }
-                    changed
-                },
-            );
-        }
+        // The inner TextField claims the shared editor
+        // state when it builds; peek (never claim here) for
+        // the clear button's visibility, falling back to
+        // the sanitized initial text on the first build.
+        let text = ctx
+            .peek_state::<TextFieldState>(&key)
+            .map(|state| state.controller().text().to_string())
+            .unwrap_or_else(|| sanitize_for_mode(&initial, false));
         let theme = self
             .theme_override
             .clone()
@@ -174,7 +161,25 @@ impl SearchField {
                 .build(ctx);
             field = field.suffix(clear);
         }
-        field.build(ctx)
+        let view = field.build(ctx);
+        // The clear binding registers after the inner field
+        // claimed its state (bind_button requires a prior
+        // claim in this pass); bindings are collected for
+        // the whole pass, so order within it is free.
+        if enabled {
+            ctx.bind_button(
+                self.clear_button_id,
+                self.key.clone(),
+                |state: &mut TextFieldState| {
+                    let changed = state.clear_text();
+                    if changed {
+                        state.note_action("search cleared");
+                    }
+                    changed
+                },
+            );
+        }
+        view
     }
 }
 
