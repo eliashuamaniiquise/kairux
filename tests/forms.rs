@@ -429,3 +429,66 @@ fn gallery_forms_screen_renders_and_validates_on_submit() {
     let plan = by_key("form-plan").expect("plan select node");
     assert_eq!(plan.description.as_deref(), Some("Choose a plan"));
 }
+
+/// Regression (M07.3 device finding): at density 2.75 the
+/// multiline measure must wrap at the same logical width
+/// the painter uses. Passing a physical width to
+/// `LayoutConfig::max_width` (which scales by density
+/// internally) made the measure fit the sentence in one
+/// wrap line while the painter wrapped it into two more,
+/// clipping the third line at the box edge on device.
+#[test]
+fn multiline_wraps_at_device_density_without_clipping() {
+    let mut rt = Runtime::new(config(), GalleryApp::with_screen(GalleryScreen::Forms)).unwrap();
+    rt.dispatch(Event::Resize {
+        width: 393,
+        height: 784,
+        density: 2.75,
+    })
+    .unwrap();
+    rt.render().unwrap();
+    let node = rt
+        .semantics_tree()
+        .iter()
+        .find(|node| {
+            node.widget_key.as_ref() == Some(&WidgetKey::new("gallery-forms", "multiline"))
+        })
+        .expect("multiline node")
+        .clone();
+    // Three visual lines (explicit + two wrapped) plus
+    // padding: a two-line box (54) was the defect.
+    assert!(
+        node.bounds.3 >= 70.0,
+        "multiline box fits three lines, got height {}",
+        node.bounds.3
+    );
+    let (pw, ph) = rt.frame().pixel_dimensions();
+    let (x0, y0, w, h) = node.bounds;
+    let scale = 2.75f32;
+    let (px0, py0) = ((x0 * scale) as usize, (y0 * scale) as usize);
+    let (px1, py1) = (
+        ((x0 + w) * scale) as usize,
+        ((y0 + h) * scale) as usize,
+    );
+    let pixels = rt.pixels();
+    let dark_row = |y: usize| -> bool {
+        (px0..px1.min(pw)).any(|x| {
+            let c = pixels[y * pw + x];
+            c.0 < 90 && c.1 < 90 && c.2 < 90
+        })
+    };
+    // Count text bands inside the borders (skipping the
+    // border rows themselves): exactly three lines paint.
+    let mut bands = 0usize;
+    let mut in_band = false;
+    for y in (py0 + 4)..(py1.saturating_sub(4)).min(ph) {
+        let dark = dark_row(y);
+        if dark && !in_band {
+            bands += 1;
+            in_band = true;
+        } else if !dark {
+            in_band = false;
+        }
+    }
+    assert_eq!(bands, 3, "three visual lines paint inside the box");
+}
