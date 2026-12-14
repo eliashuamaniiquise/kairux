@@ -24,7 +24,7 @@ use crate::core::{
 };
 use crate::typography::{FontManager, FontManagerError, LayoutConfig};
 
-use super::super::commands::DrawCommand;
+use super::super::commands::{DrawCommand, command_device_bounds};
 use super::super::composition::layer::LayerState;
 use super::super::composition::{LayerStats, SurfacePool};
 use super::super::effects::{blur, mask::MaskEntry, shadow};
@@ -59,6 +59,12 @@ pub(in super::super) struct CpuBackend {
     /// `None` outside `execute_partial`.
     partial_clip: Option<Clip>,
     partial_rects: Vec<Clip>,
+    /// Commands processed / bounds-skipped by the last
+    /// `execute_partial` (M06.3 diagnostics).
+    partial_executed: usize,
+    partial_skipped: usize,
+    /// Increments on every successful surface resize.
+    target_generation: u64,
 }
 
 impl CpuBackend {
@@ -73,6 +79,9 @@ impl CpuBackend {
             last_raster_duration: Duration::ZERO,
             partial_clip: None,
             partial_rects: Vec::new(),
+            partial_executed: 0,
+            partial_skipped: 0,
+            target_generation: 0,
         }
     }
 
@@ -726,6 +735,8 @@ impl RenderBackend for CpuBackend {
         if clips.is_empty() {
             return self.execute(commands, fonts);
         }
+        self.partial_executed = 0;
+        self.partial_skipped = 0;
         for clip in &clips {
             self.partial_clip = Some(*clip);
             self.partial_rects = vec![*clip];
@@ -737,6 +748,10 @@ impl RenderBackend for CpuBackend {
         Ok(())
     }
 
+    fn partial_counts(&self) -> (usize, usize) {
+        (self.partial_executed, self.partial_skipped)
+    }
+
     fn execute(
         &mut self,
         commands: &[DrawCommand],
@@ -744,6 +759,31 @@ impl RenderBackend for CpuBackend {
     ) -> Result<(), FontManagerError> {
         let started = Instant::now();
         for command in commands {
+            // Partial bounds filtering (M06.3): inside a partial
+            // replay, a draw command whose conservative device
+            // bounds are disjoint from the damage clip cannot
+            // affect any repainted pixel, so its raster work
+            // (text shaping included) is skipped. Structural
+            // commands report no bounds and always run; nothing
+            // is skipped inside layers or opacity masks, whose
+            // filtered/grouped results can depend on pixels
+            // outside the damage region.
+            if self.partial_clip.is_some() {
+                let area = self.partial_clip.expect("checked above");
+                let disjoint = self.layers.is_empty()
+                    && self.masks.is_empty()
+                    && command_device_bounds(command).is_some_and(|bounds| {
+                        bounds.2 <= area.left as i32
+                            || bounds.0 >= area.right as i32
+                            || bounds.3 <= area.top as i32
+                            || bounds.1 >= area.bottom as i32
+                    });
+                if disjoint {
+                    self.partial_skipped += 1;
+                    continue;
+                }
+                self.partial_executed += 1;
+            }
             match command {
                 DrawCommand::Clear(color) => {
                     if !self.partial_rects.is_empty() && self.layers.is_empty() {
@@ -1231,7 +1271,11 @@ impl RenderBackend for CpuBackend {
     }
 
     fn resize_with_density(&mut self, width: usize, height: usize, density: f32) -> io::Result<()> {
-        self.surface.resize_with_density(width, height, density)
+        let result = self.surface.resize_with_density(width, height, density);
+        if result.is_ok() {
+            self.target_generation += 1;
+        }
+        result
     }
 
     fn resize_physical_with_density(
@@ -1240,8 +1284,17 @@ impl RenderBackend for CpuBackend {
         physical_height: usize,
         density: f32,
     ) -> io::Result<()> {
-        self.surface
-            .resize_physical_with_density(physical_width, physical_height, density)
+        let result = self
+            .surface
+            .resize_physical_with_density(physical_width, physical_height, density);
+        if result.is_ok() {
+            self.target_generation += 1;
+        }
+        result
+    }
+
+    fn render_target_generation(&self) -> u64 {
+        self.target_generation
     }
 
     fn dimensions(&self) -> (usize, usize) {

@@ -246,6 +246,23 @@ pub(super) trait RenderBackend {
         self.execute(commands, fonts)
     }
 
+    /// `(executed, skipped)` command counts of the last
+    /// `execute_partial`: commands the backend actually processed
+    /// versus draw commands it proved disjoint from every damage
+    /// region and did not rasterize. `(0, 0)` when the backend
+    /// does not filter (honest full recording/replay).
+    fn partial_counts(&self) -> (usize, usize) {
+        (0, 0)
+    }
+
+    /// Monotonic render-target generation: increments whenever
+    /// retained pixels are invalidated (resize, surface or
+    /// swapchain recreation, device loss). Diagnostics only;
+    /// reuse decisions additionally key on scene fingerprints.
+    fn render_target_generation(&self) -> u64 {
+        0
+    }
+
     /// Explicit readback of the last rendered frame into
     /// the CPU mirror (PPM/tests). No-op on CPU.
     fn readback(&mut self) {}

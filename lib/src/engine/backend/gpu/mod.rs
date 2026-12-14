@@ -187,6 +187,9 @@ pub(crate) struct GpuBackend {
     retained_layers: self::composition::RetainedLayers,
     /// Whether the persistent target holds a valid frame.
     persistent_valid: bool,
+    /// Render-target generation (M06.3 diagnostics): increments
+    /// when retained pixels are invalidated or recreated.
+    target_generation: u64,
     /// Native-present placement offset inside the window
     /// surface (Android content-rect top-left). Zero on
     /// desktop and before insets are known.
@@ -377,6 +380,7 @@ impl GpuBackend {
             persistent: None,
             retained_layers: self::composition::RetainedLayers::default(),
             persistent_valid: false,
+            target_generation: 0,
             present_offset: (0, 0),
             partial_logical_clip: None,
             framebuffers_off: [VK_NULL_HANDLE; 3],
@@ -1154,6 +1158,10 @@ impl RenderBackend for GpuBackend {
         }
     }
 
+    fn render_target_generation(&self) -> u64 {
+        self.target_generation
+    }
+
     fn retains_frame(&self) -> bool {
         // Offscreen color target persists between frames;
         // swapchain images do not carry guaranteed content.
@@ -1211,6 +1219,7 @@ impl RenderBackend for GpuBackend {
                 // Fall back to a full frame next time: the
                 // persistent contents are no longer trusted.
                 self.persistent_valid = false;
+                self.target_generation += 1;
                 // REN-03: propagate (Frame may re-execute
                 // on CPU under Auto) instead of reporting
                 // success for a frame that did not present.
@@ -1312,6 +1321,7 @@ impl RenderBackend for GpuBackend {
         self.logical = (width, height);
         self.density = density;
         self.create_target(physical).map_err(io::Error::from)?;
+        self.target_generation += 1;
         if self.swapchain.is_some() {
             self.swapchain_dirty = true;
         }
@@ -1341,6 +1351,7 @@ impl RenderBackend for GpuBackend {
         );
         self.create_target((physical_width, physical_height))
             .map_err(io::Error::from)?;
+        self.target_generation += 1;
         if self.swapchain.is_some() {
             self.swapchain_dirty = true;
         }
@@ -3430,6 +3441,9 @@ impl GpuBackend {
     /// per-image text framebuffers for the current
     /// swapchain. Caller must have idled the device.
     fn destroy_persistent(&mut self) {
+        if self.persistent.is_some() {
+            self.target_generation += 1;
+        }
         // color/depth drop with the struct at the end of the
         // `if` scope.
         if let Some(target) = self.persistent.take()
