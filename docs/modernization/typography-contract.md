@@ -1,0 +1,87 @@
+# Typography Contract (Phase M06.5)
+
+Status: **implemented subset** — the capabilities below are what
+the engine actually does today. Anything not listed here is not
+claimed.
+
+## Unicode segmentation
+
+- Extended grapheme clusters follow UAX #29 against pinned
+  **Unicode 15.0.0** property data (`GraphemeBreakProperty.txt`,
+  `emoji-data.txt`), including Hangul syllable sequences,
+  regional-indicator pairs and emoji ZWJ sequences (GB11).
+  GB9c Indic conjuncts arrived in Unicode 15.1 and are a
+  documented limitation at this pinned version.
+- Conformance: the full official `GraphemeBreakTest-15.0.0`
+  suite (602 cases, retained in `tests/fixtures/`) passes.
+- One segmentation implementation (`typography::unicode`)
+  feeds editing (cursor move/delete/extend), line breaking,
+  and shaping, so offsets can never disagree between them.
+  Editing keeps three distinct offset spaces by design:
+  UTF-8 bytes (storage), Unicode scalars (code-point IME
+  protocol paths only), and grapheme clusters (ordinary
+  cursor/deletion/selection movement).
+
+## Font resolution and fallback
+
+- Styles resolve by (style, width, weight) closeness inside a
+  family, with the built-in Roboto faces (5) plus registered
+  and system-discovered faces.
+- When the primary font cannot map a character, shaping walks
+  the ordered fallback chain (`register_fallback`,
+  `discover_system_fonts`) per character and stamps each
+  positioned glyph with its supplying `font_id`; CPU and GPU
+  rasterize per-glyph fonts through the same glyph cache
+  (keyed by font, glyph, size, quality, subpixel, hinting).
+  Characters mapped by no font render the primary `.notdef`
+  (gid 0) — layout never fails for a missing glyph.
+- Kerning is never applied across a font switch.
+- Font formats: glyf-outline TrueType (sfnt `0x00010000`)
+  with cmap formats 4/12 only. CFF/OTTO, TTC collections and
+  variable-font axes are unsupported and fail to register
+  with a typed parse error (TYP-13 remains open).
+
+## Shaping
+
+- Character→glyph mapping, advances, GPOS `kern` PairPos
+  (XAdvance only, with legacy `kern` table fallback), and
+  GSUB `liga` ligature substitution (lookup type 4, format 1,
+  greedy longest match).
+- Explicitly **not** implemented: other GSUB lookup types,
+  GPOS mark-to-base/ligature attachment, Arabic joining
+  forms, Indic reordering, bidi reordering (logical order is
+  rendered as-is), and justification.
+
+## Line breaking
+
+UAX #14 subset: breaks at spaces, after hyphens, soft hyphens
+and solidus, only at grapheme boundaries, and never before
+closing punctuation (which may overflow instead). No
+hyphenation dictionary, kinsoku compaction, or script-aware
+break classes beyond the above (TYP-05 partial).
+
+## Editing and IME
+
+- Cursor movement, deletion and selection extension operate
+  on grapheme clusters; code-point deletion
+  (`deleteSurroundingTextInCodePoints`) deliberately stays
+  scalar-accurate for the Android IME protocol, and UTF-16
+  offset conversion remains scalar-safe (surrogate splits are
+  explicit errors, never silent adjustments).
+- TextField remains single-line (TYP-07): multiline editing
+  is future work requiring a `Content::TextField` variant
+  change plus layout/paint geometry work.
+- Android: committed text, selection sync and keyboard
+  dismissal through system Back are verified on device.
+  Cursor-anchor reporting (TYP-10) is blocked on public API:
+  the framework cursor-anchor classes are absent from the
+  SDK stub jars (same limitation class as predictive Back in
+  ADR-P7). Linux XIM remains commit-only without spot
+  tracking (TYP-12).
+
+## Limits
+
+Glyph rasterization accepts sizes up to 4096px (bounded
+allocation per glyph, cache-evicted by bytes). Oversized GPU
+atlas glyphs surface as errors/fallbacks instead of blank
+quads (REN-12). Duplicate sfnt table tags are rejected.

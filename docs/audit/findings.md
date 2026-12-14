@@ -100,16 +100,16 @@ register as audited; resolution status lives in the table's Status column.
 | REN-09 | Rendering | P2 | **Fixed in M06.4** (exhaustion propagates; Auto→CPU, strict→error) | M06 | Pool exhaustion silently drops layers; strict check is estimator |
 | REN-10 | Rendering | P2 | Partially resolved in M06.4 (CPU region snapshot; GPU present copy full by design) | M06 | Backdrop/snapshot copies are full-frame, not region-sized |
 | REN-11 | Rendering | P3 | Partially resolved in M06.4 (pending/retired bytes reported per subsystem; aggregate remains a documented ceiling, not driver residency) | M06 | Aggregate GPU budget reporting-only; retired bytes uncounted |
-| REN-12 | Rendering | P3 | Confirmed | M06 | Oversized glyphs silently dropped; atlas flush thrash |
+| REN-12 | Rendering | P3 | **Fixed in M06.5** (oversize aborts before packing; Auto→CPU, strict→error) | M06 | Oversized glyphs silently dropped; atlas flush thrash |
 | REN-13 | Rendering | P3 | Confirmed | M06 | Dead code, duplicated command scans, stale docs, env gate |
 | REN-14 | Rendering | P3 | **Fixed in M06.3** (margin cap raised with saturating math; device-space bounds; σ=120 test) | M06 | Damage bounds can under-cover large effects/overflow |
 | REN-15 | Rendering | P3 | By-design | M06 | CPU approximations and cross-backend parity tolerances |
 | REN-16 | Rendering | P2 | **Fixed in M00.1** (`98377c4`) | M06 | CPU layer nesting has no depth cap (GPU caps at 8) |
-| TYP-01 | Typography | P1 | **Partially fixed in M00.1** (`994bd17`; cross-font fallback pending M06) | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
-| TYP-02 | Typography | P2 | By-design absent | M06 | No shaping engine (GSUB absent) |
-| TYP-03 | Typography | P3 | Confirmed partial | M06 | Kerning subset rescanned per pair |
-| TYP-04 | Editing | P2 | By-design | M07 | Scalar-only cursor movement (no UAX #29) |
-| TYP-05 | Typography | P2 | By-design subset | M06 | Line breaking is whitespace-run wrap, not UAX #14 |
+| TYP-01 | Typography | P1 | **Fixed in M06.5** (ordered cross-font fallback chain + `.notdef` endpoint) | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
+| TYP-02 | Typography | P2 | Partially resolved in M06.5 (GSUB `liga` subset; other lookups/mark attachment pending) | M06 | No shaping engine (GSUB absent) |
+| TYP-03 | Typography | P3 | **Fixed in M06.5** (per-font pair cache in ParsedFont) | M06 | Kerning subset rescanned per pair |
+| TYP-04 | Editing | P2 | **Fixed in M06.5** (UAX #29 grapheme movement/deletion, Unicode 15.0) | M07 | Scalar-only cursor movement (no UAX #29) |
+| TYP-05 | Typography | P2 | Partially resolved in M06.5 (UAX #14 subset: hyphen/solidus breaks, closing-punctuation guard) | M06 | Line breaking is whitespace-run wrap, not UAX #14 |
 | TYP-06 | Typography | P2 | By-design absent | M06 | No bidi/RTL |
 | TYP-07 | Controls | P2 | Confirmed limitation | M07 | TextField single-line; 06E line nav unwired |
 | TYP-08 | Editing | P3 | Confirmed (latent) | M07 | `MultilineTextGeometry::from_layout_result` offset bug |
@@ -726,6 +726,12 @@ beyond cap.
 ### Typography & editing
 
 **TYP-01 — Missing glyph hard-fails whole frame (P1, confirmed, M06).**
+
+Resolution (M06.5): shaping resolves each character through
+the primary font, then the ordered fallback chain
+(`register_fallback`/`discover_system_fonts`), ending at the
+primary `.notdef`; positioned glyphs carry their supplying
+`font_id` to both rasterizers. See `typography-contract.md`.
 Location: `typography/layout.rs:425-427` (`MissingGlyph` propagates),
 `typography/parser.rs:348-354` (gid 0 = missing), family-only fallback
 (`typography/manager.rs:306-309`), `runtime/mod.rs:901-925` propagates to
@@ -748,6 +754,12 @@ computes spacing twice per glyph (`layout.rs:611-622,672-679`). Fix:
 per-font pair cache + single spacing pass.
 
 **TYP-04 — Scalar-only cursor movement (P2, by-design documented, M07).**
+
+Resolution (M06.5): UAX #29 extended grapheme segmentation
+(Unicode 15.0.0 tables, full official conformance fixture)
+drives ordinary cursor movement, deletion and selection
+extension; code-point and UTF-16 protocol paths keep scalar
+semantics where the IME contract requires them.
 `editing/mod.rs:8-11`, `controller.rs:764-781`; tests assert orphaned
 combining marks / 5-step ZWJ family (`tests/editing.rs:54-90`).
 Fix: UAX #29 segmentation for move/delete/extend (byte-offset API kept).
@@ -768,6 +780,10 @@ first line only (`engine/layout.rs:241-254`); Up/Down act as Home/End.
 Fix: multiline variant using wrap + MultilineTextGeometry, or no-op+document.
 
 **TYP-08 — `MultilineTextGeometry::from_layout_result` offset bug (P3, confirmed latent, M07).**
+
+Resolution (M06.5): per-line positions normalized to
+line-local offsets; newline skipping uses `text.get(..)`.
+Round-trip test over blank lines and CRLF in `tests/editing.rs`.
 `editing/geometry.rs:117-127` stores absolute byte indices;
 `:252-285` treats them as local → cursor x wrong on line ≥1, `offset_at`
 double-adds line start; `text[cursor..]` panics on mismatched input

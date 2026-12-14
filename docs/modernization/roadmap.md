@@ -263,6 +263,25 @@ format matrix, hinting/gamma defaults, hot paths).
 Exit: fault-injection tests for device-lost; validation-layer-clean
 present-mode run on hardware; CPU↔GPU parity within documented budget.
 
+#### M06.5 — Typography Engine & Unicode (completed)
+
+UAX #29 grapheme segmentation (pinned Unicode 15.0.0 tables,
+full official conformance fixture) now drives editing cursor
+movement/deletion and line-break opportunities. Font fallback
+resolves per character through an ordered chain (including
+system discovery) ending at `.notdef` with per-glyph font
+identity in both rasterizers; GSUB `liga` substitutions and a
+per-font kerning cache land in shaping. Line breaking is a
+documented UAX #14 subset (hyphen/solidus breaks, closing-
+punctuation guard). Oversized glyphs surface as errors or
+Auto→CPU transitions instead of blank quads (REN-12), and the
+font parser rejects duplicate table tags with a truncation
+sweep test. Android IME commit/selection/Back-dismissal
+verified on device; cursor-anchor reporting and Linux XIM
+spot tracking remain blocked on unavailable public APIs
+(documented in `typography-contract.md`). Multiline TextField
+remains future work (TYP-07). Distribution unchanged.
+
 #### M06.4 — GPU Resources & Vector Rasterization (completed)
 
 Layer-pool exhaustion now propagates as an error (Auto → CPU
