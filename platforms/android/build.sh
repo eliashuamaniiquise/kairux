@@ -295,6 +295,27 @@ KEYSTORE="${KAIRUX_ANDROID_KEYSTORE:-$HOME/.config/kairux/android-dev.keystore}"
 KEY_ALIAS="${KAIRUX_ANDROID_KEY_ALIAS:-kairux-dev}"
 DEV_PASSWORD_FILE="${KAIRUX_ANDROID_KEYSTORE_PASSWORD_FILE:-$HOME/.config/kairux/android-dev.password}"
 
+# H-06: signing credentials are created and kept restrictive
+# (dir 0700, keystore/password 0600). Tightening is applied
+# only to the default development paths below — explicitly
+# configured locations are the owner's responsibility and are
+# never modified here. Failures are fatal, never silent.
+restrict_default_file() {
+    # $1 = path (only called for default dev paths)
+    if [ -f "$1" ]; then
+        chmod 600 "$1" || die "Could not restrict permissions to 600 on $1"
+    fi
+}
+if [ "$KEYSTORE" = "$HOME/.config/kairux/android-dev.keystore" ]; then
+    restrict_default_file "$KEYSTORE"
+fi
+if [ "$DEV_PASSWORD_FILE" = "$HOME/.config/kairux/android-dev.password" ]; then
+    restrict_default_file "$DEV_PASSWORD_FILE"
+    if [ -d "$HOME/.config/kairux" ]; then
+        chmod 700 "$HOME/.config/kairux" || die "Could not restrict permissions to 700 on $HOME/.config/kairux"
+    fi
+fi
+
 # Contraseña de desarrollo sin fricción para el usuario: primero el entorno
 # (KAIRUX_ANDROID_KEYSTORE_PASSWORD); si falta, se carga desde el fichero de
 # desarrollo fuera del repo ($DEV_PASSWORD_FILE). Nunca se imprime el valor.
@@ -307,7 +328,7 @@ fi
 # Sin clave y sin contraseña utilizable: generar la pareja automáticamente
 # (contraseña aleatoria solo en el fichero de desarrollo, permisos 600).
 if [ ! -f "$KEYSTORE" ] && [ -z "${KAIRUX_ANDROID_KEYSTORE_PASSWORD:-}" ]; then
-    mkdir -p "$(dirname -- "$DEV_PASSWORD_FILE")"
+    (umask 077; mkdir -p "$(dirname -- "$DEV_PASSWORD_FILE")")
     generated_password="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     (umask 077; printf '%s' "$generated_password" > "$DEV_PASSWORD_FILE")
     KAIRUX_ANDROID_KEYSTORE_PASSWORD="$generated_password"
@@ -317,11 +338,13 @@ fi
 
 if [ ! -f "$KEYSTORE" ]; then
     if command -v keytool >/dev/null 2>&1 && [ -n "${KAIRUX_ANDROID_KEYSTORE_PASSWORD:-}" ]; then
-        mkdir -p "$(dirname "$KEYSTORE")"
-        keytool -genkeypair -keystore "$KEYSTORE" -alias "$KEY_ALIAS" \
+        # umask 077 subshell: directory (0700) and keystore
+        # (0600) are restrictive from creation time (H-06).
+        (umask 077; mkdir -p "$(dirname "$KEYSTORE")"; \
+            keytool -genkeypair -keystore "$KEYSTORE" -alias "$KEY_ALIAS" \
             -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Kairux Dev" \
             -storepass:env KAIRUX_ANDROID_KEYSTORE_PASSWORD \
-            -keypass:env KAIRUX_ANDROID_KEYSTORE_PASSWORD \
+            -keypass:env KAIRUX_ANDROID_KEYSTORE_PASSWORD) \
             || die "keytool could not create the development key"
     else
         signing_blocked "No key at $KEYSTORE and no keytool available. Install JDK 17 or later."
