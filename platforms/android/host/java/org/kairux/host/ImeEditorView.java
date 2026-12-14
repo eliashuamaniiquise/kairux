@@ -23,8 +23,17 @@ public class ImeEditorView extends View {
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
         if (!bridge.isTextEditorActive()) return null;
-        outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT;
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_ACTION_DONE;
+        if (bridge.isMultilineEditor()) {
+            // Multiline field: Enter inserts a line break
+            // (the IME commits "\n" text) instead of an
+            // editor action.
+            outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT
+                    | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_ACTION_NONE;
+        } else {
+            outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_ACTION_DONE;
+        }
         int[] sel = bridge.getSelectionUtf16();
         outAttrs.initialSelStart = sel[0];
         outAttrs.initialSelEnd = sel[1];

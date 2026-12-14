@@ -648,6 +648,19 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeIsTextEditorA
 
 
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeIsMultilineEditor(
+    _env: JNIEnv,
+    _class: JClass,
+) -> JBoolean {
+    jni_guard!("nativeIsMultilineEditor", JNI_FALSE, {
+    let ok = with_state_mut(|state| state.runtime.ime_editor_multiline()).unwrap_or(false);
+    if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
+}
+
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSelectionUtf16(
     env: JNIEnv,
     _class: JClass,

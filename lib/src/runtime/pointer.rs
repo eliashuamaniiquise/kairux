@@ -538,6 +538,32 @@ impl<A: Application> Runtime<A> {
         )
     }
 
+    /// Whether the active editor accepts line breaks
+    /// (M07.3): hosts configure the IME from this -- the
+    /// Android bridge adds `TYPE_TEXT_FLAG_MULTI_LINE` and
+    /// drops the done action so Enter inserts a newline.
+    pub fn ime_editor_multiline(&mut self) -> bool {
+        self.sync_ime_target();
+        let Some(key) = self.ime_last_editor.clone() else {
+            return false;
+        };
+        if let Some(snap) = self
+            .text_bindings
+            .iter_mut()
+            .find(|binding| binding.key() == &key)
+            .and_then(|binding| {
+                let state = self.store.get_any(&key)?;
+                binding.snapshot(state)
+            })
+        {
+            return snap.multiline;
+        }
+        self.store
+            .get_ref::<crate::widgets::TextFieldState>(&key)
+            .map(|state| state.is_multiline())
+            .unwrap_or(false)
+    }
+
     pub fn ime_session(&self) -> u64 {
         self.ime_session
     }

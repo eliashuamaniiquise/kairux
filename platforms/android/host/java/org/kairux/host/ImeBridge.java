@@ -10,6 +10,7 @@ public final class ImeBridge {
     private long lastGeneration = Long.MIN_VALUE;
 
     public static native boolean nativeIsTextEditorActive();
+    public static native boolean nativeIsMultilineEditor();
     public static native int[] nativeGetSelectionUtf16();
     public static native String nativeGetTextBeforeCursor(int n, int flags);
     public static native String nativeGetTextAfterCursor(int n, int flags);
@@ -32,6 +33,7 @@ public final class ImeBridge {
     public static native long[] nativeGetImeSession(); // [session, generation]
 
     public boolean isTextEditorActive() { return nativeIsTextEditorActive(); }
+    public boolean isMultilineEditor() { return nativeIsMultilineEditor(); }
     public int[] getSelectionUtf16() {
         int[] r = nativeGetSelectionUtf16();
         if (r == null || r.length != 2) return new int[] { -1, -1 };
