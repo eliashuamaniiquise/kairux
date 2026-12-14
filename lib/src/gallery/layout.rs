@@ -625,10 +625,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                                 Transform::new()
                                     .translation(0.0, 10.0)
                                     .child(bx(BLUE, 48, 24)),
-                            )
-                            // M06.6: elevation shadows stay
-                            // blurred under rotation (silhouette
-                            // layer), not hard-edged halos.
+                            ),
+                    )
+                    // M06.6: elevation shadows stay blurred
+                    // under rotation (silhouette layer), not
+                    // hard-edged halos.
+                    .child(
+                        Row::new()
+                            .spacing(12)
                             .child(
                                 Transform::new()
                                     .rotation(-0.35)
@@ -639,7 +643,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                                             .elevation(10)
                                             .build(),
                                     ),
-                            ),
+                            )
+                            .child(Text::new("elevated + rotated").color(ink)),
                     )
                     .child(
                         Row::new()
