@@ -112,7 +112,7 @@ register as audited; resolution status lives in the table's Status column.
 | RT-24 | Runtime/Android | P2 | **Fixed in M06.6** (suspended resize merges Rebuild; resume rebuilds pending root) | M06 | Resize while suspended presents the pre-resize root at the new size |
 | RT-25 | Runtime/Linux | P3 | Confirmed logic, documented limitation (M06.7 review; exceptional triggers) | M10 | X11 `select` fd>=1024 spin/missed wake; overdue-grid spin for no-change periodic apps |
 | RT-26 | Runtime/Android | P3 | Suspicion (driver/OS-sequence dependent; no reproduction in M06.7) | M10 | `attach_native` ignores a new window while a swapchain exists |
-| TYP-21 | Typography | P2 | **Fixed in M06.7** (discovery wired at launch sites) | M06 | System font discovery exists but no host/runtime ever called it; fallback chain empty in real apps |
+| TYP-21 | Typography | P2 | **Fixed in M06.7** (discovery wired at launch sites); lazy resolution + coverage indexing in KPA-04B | M06 | System font discovery exists but no host/runtime ever called it; fallback chain empty in real apps |
 | TYP-01 | Typography | P1 | **Fixed in M06.5** (ordered cross-font fallback chain + `.notdef` endpoint) | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
 | TYP-02 | Typography | P2 | Partially resolved in M06.5 (GSUB `liga` subset; other lookups/mark attachment pending) | M06 | No shaping engine (GSUB absent) |
 | TYP-03 | Typography | P3 | **Fixed in M06.5** (per-font pair cache in ParsedFont) | M06 | Kerning subset rescanned per pair |
@@ -481,9 +481,13 @@ Fix: hosts call discovery once at real launch sites (desktop
 `install()` in the host), never inside `Runtime::new` (tests stay
 filesystem-independent). Verified on device: 16 fonts registered,
 combining marks that previously tofu now resolve through fallback.
-Remaining bound: registration stops at 16 parseable faces in sorted
-path order, so symbol fonts (e.g. U+2713 on the test device) may
-still miss — coverage-aware selection is future work.
+Remaining bounds at registration time (16 faces, sorted) were
+addressed in KPA-04B: coverage-gated lazy resolution with a
+generation-keyed resolution cache, path-only registration up
+to 256 faces, and selective cmap reads for coverage
+extraction. U+2713 now resolves on the test device through
+the symbol faces; color emoji remains unsupported (glyf-only
+parser, unchanged).
 
 ### Layout
 

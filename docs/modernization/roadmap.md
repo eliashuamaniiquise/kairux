@@ -451,6 +451,35 @@ transforms/composition suites green, Clippy and Rust 1.88
 checks clean, aarch64 target clean. No allocator rewrite,
 no new backend selection, native presentation untouched.
 
+##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
+
+Fallback resolution is now truly lazy (KPA-09A left one
+measured wart: the first layout of any kind pre-parsed the
+whole fallback chain, ~13-15 ms even for pure-ASCII text).
+Shaping resolves per character through a `FontLookup`:
+primary first (errors propagate as before), then a
+manager resolution cache (keyed by char + primary +
+fallbacks hash, invalidated by font generation), then
+ordered probing gated by a compact cmap coverage index —
+ranges extracted by selective reads of only the sfnt
+directory and cmap table (`Font::read_range`), cached per
+font, binary-searched per probe; faces parse only when a
+character actually needs them. Grapheme clusters prefer a
+single covering font for the whole cluster when one exists
+(per-character fallback otherwise, byte geometry unchanged).
+Discovery registers up to 256 path-only faces (Android's
+full 188-face set included) instead of 16, with deterministic
+sorted ordering preserved — no global symbol prioritization.
+Measured (release, Linux probe): first ASCII layout
+14.7 ms -> 0.12 ms, first missing-glyph layout 2.8 ms
+one-time (coverage extraction + one parse), repeat
+missing-glyph ~0.02 ms, warm layout unchanged ~0.0014 ms,
+cold paragraph ~0.14-0.19 ms. On device, U+2713 now resolves
+through NotoSansSymbols (was tofu at cap 16) while combining
+marks resolve exactly as before. Regression pins: lazy
+parsing count, coverage-vs-glyph_id agreement, resolution
+invalidation on generation change.
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan
