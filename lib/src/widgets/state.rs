@@ -677,6 +677,16 @@ pub struct DiagnosticsInfo {
     pub commands_executed: usize,
     pub retained_commands: usize,
     pub retained_bytes: usize,
+    /// Requested/executed render plans of the last frame
+    /// (M06.3): "reuse" / "partial" / "full".
+    pub requested_plan: String,
+    pub executed_plan: String,
+    pub commands_scanned: usize,
+    pub commands_skipped: usize,
+    pub damage_pixels: usize,
+    pub fallback_reason: String,
+    pub retained_evictions: u64,
+    pub render_target_generation: u64,
     /// Retained-layer cache counters (lifetime) + entries.
     pub layer_cache_hits: u64,
     pub layer_cache_misses: u64,
