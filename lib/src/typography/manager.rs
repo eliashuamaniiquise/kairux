@@ -488,7 +488,7 @@ impl FontManager {
         offset: SubpixelOffset,
         hinting: &HintingConfig,
     ) -> Result<Glyph, FontManagerError> {
-        if !size.is_finite() || size <= 0.0 || size > 512.0 {
+        if !size.is_finite() || size <= 0.0 || size > 4096.0 {
             return Err(FontManagerError::InvalidSize);
         }
         if !hinting.is_valid() {

@@ -1077,3 +1077,39 @@ fn gpu_same_size_resize_keeps_mirror_after_reused_frame() {
         "mirror survives a same-geometry resize + reused frame"
     );
 }
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn oversized_glyph_is_never_silently_dropped() {
+    // REN-12: a glyph too large for the atlas page (or the
+    // rasterizer size cap) must not vanish silently. Auto
+    // falls back to CPU and still paints it; explicit GPU
+    // surfaces an error instead of a blank glyph.
+    use kairux::BackendPreference;
+    use kairux::widgets::Text;
+
+    let view = Text::new("W").size(300.0).build();
+    let bg = Color(12, 12, 16);
+
+    let mut auto = match Frame::with_backend_preference(300, 300, bg, BackendPreference::Auto) {
+        Ok(frame) => frame,
+        Err(_) => return,
+    };
+    auto.resize_with_density_f32(300, 300, 4.0).unwrap();
+    auto.render(&view).unwrap();
+    assert!(
+        auto.pixels().iter().any(|p| *p != bg),
+        "oversized glyph must paint via CPU fallback under Auto"
+    );
+
+    if let Ok(mut strict) =
+        Frame::with_backend_preference(300, 300, bg, BackendPreference::Gpu)
+    {
+        strict.resize_with_density_f32(300, 300, 4.0).unwrap();
+        let result = strict.render(&view);
+        assert!(
+            result.is_err() || strict.pixels().iter().any(|p| *p != bg),
+            "strict GPU must error or paint, never present a blank glyph as success"
+        );
+    }
+}

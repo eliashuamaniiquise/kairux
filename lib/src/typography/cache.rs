@@ -43,7 +43,7 @@ impl HintingKey {
         if !config.is_valid()
             || !size.is_finite()
             || size <= 0.0
-            || size > 512.0
+            || size > 4096.0
         {
             return None;
         }
@@ -158,7 +158,7 @@ impl GlyphKey {
     ) -> Option<Self> {
         if !size.is_finite()
             || size <= 0.0
-            || size > 512.0
+            || size > 4096.0
         {
             return None;
         }

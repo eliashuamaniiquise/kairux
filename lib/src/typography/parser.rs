@@ -142,10 +142,14 @@ impl<'a> FontParser<'a> {
             // Verificar que la tabla esté dentro del archivo.
             reader.bytes(offset, length)?;
 
-            tables.insert(
-                [tag[0], tag[1], tag[2], tag[3]],
-                TableRecord { offset, length },
-            );
+            // Duplicate tags are malformed (TYP-15): silently
+            // overwriting would make table selection depend on
+            // directory order.
+            let key = [tag[0], tag[1], tag[2], tag[3]];
+            if tables.contains_key(&key) {
+                return Err(FontParseError::InvalidTable);
+            }
+            tables.insert(key, TableRecord { offset, length });
         }
 
         let mut parser = Self {
@@ -472,5 +476,48 @@ impl ParsedFont {
             horizontal_metric_count: parser.horizontal_metric_count,
             kern_cache: parser.kern_cache.clone(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::typography::FontFamily;
+
+    const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
+
+    /// TYP-15: every sampled truncation of a real font must
+    /// fail cleanly (or parse lazily) — never panic.
+    #[test]
+    fn truncation_sweep_never_panics() {
+        let mut lengths: Vec<usize> = (0..=64).collect();
+        lengths.extend((0..ROBOTO.len()).step_by(997));
+        lengths.push(ROBOTO.len() - 1);
+        for len in lengths {
+            let font = Font::new(FontFamily::Roboto, &ROBOTO[..len]);
+            if let Ok(parser) = FontParser::parse(&font) {
+                let _ = parser.glyph_id('A');
+                let _ = parser.horizontal_metrics(GlyphId(1));
+                let _ = parser.glyph_id('\u{10FFFF}');
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_table_tag_is_rejected() {
+        let mut data = vec![0u8; 44 + 54];
+        data[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        data[4..6].copy_from_slice(&2u16.to_be_bytes());
+        for index in 0..2 {
+            let entry = 12 + index * 16;
+            data[entry..entry + 4].copy_from_slice(b"head");
+            data[entry + 8..entry + 12].copy_from_slice(&44u32.to_be_bytes());
+            data[entry + 12..entry + 16].copy_from_slice(&54u32.to_be_bytes());
+        }
+        let font = Font::new(FontFamily::Roboto, data.as_slice());
+        assert!(matches!(
+            FontParser::parse(&font),
+            Err(FontParseError::InvalidTable)
+        ));
     }
 }

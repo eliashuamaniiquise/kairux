@@ -16,7 +16,7 @@ use super::{
     SubpixelOffset,
 };
 
-const MAX_DIMENSION: usize = 512;
+const MAX_DIMENSION: usize = 4096;
 const MAX_POINTS: usize = 8192;
 const MAX_EDGES: usize = 32768;
 
