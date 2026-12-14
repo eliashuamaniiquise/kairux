@@ -271,6 +271,9 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             .theme_override
             .clone()
             .unwrap_or_else(|| ctx.theme().clone());
+        // Above/below-field texts sit on the page: they
+        // resolve from the context theme, not the override.
+        let page_theme = ctx.theme().clone();
         let enabled = self.enabled;
 
         let (selected, open, highlighted) = {
@@ -507,8 +510,8 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             };
             column = column.child(
                 Text::new(label)
-                    .style(theme.typography.body)
-                    .color(theme.colors.on_surface)
+                    .style(page_theme.typography.body)
+                    .color(page_theme.colors.on_surface)
                     .build(),
             );
         }
@@ -531,8 +534,8 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
         } else if let Some(supporting) = &self.supporting_text {
             column = column.child(
                 Text::new(supporting.clone())
-                    .style(theme.typography.body)
-                    .color(theme.colors.on_surface_variant)
+                    .style(page_theme.typography.body)
+                    .color(page_theme.colors.on_surface_variant)
                     .build(),
             );
         }

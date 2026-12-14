@@ -155,6 +155,9 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
             .theme_override
             .clone()
             .unwrap_or_else(|| ctx.theme().clone());
+        // Above/below-control texts sit on the page: they
+        // resolve from the context theme, not the override.
+        let page_theme = ctx.theme().clone();
         let master_enabled = self.enabled;
 
         let state_selected = {
@@ -277,8 +280,8 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
         if let Some(label) = &self.label_text {
             column = column.child(
                 Text::new(label.clone())
-                    .style(theme.typography.body)
-                    .color(theme.colors.on_surface)
+                    .style(page_theme.typography.body)
+                    .color(page_theme.colors.on_surface)
                     .build(),
             );
         }
@@ -293,8 +296,8 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
         } else if let Some(supporting) = &self.supporting_text {
             column = column.child(
                 Text::new(supporting.clone())
-                    .style(theme.typography.body)
-                    .color(theme.colors.on_surface_variant)
+                    .style(page_theme.typography.body)
+                    .color(page_theme.colors.on_surface_variant)
                     .build(),
             );
         }

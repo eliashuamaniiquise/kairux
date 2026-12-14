@@ -627,6 +627,10 @@ impl TextField {
         // explicit layer on top of the themed layers.
         let styled = self.themed || self.theme_override.is_some() || !self.control_style.is_empty();
         let theme = self.theme_override.clone().unwrap_or_else(|| ctx.theme().clone());
+        // Label and supporting text sit on the page around
+        // the field, so they resolve from the context theme
+        // even when the field box itself is overridden.
+        let page_theme = ctx.theme().clone();
         let mut visual_state = self.state;
         visual_state.enabled = self.enabled;
         visual_state.focused = self.enabled && ctx.is_focused(&key);
@@ -851,12 +855,12 @@ impl TextField {
                 Some(
                     Text::new(label)
                         .style(if styled {
-                            theme.typography.body
+                            page_theme.typography.body
                         } else {
                             self.style
                         })
                         .color(if styled {
-                            theme.colors.on_surface
+                            page_theme.colors.on_surface
                         } else {
                             TEXT_INK
                         })
@@ -893,12 +897,12 @@ impl TextField {
             Some(
                 Text::new(supporting.clone())
                     .style(if styled {
-                        theme.typography.body
+                        page_theme.typography.body
                     } else {
                         self.style
                     })
                     .color(if styled {
-                        theme.colors.on_surface_variant
+                        page_theme.colors.on_surface_variant
                     } else {
                         SUPPORTING
                     })
