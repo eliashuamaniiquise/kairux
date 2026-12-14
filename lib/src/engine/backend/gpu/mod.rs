@@ -2739,6 +2739,7 @@ impl GpuBackend {
             self.free_all_text_fb_sets();
             self.text_gen_seen = self.atlas.generation();
         }
+        self.process_retired_atlas();
         let dim = self.atlas.page_dim() as f32;
         let gamma_linear = fonts.gamma_mode() == GammaMode::Linear;
         let mut total_quads = 0usize;
@@ -3739,6 +3740,20 @@ impl GpuBackend {
             sets.push(texture.set_stencil);
         }
         self.free_sets_filtered(&sets);
+    }
+
+    /// Drops atlas pages retired at least 3 frames ago
+    /// (M06.6): descriptor sets referencing them were freed
+    /// when the atlas generation changed in `prepare_glyphs`,
+    /// and frame+3 retirement guarantees both frame slots
+    /// have been waited since their last use — the same
+    /// discipline as textures/masks. Without this drain the
+    /// retired list (and its 1 MiB pages) grew unboundedly
+    /// across flushes (REN-13/§3 leak).
+    fn process_retired_atlas(&mut self) {
+        let ready = self.atlas.take_retired(self.frame_no);
+        // Pages drop here (images/views destroyed).
+        drop(ready);
     }
 
     fn process_retired_masks(&mut self) {
