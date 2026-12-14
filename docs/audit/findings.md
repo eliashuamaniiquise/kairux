@@ -1524,6 +1524,13 @@ audit); convention undocumented. Fix: document one composition path.
 width/height/opacity/translation; any new modifier needs 3 edits (box macro,
 stack macro, animated copies). Fix: macro-generated animated modifiers or
 shared modifier struct in M07.
+Resolution (M07.2, `1d842bc`): `animated_setter!`/
+`animated_setter_some!`/`animated_common!` macros now generate
+every animated setter (spec/child plus per-property targets)
+across AnimatedContainer/Opacity/Size/Padding/Translation;
+generated code is identical to the hand-written setters and
+animation behavior/interpolation is unchanged (existing
+animation suites green).
 
 **API-20 — `themed()` split (P3, confirmed, M07).**
 `Button/Card/ListTile::themed(&MaterialTheme)` vs
@@ -1542,6 +1549,15 @@ Unstyled legacy paths are pixel-identical.
 `new(key, button_id)` positional for stateful widgets vs Button's optional
 `.id(...)` (silently non-clickable without id). Fix: uniform identity rule
 (setter with required-key diagnostics, or constructors everywhere).
+Resolution (M07.2, `1d842bc`): stateful widgets keep positional
+identity constructors. For `Button`, building without id and
+without a callback now records an interaction diagnostic
+(`BuildContext` counter → `BuildOutcome` → Runtime
+`last_interaction_warnings` → `DiagnosticsInfo.interaction_warnings`)
+instead of silently rendering a dead control; builds never
+fail for this, and intentionally decorative visuals belong in
+`Container`/`Text`. New `IconButton` takes identity and an
+accessible label at construction (compile-time contract).
 
 **API-22 — Length split `usize` vs `f32` (P3, confirmed, M03).**
 Layout lengths `usize` logical px (`core/view.rs:702-751`,

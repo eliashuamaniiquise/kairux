@@ -1259,6 +1259,46 @@ Clippy clean both feature sets, Rust 1.88 tests clean,
 Android build + on-device mode switching
 (light→dark→system-night) with errors=0.
 
+### M07.2 — Professional Component API & Foundation (completed)
+
+API-19/API-21 resolved and the first new primitives landed
+(`1d842bc` + lib re-exports): animated modifier declarations
+are macro-generated (`animated_setter!` variants plus a shared
+spec/child macro) with identical behavior; a `Button` built
+without id/callback now records an interaction diagnostic
+surfaced in `DiagnosticsInfo` instead of silently rendering a
+dead control (identity construction stays positional for
+stateful widgets, optional-but-diagnosed for `Button`).
+`Icon` paints original 24-unit-grid vector geometry through
+the existing path pipeline (19-glyph catalog: add, remove,
+close, check, search, menu, settings, back, forward, expand,
+collapse, edit, delete, save, info, warning, visibility, sun,
+moon; stroke+fill, theme-tinted with explicit override,
+optional semantics label; no rasterized assets, no icon
+fonts, no dedicated cache — GPU mask cache and CPU scanline
+serve them). `IconButton` reuses `Button` interaction/state/
+focus wholesale, requires stable id + accessible label at
+construction, attaches Button-role semantics itself, and
+forwards tooltips through the existing anchor mechanism.
+`Surface` is a semantic tonal plane over `Container`
+(theme tone roles, explicit color/radius/elevation/outline/
+padding, nested surfaces compose; `Card` remains the titled
+card structure and `Container` the bespoke stack). ColorA
+semantics verified: background/outline alpha folds into
+group opacity at the style layer (core `View` fills are
+opaque — no per-fill alpha exists in the View model, so
+translucent surfaces fade the whole layer; documented, not
+promised otherwise), pressed-overlay alpha folds into
+effective coverage exactly. Theme/density: all new widgets
+resolve through ADR-010 precedence with logical-pixel sizes
+converted once. Gallery Material page demonstrates the
+catalog (all 19 glyphs render on device), IconButton state
+matrix (normal/disabled/selected) and Surface tones
+(including nesting) at narrow width; physical Adreno session
+errors=0. Validation: lib 319 (icon/diagnostic/surface/theme
+tests), workspace suites green, Clippy clean both feature
+sets, Rust 1.88 clean.
+
 ## M08 — Animation & Navigation
 
 Goal: one transition vocabulary on the M04 runtime.
