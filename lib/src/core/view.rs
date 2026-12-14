@@ -1627,6 +1627,67 @@ impl View {
                 }
             }
             mix(hasher, std::mem::discriminant(&view.overflow_policy));
+            // Structural bindings (M06.3 audit, M06.4 §5): none of
+            // these change pixels or layout, but ReusePrevious
+            // skips composition and would retain the previous
+            // registrations — so any binding change must bust the
+            // paint key and recompose (see ADR-R2).
+            mix(hasher, view.callback_button.map(|b| b.0));
+            for key in &view.gesture_detectors {
+                mix(hasher, 31u8);
+                mix(hasher, key.scope());
+                mix(hasher, key.name());
+            }
+            if let Some(key) = &view.layout_builder_key {
+                mix(hasher, 32u8);
+                mix(hasher, key.scope());
+                mix(hasher, key.name());
+            }
+            for key in &view.retained_boundaries {
+                mix(hasher, 33u8);
+                mix(hasher, key.scope());
+                mix(hasher, key.name());
+            }
+            mix(hasher, &view.live_region);
+            match &view.semantics {
+                None => {
+                    0u8.hash(hasher);
+                }
+                Some(desc) => {
+                    1u8.hash(hasher);
+                    mix(hasher, desc.role);
+                    mix(hasher, &desc.label);
+                    mix(hasher, &desc.description);
+                    match &desc.value {
+                        None => 0u8.hash(hasher),
+                        Some(crate::core::SemanticsValue::Text(text)) => {
+                            1u8.hash(hasher);
+                            mix(hasher, text);
+                        }
+                        Some(crate::core::SemanticsValue::Number(n)) => {
+                            2u8.hash(hasher);
+                            mix(hasher, n.to_bits());
+                        }
+                        Some(crate::core::SemanticsValue::Bool(b)) => {
+                            3u8.hash(hasher);
+                            mix(hasher, b);
+                        }
+                    }
+                    mix(hasher, desc.enabled);
+                    mix(hasher, desc.checked);
+                    mix(hasher, desc.selected);
+                    mix(hasher, desc.expanded);
+                    mix(hasher, desc.actions.0);
+                    match &desc.widget_key {
+                        None => 0u8.hash(hasher),
+                        Some(key) => {
+                            1u8.hash(hasher);
+                            mix(hasher, key.scope());
+                            mix(hasher, key.name());
+                        }
+                    }
+                }
+            }
             match &view.content {
                 Content::Image(image, w, h, opacity) => {
                     mix(hasher, 1u8);
