@@ -728,6 +728,41 @@ extraction falls back to full parse); whether an explicit
 full-font budget at registration is warranted is a 9D
 determination, with SEC-07/PLA-02 still tracked.
 
+##### M06.9D — Final Security Acceptance & Resource Boundaries (completed)
+
+Final acceptance of M06.9 at `642d03c` plus this record. The
+one remaining framework-owned resource defect (the 64 MiB
+partial-read cap could be bypassed by unrestricted full-file
+loading through `Data::get()` and the cmap full-parse
+fallback) is fixed with a uniform 32 MiB per-font budget
+(`MAX_FONT_BYTES`, the same ceiling discovery already
+applied): lazy full loads precheck opened-file metadata and
+read through a `take(MAX+1)` bound so growth during the read
+cannot exceed it, partial reads share the cap, and manager
+registration rejects oversized faces; aggregate residency is
+per-font caps plus the existing glyph/layout cache budgets,
+with `unregister` reclaiming bytes and parsed entries (no
+in-use eviction was added). Regression fixtures cover
+oversized sparse files, post-registration growth, and
+registration rejection (TYP-18 in findings). NativeSurface
+(final review of the M06.9A API) and the JNI panic/exception
+contract were re-verified on device (IME commit through the
+hardened bridge, no panics). Linux graceful shutdown is now
+exercised for real: `WM_DELETE_WINDOW` to the Gallery window
+under validation layers exited 0 with an empty log (detach
+and surface destruction complete before display close).
+Integrated acceptance: workspace 908 tests default / 957
+Vulkan (0 failures), lib release 309 (incl. malformed-font
+and budget fixtures), Clippy clean both feature sets,
+Rust 1.88 tests clean, GPU validation-layer run 0 errors,
+Android native session on the final build errors=0.
+Final classification: H-01..H-04, H-06..H-13 fixed or
+verified (H-13 cross-checked only), SEC-07 partially fixed,
+PLA-02 deferred with justification, H-05 open pending owner
+authorization for kairux-cli. Framework-level M06.9 acceptance
+is granted; complete framework+CLI distribution acceptance
+awaits the authorized CLI corrections. M07 not started.
+
 ##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
 
 Fallback resolution is now truly lazy (KPA-09A left one

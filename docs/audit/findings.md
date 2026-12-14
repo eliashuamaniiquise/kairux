@@ -139,14 +139,14 @@ register as audited; resolution status lives in the table's Status column.
 | SEC-04 | JNI | P2 | **Fixed in M06.9A** (`722eef2`) | M10 | Panics unwind across JNI entries |
 | SEC-05 | Engine API | P2 | **Fixed in M06.9A** (`722eef2`) | M10 | Safe `NativeSurface` exposes raw pointers to GPU |
 | SEC-06 | Vulkan | P3 | **Fixed in M06.9A** (`722eef2`) | M10 | `GpuBuffer::Drop` frees mapped memory |
-| SEC-07 | Vulkan | P3 | Potential | M10 | No device-lost recovery (with REN-03) |
+| SEC-07 | Vulkan | P3 | **Partially fixed** (detection + Auto CPU fallback; no in-place recreation) | M10 | No device-lost recovery (with REN-03) |
 | SEC-08 | Linux/Vulkan | P3 | **Fixed in M06.9A** (`722eef2`) | M10 | X11 display closed before surface detach |
 | SEC-09 | X11 | P3 | **Fixed in M06.9A** (`722eef2`) | M10 | No X error handlers / no XInitThreads |
 | SEC-10 | Android input | P3 | Potential | M05 | Secondary POINTER_UP can end primary tap early |
 | SEC-11 | Vulkan WSI | P4 | Potential | M10 | Unchecked enumeration results (panic-class only) |
 | SEC-12 | Runtime | P4 | **Fixed in M04** (`aff2d15`, Weak sink capture) | M04 | `spawn_into` sink forms Arc self-cycle |
 | PLA-01 | Platforms | P3 | Confirmed gap | M10 | Windows/macOS: no tick/wake/keyboard/wheel/resize |
-| PLA-02 | Windows | P4 | Potential | M10 | Bitmap-in-window-property lifetime by ordering |
+| PLA-02 | Windows | P4 | Deferred with justification (no Windows hardware validation available) | M10 | Bitmap-in-window-property lifetime by ordering |
 | PLA-03 | macOS | P4 | **Fixed in M06.9A** (`722eef2`) | M10 | `Object::own` leaks alloc ref on init failure |
 | API-01 | Public API | P3 | Documented in M01 (builders canonical; functional fns retained compat) | M01 | Functional vs builder duality at root |
 | API-02 | Public API | P2 | **Fixed in M01** (`fb485d0`) | M01 | `run_app` name overload, different signatures |
@@ -1134,6 +1134,24 @@ pass inner width as alignment reference even for wrap(None), or fix docs.
 no malformed-font, combining/ZWJ/emoji/CJK/RTL render, `from_layout_result`,
 IME-anchor or density-change e2e tests. Fix per TYP-01/08/10/15 acceptances.
 
+**TYP-18 — Full-font load bypassed the partial-read budget (P3, confirmed, M06.9D).**
+`Font::read_range` was capped (M06.9B), but `Data::get()` loaded
+whole files with `fs::read` sized by the actual file, and the
+cmap fallback to full parse used the same path — a font
+grown or replaced after discovery could materialize
+unbounded bytes, bypassing the effective size policy.
+Resolution (M06.9D, `642d03c`): one uniform budget
+(`MAX_FONT_BYTES`, 32 MiB — the same ceiling discovery
+already applied) now governs lazy full loads (metadata
+precheck + `take(MAX+1)` bounded read, so growth during the
+read cannot exceed it), single partial reads, and manager
+registration (oversized faces rejected). Aggregate residency
+is then bounded by per-font caps × registered count plus the
+existing glyph/layout/cache budgets; `unregister` reclaims a
+font's bytes and parsed entry. No eviction of in-use fonts
+was added (would break lifetime/identity contracts for a
+catalog threat that requires privileged font-dir writes).
+
 ### Security / FFI / platforms
 
 **SEC-01 — Android destroy races worker wake: UAF (P0, confirmed code path, M10).**
@@ -1360,6 +1378,31 @@ PLA-02 (Windows bitmap lifetime) tracked alongside the
 Linux graceful-shutdown detach execution check, the JNI
 exception-contract review, and the macOS physical-validation
 limitation.
+
+**Final classification (M06.9D acceptance).** H-01 FIXED
+(opaque NativeSurface, compile-fail pinned). H-02 FIXED
+(contained entries, exception clearing, poison circuit-breaker;
+device-verified IME). H-03 FIXED (bounded reads). H-04 FIXED
+(bounded GSUB expansion). H-05 OPEN (CLI cache integrity;
+prepared plan, awaiting owner authorization for kairux-cli).
+H-06 FIXED (creation + existing-path tightening, identity
+preserved). H-07 VERIFIED WITHOUT DEFECT (ABI layouts match
+NDK `jni.h`; GetEnv signature hygiene fixed). H-08 FIXED in
+framework manifests (backup off; launcher/singleTask intact;
+CLI template pending the H-05 authorization). H-09 FIXED
+(detach/drop ordering + graceful-close device-verified with
+validation layers clean). H-10 FIXED (Drop unmaps). H-11
+FIXED (immutable action pins + read-only permissions).
+H-12 FIXED in current tree (history not rewritten). H-13
+FIXED (cross-checked for aarch64-apple-darwin only; physical
+macOS validation still unavailable). SEC-07 PARTIALLY FIXED
+(device-lost/OOM/surface-lost are fallback-eligible and Auto
+re-executes on CPU with reason recorded; no in-place device
+recreation). PLA-02 DEFERRED WITH JUSTIFICATION (ordering +
+NCDESTROY removal mitigate; structural ownership fix needs
+Windows hardware validation to land safely). Framework-core
+acceptance does not extend to CLI distribution acceptance
+while H-05 remains open.
 
 Platform classification (evidence-based): Linux/X11 **interaction** (real
 host, resize/DPI-scaled paths, XIM, hover/cursor/wake; visual verification
