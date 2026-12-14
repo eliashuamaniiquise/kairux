@@ -237,6 +237,7 @@ pub use scroll::VerticalScroll;
 mod scroll_bar;
 mod scroll_view;
 mod search_field;
+mod select;
 mod transform;
 pub use scroll_bar::ScrollBar;
 pub use transform::Transform;
@@ -281,6 +282,7 @@ pub use icon::{Icon, IconButton, IconGlyph};
 pub use surface::{Surface, SurfaceTone};
 pub use image::{Image, RgbImage};
 pub use search_field::SearchField;
+pub use select::{Select, SelectOption, SelectState};
 pub use textfield::{
     FormValidator, TextField, TextFieldState, ValidationTiming, max_length_validator,
     min_length_validator, required_validator, sanitize, sanitize_for_mode, sanitize_multiline,
