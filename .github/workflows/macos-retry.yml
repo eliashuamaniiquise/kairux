@@ -1,0 +1,63 @@
+name: Retry unavailable macOS runner
+
+# GitHub-hosted macOS jobs can be cancelled after approximately fifteen
+# minutes without acquiring a runner (actions/runner#4833). This workflow
+# retries that infrastructure-shaped cancellation once. It never retries a
+# macOS job that started and failed, and it never retries the same run twice.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retry only an unstarted macOS job
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+
+          jobs="$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100")"
+          shape="$(jq -r '
+            [
+              .jobs[]
+              | select(.conclusion != "success" and .conclusion != "skipped")
+            ]
+            | {
+                count: length,
+                names: ([.[].name] | join(",")),
+                macos: ([.[] | select(.name == "Compile (macos-latest)")][0] // {})
+              }
+            | "\(.count) \(.names) \(.macos.conclusion // "absent") \((.macos.steps // []) | length)"
+          ' <<<"$jobs")"
+          read -r count names conclusion steps <<<"$shape"
+
+          echo "Non-success jobs: $count ($names)"
+          echo "macOS conclusion: $conclusion; executed steps: $steps"
+
+          if [ "$count" != "1" ] \
+            || [ "$names" != "Compile (macos-latest)" ] \
+            || [ "$conclusion" != "cancelled" ] \
+            || [ "$steps" != "0" ]; then
+            echo "The run does not match the unstarted-macOS-runner shape."
+            exit 0
+          fi
+
+          attempt="$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID" --jq .run_attempt)"
+          if [ "$attempt" != "1" ]; then
+            echo "This run was already retried; leaving it unchanged."
+            exit 0
+          fi
+
+          echo "Retrying the cancelled macOS job once."
+          gh api -X POST \
+            "repos/$REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
