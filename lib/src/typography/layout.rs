@@ -1,5 +1,8 @@
 use std::fmt;
 
+use std::collections::HashMap;
+
+use super::shaping::{LigatureSet, ligatures_for};
 use super::{FontId, FontParseError, FontParser, GlyphId, Kerning, SubpixelPosition, TextStyle};
 
 /// Alineación horizontal del texto.
@@ -356,6 +359,8 @@ impl TextLayout {
         let mut current = LineBuilder::default();
 
         let mut paragraph = Vec::new();
+        // Parsed once per font per layout call (M06.5 GSUB).
+        let mut ligature_sets: HashMap<FontId, LigatureSet> = HashMap::new();
 
         let mut characters = text.char_indices().peekable();
 
@@ -367,6 +372,7 @@ impl TextLayout {
                         characters.next();
                     }
 
+                    Self::apply_ligatures(fonts, &mut paragraph, scale, &mut ligature_sets)?;
                     Self::compose_paragraph(
                         fonts,
                         &paragraph,
@@ -443,6 +449,7 @@ impl TextLayout {
             }
         }
 
+        Self::apply_ligatures(fonts, &mut paragraph, scale, &mut ligature_sets)?;
         Self::compose_paragraph(
             fonts,
             &paragraph,
@@ -490,6 +497,69 @@ impl TextLayout {
             return Err(LayoutError::InvalidLineHeight);
         }
 
+        Ok(())
+    }
+
+    /// Greedy longest-match GSUB ligature substitution within
+    /// same-font runs (M06.5 subset: `liga` lookups only). The
+    /// collapsed item keeps the first character's byte index
+    /// and character, so cursor/selection geometry stays exact;
+    /// the following item starts after the consumed chars.
+    fn apply_ligatures(
+        fonts: &[(FontId, &FontParser<'_>)],
+        items: &mut Vec<GlyphItem>,
+        scale: f32,
+        sets: &mut HashMap<FontId, LigatureSet>,
+    ) -> Result<(), LayoutError> {
+        if items.len() < 2 {
+            return Ok(());
+        }
+        let mut out: Vec<GlyphItem> = Vec::with_capacity(items.len());
+        let mut index = 0;
+        while index < items.len() {
+            let item = items[index];
+            let set = sets.entry(item.font_id).or_insert_with(|| {
+                fonts
+                    .iter()
+                    .find(|(id, _)| *id == item.font_id)
+                    .map(|(_, parser)| ligatures_for(parser))
+                    .unwrap_or_default()
+            });
+            if set.is_empty() {
+                out.push(item);
+                index += 1;
+                continue;
+            }
+            let run: Vec<GlyphId> = items[index..]
+                .iter()
+                .take_while(|candidate| candidate.font_id == item.font_id)
+                .map(|candidate| candidate.id)
+                .collect();
+            match set.match_at(&run) {
+                Some((consumed, ligature)) if consumed > 1 => {
+                    let parser = fonts
+                        .iter()
+                        .find(|(id, _)| *id == item.font_id)
+                        .map(|(_, parser)| *parser)
+                        .expect("font present in set");
+                    let advance =
+                        f32::from(parser.horizontal_metrics(ligature)?.advance_width) * scale;
+                    out.push(GlyphItem {
+                        id: ligature,
+                        font_id: item.font_id,
+                        character: item.character,
+                        byte_index: item.byte_index,
+                        advance,
+                    });
+                    index += consumed;
+                }
+                _ => {
+                    out.push(item);
+                    index += 1;
+                }
+            }
+        }
+        *items = out;
         Ok(())
     }
 
@@ -919,6 +989,29 @@ mod tests {
 
         assert!(result.line_count() > 1);
         assert_eq!(result.glyph_count(), 26);
+    }
+
+    #[test]
+    fn gsub_ligature_collapses_fi_in_roboto() {
+        // M06.5 (TYP-02 subset): Roboto's GSUB `liga` tables
+        // contain an fi ligature; shaping must collapse the two
+        // code points into one glyph whose advance differs from
+        // the f+i sum, keeping the first char's byte index.
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let f_id = parser.glyph_id('f').unwrap().unwrap();
+        let result = TextLayout::layout(
+            &parser,
+            "fi",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let glyphs: Vec<_> = result.lines.iter().flat_map(|l| &l.glyphs).collect();
+        assert_eq!(glyphs.len(), 1, "fi must collapse to one ligature glyph: {glyphs:?}");
+        assert_ne!(glyphs[0].id, f_id);
+        assert_eq!(glyphs[0].character, 'f');
+        assert_eq!(glyphs[0].byte_index, 0);
     }
 
     #[test]

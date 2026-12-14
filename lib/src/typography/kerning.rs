@@ -3,16 +3,16 @@ use std::collections::BTreeSet;
 use super::{FontParser, FontParseError, GlyphId};
 
 /// Lector seguro de tablas de posicionamiento.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     data: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
         Self { data }
     }
 
-    fn bytes(
+    pub(crate) fn bytes(
         &self,
         offset: usize,
         length: usize,
@@ -22,7 +22,7 @@ impl<'a> Reader<'a> {
         )
     }
 
-    fn u16(&self, offset: usize) -> Option<u16> {
+    pub(crate) fn u16(&self, offset: usize) -> Option<u16> {
         let bytes = self.bytes(offset, 2)?;
 
         Some(u16::from_be_bytes([
@@ -31,11 +31,11 @@ impl<'a> Reader<'a> {
         ]))
     }
 
-    fn i16(&self, offset: usize) -> Option<i16> {
+    pub(crate) fn i16(&self, offset: usize) -> Option<i16> {
         Some(self.u16(offset)? as i16)
     }
 
-    fn u32(&self, offset: usize) -> Option<u32> {
+    pub(crate) fn u32(&self, offset: usize) -> Option<u32> {
         let bytes = self.bytes(offset, 4)?;
 
         Some(u32::from_be_bytes([
@@ -46,11 +46,11 @@ impl<'a> Reader<'a> {
         ]))
     }
 
-    fn sub(&self, offset: usize) -> Option<Self> {
+    pub(crate) fn sub(&self, offset: usize) -> Option<Self> {
         Some(Self::new(self.data.get(offset..)?))
     }
 
-    fn offset16(&self, position: usize) -> Option<Self> {
+    pub(crate) fn offset16(&self, position: usize) -> Option<Self> {
         let offset = usize::from(self.u16(position)?);
 
         self.sub(offset)
@@ -64,6 +64,28 @@ impl Kerning {
     /// Obtiene el ajuste entre dos glifos,
     /// expresado en unidades originales de la fuente.
     pub fn adjustment(
+        parser: &FontParser<'_>,
+        left: GlyphId,
+        right: GlyphId,
+    ) -> Result<i32, FontParseError> {
+        // TYP-03: resolve each pair once per font (the GPOS
+        // feature/lookup scan dominated small-text spacing).
+        let cache = parser.kern_cache();
+        if let Some(hit) = cache.borrow().get(&(left.0, right.0)) {
+            return Ok(*hit);
+        }
+        let value = Self::adjustment_uncached(parser, left, right)?;
+        {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= 100_000 {
+                cache.clear();
+            }
+            cache.insert((left.0, right.0), value);
+        }
+        Ok(value)
+    }
+
+    fn adjustment_uncached(
         parser: &FontParser<'_>,
         left: GlyphId,
         right: GlyphId,

@@ -10,6 +10,7 @@ mod manager;
 mod parser;
 mod quality;
 mod rasterizer;
+mod shaping;
 mod style;
 mod subpixel;
 
