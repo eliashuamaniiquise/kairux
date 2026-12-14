@@ -12,6 +12,8 @@ mod quality;
 mod rasterizer;
 mod shaping;
 mod style;
+mod unicode;
+mod unicode_tables;
 mod subpixel;
 
 pub use hinting::{AlignmentZone, HintAxis, HintMetrics, Hinting, HintingConfig, HintingMode};
@@ -30,6 +32,8 @@ pub use subpixel::{SUBPIXEL_STEPS, SubpixelOffset, SubpixelPosition};
 pub use quality::{RasterConfig, RasterQuality};
 
 pub use style::{FontStyle, FontWeight, FontWidth, TextStyle};
+
+pub use unicode::{grapheme_boundaries, next_grapheme_boundary, prev_grapheme_boundary};
 
 pub use family::FontFamily;
 

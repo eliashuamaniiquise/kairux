@@ -22,7 +22,6 @@ mod controller;
 mod geometry;
 mod selection;
 mod unicode;
-mod unicode_tables;
 
 pub use controller::{EditCommand, EditError, EditEvent, TextEditingController};
 pub use geometry::{

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::shaping::{LigatureSet, ligatures_for};
 use super::{FontId, FontParseError, FontParser, GlyphId, Kerning, SubpixelPosition, TextStyle};
@@ -361,6 +361,9 @@ impl TextLayout {
         let mut paragraph = Vec::new();
         // Parsed once per font per layout call (M06.5 GSUB).
         let mut ligature_sets: HashMap<FontId, LigatureSet> = HashMap::new();
+        // UAX #14 subset breaks only at grapheme boundaries.
+        let grapheme_bounds: HashSet<usize> =
+            super::unicode::grapheme_boundaries(text).into_iter().collect();
 
         let mut characters = text.char_indices().peekable();
 
@@ -375,6 +378,7 @@ impl TextLayout {
                     Self::apply_ligatures(fonts, &mut paragraph, scale, &mut ligature_sets)?;
                     Self::compose_paragraph(
                         fonts,
+                        &grapheme_bounds,
                         &paragraph,
                         &mut current,
                         &mut result,
@@ -452,6 +456,7 @@ impl TextLayout {
         Self::apply_ligatures(fonts, &mut paragraph, scale, &mut ligature_sets)?;
         Self::compose_paragraph(
             fonts,
+            &grapheme_bounds,
             &paragraph,
             &mut current,
             &mut result,
@@ -594,6 +599,7 @@ impl TextLayout {
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn compose_paragraph(
         fonts: &[(FontId, &FontParser<'_>)],
+        grapheme_bounds: &HashSet<usize>,
         items: &[GlyphItem],
         current: &mut LineBuilder,
         result: &mut LayoutResult,
@@ -606,6 +612,7 @@ impl TextLayout {
             for &item in items {
                 Self::append_item(
                     fonts,
+                    grapheme_bounds,
                     item,
                     current,
                     result,
@@ -639,6 +646,7 @@ impl TextLayout {
                 for &item in group {
                     Self::append_item(
                         fonts,
+                        grapheme_bounds,
                         item,
                         current,
                         result,
@@ -652,45 +660,87 @@ impl TextLayout {
                 continue;
             }
 
-            // Calcular el ancho de la palabra antes
-            // de agregarla a la línea.
-            let mut width = current.width;
-            let mut previous = current.last_item();
-
-            for item in group {
-                width += Self::spacing(
-                    fonts,
-                    previous,
-                    *item,
-                    result.font_size,
-                    letter_spacing,
-                    config.kerning,
-                )? + item.advance;
-
-                previous = Some(*item);
+            // Split the non-whitespace run at UAX #14 subset
+            // break opportunities (after hyphens/solidus at
+            // grapheme boundaries); each segment wraps like a
+            // word, so "well-known" can break after the hyphen
+            // instead of only at spaces or mid-word by chars.
+            let mut segments: Vec<&[GlyphItem]> = Vec::new();
+            let mut seg_start = 0;
+            for i in 1..group.len() {
+                if Self::break_opportunity_after(group[i - 1], group[i], grapheme_bounds) {
+                    segments.push(&group[seg_start..i]);
+                    seg_start = i;
+                }
             }
+            segments.push(&group[seg_start..]);
 
-            if max_width.is_some_and(|max| width > max) && !current.is_empty() {
-                Self::finish_line(current, result, config, max_width, first_baseline)?;
-            }
+            for segment in segments {
+                // Width of the segment before adding it.
+                let mut width = current.width;
+                let mut previous = current.last_item();
 
-            // Si una palabra supera el ancho máximo,
-            // utilizar ajuste por caracteres.
-            for &item in group {
-                Self::append_item(
-                    fonts,
-                    item,
-                    current,
-                    result,
-                    config,
-                    max_width,
-                    letter_spacing,
-                    first_baseline,
-                )?;
+                for item in segment {
+                    width += Self::spacing(
+                        fonts,
+                        previous,
+                        *item,
+                        result.font_size,
+                        letter_spacing,
+                        config.kerning,
+                    )? + item.advance;
+
+                    previous = Some(*item);
+                }
+
+                if max_width.is_some_and(|max| width > max) && !current.is_empty() {
+                    Self::finish_line(current, result, config, max_width, first_baseline)?;
+                }
+
+                // Segments wider than the line still fall back
+                // to per-item appends (character wrap inside
+                // append_item, grapheme/closing-aware).
+                for &item in segment {
+                    Self::append_item(
+                        fonts,
+                        grapheme_bounds,
+                        item,
+                        current,
+                        result,
+                        config,
+                        max_width,
+                        letter_spacing,
+                        first_baseline,
+                    )?;
+                }
             }
         }
 
         Ok(())
+    }
+
+    /// Closing punctuation that must not start a wrapped line
+    /// (UAX #14 CL/CP subset): a break before these is denied
+    /// even when the item overflows the available width.
+    fn is_closing_punctuation(character: char) -> bool {
+        matches!(
+            character,
+            '.' | ',' | ';' | ':' | '!' | '?' | '%' | ')' | ']' | '}' | '\u{00BB}'
+                | '\u{201D}' | '\u{2019}' | '\u{00B7}'
+        )
+    }
+
+    /// Allowed break after `prev` before `next` at a grapheme
+    /// boundary (UAX #14 subset): after hyphens, soft hyphens
+    /// and solidus. All other intra-word breaks stay denied.
+    fn break_opportunity_after(
+        prev: GlyphItem,
+        next: GlyphItem,
+        grapheme_bounds: &HashSet<usize>,
+    ) -> bool {
+        grapheme_bounds.contains(&next.byte_index)
+            && matches!(prev.character, '-' | '/' | '\u{00AD}')
+            && !Self::is_closing_punctuation(next.character)
     }
 
     fn breakable_space(character: char) -> bool {
@@ -703,6 +753,7 @@ impl TextLayout {
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn append_item(
         fonts: &[(FontId, &FontParser<'_>)],
+        grapheme_bounds: &HashSet<usize>,
         item: GlyphItem,
         current: &mut LineBuilder,
         result: &mut LayoutResult,
@@ -724,6 +775,8 @@ impl TextLayout {
 
         if config.wrap != TextWrap::None
             && !current.is_empty()
+            && grapheme_bounds.contains(&item.byte_index)
+            && !Self::is_closing_punctuation(item.character)
             && max_width.is_some_and(|max| projected_width > max)
         {
             Self::finish_line(current, result, config, max_width, first_baseline)?;
@@ -1012,6 +1065,59 @@ mod tests {
         assert_ne!(glyphs[0].id, f_id);
         assert_eq!(glyphs[0].character, 'f');
         assert_eq!(glyphs[0].byte_index, 0);
+    }
+
+    #[test]
+    fn wrap_breaks_after_hyphen_at_grapheme_boundary() {
+        // UAX #14 subset: "well-known" may break after the
+        // hyphen when the whole word does not fit.
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let style = TextStyle::new(20.0);
+        let hyphen_width = TextLayout::layout(
+            &parser,
+            "well-",
+            &style,
+            &LayoutConfig::default(),
+        )
+        .unwrap()
+        .width;
+        let config = LayoutConfig::new()
+            .max_width(hyphen_width + 0.5)
+            .wrap(TextWrap::Word);
+        let result =
+            TextLayout::layout(&parser, "well-known fact", &style, &config).unwrap();
+        let first_line: String = result.lines[0].glyphs.iter().map(|g| g.character).collect();
+        assert_eq!(first_line, "well-", "first line must end at the hyphen break");
+    }
+
+    #[test]
+    fn wrap_never_breaks_before_closing_punctuation() {
+        // UAX #14 subset: "." stays with its word even when it
+        // overflows the nominal width.
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let style = TextStyle::new(20.0);
+        let hello_width = TextLayout::layout(
+            &parser,
+            "hello",
+            &style,
+            &LayoutConfig::default(),
+        )
+        .unwrap()
+        .width;
+        let config = LayoutConfig::new()
+            .max_width(hello_width)
+            .wrap(TextWrap::Word);
+        let result = TextLayout::layout(&parser, "hello.", &style, &config).unwrap();
+        assert_eq!(result.lines.len(), 1, "period must not orphan onto line 2");
+        let all: String = result
+            .lines
+            .iter()
+            .flat_map(|line| &line.glyphs)
+            .map(|g| g.character)
+            .collect();
+        assert_eq!(all, "hello.");
     }
 
     #[test]
