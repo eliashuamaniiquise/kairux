@@ -241,7 +241,27 @@ fn x_modifiers(state: u32) -> KeyModifiers {
     }
 }
 
-pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<()> {
+/// Non-exiting X protocol-error handler (SEC-09/H-09): the
+/// default Xlib handler calls `exit(1)` on protocol errors,
+/// killing the host for recoverable server errors. Returning
+/// normally lets Xlib continue; the error is recorded to
+/// stderr for diagnosis. (IO errors on a dead connection
+/// cannot return per Xlib contract and keep the default
+/// fatal behavior.) The event pointer is not dereferenced:
+/// only the fact of the error is recorded.
+unsafe extern "C" fn x_error_handler(_display: *mut Display, _event: *mut c_void) -> c_int {
+    eprintln!("[kairux] X11 protocol error received (continuing)");
+    0
+}
+
+pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> {
+    // The display may be touched by Vulkan WSI/driver threads
+    // during surface creation; initialize Xlib threading
+    // before opening it (SEC-09/H-09).
+    unsafe {
+        XInitThreads();
+        XSetErrorHandler(Some(x_error_handler));
+    }
     let (width, height) = runtime.dimensions();
     let width = scaled_extent(width, scale)?;
     let height = scaled_extent(height, scale)?;
@@ -252,6 +272,12 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         ));
     }
     let _connection = Connection(display);
+    // Shadow the parameter so it drops *before* `_connection`
+    // (SEC-08/H-09): the frame's GPU teardown (swapchain and
+    // VkSurfaceKHR destruction) must complete while the X
+    // display is still open. Parameters otherwise drop after
+    // locals, which destroyed the surface after XCloseDisplay.
+    let mut runtime = runtime;
 
     // Todos estos recursos pertenecen a la conexión y al screen predeterminado.
     let screen = unsafe { XDefaultScreen(display) };
@@ -332,12 +358,13 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
     // window (Vulkan/Xlib surface + swapchain). On any
     // failure the host keeps the CPU mirror path below.
     let mut native_size = (0u32, 0u32);
-    if runtime
-        .frame_mut()
-        .set_native_surface(&crate::NativeSurface::Xlib {
-            display: display.cast(),
-            window,
-        })
+    // SAFETY: `display` is the live XOpenDisplay connection
+    // owned by `_connection`, kept until after the frame
+    // (and its swapchain surface) is gone via the shadowed
+    // runtime binding below; `window` was created on it
+    // above and outlives the attach period.
+    let surface = unsafe { crate::NativeSurface::xlib(display.cast(), window) };
+    if runtime.frame_mut().set_native_surface(&surface)
     {
         native_size = (width, height);
         runtime.dispatch(Event::Resize {
@@ -639,11 +666,16 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
                     && message.format == 32
                     && message.data[0] as c_ulong == delete
                 {
+                    // Detach first: idles the device and
+                    // destroys the swapchain/surface while
+                    // the display and window are still alive.
+                    runtime.frame_mut().clear_native_surface();
                     runtime.terminate()?;
                     return Ok(());
                 }
             }
             DESTROY_NOTIFY => {
+                runtime.frame_mut().clear_native_surface();
                 runtime.terminate()?;
                 return Ok(());
             }

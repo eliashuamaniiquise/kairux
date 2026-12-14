@@ -43,7 +43,7 @@ pub(crate) struct JNINativeInterface {
     ToReflectedField: *mut c_void,
     Throw: *mut c_void,
     ThrowNew: *mut c_void,
-    ExceptionOccurred: *mut c_void,
+    ExceptionOccurred: unsafe extern "system" fn(JNIEnv) -> JObject,
     ExceptionDescribe: *mut c_void,
     ExceptionClear: unsafe extern "system" fn(JNIEnv),
     FatalError: *mut c_void,
@@ -291,7 +291,16 @@ pub(super) fn detach_host_state_for_destroy(
 }
 
 fn with_state_mut<R>(f: impl FnOnce(&mut HostState<crate::HostApp>) -> R) -> Option<R> {
-    let _guard = HOST_LOCK.lock().ok()?;
+    let _guard = match HOST_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            // Poisoned by a contained panic: refusing access
+            // is deliberate (see `jni_guard`); state may be
+            // inconsistent and entries degrade to defaults.
+            log_info("jni: host lock poisoned; state access suspended");
+            return None;
+        }
+    };
     let p = HOST_STATE.load(Ordering::SeqCst);
     if p.is_null() {
         return None;
@@ -321,8 +330,11 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeActivity_nativePollLiveTex
     _env: JNIEnv,
     _class: JClass,
 ) {
-    #[cfg(debug_assertions)]
-    let _ = std::panic::catch_unwind(|| with_state_mut(|state| state.poll_live_text()));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Live-text polling is a debug-only dev feature.
+        #[cfg(debug_assertions)]
+        with_state_mut(|state| state.poll_live_text());
+    }));
 }
 
 pub(super) fn call_activity_void(_method: &'static [u8]) {
@@ -345,15 +357,23 @@ unsafe fn request_frame_with_env(activity: *mut crate::ffi::ANativeActivity, env
     // SAFETY: caller guarantees `env` is valid for the
     // calling thread and the activity is alive.
     unsafe {
+        if env.is_null() || activity.is_null() {
+            return;
+        }
         let object = (*activity).clazz;
         let fns = jni(env);
         let class = (fns.GetObjectClass)(env, object);
+        if class.is_null() {
+            clear_pending_exception(env, "request_frame GetObjectClass");
+            return;
+        }
         let method = (fns.GetMethodID)(env, class, c"requestKairuxFrame".as_ptr(), c"()V".as_ptr());
         if method.is_null() {
-            (fns.ExceptionClear)(env);
+            clear_pending_exception(env, "request_frame GetMethodID");
             log_info("Android frame callback not found");
         } else {
             (fns.CallVoidMethodA)(env, object, method, ptr::null());
+            clear_pending_exception(env, "request_frame CallVoidMethodA");
         }
         (fns.DeleteLocalRef)(env, class);
     }
@@ -415,7 +435,7 @@ unsafe fn request_frame_from_vm(vm: usize, activity: usize) {
         // attach ourselves get detached afterwards —
         // detaching the VM's own main thread is fatal.
         type GetEnvFn =
-            unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut c_void) -> i32;
+            unsafe extern "system" fn(*mut c_void, *mut *mut c_void, i32) -> i32;
         let get_env_raw = table.add(6).read();
         if get_env_raw.is_null() {
             return;
@@ -426,7 +446,7 @@ unsafe fn request_frame_from_vm(vm: usize, activity: usize) {
         // (JNI_VERSION_1_6); passing 0 fails with EVERSION
         // and would wrongly take the attach path on the
         // main thread (then detach it: fatal).
-        let attached_here = if get_env(vm_ptr, &mut env, 0x0001_0006usize as *mut c_void) == 0
+        let attached_here = if get_env(vm_ptr, &mut env, 0x0001_0006) == 0
             && !env.is_null()
         {
             false
@@ -467,14 +487,63 @@ unsafe fn jni(env: JNIEnv) -> &'static JNINativeInterface {
     unsafe { &**env }
 }
 
+/// Checks for a pending Java exception and, if present,
+/// clears it (logging first). JNI contract (SEC-03/H-02):
+/// calling further JNI functions with an exception pending
+/// is UB/abort-prone, so fallible boundaries route through
+/// here and degrade to safe defaults instead. The throwable
+/// local reference from `ExceptionOccurred` is released.
+/// Callers guarantee `env` is valid for this thread.
+unsafe fn clear_pending_exception(env: JNIEnv, context: &str) {
+    if env.is_null() {
+        return;
+    }
+    // SAFETY: env validity is the caller's contract; the
+    // function pointers come from the VM's own table.
+    unsafe {
+        let fns = jni(env);
+        let occurred = (fns.ExceptionOccurred)(env);
+        if !occurred.is_null() {
+            (fns.ExceptionClear)(env);
+            (fns.DeleteLocalRef)(env, occurred);
+            log_info(&format!("jni: cleared pending exception at {context}"));
+        }
+    }
+}
+
+/// Panic containment for JNI entry points (SEC-04/H-02):
+/// a Rust panic must never unwind across the foreign ABI.
+/// The guarded body runs under `catch_unwind`; on panic the
+/// entry logs and returns its safe default. Note the host
+/// lock poisons on unwind through `with_state_mut`, which
+/// suspends further state access (entries degrade to
+/// defaults) instead of trusting possibly inconsistent
+/// state — deliberate circuit-breaker behavior.
+macro_rules! jni_guard {
+    ($name:literal, $default:expr, $body:block) => {{
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| $body)) {
+            Ok(value) => value,
+            Err(_) => {
+                log_info(concat!("jni: contained panic in ", $name));
+                $default
+            }
+        }
+    }};
+}
+
 unsafe fn read_jstring(env: JNIEnv, s: JString) -> String {
-    if s.is_null() {
+    if s.is_null() || env.is_null() {
         return String::new();
     }
     let fns = unsafe { jni(env) };
     let len = unsafe { (fns.GetStringLength)(env, s) };
+    if len < 0 {
+        unsafe { clear_pending_exception(env, "read_jstring GetStringLength") };
+        return String::new();
+    }
     let chars = unsafe { (fns.GetStringChars)(env, s, ptr::null_mut()) };
     if chars.is_null() {
+        unsafe { clear_pending_exception(env, "read_jstring GetStringChars") };
         return String::new();
     }
     let slice = unsafe { std::slice::from_raw_parts(chars, len as usize) };
@@ -484,31 +553,65 @@ unsafe fn read_jstring(env: JNIEnv, s: JString) -> String {
 }
 
 unsafe fn new_jstring(env: JNIEnv, s: &str) -> JString {
+    if env.is_null() {
+        return ptr::null_mut();
+    }
     let utf16: Vec<u16> = s.encode_utf16().collect();
     let fns = unsafe { jni(env) };
-    unsafe { (fns.NewString)(env, utf16.as_ptr(), utf16.len() as JSize) }
+    let out = unsafe { (fns.NewString)(env, utf16.as_ptr(), utf16.len() as JSize) };
+    if out.is_null() {
+        unsafe { clear_pending_exception(env, "new_jstring NewString") };
+    }
+    out
 }
 
 unsafe fn new_int_array2(env: JNIEnv, a: i32, b: i32) -> JIntArray {
+    if env.is_null() {
+        return ptr::null_mut();
+    }
     let fns = unsafe { jni(env) };
     let arr = unsafe { (fns.NewIntArray)(env, 2) };
     if arr.is_null() {
+        unsafe { clear_pending_exception(env, "new_int_array2") };
         return ptr::null_mut();
     }
     let vals = [a as JInt, b as JInt];
     unsafe { (fns.SetIntArrayRegion)(env, arr, 0, 2, vals.as_ptr()) };
+    if unsafe { exception_pending(env) } {
+        unsafe { clear_pending_exception(env, "new_int_array2 SetIntArrayRegion") };
+        unsafe { (fns.DeleteLocalRef)(env, arr) };
+        return ptr::null_mut();
+    }
     arr
 }
 
 unsafe fn new_long_array2(env: JNIEnv, a: i64, b: i64) -> JLongArray {
+    if env.is_null() {
+        return ptr::null_mut();
+    }
     let fns = unsafe { jni(env) };
     let arr = unsafe { (fns.NewLongArray)(env, 2) };
     if arr.is_null() {
+        unsafe { clear_pending_exception(env, "new_long_array2") };
         return ptr::null_mut();
     }
     let vals = [a as JLong, b as JLong];
     unsafe { (fns.SetLongArrayRegion)(env, arr, 0, 2, vals.as_ptr()) };
+    if unsafe { exception_pending(env) } {
+        unsafe { clear_pending_exception(env, "new_long_array2 SetLongArrayRegion") };
+        unsafe { (fns.DeleteLocalRef)(env, arr) };
+        return ptr::null_mut();
+    }
     arr
+}
+
+/// Whether a Java exception is currently pending.
+unsafe fn exception_pending(env: JNIEnv) -> bool {
+    if env.is_null() {
+        return false;
+    }
+    // SAFETY: env validity is the caller's contract.
+    unsafe { !(jni(env).ExceptionOccurred)(env).is_null() }
 }
 
 fn snapshot() -> (u64, u64, String, usize, usize, Option<(usize, usize)>) {
@@ -536,27 +639,39 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeIsTextEditorA
     _env: JNIEnv,
     _class: JClass,
 ) -> JBoolean {
+    jni_guard!("nativeIsTextEditorActive", JNI_FALSE, {
     let ok = with_state_mut(|state| state.runtime.has_active_text_editor()).unwrap_or(false);
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSelectionUtf16(
     env: JNIEnv,
     _class: JClass,
 ) -> JIntArray {
+    jni_guard!("nativeGetSelectionUtf16", ptr::null_mut(), {
     let (_s, _g, _t, ss, se, _c) = snapshot();
     unsafe { new_int_array2(env, ss as i32, se as i32) }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetImeSession(
     env: JNIEnv,
     _class: JClass,
 ) -> JLongArray {
+    jni_guard!("nativeGetImeSession", ptr::null_mut(), {
     let (s, g, _t, _ss, _se, _c) = snapshot();
     unsafe { new_long_array2(env, s as i64, g as i64) }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetTextBeforeCursor(
@@ -565,6 +680,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetTextBefore
     n: JInt,
     _flags: JInt,
 ) -> JString {
+    jni_guard!("nativeGetTextBeforeCursor", ptr::null_mut(), {
     let (_s, _g, text, ss, _se, _c) = snapshot();
     let n = (n.max(0)) as usize;
     let chars: Vec<u16> = text.encode_utf16().collect();
@@ -572,7 +688,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetTextBefore
     let slice: String =
         String::from_utf16_lossy(&chars[start.min(chars.len())..ss.min(chars.len())]);
     unsafe { new_jstring(env, &slice) }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetTextAfterCursor(
@@ -581,13 +700,17 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetTextAfterC
     n: JInt,
     _flags: JInt,
 ) -> JString {
+    jni_guard!("nativeGetTextAfterCursor", ptr::null_mut(), {
     let (_s, _g, text, _ss, se, _c) = snapshot();
     let n = (n.max(0)) as usize;
     let chars: Vec<u16> = text.encode_utf16().collect();
     let end = (se + n).min(chars.len());
     let slice: String = String::from_utf16_lossy(&chars[se.min(chars.len())..end]);
     unsafe { new_jstring(env, &slice) }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSelectedText(
@@ -595,6 +718,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSelectedTe
     _class: JClass,
     _flags: JInt,
 ) -> JString {
+    jni_guard!("nativeGetSelectedText", ptr::null_mut(), {
     let (_s, _g, text, ss, se, _c) = snapshot();
     if ss == se {
         return ptr::null_mut();
@@ -602,7 +726,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSelectedTe
     let chars: Vec<u16> = text.encode_utf16().collect();
     let slice: String = String::from_utf16_lossy(&chars[ss.min(chars.len())..se.min(chars.len())]);
     unsafe { new_jstring(env, &slice) }
+
+    })
 }
+
 
 fn dispatch_ime(event: kairux::runtime::Event) -> bool {
     with_state_mut(|state| match state.runtime.dispatch(event) {
@@ -625,6 +752,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeCommitText(
     text: JString,
     new_cursor_position: JInt,
 ) -> JBoolean {
+    jni_guard!("nativeCommitText", JNI_FALSE, {
     let (session, target_generation, _, _, _, _) = snapshot();
     let text = unsafe { read_jstring(env, text) };
     let ok = dispatch_ime(kairux::runtime::Event::ImeCommitText {
@@ -634,7 +762,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeCommitText(
         target_generation,
     });
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetComposingText(
@@ -643,6 +774,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetComposingT
     text: JString,
     new_cursor_position: JInt,
 ) -> JBoolean {
+    jni_guard!("nativeSetComposingText", JNI_FALSE, {
     let (session, target_generation, _, _, _, _) = snapshot();
     let text = unsafe { read_jstring(env, text) };
     let ok = dispatch_ime(kairux::runtime::Event::ImeSetComposing {
@@ -652,7 +784,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetComposingT
         target_generation,
     });
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetComposingRegion(
@@ -661,6 +796,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetComposingR
     start: JInt,
     end: JInt,
 ) -> JBoolean {
+    jni_guard!("nativeSetComposingRegion", JNI_FALSE, {
     let (session, target_generation, _, _, _, _) = snapshot();
     let ok = dispatch_ime(kairux::runtime::Event::ImeSetComposingRegion {
         start_utf16: start.max(0) as usize,
@@ -669,20 +805,27 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetComposingR
         target_generation,
     });
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeFinishComposingText(
     _env: JNIEnv,
     _class: JClass,
 ) -> JBoolean {
+    jni_guard!("nativeFinishComposingText", JNI_FALSE, {
     let (session, target_generation, _, _, _, _) = snapshot();
     let ok = dispatch_ime(kairux::runtime::Event::ImeFinishComposing {
         session,
         target_generation,
     });
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetSelection(
@@ -691,6 +834,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetSelection(
     start: JInt,
     end: JInt,
 ) -> JBoolean {
+    jni_guard!("nativeSetSelection", JNI_FALSE, {
     let (session, target_generation, _, _, _, _) = snapshot();
     let ok = dispatch_ime(kairux::runtime::Event::ImeSetSelection {
         start_utf16: start.max(0) as usize,
@@ -699,7 +843,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetSelection(
         target_generation,
     });
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeDeleteSurroundingText(
@@ -708,6 +855,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeDeleteSurroun
     before_length: JInt,
     after_length: JInt,
 ) -> JBoolean {
+    jni_guard!("nativeDeleteSurroundingText", JNI_FALSE, {
     let (session, target_generation, _, _, _, _) = snapshot();
     let ok = dispatch_ime(kairux::runtime::Event::ImeDeleteSurrounding {
         before_utf16: before_length.max(0) as usize,
@@ -716,7 +864,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeDeleteSurroun
         target_generation,
     });
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeDeleteSurroundingTextInCodePoints(
@@ -725,6 +876,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeDeleteSurroun
     before_length: JInt,
     after_length: JInt,
 ) -> JBoolean {
+    jni_guard!("nativeDeleteSurroundingTextInCodePoints", JNI_FALSE, {
     let (session, target_generation, _, _, _, _) = snapshot();
     let ok = dispatch_ime(kairux::runtime::Event::ImeDeleteSurroundingCodePoints {
         before: before_length.max(0) as usize,
@@ -733,7 +885,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeDeleteSurroun
         target_generation,
     });
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSendKeyEvent(
@@ -742,6 +897,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSendKeyEvent(
     action: JInt,
     key_code: JInt,
 ) -> JBoolean {
+    jni_guard!("nativeSendKeyEvent", JNI_FALSE, {
     // Solo acciones de DOWN/UP simples de borrado/enter; evita doble ruta compleja.
     let ok = with_state_mut(|state| {
         if action == 0 {
@@ -782,13 +938,17 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSendKeyEvent(
     })
     .unwrap_or(false);
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeBackPressed(
     _env: JNIEnv,
     _class: JClass,
 ) -> JBoolean {
+    jni_guard!("nativeBackPressed", JNI_FALSE, {
     // Phase 07D: system Back -> Event::BackRequested. The
     // Runtime outcome reports consumption (IME close, a
     // back binding, or on_back all rebuild/repaint); when
@@ -811,7 +971,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeBackPressed(
     })
     .unwrap_or(false);
     if consumed { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetReducedMotion(
@@ -819,13 +982,17 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetReducedMot
     _class: JClass,
     reduced: JBoolean,
 ) {
+    jni_guard!("nativeSetReducedMotion", (), {
     // Phase 07G: host-reported reduced-motion preference
     // (read-only query in Java; animator scale == 0).
     let _ = with_state_mut(|state| {
         state.runtime.set_reduced_motion(reduced != JNI_FALSE);
         true
     });
+
+    })
 }
+
 
 fn semantics_class_name(role: kairux::widgets::AccessibilityRole) -> &'static str {
     use kairux::widgets::AccessibilityRole::*;
@@ -849,6 +1016,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSemanticsS
     env: JNIEnv,
     _class: JClass,
 ) -> JString {
+    jni_guard!("nativeGetSemanticsSnapshot", ptr::null_mut(), {
     // Phase 07G: tab-separated snapshot consumed by the
     // Java AccessibilityNodeProvider. Fields:
     // id, className, label, description, l,t,r,b (physical
@@ -888,7 +1056,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSemanticsS
     })
     .unwrap_or_default();
     unsafe { new_jstring(env, &encoded) }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformSemanticsAction(
@@ -899,6 +1070,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformSemant
     text: JString,
     value: f32,
 ) -> JBoolean {
+    jni_guard!("nativePerformSemanticsAction", JNI_FALSE, {
     use kairux::widgets::{SemanticsAction, SemanticsValue};
     let action = match code {
         1 => SemanticsAction::Activate,
@@ -921,7 +1093,10 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformSemant
     })
     .unwrap_or(false);
     if ok { JNI_TRUE } else { JNI_FALSE }
+
+    })
 }
+
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformEditorAction(

@@ -415,11 +415,10 @@ impl<A: Application> HostState<A> {
                 .content_rect
                 .map(|(l, t, _, _)| (l, t))
                 .unwrap_or((0, 0));
-            let surface = kairux::NativeSurface::Android {
-                window: raw,
-                offset_x,
-                offset_y,
-            };
+            // SAFETY: `raw` is the ANativeWindow acquired in
+            // onNativeWindowCreated; the host releases it
+            // only after clear_native_surface (destroy path).
+            let surface = unsafe { kairux::NativeSurface::android(raw, offset_x, offset_y) };
             let attached = self.runtime.frame_mut().set_native_surface(&surface);
             let info = self.runtime.frame().gpu_info();
             log_info(&format!(

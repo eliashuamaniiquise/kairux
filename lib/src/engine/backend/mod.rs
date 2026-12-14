@@ -31,31 +31,118 @@ pub(super) use gpu::GpuBackend;
 /// A native window surface the backend may present to
 /// directly (as opposed to the CPU mirror). Populated by
 /// the platform host after window creation.
+///
+/// The surface is opaque: safe code cannot fabricate one
+/// from arbitrary pointers. Only the `unsafe` constructors
+/// below mint a surface, and their safety contracts carry
+/// the pointer-validity obligations the Vulkan drivers rely
+/// on (SEC-05/H-01). Attaching the surface itself
+/// (`Frame::set_native_surface`) is safe because the
+/// invariants were established at construction.
+// Without the `vulkan` feature nothing reads the surface
+// (the public opaque type still exists); see the kind enum.
 #[derive(Clone, Copy, Debug)]
-pub enum NativeSurface {
-    /// X11 window via Xlib (`VK_KHR_xlib_surface`).
-    /// Invariant: the host keeps the display/window alive
-    /// until it detaches (see `clear_native_surface`).
+#[allow(dead_code)]
+pub struct NativeSurface {
+    kind: NativeSurfaceKind,
+}
+
+// Fields are read through the accessors by the Vulkan WSI
+// consumers; without the `vulkan` feature nothing reads them
+// (the public opaque type still exists), hence dead_code.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+enum NativeSurfaceKind {
     Xlib {
         display: *mut std::os::raw::c_void,
         window: u64,
     },
-    /// Android `ANativeWindow*` (`VK_KHR_android_surface`).
-    /// Invariant: the host acquired the window reference
-    /// in `onNativeWindowCreated` and releases it only
-    /// after detaching; the backend never acquires or
-    /// releases it. While attached, the host must not
-    /// present through `ANativeWindow_lock` on it.
-    /// `offset_x`/`offset_y` place the app content rect
-    /// inside the full window surface (system-bar insets
-    /// reported by `onContentRectChanged`); the GPU
-    /// present path copies the rendered content there
-    /// instead of drawing it over the status bar.
     Android {
         window: *mut std::os::raw::c_void,
         offset_x: i32,
         offset_y: i32,
     },
+}
+
+impl NativeSurface {
+    /// Creates an X11 surface handle (`VK_KHR_xlib_surface`).
+    ///
+    /// # Safety
+    ///
+    /// - `display` must be a valid, open Xlib `Display*`
+    ///   (from `XOpenDisplay`) and `window` a valid `Window`
+    ///   belonging to that display.
+    /// - Both must stay alive and unmoved (same connection,
+    ///   same owning thread discipline as the host) until
+    ///   the surface is detached with
+    ///   `Frame::clear_native_surface` or the owning frame
+    ///   is dropped. The display must not be closed while
+    ///   a `VkSurfaceKHR` created from it may still exist.
+    /// - If the display is shared with other threads, the
+    ///   host must have initialized Xlib threading
+    ///   (`XInitThreads`) as Vulkan requires.
+    ///
+    /// ```compile_fail
+    /// use std::os::raw::c_void;
+    /// // Safe code cannot mint a surface from raw pointers.
+    /// let _surface = kairux::NativeSurface::xlib(std::ptr::null_mut::<c_void>(), 1);
+    /// ```
+    pub unsafe fn xlib(display: *mut std::os::raw::c_void, window: u64) -> Self {
+        debug_assert!(!display.is_null(), "xlib surface display must be non-null");
+        Self {
+            kind: NativeSurfaceKind::Xlib { display, window },
+        }
+    }
+
+    /// Creates an Android surface handle
+    /// (`VK_KHR_android_surface`).
+    ///
+    /// # Safety
+    ///
+    /// - `window` must be a valid `ANativeWindow*` whose
+    ///   acquired reference the caller holds until the
+    ///   surface is detached with `Frame::clear_native_surface`
+    ///   or the owning frame is dropped. The backend never
+    ///   acquires or releases the window reference.
+    /// - The window must not be destroyed or released
+    ///   while attached, and the host must not present
+    ///   through `ANativeWindow_lock` on it while attached.
+    /// - `offset_x`/`offset_y` place the app content rect
+    ///   inside the full window surface (system-bar insets
+    ///   reported by `onContentRectChanged`); the GPU
+    ///   present path copies the rendered content there
+    ///   instead of drawing it over the status bar.
+    pub unsafe fn android(window: *mut std::os::raw::c_void, offset_x: i32, offset_y: i32) -> Self {
+        debug_assert!(!window.is_null(), "android surface window must be non-null");
+        Self {
+            kind: NativeSurfaceKind::Android {
+                window,
+                offset_x,
+                offset_y,
+            },
+        }
+    }
+
+    // Read only by the Vulkan WSI consumers.
+    #[allow(dead_code)]
+    pub(crate) fn xlib_parts(&self) -> Option<(*mut std::os::raw::c_void, u64)> {
+        match self.kind {
+            NativeSurfaceKind::Xlib { display, window } => Some((display, window)),
+            NativeSurfaceKind::Android { .. } => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn android_parts(&self) -> Option<(*mut std::os::raw::c_void, i32, i32)> {
+        match self.kind {
+            NativeSurfaceKind::Android {
+                window,
+                offset_x,
+                offset_y,
+            } => Some((window, offset_x, offset_y)),
+            NativeSurfaceKind::Xlib { .. } => None,
+        }
+    }
 }
 
 /// How finished frames reach the screen.

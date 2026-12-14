@@ -16,11 +16,19 @@ const LEFT_MOUSE_UP: usize = 2;
 struct Object(Id);
 
 impl Object {
-    fn own(id: Id, message: &'static str) -> io::Result<Self> {
-        if id.is_null() {
+    /// Owns an `alloc`/`init` pair (PLA-03/H-13): when init
+    /// fails (`nil` result), the `alloc` object's +1 retain
+    /// is released instead of leaking one reference per
+    /// failed initialization. Messaging `nil` is a no-op in
+    /// Objective-C, so a failed alloc is also safe here.
+    fn own_init(allocated: Id, initialized: Id, message: &'static str) -> io::Result<Self> {
+        if initialized.is_null() {
+            // SAFETY: `allocated` came from `alloc` (+1) or
+            // is nil (messaging nil is a no-op).
+            unsafe { send!(allocated, c"release" => ()) };
             Err(io::Error::other(message))
         } else {
-            Ok(Self(id))
+            Ok(Self(initialized))
         }
     }
 }
@@ -61,9 +69,7 @@ fn present(view: Id, frame: &Frame, size: Size) -> io::Result<()> {
     // AppKit reserva y posee las filas RGBA. La representación mantiene su búfer vivo.
     let bitmap = unsafe {
         let allocated = send!(objc_getClass(c"NSBitmapImageRep".as_ptr()), c"alloc" => Id);
-        Object::own(
-            send!(
-                allocated,
+        Object::own_init(allocated, send!(allocated,
                 c"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:" => Id,
                 ptr::null_mut() => *mut *mut u8,
                 width as isize => isize,
@@ -94,8 +100,7 @@ fn present(view: Id, frame: &Frame, size: Size) -> io::Result<()> {
     }
     unsafe {
         let allocated = send!(objc_getClass(c"NSImage".as_ptr()), c"alloc" => Id);
-        let image = Object::own(
-            send!(allocated, c"initWithSize:" => Id, size => Size),
+        let image = Object::own_init(allocated, send!(allocated, c"initWithSize:" => Id, size => Size),
             "no se pudo crear la imagen AppKit",
         )?;
         send!(image.0, c"addRepresentation:" => (), bitmap.0 => Id);
@@ -179,9 +184,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         }
         send!(app, c"finishLaunching" => ());
         let allocated = send!(objc_getClass(c"NSWindow".as_ptr()), c"alloc" => Id);
-        let window = Object::own(
-            send!(
-                allocated, c"initWithContentRect:styleMask:backing:defer:" => Id,
+        let window = Object::own_init(allocated, send!(allocated, c"initWithContentRect:styleMask:backing:defer:" => Id,
                 rect => Rect, WINDOW_STYLE => usize, BACKING_BUFFERED => usize, NO => Bool,
             ),
             "no se pudo crear la ventana AppKit",
@@ -195,8 +198,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
             send!(window.0, c"setTitle:" => (), label => Id);
         }
         let allocated = send!(objc_getClass(c"NSImageView".as_ptr()), c"alloc" => Id);
-        let view = Object::own(
-            send!(allocated, c"initWithFrame:" => Id, rect => Rect),
+        let view = Object::own_init(allocated, send!(allocated, c"initWithFrame:" => Id, rect => Rect),
             "no se pudo crear la vista AppKit",
         )?;
         send!(window.0, c"setContentView:" => (), view.0 => Id);

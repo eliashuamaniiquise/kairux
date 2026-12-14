@@ -1556,11 +1556,8 @@ impl GpuBackend {
     }
 
     fn attach_native(&mut self, surface: &crate::NativeSurface) -> bool {
-        if let crate::NativeSurface::Android {
-            offset_x, offset_y, ..
-        } = surface
-        {
-            self.present_offset = (*offset_x, *offset_y);
+        if let Some((_, offset_x, offset_y)) = surface.android_parts() {
+            self.present_offset = (offset_x, offset_y);
         }
         if self.swapchain.is_some() {
             return true;

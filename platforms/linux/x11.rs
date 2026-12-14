@@ -228,6 +228,10 @@ pub(super) union XEvent {
 
 #[link(name = "X11")]
 unsafe extern "C" {
+    pub(super) fn XInitThreads() -> c_int;
+    pub(super) fn XSetErrorHandler(
+        handler: Option<unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int>,
+    ) -> Option<unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int>;
     pub(super) fn XOpenDisplay(name: *const c_char) -> *mut Display;
     pub(super) fn XCloseDisplay(display: *mut Display) -> c_int;
     pub(super) fn XDefaultScreen(display: *mut Display) -> c_int;

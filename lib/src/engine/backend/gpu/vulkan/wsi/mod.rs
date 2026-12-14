@@ -32,10 +32,11 @@ pub(crate) fn create_surface(
     ctx: &VulkanContext,
     surface: &NativeSurface,
 ) -> GpuResult<VkSurfaceKHR> {
-    match surface {
-        NativeSurface::Xlib { display, window } => xlib::create(ctx, *display, *window),
-        NativeSurface::Android { window, .. } => android::create(ctx, *window),
+    if let Some((display, window)) = surface.xlib_parts() {
+        return xlib::create(ctx, display, window);
     }
+    let (window, _, _) = surface.android_parts().expect("surface has a platform");
+    android::create(ctx, window)
 }
 
 /// Creates the surface and queries support/format/mode/caps

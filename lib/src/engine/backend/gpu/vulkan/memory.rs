@@ -166,6 +166,19 @@ impl GpuBuffer {
 
 impl Drop for GpuBuffer {
     fn drop(&mut self) {
+        // Mapped memory is unmapped first (SEC-06/H-10):
+        // freeing host memory while still mapped is invalid
+        // even though current callers unmap eagerly.
+        if !self.mapped.is_null() {
+            // SAFETY: paired with a successful map; the
+            // unmap entry point was copied out at creation.
+            unsafe {
+                if let Some(unmap) = self.unmap {
+                    unmap(self.device, self.memory);
+                }
+            }
+            self.mapped = ptr::null_mut();
+        }
         // SAFETY: backend idles the device before dropping
         // resources (see VulkanContext::destroy ordering:
         // GpuBackend waits idle in its Drop before fields
