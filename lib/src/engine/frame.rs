@@ -1979,7 +1979,12 @@ fn effect_margin(view: &View) -> i32 {
     // 16k logical-px cap only guards arithmetic; damage rects
     // are clipped to the surface before use, so a blur whose
     // true margin exceeds the viewport simply damages all of it.
-    let mut margin = i32::from(view.elevation).saturating_mul(2);
+    // Elevation: the native analytic shadow falls off over
+    // 2*depth; under a rotation/scale the compositor instead
+    // blurs an expanded silhouette (bottom expansion 1.5*depth
+    // plus a 3*sigma fringe with sigma = 0.6*depth), reaching
+    // 3.3*depth. Budget the larger extent for both paths.
+    let mut margin = (f32::from(view.elevation) * 3.3).ceil() as i32;
     if let Some(options) = &view.layer_options {
         match &options.filter {
             Some(crate::core::ImageFilter::GaussianBlur { sigma }) => {

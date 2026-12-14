@@ -673,3 +673,136 @@ fn cpu_text_respects_rotated_clip_exactly() {
         "clipped text still paints inside the region"
     );
 }
+
+struct ElevatedRotatedApp;
+
+impl Application for ElevatedRotatedApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _: &MaterialTheme, _ctx: &mut BuildContext) -> View {
+        Column::new()
+            .child(SizedBox::new().height(120))
+            .child(
+                Row::new()
+                    .child(SizedBox::new().width(160))
+                    .child(
+                        Transform::new()
+                            .rotation(0.5)
+                            .child(
+                                Container::new()
+                                    .size(80, 40)
+                                    .background(RED)
+                                    .elevation(16)
+                                    .build(),
+                            )
+                            .build(),
+                    ),
+            )
+            .build()
+    }
+}
+
+/// M06.6 regression: an elevation shadow under rotation must
+/// fall off gradually (blurred silhouette), not end in the
+/// hard cliff of the former expanded-rect approximation.
+/// Samples run along the outward normal below the box's
+/// bottom edge: silhouette bottom is 1.5*depth = 24px past
+/// the edge, blur sigma 0.6*depth, fringe ends ~53px past.
+#[test]
+fn transformed_elevation_shadow_falls_off_gradually() {
+    let mut rt = Runtime::new(config(), ElevatedRotatedApp).unwrap();
+    rt.render().unwrap();
+    // Box layout rect (160,120,80,40), rotation about its
+    // center (200,140). Local point rel (0, 20+t) (t beyond
+    // the bottom edge) maps to center + R(0.5) * rel.
+    let theta = 0.5f32;
+    let (sin, cos) = theta.sin_cos();
+    let sample = |t: f32| -> i32 {
+        let rel_y = 20.0 + t;
+        let dx = -rel_y * sin;
+        let dy = rel_y * cos;
+        let x = (200.0 + dx).round() as usize;
+        let y = (140.0 + dy).round() as usize;
+        let c = pixel(&rt, x, y);
+        i32::from(c.0) + i32::from(c.1) + i32::from(c.2)
+    };
+    let bg = i32::from(BG.0) + i32::from(BG.1) + i32::from(BG.2);
+    // Shadow present well inside the silhouette and still
+    // (faintly) past its hard edge — impossible before the fix.
+    for t in [4.0f32, 20.0, 28.0, 36.0] {
+        assert!(
+            sample(t) < bg - 6,
+            "shadow must darken the surface at t={t}: {} vs bg {bg}",
+            sample(t)
+        );
+    }
+    // At t=44 (20px past the silhouette edge, ~2 sigma) only a
+    // trace remains — but any darkening proves the falloff is
+    // gradual: the hard-edged version is exactly bg there.
+    assert!(
+        sample(44.0) < bg,
+        "fringe must still darken at t=44: {} vs bg {bg}",
+        sample(44.0)
+    );
+    // Fully faded far outside the fringe.
+    assert_eq!(sample(80.0), bg, "no shadow residue at t=80");
+    // No cliff: consecutive 2px steps change luminance gently.
+    let mut prev = sample(0.0);
+    let mut max_step = 0i32;
+    for i in 1..=28 {
+        let cur = sample(i as f32 * 2.0);
+        max_step = max_step.max((cur - prev).abs());
+        prev = cur;
+    }
+    assert!(
+        max_step < 75,
+        "shadow edge must not cliff (max 2px luminance step {max_step}, hard edge was ~200)"
+    );
+}
+
+fn elevated_rotated_view(depth: u8) -> View {
+    Column::new()
+        .child(SizedBox::new().height(120))
+        .child(
+            Row::new()
+                .child(SizedBox::new().width(160))
+                .child(
+                    Transform::new()
+                        .rotation(0.5)
+                        .child(
+                            Container::new()
+                                .size(80, 40)
+                                .background(RED)
+                                .elevation(depth)
+                                .build(),
+                        )
+                        .build(),
+                ),
+        )
+        .build()
+}
+
+/// M06.6 damage coverage: shrinking a transformed elevation
+/// must repaint the whole old blurred fringe — no stale
+/// shadow pixels may survive a Partial frame.
+#[test]
+fn transformed_shadow_shrink_leaves_no_stale_fringe() {
+    use kairux::BackendPreference;
+    use kairux::engine::Frame;
+
+    let mut frame = Frame::with_backend_preference(480, 640, BG, BackendPreference::Cpu).unwrap();
+    frame.render(&elevated_rotated_view(16)).unwrap();
+    frame.render(&elevated_rotated_view(2)).unwrap();
+    let reused_or_partial = frame.pixels().to_vec();
+
+    let mut reference =
+        Frame::with_backend_preference(480, 640, BG, BackendPreference::Cpu).unwrap();
+    reference.render(&elevated_rotated_view(2)).unwrap();
+    assert_eq!(
+        reused_or_partial,
+        reference.pixels(),
+        "partial repaint after elevation shrink must match a clean full render everywhere"
+    );
+}

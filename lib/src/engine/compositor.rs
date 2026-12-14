@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use crate::core::{Paint, Path, Point, Rect, Transform2D};
+use crate::core::{ImageFilter, LayerOptions, Paint, Path, Point, Rect, Transform2D};
 use crate::{Color, Content, ScrollId};
 
 use super::canvas::Canvas;
@@ -114,13 +114,34 @@ impl<'list> Compositor<'list> {
         });
     }
 
-    /// Elevation shadow: native command when untransformed;
-    /// under a transform, an expanded rounded-rect path with
-    /// the shadow peak alpha (blur is dropped — documented
-    /// approximation, geometry stays exact).
+    /// Elevation shadow (M06.6): the native analytic command
+    /// whenever the accumulated transform is a pure translation
+    /// (identity included) — the rect simply moves. Under any
+    /// rotation/scale/mirror the analytic path cannot follow,
+    /// so the expanded silhouette is rasterized into its own
+    /// layer and Gaussian-blurred (sigma 0.6*depth, the same
+    /// precedent both backends use for in-layer shadows), which
+    /// keeps the falloff instead of a hard-edged halo. The
+    /// silhouette sits in its own layer so the blur never
+    /// touches the card fill painted right after it. Bounds
+    /// are the device-space AABB; backends add the filter
+    /// margin, and `effect_margin` reserves the matching
+    /// damage extent for elevation.
     fn push_shadow(&mut self, rect: RoundedRect, depth: u8, to_device: Transform2D) {
-        if to_device.is_identity() {
-            self.list.push(DrawCommand::DrawShadow { rect, depth });
+        let translation_only = to_device.a == 1.0
+            && to_device.b == 0.0
+            && to_device.c == 0.0
+            && to_device.d == 1.0;
+        if translation_only {
+            let moved = RoundedRect {
+                x: rect.x + to_device.e.round() as i128,
+                y: rect.y + to_device.f.round() as i128,
+                ..rect
+            };
+            self.list.push(DrawCommand::DrawShadow {
+                rect: moved,
+                depth,
+            });
             return;
         }
         let expand = f32::from(depth);
@@ -133,15 +154,26 @@ impl<'list> Compositor<'list> {
         let mut path = Path::new();
         path.add_rounded_rect(logical, rect.radius as f32 + expand);
         let peak = (24.0 + f64::from(depth.min(16)) * 3.0).round().clamp(0.0, 255.0) as u8;
+        self.list.push(DrawCommand::BeginLayer {
+            options: LayerOptions {
+                filter: Some(ImageFilter::GaussianBlur {
+                    sigma: expand * 0.6,
+                }),
+                ..LayerOptions::default()
+            },
+            bounds: Some(to_device.map_rect(logical)),
+        });
         self.list.push(DrawCommand::DrawPath {
             path,
             transform: to_device,
             paint: Paint {
-                brush: crate::core::Brush::Solid(Color(0, 0, 0)),
+                // Matches the native painter's shadow color.
+                brush: crate::core::Brush::Solid(Color(0, 15, 11)),
                 opacity: peak,
                 ..Paint::default()
             },
         });
+        self.list.push(DrawCommand::EndLayer);
     }
 
     // The walk carries layout position, clip, accumulated

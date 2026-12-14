@@ -1113,3 +1113,65 @@ fn oversized_glyph_is_never_silently_dropped() {
         );
     }
 }
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn transformed_elevation_shadow_is_soft_on_gpu() {
+    // M06.6 parity for the CPU regression in tests/transforms.rs:
+    // a rotated elevation shadow must blur, not cliff, on GPU.
+    use kairux::widgets::{Container, Row, SizedBox, Transform, Widget as _};
+    use kairux::BackendPreference;
+
+    let view = Column::new()
+        .child(SizedBox::new().height(120))
+        .child(
+            Row::new()
+                .child(SizedBox::new().width(160))
+                .child(
+                    Transform::new()
+                        .rotation(0.5)
+                        .child(
+                            Container::new()
+                                .size(80, 40)
+                                .background(Color(255, 0, 0))
+                                .elevation(16)
+                                .build(),
+                        )
+                        .build(),
+                ),
+        )
+        .build();
+    let bgc = Color(241, 244, 240);
+
+    let mut frame = match Frame::with_backend_preference(480, 640, bgc, BackendPreference::Gpu) {
+        Ok(frame) => frame,
+        Err(_) => return,
+    };
+    frame.render(&view).unwrap();
+    let pixels = frame.pixels();
+    let width = 480usize;
+    let theta = 0.5f32;
+    let (sin, cos) = theta.sin_cos();
+    let sample = |t: f32| -> i32 {
+        let rel_y = 20.0 + t;
+        let x = (200.0 - rel_y * sin).round() as usize;
+        let y = (140.0 + rel_y * cos).round() as usize;
+        let c = pixels[y * width + x];
+        i32::from(c.0) + i32::from(c.1) + i32::from(c.2)
+    };
+    let bg = i32::from(bgc.0) + i32::from(bgc.1) + i32::from(bgc.2);
+    assert!(sample(4.0) < bg - 20, "GPU shadow present close in: {}", sample(4.0));
+    assert!(
+        sample(32.0) < bg - 6,
+        "GPU shadow fringe past the old hard edge: {} vs {bg}",
+        sample(32.0)
+    );
+    let mut prev = sample(0.0);
+    let mut max_step = 0i32;
+    for i in 1..=24 {
+        let cur = sample(i as f32 * 2.0);
+        max_step = max_step.max((cur - prev).abs());
+        prev = cur;
+    }
+    assert!(max_step < 90, "GPU shadow must not cliff: step {max_step}");
+}
