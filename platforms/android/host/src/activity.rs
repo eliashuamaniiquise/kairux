@@ -30,9 +30,12 @@ pub(super) struct HostState<A: Application> {
     pub(super) input_queue: *mut c_void,
     pub(super) density: f32,
     /// Physical content rectangle (left, top, right, bottom)
-    /// reported by onContentRectChanged; the full window when
-    /// never reported.
-    pub(super) content_rect: Option<(i32, i32, i32, i32)>,
+    /// reported by onContentRectChanged, paired with the
+    /// window size it was reported under; the full window
+    /// when never reported. The pairing matters across
+    /// rotation: a portrait rect reused against a landscape
+    /// window would clamp into a wrong square (M07.3.1).
+    pub(super) content_rect: Option<((i32, i32, i32, i32), (i32, i32))>,
     /// Physical content size before the IME cropped it.
     keyboard_viewport: Option<(usize, usize)>,
     pub(super) touch: super::input::TouchTranslator,
@@ -165,16 +168,7 @@ impl<A: Application> HostState<A> {
         window_width: i32,
         window_height: i32,
     ) -> (i32, i32, i32, i32) {
-        let (mut left, mut top, mut right, mut bottom) =
-            self.content_rect
-                .unwrap_or((0, 0, window_width, window_height));
-        let max_x = window_width.max(0);
-        let max_y = window_height.max(0);
-        left = left.clamp(0, max_x);
-        top = top.clamp(0, max_y);
-        right = right.clamp(left, max_x);
-        bottom = bottom.clamp(top, max_y);
-        (left, top, right, bottom)
+        coherent_content_rect(self.content_rect, window_width, window_height).0
     }
 
     /// `Runtime::rebuild` with optional timing (same counter
@@ -413,7 +407,7 @@ impl<A: Application> HostState<A> {
             let raw = window.raw();
             let (offset_x, offset_y) = self
                 .content_rect
-                .map(|(l, t, _, _)| (l, t))
+                .map(|((l, t, _, _), _)| (l, t))
                 .unwrap_or((0, 0));
             // SAFETY: `raw` is the ANativeWindow acquired in
             // onNativeWindowCreated; the host releases it
@@ -448,7 +442,16 @@ impl<A: Application> HostState<A> {
             if window_width <= 0 || window_height <= 0 {
                 return;
             }
-            let (left, top, right, bottom) = self.effective_rect(window_width, window_height);
+            let ((left, top, right, bottom), stale_rect) =
+                coherent_content_rect(self.content_rect, window_width, window_height);
+            if stale_rect {
+                // The stored rect belongs to the previous
+                // configuration (rotation): present the
+                // full-window frame unplaced until the fresh
+                // content rect arrives, instead of copying
+                // it at a stale offset.
+                self.runtime.frame_mut().set_present_offset(0, 0);
+            }
             let (content_w, content_h) = (right - left, bottom - top);
             if content_w <= 0 || content_h <= 0 {
                 return;
@@ -472,7 +475,11 @@ impl<A: Application> HostState<A> {
                 let keyboard = if let Some((full_width, full_height)) = self.keyboard_viewport {
                     if width != full_width || height >= full_height {
                         self.keyboard_viewport = None;
-                        Some(false)
+                        // A width change is a rotation/resize,
+                        // not a keyboard dismissal: keep the
+                        // tracked IME visibility instead of
+                        // forcing it closed for one rebuild.
+                        Some(self.ime_visible)
                     } else if height != previous_height {
                         Some(true)
                     } else {
@@ -703,11 +710,29 @@ unsafe extern "C" fn cb_on_content_rect_changed<A: Application>(
         }
         // SAFETY: the framework lends the ARect during the callback.
         let rect = unsafe { &*rect };
-        state.content_rect = Some((rect.left, rect.top, rect.right, rect.bottom));
-        state
-            .runtime
-            .frame_mut()
-            .set_present_offset(rect.left, rect.top);
+        #[cfg(target_os = "android")]
+        let rect_dims = state
+            .window
+            .as_ref()
+            .map(|window| (window.width(), window.height()))
+            .unwrap_or((0, 0));
+        #[cfg(not(target_os = "android"))]
+        let rect_dims = (0, 0);
+        state.content_rect = Some(((rect.left, rect.top, rect.right, rect.bottom), rect_dims));
+        // Install the clamped effective offset, never the
+        // raw rect origin: during rotation the fresh rect
+        // can momentarily exceed the still-old window, and
+        // an unclamped offset makes GPU presentation skip
+        // every frame whose copy would leave the swapchain.
+        #[cfg(target_os = "android")]
+        if let Some(window) = &state.window {
+            let (effective, _) =
+                coherent_content_rect(state.content_rect, window.width(), window.height());
+            state
+                .runtime
+                .frame_mut()
+                .set_present_offset(effective.0, effective.1);
+        }
         log_info(&format!(
             "content rect {} {} {} {}",
             rect.left, rect.top, rect.right, rect.bottom
@@ -872,4 +897,79 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
         (*callbacks).on_low_memory = Some(cb_on_low_memory::<A>);
     }
     log_info("host installed");
+}
+
+/// Resolves the content rectangle to use for a window of
+/// the given size (M07.3.1): a stored rect is only trusted
+/// when it was reported under the same window dimensions;
+/// a rect from a previous configuration (rotation) is
+/// stale and the full window is used until a fresh rect
+/// arrives. Returns the clamped rect and whether stale
+/// geometry was discarded.
+fn coherent_content_rect(
+    stored: Option<((i32, i32, i32, i32), (i32, i32))>,
+    window_width: i32,
+    window_height: i32,
+) -> ((i32, i32, i32, i32), bool) {
+    let (rect, stale) = match stored {
+        Some((rect, dims)) if dims == (window_width, window_height) => (rect, false),
+        Some(_) => ((0, 0, window_width, window_height), true),
+        None => ((0, 0, window_width, window_height), false),
+    };
+    let (mut left, mut top, mut right, mut bottom) = rect;
+    let max_x = window_width.max(0);
+    let max_y = window_height.max(0);
+    left = left.clamp(0, max_x);
+    top = top.clamp(0, max_y);
+    right = right.clamp(left, max_x);
+    bottom = bottom.clamp(top, max_y);
+    ((left, top, right, bottom), stale)
+}
+
+#[cfg(test)]
+mod rotation_geometry_tests {
+    use super::coherent_content_rect;
+
+    #[test]
+    fn portrait_rect_is_stale_under_landscape_window() {
+        // Portrait content rect (1080x2400 window) reused
+        // after rotating to a 2310x1080 window: must not
+        // clamp into a 1080x1080 square.
+        let stored = Some(((0, 80, 1080, 2400), (1080, 2400)));
+        let (rect, stale) = coherent_content_rect(stored, 2310, 1080);
+        assert!(stale);
+        assert_eq!(rect, (0, 0, 2310, 1080));
+    }
+
+    #[test]
+    fn same_window_rect_is_kept_and_clamped() {
+        // IME-cropped rect under unchanged window dims.
+        let stored = Some(((0, 80, 1080, 1500), (1080, 2400)));
+        let (rect, stale) = coherent_content_rect(stored, 1080, 2400);
+        assert!(!stale);
+        assert_eq!(rect, (0, 80, 1080, 1500));
+    }
+
+    #[test]
+    fn oversized_rect_same_window_clamps() {
+        let stored = Some(((-10, 0, 1200, 2400), (1080, 2400)));
+        let (rect, stale) = coherent_content_rect(stored, 1080, 2400);
+        assert!(!stale);
+        assert_eq!(rect, (0, 0, 1080, 2400));
+    }
+
+    #[test]
+    fn landscape_rect_is_stale_under_portrait_window() {
+        let stored = Some(((0, 244, 2310, 1080), (2310, 1080)));
+        let (rect, stale) = coherent_content_rect(stored, 1080, 2400);
+        assert!(stale);
+        assert_eq!(rect, (0, 0, 1080, 2400));
+    }
+
+    #[test]
+    fn missing_rect_means_full_window_not_stale() {
+        let (rect, stale) = coherent_content_rect(None, 2310, 1080);
+        assert!(!stale);
+        assert_eq!(rect, (0, 0, 2310, 1080));
+    }
 }

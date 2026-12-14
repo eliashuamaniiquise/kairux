@@ -374,7 +374,7 @@ fn process_one<A: kairux::app::Application>(
     }
     let (left, top, right, bottom) = match &state.window {
         Some(window) => state.effective_rect(window.width(), window.height()),
-        None => state.content_rect.unwrap_or((0, 0, i32::MAX, i32::MAX)),
+        None => state.content_rect.map(|(rect, _)| rect).unwrap_or((0, 0, i32::MAX, i32::MAX)),
     };
     let in_bounds = |value: f32, min: i32, max: i32| {
         value.is_finite() && value >= min as f32 && value < max as f32

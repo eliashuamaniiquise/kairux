@@ -23,6 +23,7 @@
         android:hasCode="true"
         android:extractNativeLibs="false">
         <activity
+            android:theme="@android:style/Theme.NoTitleBar"
             android:name="org.kairux.host.ImeActivity"
             android:configChanges="orientation|screenSize|density|keyboardHidden|screenLayout|smallestScreenSize|uiMode"
             android:launchMode="singleTask"
