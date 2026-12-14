@@ -685,20 +685,18 @@ impl Application for ElevatedRotatedApp {
         Column::new()
             .child(SizedBox::new().height(120))
             .child(
-                Row::new()
-                    .child(SizedBox::new().width(160))
-                    .child(
-                        Transform::new()
-                            .rotation(0.5)
-                            .child(
-                                Container::new()
-                                    .size(80, 40)
-                                    .background(RED)
-                                    .elevation(16)
-                                    .build(),
-                            )
-                            .build(),
-                    ),
+                Row::new().child(SizedBox::new().width(160)).child(
+                    Transform::new()
+                        .rotation(0.5)
+                        .child(
+                            Container::new()
+                                .size(80, 40)
+                                .background(RED)
+                                .elevation(16)
+                                .build(),
+                        )
+                        .build(),
+                ),
             )
             .build()
     }
@@ -766,20 +764,18 @@ fn elevated_rotated_view(depth: u8) -> View {
     Column::new()
         .child(SizedBox::new().height(120))
         .child(
-            Row::new()
-                .child(SizedBox::new().width(160))
-                .child(
-                    Transform::new()
-                        .rotation(0.5)
-                        .child(
-                            Container::new()
-                                .size(80, 40)
-                                .background(RED)
-                                .elevation(depth)
-                                .build(),
-                        )
-                        .build(),
-                ),
+            Row::new().child(SizedBox::new().width(160)).child(
+                Transform::new()
+                    .rotation(0.5)
+                    .child(
+                        Container::new()
+                            .size(80, 40)
+                            .background(RED)
+                            .elevation(depth)
+                            .build(),
+                    )
+                    .build(),
+            ),
         )
         .build()
 }

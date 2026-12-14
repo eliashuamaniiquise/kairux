@@ -134,20 +134,16 @@ impl<'list> Compositor<'list> {
     /// margin, and `effect_margin` reserves the matching
     /// damage extent for elevation.
     fn push_shadow(&mut self, rect: RoundedRect, depth: u8, to_device: Transform2D) {
-        let translation_only = to_device.a == 1.0
-            && to_device.b == 0.0
-            && to_device.c == 0.0
-            && to_device.d == 1.0;
+        let translation_only =
+            to_device.a == 1.0 && to_device.b == 0.0 && to_device.c == 0.0 && to_device.d == 1.0;
         if translation_only {
             let moved = RoundedRect {
                 x: rect.x + to_device.e.round() as i128,
                 y: rect.y + to_device.f.round() as i128,
                 ..rect
             };
-            self.list.push(DrawCommand::DrawShadow {
-                rect: moved,
-                depth,
-            });
+            self.list
+                .push(DrawCommand::DrawShadow { rect: moved, depth });
             return;
         }
         let expand = f32::from(depth);
@@ -159,7 +155,9 @@ impl<'list> Compositor<'list> {
         );
         let mut path = Path::new();
         path.add_rounded_rect(logical, rect.radius as f32 + expand);
-        let peak = (24.0 + f64::from(depth.min(16)) * 3.0).round().clamp(0.0, 255.0) as u8;
+        let peak = (24.0 + f64::from(depth.min(16)) * 3.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
         self.list.push(DrawCommand::BeginLayer {
             options: LayerOptions {
                 filter: Some(ImageFilter::GaussianBlur {

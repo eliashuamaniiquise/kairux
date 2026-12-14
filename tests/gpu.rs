@@ -1119,26 +1119,24 @@ fn oversized_glyph_is_never_silently_dropped() {
 fn transformed_elevation_shadow_is_soft_on_gpu() {
     // M06.6 parity for the CPU regression in tests/transforms.rs:
     // a rotated elevation shadow must blur, not cliff, on GPU.
-    use kairux::widgets::{Container, Row, SizedBox, Transform, Widget as _};
     use kairux::BackendPreference;
+    use kairux::widgets::{Container, Row, SizedBox, Transform, Widget as _};
 
     let view = Column::new()
         .child(SizedBox::new().height(120))
         .child(
-            Row::new()
-                .child(SizedBox::new().width(160))
-                .child(
-                    Transform::new()
-                        .rotation(0.5)
-                        .child(
-                            Container::new()
-                                .size(80, 40)
-                                .background(Color(255, 0, 0))
-                                .elevation(16)
-                                .build(),
-                        )
-                        .build(),
-                ),
+            Row::new().child(SizedBox::new().width(160)).child(
+                Transform::new()
+                    .rotation(0.5)
+                    .child(
+                        Container::new()
+                            .size(80, 40)
+                            .background(Color(255, 0, 0))
+                            .elevation(16)
+                            .build(),
+                    )
+                    .build(),
+            ),
         )
         .build();
     let bgc = Color(241, 244, 240);
@@ -1160,7 +1158,11 @@ fn transformed_elevation_shadow_is_soft_on_gpu() {
         i32::from(c.0) + i32::from(c.1) + i32::from(c.2)
     };
     let bg = i32::from(bgc.0) + i32::from(bgc.1) + i32::from(bgc.2);
-    assert!(sample(4.0) < bg - 20, "GPU shadow present close in: {}", sample(4.0));
+    assert!(
+        sample(4.0) < bg - 20,
+        "GPU shadow present close in: {}",
+        sample(4.0)
+    );
     assert!(
         sample(32.0) < bg - 6,
         "GPU shadow fringe past the old hard edge: {} vs {bg}",
