@@ -2700,7 +2700,7 @@ impl GpuBackend {
             for line in &managed.layout.lines {
                 for positioned in &line.glyphs {
                     let glyph = fonts
-                        .glyph_at(
+                        .glyph_ref_at(
                             positioned.font_id,
                             positioned.id,
                             managed.layout.font_size,
@@ -2727,7 +2727,7 @@ impl GpuBackend {
                         // Count the miss (lookup returns None).
                         self.atlas.lookup(&key);
                         pending_keys.insert(key);
-                        pending.push((key, glyph));
+                        pending.push((key, glyph.into_owned()));
                     } else {
                         self.atlas.lookup(&key);
                     }

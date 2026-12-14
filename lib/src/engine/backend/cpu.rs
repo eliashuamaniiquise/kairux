@@ -568,7 +568,7 @@ fn draw_text_rgba(
     let origin_px_y = scaled_coord(y, density);
     for line in &managed.layout.lines {
         for positioned in &line.glyphs {
-            let glyph = fonts.glyph_at(
+            let glyph = fonts.glyph_ref_at(
                 managed.font_id,
                 positioned.id,
                 managed.layout.font_size,

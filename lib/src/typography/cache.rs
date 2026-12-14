@@ -362,6 +362,44 @@ impl GlyphCache {
         }
     }
 
+    /// Like `get` (hit/miss statistics + LRU touch) but
+    /// returns a borrowed reference instead of cloning the
+    /// payload (KPA-04A backend hot path: drawing reads the
+    /// coverage in place; the clone is only paid when a caller
+    /// genuinely needs ownership).
+    pub fn get_ref(
+        &mut self,
+        key: &GlyphKey,
+    ) -> Option<&Glyph> {
+        let now = self.tick();
+
+        match self.entries.get_mut(key) {
+            Some(entry) => {
+                entry.last_used = now;
+
+                self.hits =
+                    self.hits.saturating_add(1);
+
+                Some(&entry.glyph)
+            }
+
+            None => {
+                self.misses =
+                    self.misses.saturating_add(1);
+
+                None
+            }
+        }
+    }
+
+    /// Counts one lookup miss (used by the peek-first
+    /// borrowed path in the manager, where `get_ref` is only
+    /// called on the hit branch).
+    pub fn note_miss(&mut self) {
+        self.misses =
+            self.misses.saturating_add(1);
+    }
+
     /// Consulta un glifo sin modificar la política
     /// LRU ni las estadísticas.
     pub fn peek(
@@ -379,14 +417,27 @@ impl GlyphCache {
         key: GlyphKey,
         glyph: Glyph,
     ) -> bool {
+        self.insert_ref(key, glyph).is_ok()
+    }
+
+    /// `insert` returning a borrowed reference to the stored
+    /// glyph on success, or the glyph itself back on failure
+    /// (id mismatch / oversize / eviction exhaustion), so
+    /// callers can hand the payload to the user without a
+    /// clone (KPA-04A).
+    pub fn insert_ref(
+        &mut self,
+        key: GlyphKey,
+        glyph: Glyph,
+    ) -> Result<&Glyph, Glyph> {
         if key.glyph_id != glyph.id() {
-            return false;
+            return Err(glyph);
         }
 
         let bytes = Self::entry_bytes(&glyph);
 
         if bytes > self.max_bytes {
-            return false;
+            return Err(glyph);
         }
 
         if let Some(previous) =
@@ -397,7 +448,7 @@ impl GlyphCache {
 
         while bytes > self.max_bytes - self.used_bytes {
             if !self.evict_oldest() {
-                return false;
+                return Err(glyph);
             }
         }
 
@@ -414,7 +465,10 @@ impl GlyphCache {
 
         self.used_bytes += bytes;
 
-        true
+        match self.entries.get(&key) {
+            Some(entry) => Ok(&entry.glyph),
+            None => unreachable!("just inserted"),
+        }
     }
 
     /// Elimina el glifo utilizado menos recientemente.

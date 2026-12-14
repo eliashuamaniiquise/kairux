@@ -442,7 +442,7 @@ impl Painter {
                 // La fase ya viene horneada en la máscara: se
                 // dibuja en la posición entera cuantizada, sin
                 // volver a sumar el desplazamiento subpíxel.
-                let glyph = fonts.glyph_at(
+                let glyph = fonts.glyph_ref_at(
                     positioned.font_id,
                     positioned.id,
                     managed.layout.font_size,

@@ -1,8 +1,5 @@
 use std::fmt;
 
-use std::collections::{HashMap, HashSet};
-
-use super::shaping::{LigatureSet, ligatures_for};
 use super::{FontId, FontParseError, FontParser, GlyphId, Kerning, SubpixelPosition, TextStyle};
 
 /// Alineación horizontal del texto.
@@ -359,11 +356,11 @@ impl TextLayout {
         let mut current = LineBuilder::default();
 
         let mut paragraph = Vec::new();
-        // Parsed once per font per layout call (M06.5 GSUB).
-        let mut ligature_sets: HashMap<FontId, LigatureSet> = HashMap::new();
         // UAX #14 subset breaks only at grapheme boundaries.
-        let grapheme_bounds: HashSet<usize> =
-            super::unicode::grapheme_boundaries(text).into_iter().collect();
+        // Sorted boundary list (binary-searched in compose);
+        // GSUB ligature sets are cached per font in the parser
+        // (KPA-04A), not re-parsed per layout call.
+        let grapheme_bounds = super::unicode::grapheme_boundaries(text);
 
         let mut characters = text.char_indices().peekable();
 
@@ -375,7 +372,7 @@ impl TextLayout {
                         characters.next();
                     }
 
-                    Self::apply_ligatures(fonts, &mut paragraph, scale, &mut ligature_sets)?;
+                    Self::apply_ligatures(fonts, &mut paragraph, scale)?;
                     Self::compose_paragraph(
                         fonts,
                         &grapheme_bounds,
@@ -414,11 +411,11 @@ impl TextLayout {
                     // original char stays in the GlyphItem so
                     // byte offsets, selection and cursor geometry
                     // remain exact across font switches.
-                    let mut resolved: Option<(FontId, GlyphId)> = None;
+                    let mut resolved: Option<(FontId, GlyphId, &FontParser<'_>)> = None;
                     for &(candidate_id, candidate) in fonts {
                         match candidate.glyph_id(mapped) {
                             Ok(Some(gid)) => {
-                                resolved = Some((candidate_id, gid));
+                                resolved = Some((candidate_id, gid, candidate));
                                 break;
                             }
                             Ok(None) => continue,
@@ -430,12 +427,8 @@ impl TextLayout {
                             }
                         }
                     }
-                    let (font_id, id) = resolved.unwrap_or((primary_id, GlyphId(0)));
-                    let font_parser = fonts
-                        .iter()
-                        .find(|(candidate_id, _)| *candidate_id == font_id)
-                        .map(|(_, candidate)| *candidate)
-                        .unwrap_or(parser);
+                    let (font_id, id, font_parser) =
+                        resolved.unwrap_or((primary_id, GlyphId(0), parser));
                     let horizontal = font_parser.horizontal_metrics(id)?;
 
                     let advance = f32::from(horizontal.advance_width) * scale;
@@ -453,7 +446,7 @@ impl TextLayout {
             }
         }
 
-        Self::apply_ligatures(fonts, &mut paragraph, scale, &mut ligature_sets)?;
+        Self::apply_ligatures(fonts, &mut paragraph, scale)?;
         Self::compose_paragraph(
             fonts,
             &grapheme_bounds,
@@ -514,57 +507,76 @@ impl TextLayout {
         fonts: &[(FontId, &FontParser<'_>)],
         items: &mut Vec<GlyphItem>,
         scale: f32,
-        sets: &mut HashMap<FontId, LigatureSet>,
     ) -> Result<(), LayoutError> {
         if items.len() < 2 {
             return Ok(());
         }
-        let mut out: Vec<GlyphItem> = Vec::with_capacity(items.len());
+        // KPA-04A: run-based sweep. Per-font GSUB sets come from
+        // the parser cache (parsed once per font); run glyph ids
+        // are collected once per same-font run; the output vec
+        // is allocated only if a ligature actually matches
+        // (the common no-match case leaves `items` untouched).
+        let mut out: Option<Vec<GlyphItem>> = None;
+        let mut run_ids: Vec<GlyphId> = Vec::new();
         let mut index = 0;
         while index < items.len() {
-            let item = items[index];
-            let set = sets.entry(item.font_id).or_insert_with(|| {
-                fonts
-                    .iter()
-                    .find(|(id, _)| *id == item.font_id)
-                    .map(|(_, parser)| ligatures_for(parser))
-                    .unwrap_or_default()
-            });
-            if set.is_empty() {
-                out.push(item);
-                index += 1;
-                continue;
+            let font_id = items[index].font_id;
+            let mut run_end = index + 1;
+            while run_end < items.len() && items[run_end].font_id == font_id {
+                run_end += 1;
             }
-            let run: Vec<GlyphId> = items[index..]
+            let parser = fonts
                 .iter()
-                .take_while(|candidate| candidate.font_id == item.font_id)
-                .map(|candidate| candidate.id)
-                .collect();
-            match set.match_at(&run) {
-                Some((consumed, ligature)) if consumed > 1 => {
-                    let parser = fonts
-                        .iter()
-                        .find(|(id, _)| *id == item.font_id)
-                        .map(|(_, parser)| *parser)
-                        .expect("font present in set");
-                    let advance =
-                        f32::from(parser.horizontal_metrics(ligature)?.advance_width) * scale;
-                    out.push(GlyphItem {
-                        id: ligature,
-                        font_id: item.font_id,
-                        character: item.character,
-                        byte_index: item.byte_index,
-                        advance,
-                    });
-                    index += consumed;
+                .find(|(id, _)| *id == font_id)
+                .map(|(_, parser)| *parser);
+            let set = parser.map(|p| p.ligature_set());
+            let set = match set {
+                Some(set) if !set.is_empty() => Some(set),
+                _ => None,
+            };
+            let Some(set) = set else {
+                if let Some(out) = &mut out {
+                    out.extend_from_slice(&items[index..run_end]);
                 }
-                _ => {
-                    out.push(item);
-                    index += 1;
+                index = run_end;
+                continue;
+            };
+            run_ids.clear();
+            run_ids.extend(items[index..run_end].iter().map(|item| item.id));
+            let mut pos = 0;
+            while pos < run_ids.len() {
+                let matched = match set.match_at(&run_ids[pos..]) {
+                    Some((consumed, ligature)) if consumed > 1 => Some((consumed, ligature)),
+                    _ => None,
+                };
+                match matched {
+                    Some((consumed, ligature)) => {
+                        let parser = parser.expect("font present in set");
+                        let advance =
+                            f32::from(parser.horizontal_metrics(ligature)?.advance_width) * scale;
+                        let out = out.get_or_insert_with(|| items[..index + pos].to_vec());
+                        out.push(GlyphItem {
+                            id: ligature,
+                            font_id,
+                            character: items[index + pos].character,
+                            byte_index: items[index + pos].byte_index,
+                            advance,
+                        });
+                        pos += consumed;
+                    }
+                    None => {
+                        if let Some(out) = &mut out {
+                            out.push(items[index + pos]);
+                        }
+                        pos += 1;
+                    }
                 }
             }
+            index = run_end;
         }
-        *items = out;
+        if let Some(out) = out {
+            *items = out;
+        }
         Ok(())
     }
 
@@ -599,7 +611,7 @@ impl TextLayout {
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn compose_paragraph(
         fonts: &[(FontId, &FontParser<'_>)],
-        grapheme_bounds: &HashSet<usize>,
+        grapheme_bounds: &[usize],
         items: &[GlyphItem],
         current: &mut LineBuilder,
         result: &mut LayoutResult,
@@ -665,46 +677,16 @@ impl TextLayout {
             // grapheme boundaries); each segment wraps like a
             // word, so "well-known" can break after the hyphen
             // instead of only at spaces or mid-word by chars.
-            let mut segments: Vec<&[GlyphItem]> = Vec::new();
+            // KPA-04A: segments are composed on the fly instead
+            // of collecting them into a Vec first (identical
+            // order and breaks).
             let mut seg_start = 0;
             for i in 1..group.len() {
                 if Self::break_opportunity_after(group[i - 1], group[i], grapheme_bounds) {
-                    segments.push(&group[seg_start..i]);
-                    seg_start = i;
-                }
-            }
-            segments.push(&group[seg_start..]);
-
-            for segment in segments {
-                // Width of the segment before adding it.
-                let mut width = current.width;
-                let mut previous = current.last_item();
-
-                for item in segment {
-                    width += Self::spacing(
-                        fonts,
-                        previous,
-                        *item,
-                        result.font_size,
-                        letter_spacing,
-                        config.kerning,
-                    )? + item.advance;
-
-                    previous = Some(*item);
-                }
-
-                if max_width.is_some_and(|max| width > max) && !current.is_empty() {
-                    Self::finish_line(current, result, config, max_width, first_baseline)?;
-                }
-
-                // Segments wider than the line still fall back
-                // to per-item appends (character wrap inside
-                // append_item, grapheme/closing-aware).
-                for &item in segment {
-                    Self::append_item(
+                    Self::compose_segment(
                         fonts,
                         grapheme_bounds,
-                        item,
+                        &group[seg_start..i],
                         current,
                         result,
                         config,
@@ -712,10 +694,74 @@ impl TextLayout {
                         letter_spacing,
                         first_baseline,
                     )?;
+                    seg_start = i;
                 }
             }
+            Self::compose_segment(
+                fonts,
+                grapheme_bounds,
+                &group[seg_start..],
+                current,
+                result,
+                config,
+                max_width,
+                letter_spacing,
+                first_baseline,
+            )?;
         }
 
+        Ok(())
+    }
+
+    /// Composes one word segment: wraps it whole when it fits,
+    /// otherwise falls back to per-item appends (character
+    /// wrap inside `append_item`, grapheme/closing-aware).
+    #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
+    fn compose_segment(
+        fonts: &[(FontId, &FontParser<'_>)],
+        grapheme_bounds: &[usize],
+        segment: &[GlyphItem],
+        current: &mut LineBuilder,
+        result: &mut LayoutResult,
+        config: &LayoutConfig,
+        max_width: Option<f32>,
+        letter_spacing: f32,
+        first_baseline: f32,
+    ) -> Result<(), LayoutError> {
+        // Width of the segment before adding it.
+        let mut width = current.width;
+        let mut previous = current.last_item();
+
+        for item in segment {
+            width += Self::spacing(
+                fonts,
+                previous,
+                *item,
+                result.font_size,
+                letter_spacing,
+                config.kerning,
+            )? + item.advance;
+
+            previous = Some(*item);
+        }
+
+        if max_width.is_some_and(|max| width > max) && !current.is_empty() {
+            Self::finish_line(current, result, config, max_width, first_baseline)?;
+        }
+
+        for &item in segment {
+            Self::append_item(
+                fonts,
+                grapheme_bounds,
+                item,
+                current,
+                result,
+                config,
+                max_width,
+                letter_spacing,
+                first_baseline,
+            )?;
+        }
         Ok(())
     }
 
@@ -736,9 +782,9 @@ impl TextLayout {
     fn break_opportunity_after(
         prev: GlyphItem,
         next: GlyphItem,
-        grapheme_bounds: &HashSet<usize>,
+        grapheme_bounds: &[usize],
     ) -> bool {
-        grapheme_bounds.contains(&next.byte_index)
+        grapheme_bounds.binary_search(&next.byte_index).is_ok()
             && matches!(prev.character, '-' | '/' | '\u{00AD}')
             && !Self::is_closing_punctuation(next.character)
     }
@@ -753,7 +799,7 @@ impl TextLayout {
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn append_item(
         fonts: &[(FontId, &FontParser<'_>)],
-        grapheme_bounds: &HashSet<usize>,
+        grapheme_bounds: &[usize],
         item: GlyphItem,
         current: &mut LineBuilder,
         result: &mut LayoutResult,
@@ -775,7 +821,7 @@ impl TextLayout {
 
         if config.wrap != TextWrap::None
             && !current.is_empty()
-            && grapheme_bounds.contains(&item.byte_index)
+            && grapheme_bounds.binary_search(&item.byte_index).is_ok()
             && !Self::is_closing_punctuation(item.character)
             && max_width.is_some_and(|max| projected_width > max)
         {

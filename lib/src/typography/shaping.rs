@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use super::kerning::Reader;
-use super::{FontParseError, FontParser, GlyphId};
+use super::{FontParser, GlyphId};
 
 /// Ligature rules keyed by first glyph id: each entry is a
 /// full glyph sequence (first glyph included) and the glyph
@@ -156,16 +156,5 @@ fn coverage_glyphs(coverage: &Reader<'_>) -> Option<Vec<GlyphId>> {
             Some(glyphs)
         }
         _ => None,
-    }
-}
-
-/// Parses a font's ligature set, mapping font failures to an
-/// empty set. Kept as a free function so layout can treat a
-/// broken GSUB exactly like a missing one.
-pub(crate) fn ligatures_for(parser: &FontParser<'_>) -> LigatureSet {
-    match parser.table(*b"GSUB") {
-        Ok(_) => LigatureSet::parse(parser),
-        Err(FontParseError::MissingTable(_)) => LigatureSet::default(),
-        Err(_) => LigatureSet::default(),
     }
 }

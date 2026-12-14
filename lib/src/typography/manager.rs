@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
@@ -71,7 +71,17 @@ impl From<LayoutError> for FontManagerError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManagedLayout {
     pub font_id: FontId,
-    pub layout: LayoutResult,
+    /// Shared shaped result (KPA-04A): cache hits hand out an
+    /// `Arc` clone instead of deep-cloning every line/glyph,
+    /// so measure+backend duplication costs one refcount.
+    pub layout: Arc<LayoutResult>,
+}
+
+/// Layout-cache value: the exact text is kept only for
+/// collision verification (keys carry a hash, KPA-04A).
+struct LayoutCacheEntry {
+    text: String,
+    result: Arc<LayoutResult>,
 }
 
 /// Administrador central de fuentes de Kairux.
@@ -92,9 +102,11 @@ pub struct FontManager {
     /// once per registered font instead of per glyph/layout.
     parsed_fonts: RefCell<HashMap<FontId, Arc<ParsedFont>>>,
 
-    /// Shaped-layout result cache (06B): exact-keyed by
-    /// (font, text, style, config); bounded, cleared when full.
-    layout_cache: RefCell<HashMap<LayoutCacheKey, LayoutResult>>,
+    /// Shaped-layout result cache (06B, KPA-04A): keyed by
+    /// (font, text hash, style, config) with text verification
+    /// on hit; bounded with incremental oldest-batch eviction.
+    layout_cache: RefCell<HashMap<LayoutCacheKey, LayoutCacheEntry>>,
+    layout_cache_order: RefCell<VecDeque<LayoutCacheKey>>,
     layout_cache_hits: Cell<u64>,
     layout_cache_misses: Cell<u64>,
 
@@ -111,7 +123,10 @@ pub struct FontManager {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct LayoutCacheKey {
     font_id: FontId,
-    text: String,
+    /// Hash of the exact text (verified against the stored
+    /// entry text on hit; avoids a String alloc per lookup).
+    text_hash: u64,
+    text_len: u32,
     size_bits: u32,
     weight: u16,
     style: u8,
@@ -126,6 +141,10 @@ struct LayoutCacheKey {
     fallbacks_hash: u64,
 }
 
+/// Layout-cache capacity; overflow evicts the oldest batch
+/// (KPA-04A, replacing the former clear-all cliff).
+const MAX_LAYOUT_CACHE_ENTRIES: usize = 2048;
+
 fn layout_cache_key(
     font_id: FontId,
     text: &str,
@@ -134,9 +153,13 @@ fn layout_cache_key(
     fallbacks_hash: u64,
 ) -> LayoutCacheKey {
     use super::{FontStyle as FS, FontWidth as FWi, TextAlign, TextWrap};
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
     LayoutCacheKey {
         font_id,
-        text: text.to_string(),
+        text_hash: hasher.finish(),
+        text_len: u32::try_from(text.len()).unwrap_or(u32::MAX),
         size_bits: style.size.to_bits(),
         weight: style.weight.value(),
         style: match style.style {
@@ -187,6 +210,7 @@ impl FontManager {
             gamma_mode: GammaMode::default(),
             parsed_fonts: RefCell::new(HashMap::new()),
             layout_cache: RefCell::new(HashMap::new()),
+            layout_cache_order: RefCell::new(VecDeque::new()),
             layout_cache_hits: Cell::new(0),
             layout_cache_misses: Cell::new(0),
             generation: Cell::new(0),
@@ -229,6 +253,9 @@ impl FontManager {
             self.layout_cache
                 .borrow_mut()
                 .retain(|key, _| key.font_id != id);
+            self.layout_cache_order
+                .borrow_mut()
+                .retain(|key| key.font_id != id);
             self.generation.set(self.generation.get() + 1);
 
             true
@@ -331,6 +358,7 @@ impl FontManager {
         if !self.fallback_fonts.contains(&font_id) {
             self.fallback_fonts.push(font_id);
             self.layout_cache.borrow_mut().clear();
+            self.layout_cache_order.borrow_mut().clear();
             self.generation.set(self.generation.get() + 1);
         }
         Ok(())
@@ -475,7 +503,9 @@ impl FontManager {
     ) -> Result<Glyph, FontManagerError> {
         let config = self.raster_config;
         let hinting = self.hinting_config;
-        self.glyph_with_config(font_id, glyph_id, size, &config, offset, &hinting)
+        Ok(self
+            .glyph_ref_with_config(font_id, glyph_id, size, &config, offset, &hinting)?
+            .into_owned())
     }
 
     /// Rasteriza y almacena una variante independiente del glifo.
@@ -488,6 +518,40 @@ impl FontManager {
         offset: SubpixelOffset,
         hinting: &HintingConfig,
     ) -> Result<Glyph, FontManagerError> {
+        Ok(self
+            .glyph_ref_with_config(font_id, glyph_id, size, config, offset, hinting)?
+            .into_owned())
+    }
+
+    /// Borrowed glyph access for backend hot paths
+    /// (KPA-04A): cache hits return the cached payload by
+    /// reference (no coverage clone); misses rasterize once
+    /// and insert by move. Glyphs too large for the cache come
+    /// back owned. The raster is identical to `glyph_at`.
+    // Used by the engine backends; the isolated typography
+    // test crate compiles this module without them.
+    #[allow(dead_code)]
+    pub(crate) fn glyph_ref_at(
+        &mut self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        size: f32,
+        offset: SubpixelOffset,
+    ) -> Result<std::borrow::Cow<'_, Glyph>, FontManagerError> {
+        let config = self.raster_config;
+        let hinting = self.hinting_config;
+        self.glyph_ref_with_config(font_id, glyph_id, size, &config, offset, &hinting)
+    }
+
+    fn glyph_ref_with_config(
+        &mut self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        size: f32,
+        config: &RasterConfig,
+        offset: SubpixelOffset,
+        hinting: &HintingConfig,
+    ) -> Result<std::borrow::Cow<'_, Glyph>, FontManagerError> {
         if !size.is_finite() || size <= 0.0 || size > 4096.0 {
             return Err(FontManagerError::InvalidSize);
         }
@@ -500,16 +564,31 @@ impl FontManager {
         let key = GlyphKey::with_config(font_id, glyph_id, size, config, offset, hinting)
             .ok_or(FontManagerError::InvalidConfig)?;
 
-        if let Some(glyph) = self.cache.get(&key) {
-            return Ok(glyph);
+        if self.cache.peek(&key).is_some() {
+            // Hit path (peek proved presence; nothing mutates
+            // the cache between the check and this borrow).
+            return Ok(self.glyph_hit_ref(&key));
         }
+        self.cache.note_miss();
 
         let parsed = self.parsed_font(font_id)?;
         let parser = FontParser::from_parsed(&parsed);
         let glyph =
             Rasterizer::rasterize_with_config(&parser, glyph_id, size, config, offset, hinting)?;
-        self.cache.insert(key, glyph.clone());
-        Ok(glyph)
+        match self.cache.insert_ref(key, glyph) {
+            Ok(stored) => Ok(std::borrow::Cow::Borrowed(stored)),
+            Err(glyph) => Ok(std::borrow::Cow::Owned(glyph)),
+        }
+    }
+
+    /// Borrowed cache-hit glyph (split out so the returned
+    /// reference is the helper's final expression; see the
+    /// peek-then-borrow pattern in `glyph_ref_with_config`).
+    fn glyph_hit_ref(&mut self, key: &GlyphKey) -> std::borrow::Cow<'_, Glyph> {
+        match self.cache.get_ref(key) {
+            Some(glyph) => std::borrow::Cow::Borrowed(glyph),
+            None => unreachable!("peeked present in glyph_ref_with_config"),
+        }
     }
 
     /// Obtiene un glifo a partir de un carácter Unicode.
@@ -631,13 +710,17 @@ impl FontManager {
             return Err(FontManagerError::FontNotFound);
         }
         let key = layout_cache_key(font_id, text, style, config, self.fallbacks_hash());
-        if let Some(cached) = self.layout_cache.borrow().get(&key) {
+        if let Some(cached) = self.layout_cache.borrow().get(&key)
+            && cached.text == text
+        {
             self.layout_cache_hits.set(self.layout_cache_hits.get() + 1);
             return Ok(ManagedLayout {
                 font_id,
-                layout: cached.clone(),
+                layout: cached.result.clone(),
             });
         }
+        // Hash collision with a different text falls through
+        // to miss handling (the entry is replaced below).
         self.layout_cache_misses
             .set(self.layout_cache_misses.get() + 1);
         let parsed = self.parsed_font(font_id)?;
@@ -665,14 +748,40 @@ impl FontManager {
             .map(|(id, parser)| (*id, parser))
             .collect();
         let layout = TextLayout::layout_with_fonts(&fonts, text, style, config)?;
+        let shared = Arc::new(layout);
         {
             let mut cache = self.layout_cache.borrow_mut();
-            if cache.len() >= 2048 {
-                cache.clear();
+            let mut order = self.layout_cache_order.borrow_mut();
+            // Incremental eviction (KPA-04A): drop the oldest
+            // batch instead of clearing everything at the cap.
+            if cache.len() >= MAX_LAYOUT_CACHE_ENTRIES {
+                let mut evicted = 0usize;
+                while evicted < 256 {
+                    match order.pop_front() {
+                        Some(oldest) => {
+                            cache.remove(&oldest);
+                            evicted += 1;
+                        }
+                        None => break,
+                    }
+                }
             }
-            cache.insert(key, layout.clone());
+            let is_new = !cache.contains_key(&key);
+            cache.insert(
+                key.clone(),
+                LayoutCacheEntry {
+                    text: text.to_string(),
+                    result: shared.clone(),
+                },
+            );
+            if is_new {
+                order.push_back(key);
+            }
         }
-        Ok(ManagedLayout { font_id, layout })
+        Ok(ManagedLayout {
+            font_id,
+            layout: shared,
+        })
     }
 
     /// Estadísticas del caché.

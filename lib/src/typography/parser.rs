@@ -110,6 +110,9 @@ pub struct FontParser<'a> {
     loca_format: i16,
     horizontal_metric_count: u16,
     kern_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>>,
+    /// Shared GSUB `liga` set cache (KPA-04A): parsed once per
+    /// font instead of on every layout call.
+    ligatures: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::typography::shaping::LigatureSet>>>,
 }
 
 impl<'a> FontParser<'a> {
@@ -165,6 +168,7 @@ impl<'a> FontParser<'a> {
             loca_format: 0,
             horizontal_metric_count: 0,
             kern_cache: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+            ligatures: std::sync::Arc::new(std::sync::OnceLock::new()),
         };
 
         parser.read_metadata()?;
@@ -183,7 +187,18 @@ impl<'a> FontParser<'a> {
             loca_format: parsed.loca_format,
             horizontal_metric_count: parsed.horizontal_metric_count,
             kern_cache: parsed.kern_cache.clone(),
+            ligatures: parsed.ligatures.clone(),
         }
+    }
+
+    /// Shared GSUB `liga` ligature set for this font, parsed
+    /// once (KPA-04A; previously re-parsed on every layout).
+    pub(crate) fn ligature_set(&self) -> std::sync::Arc<crate::typography::shaping::LigatureSet> {
+        self.ligatures
+            .get_or_init(|| {
+                std::sync::Arc::new(crate::typography::shaping::LigatureSet::parse(self))
+            })
+            .clone()
     }
 
     /// Shared per-font kerning-pair cache (TYP-03): pairs are
@@ -462,6 +477,7 @@ pub struct ParsedFont {
     loca_format: i16,
     horizontal_metric_count: u16,
     kern_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>>,
+    ligatures: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::typography::shaping::LigatureSet>>>,
 }
 
 impl ParsedFont {
@@ -475,6 +491,7 @@ impl ParsedFont {
             loca_format: parser.loca_format,
             horizontal_metric_count: parser.horizontal_metric_count,
             kern_cache: parser.kern_cache.clone(),
+            ligatures: parser.ligatures.clone(),
         }))
     }
 }
