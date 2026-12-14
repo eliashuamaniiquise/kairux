@@ -18,3 +18,9 @@ kairux = { path = "../../..", features = ["vulkan"] }
 [profile.dev.package.kairux]
 opt-level = 2
 
+# Thin LTO for the packaged cdylib (KPA-09B). Symbols are
+# stripped from the packaged copy by build.sh; this profile
+# keeps them in the cargo output for crash analysis.
+[profile.release]
+lto = "thin"
+

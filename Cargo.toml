@@ -21,6 +21,15 @@ exclude = ["platforms/android/host", "platforms/android/probe"]
 [lib]
 path = "lib/src/lib.rs"
 
+# Thin LTO for release artifacts built from this workspace
+# (KPA-09B measured: -6% bench binary size, neutral runtime
+# within noise, identical checksums, ~same build time;
+# fat LTO and codegen-units=1 cost more compile time for no
+# consistent gain). Consumer workspaces set their own
+# profiles; see docs/modernization/distribution-contract.md.
+[profile.release]
+lto = "thin"
+
 # Benchmark del pipeline de dibujo (sin dependencias: harness propio).
 [[bench]]
 name = "pipeline_bench"

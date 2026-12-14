@@ -197,6 +197,19 @@ fi
 STAGE_DIR="$BUILD_DIR/stage"
 mkdir -p "$STAGE_DIR/lib/arm64-v8a"
 cp "$SO_PATH" "$STAGE_DIR/lib/arm64-v8a/$SO_NAME"
+if [ "$CARGO_PROFILE" = "release" ]; then
+    # Package a symbol-stripped copy (KPA-09B: ~21% smaller
+    # native library); the unstripped cargo output at
+    # $SO_PATH is kept for crash symbolication. Dynamic
+    # exports (ANativeActivity_onCreate) are preserved.
+    STAGED_SO="$STAGE_DIR/lib/arm64-v8a/$SO_NAME"
+    if [ -x "$LLVM_BIN/llvm-strip" ]; then
+        "$LLVM_BIN/llvm-strip" --strip-all "$STAGED_SO" || die "llvm-strip failed on the staged library"
+        printf 'Stripped packaged library (unstripped original kept at %s)\n' "$SO_PATH"
+    else
+        warn "llvm-strip unavailable: packaging the library unstripped"
+    fi
+fi
 
 UNSIGNED_APK="$BUILD_DIR/unsigned.apk"
 ALIGNED_APK="$OUT_DIR/$PREFIX-aligned.apk"
