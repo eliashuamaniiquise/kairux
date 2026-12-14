@@ -1,0 +1,161 @@
+# Distribution and release compatibility contract (M06.2.1)
+
+This document defines how a framework tree becomes the revision that
+the CLI and the web project generator pin into generated applications.
+It records evidence gathered during M06.2.1; it does not publish
+anything by itself.
+
+## Version reconciliation (evidence)
+
+- The remote `main` branch of `kairuxdev/kairux` carried package
+  manifest version `0.1.0` for `kairux` and `kairux-macros`.
+- The same value was introduced as the initial development manifest
+  version and was never recorded by a Git tag or a GitHub release:
+  the tags and releases listings for the framework and CLI repositories
+  were empty when audited. `0.1.0` therefore identifies a development
+  manifest state, not a published release that must be preserved.
+- The intended baseline for this distribution line is `0.0.2` for both
+  the framework package (`kairux`, `kairux-macros`, and the standalone
+  Android host/probe crates) and the CLI package (`kairux-cli`).
+  Generated applications keep their own version, defaulting to
+  `0.0.0`. No version is incremented automatically during development.
+- No existing tag is rewritten and no tag is created by this phase.
+
+## Canonical contract
+
+`release.toml` at the repository root is the single authoritative
+compatibility record. It contains only:
+
+- `framework_version`: the `kairux` package version.
+- `framework_revision`: the full Git revision of the framework
+  library/platform tree that consumers pin.
+- `compatible_cli_version`: the CLI package version verified against
+  that tree.
+- `template_schema`: the `kairux.toml` schema the templates emit (2).
+- `minimum_rust_version`: the edition/let-chain floor (1.88);
+  verification in this phase used Rust 1.100.1, and older toolchains
+  were not retested.
+- `supported_platforms` / `unsupported_platforms`: platform targets
+  with a native host. `ios` remains unsupported because no iOS host
+  exists yet.
+
+Self-reference rule: a commit cannot contain its own hash. The
+contract therefore records the revision of the library/platform tree
+immediately before the metadata-only contract commit. Consumers pin
+that tree; the contract commit changes documentation and metadata
+only, never library or platform source.
+
+The CLI (`src/main.rs` constants, its `Cargo.toml` dependency and
+`Cargo.lock`) and the web generator (`src/lib/project.js`) carry
+projections of this contract because each repository must resolve
+independently. Their tests assert the projected revision and version,
+and the CLI/web test suites compare against a sibling `release.toml`
+when one is present. Update the contract first, then the projections,
+in the same release preparation.
+
+## Dependency rule
+
+Generated applications depend on the framework by exact Git revision:
+
+```toml
+[dependencies]
+kairux = { version = "0.0.2", git = "https://github.com/kairuxdev/kairux.git", rev = "<full verified SHA>" }
+```
+
+Rules:
+
+- No moving branch reference (`branch = "main"`) by default.
+- No machine-specific `path` dependency by default.
+- `KAIRUX_ROOT` (CLI) or an explicitly entered SDK path (web) enables
+  local-checkout mode for framework development only. That mode writes
+  the local path once, TOML-escaped exactly once.
+- `Cargo.lock` is preserved. Updating or reinstalling the CLI never
+  rewrites an existing application's manifest or lockfile; migration
+  is explicit (see below).
+- A revision may be referenced only after it is reachable from the
+  public remote. CI must fail rather than accept an inaccessible
+  revision; local `paths` overrides are development aids, not release
+  evidence.
+
+## Platform resources
+
+Android packaging and hot reload need framework sources outside Cargo
+dependency resolution (`platforms/android/build.sh`, host sources).
+The CLI resolves those resources from the same pinned revision into a
+revision-specific data cache (`kairux-<full revision>` under the
+platform data directory) by cloning the framework repository and
+checking out the exact revision, then verifying `HEAD`. It never
+guesses Cargo's internal Git checkout directory names, and it never
+mixes resources from one revision with a library from another.
+`KAIRUX_ROOT` overrides the cache with an explicit local checkout for
+development. A Git dependency alone is not evidence that Android
+packaging works; the physical-device path remains subject to the
+mobile validation policy.
+
+## Legacy CLI installation migration
+
+Older framework trees contained a `kairux` binary target, so a legacy
+binary named `kairux` may have been installed from package `kairux`
+(version `0.1.0`). The current framework package has no binary target;
+the executable is owned by package `kairux-cli`. To migrate without
+touching application projects or checkouts:
+
+```bash
+cargo uninstall kairux        # legacy framework-owned binary, if present
+cargo install --git https://github.com/kairuxdev/kairux-cli.git --locked
+kairux --version
+```
+
+`cargo uninstall kairux-cli` removes the current CLI the same way.
+Neither command deletes projects, framework checkouts or user
+configuration.
+
+## Application migration
+
+Projects generated before this contract may contain an absolute
+`path` dependency, a double-escaped Windows path (for example an
+extended-length `\\?\C:\...` prefix), or a revision that is not
+publicly reachable. Migration is explicit and preserves application
+source, package identity and application version:
+
+```bash
+cd my-app
+kairux migrate            # rewrites only the kairux dependency entries
+cargo metadata --format-version 1 --no-deps
+cargo check
+```
+
+`kairux migrate` replaces the `kairux` dependency in `Cargo.toml` and
+the matching `[packages] kairux` entry in `kairux.toml` with the
+canonical pinned Git dependency, validates the manifest, and restores
+the originals if validation fails. It does not edit `lib/` sources and
+does not update `Cargo.lock` silently; run Cargo normally and commit
+the resulting lockfile. Removing the local `paths` override for
+`kairux` in `~/.cargo/config.toml` is only needed to leave
+framework-development mode.
+
+## Publication sequence (owner-authorized)
+
+Publication is blocked on explicit owner authorization. The safe
+order is:
+
+1. Push the framework commit that `release.toml` references
+   (`framework_revision`), then the contract commit.
+2. Verify a clean Cargo resolution of that exact revision from an
+   empty cache.
+3. Push the CLI commit that pins the same revision and passes
+   installation, generation and `cargo check` against the public
+   revision (no local `paths` override).
+4. Push the web commit referencing the same contract, after
+   `npm test` and `npm run build` pass.
+5. Only then consider a version tag/release. Creating either needs
+   separate explicit authorization and must never rewrite an existing
+   published tag.
+
+## Formatting status
+
+The framework tree is not yet rustfmt-clean under the current stable
+rustfmt (92 files report diffs). Normalization is deliberately not
+bundled into this distribution phase; it belongs in a dedicated
+mechanical commit once pending implementation work settles. The CI
+rustfmt step stays visible and non-blocking until then.

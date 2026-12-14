@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Validate the release compatibility contract
+        run: |
+          python3 - <<'PY'
+          import pathlib, tomllib
+          contract = tomllib.loads(pathlib.Path("release.toml").read_text())
+          for manifest in ("Cargo.toml", "macros/Cargo.toml"):
+              data = tomllib.loads(pathlib.Path(manifest).read_text())
+              assert data["package"]["version"] == contract["framework_version"], manifest
+          assert len(contract["framework_revision"]) == 40
+          int(contract["framework_revision"], 16)
+          assert contract["template_schema"] == 2
+          PY
+      - name: Check (default features)
+        run: cargo check --workspace --all-targets
+      - name: Clippy (default features, warnings denied)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (Vulkan feature, warnings denied)
+        run: cargo clippy --workspace --all-targets --features vulkan -- -D warnings
+      - name: Test (default features)
+        run: cargo test --workspace --all-targets
+      - name: Test (Vulkan feature)
+        run: cargo test --features vulkan
+      # Known debt (M06.2.1): the tree is not yet rustfmt-clean
+      # (92 files reported by the current stable rustfmt). Keep this
+      # step visible and non-blocking until a dedicated mechanical
+      # formatting commit lands; do not treat it as a passing gate.
+      - name: Rustfmt (known debt, non-blocking)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+
+  compile-portable:
+    name: Compile (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check all targets (headless compile only)
+        run: cargo check --workspace --all-targets

@@ -93,7 +93,7 @@ pub fn run_with_config(_config: AppConfig, _application: impl Application) -> Re
 /// two-argument shape collided with it under one name.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[deprecated(
-    since = "0.1.0",
+    since = "0.0.2",
     note = "use kairux::run_app (launch) or app::run_with_config"
 )]
 pub fn run_app(config: AppConfig, application: impl Application) -> Result<(), AppError> {
@@ -102,7 +102,7 @@ pub fn run_app(config: AppConfig, application: impl Application) -> Result<(), A
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[deprecated(
-    since = "0.1.0",
+    since = "0.0.2",
     note = "use kairux::run_app (launch) or app::run_with_config"
 )]
 pub fn run_app(config: AppConfig, application: impl Application) -> Result<(), AppError> {

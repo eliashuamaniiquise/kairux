@@ -1409,6 +1409,16 @@ is retained as explicit local-development mode, while existing
 application manifests and lockfiles are never rewritten by a CLI
 update. No tag or release has been created.
 
+Update (M06.2.1): `b752fb2` exists only locally (the public API
+reports no such commit), so the earlier projection referenced an
+inaccessible revision. `release.toml` is now the canonical contract
+and records the library/platform tree revision prepared for
+publication; the CLI and web projections pin that revision.
+Publication remains blocked on explicit owner authorization, and
+remote acceptance must not be claimed until a clean resolution of
+the recorded revision succeeds. See
+`docs/modernization/distribution-contract.md`.
+
 **ECO-10 — Discord header doc lag (P4, confirmed, M11).**
 `discord-client/lib/src/app.rs:1` says 07A–07C; code implements 07D.
 
