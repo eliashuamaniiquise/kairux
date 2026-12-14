@@ -262,6 +262,17 @@ impl FontManager {
         &mut self,
         font: Font,
     ) -> Result<FontId, FontManagerError> {
+        // Uniform per-font budget (M06.9D: MAX_FONT_BYTES,
+        // the same ceiling discovery applies): oversized
+        // faces are rejected here so no registration path
+        // (explicit or discovered) can retain unbounded
+        // per-font bytes. Already-mapped owned bytes were
+        // allocated by the caller; this bounds retention.
+        if font.size_bytes() > crate::typography::font::MAX_FONT_BYTES {
+            return Err(FontManagerError::Unsupported(
+                "font exceeds the maximum font size budget".to_string(),
+            ));
+        }
         let id = FontId(self.next_id);
 
         self.next_id = self
@@ -467,7 +478,8 @@ impl FontManager {
         // Filesystem sizes bound registration memory: skip
         // oversized faces (full CJK TTCs are .ttc and already
         // excluded by the .ttf filter above).
-        const MAX_DISCOVERED_BYTES: u64 = 32 * 1024 * 1024;
+        const MAX_DISCOVERED_BYTES: u64 =
+            crate::typography::font::MAX_FONT_BYTES as u64;
         // KPA-09A/KPA-04B: registration is path-only (no
         // reads, no parsing). The cap counts registered
         // paths; with coverage-gated lazy resolution the
@@ -975,6 +987,40 @@ impl Default for FontManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_rejects_oversized_font() {
+        // M06.9D: the uniform per-font budget applies at
+        // registration (sparse path-backed face, no bytes
+        // read): registration fails cleanly.
+        use std::io::{Seek, SeekFrom, Write};
+        let path = std::env::temp_dir().join(format!(
+            "kairux-manager-oversized-{}-{}.ttf",
+            std::process::id(),
+            "budget"
+        ));
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)
+                .expect("create sparse font");
+            file.seek(SeekFrom::Start(
+                crate::typography::font::MAX_FONT_BYTES as u64,
+            ))
+            .expect("seek sparse end");
+            file.write_all(&[1]).expect("write sparse end");
+        }
+        let mut manager = FontManager::with_builtin_fonts().unwrap();
+        let font = Font::from_path(
+            FontFamily::Roboto,
+            path.clone(),
+            crate::typography::font::MAX_FONT_BYTES + 1,
+        );
+        assert!(manager.register_unvalidated(font).is_err());
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn load_builtin_fonts() {

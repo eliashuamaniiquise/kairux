@@ -3,6 +3,19 @@ use std::sync::{Arc, OnceLock};
 
 use super::{FontFamily, FontStyle, FontWeight, FontWidth};
 
+/// Hard budget for one font's bytes (M06.9D): the same
+/// 32 MiB ceiling discovery already applied per file, now
+/// enforced at *load* and *registration* too, so no path
+/// (lazy full load, cmap fallback to full parse, explicit
+/// registration) can materialize more than this for one
+/// face. Rationale: supported fonts are single-face glyf
+/// TTFs (TTC/OTF-CFF are rejected by the parser header
+/// check); legitimate single-face TTFs sit far below 32 MiB,
+/// and systematic discovery already skipped larger files.
+/// Oversized input degrades through existing error contracts
+/// (empty data -> parse error; registration rejected).
+pub(crate) const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
+
 /// Font byte storage (KPA-09A): owned bytes, or a filesystem
 /// path loaded on first use (system-font discovery registers
 /// paths only, so startup pays a directory walk, not file
@@ -22,9 +35,28 @@ impl Data {
         match self {
             Data::Owned(bytes) => bytes,
             Data::Lazy { path, loaded, .. } => loaded.get_or_init(|| {
-                std::fs::read(path)
-                    .map(Arc::from)
-                    .unwrap_or_else(|_| Arc::from(&[][..]))
+                // Bounded full load (M06.9D): metadata first,
+                // then a `take(MAX + 1)` limited read so the
+                // bytes actually read stay bounded even if
+                // the file grows after the metadata check.
+                // Oversized/unreadable loads degrade to empty
+                // (existing failure sentinel: parse rejects).
+                use std::io::Read;
+                let bounded = (|| -> Option<Arc<[u8]>> {
+                    let file = std::fs::File::open(path).ok()?;
+                    if file.metadata().ok()?.len() > MAX_FONT_BYTES as u64 {
+                        return None;
+                    }
+                    let mut buf = Vec::new();
+                    file.take((MAX_FONT_BYTES + 1) as u64)
+                        .read_to_end(&mut buf)
+                        .ok()?;
+                    if buf.len() > MAX_FONT_BYTES {
+                        return None;
+                    }
+                    Some(Arc::from(buf))
+                })();
+                bounded.unwrap_or_else(|| Arc::from(&[][..]))
             }),
         }
     }
@@ -134,13 +166,14 @@ impl Font {
                 // The metadata of the opened handle is the
                 // authority (handles truncation/modification
                 // since discovery). A single range is also
-                // capped: legitimate consumers (directory,
-                // cmap table) are far below it, and larger
-                // requests degrade to `None` (callers fall
-                // back to full parse) instead of forcing a
-                // huge allocation.
-                const MAX_LAZY_RANGE: usize = 64 * 1024 * 1024;
-                if len > MAX_LAZY_RANGE {
+                // capped at the uniform font budget above:
+                // legitimate consumers (directory, cmap
+                // table) are far below it, and larger
+                // requests degrade to `None` instead of
+                // forcing a huge allocation. Note the cap
+                // is a single-read bound; whole-font loads
+                // are bounded separately in `Data::get`.
+                if len > MAX_FONT_BYTES {
                     return None;
                 }
                 let end = offset.checked_add(len)?;
@@ -222,6 +255,43 @@ mod read_range_tests {
         let (font, path) = temp_font(&DATA);
         assert_eq!(font.read_range(usize::MAX - 1, 16), None);
         assert_eq!(font.read_range(usize::MAX, 0), None);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn sparse_oversized_file(path: &PathBuf, len: usize) {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .expect("create sparse font");
+        file.seek(SeekFrom::Start(len as u64 - 1))
+            .expect("seek sparse end");
+        file.write_all(&[1]).expect("write sparse end");
+    }
+
+    #[test]
+    fn oversized_file_load_is_rejected_without_reading_it() {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!(
+            "kairux-oversized-test-{}-{}.ttf",
+            std::process::id(),
+            n
+        ));
+        sparse_oversized_file(&path, MAX_FONT_BYTES + 1);
+        let font = Font::from_path(FontFamily::Roboto, path.clone(), MAX_FONT_BYTES + 1);
+        assert!(font.data().is_empty(), "oversized load degrades to empty");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn growth_after_registration_is_rejected_at_load() {
+        let (font, path) = temp_font(&[9u8; 100]);
+        // File grows past the budget after registration:
+        // the load-time metadata/take bound is authoritative.
+        sparse_oversized_file(&path, MAX_FONT_BYTES + 1);
+        assert!(font.data().is_empty());
         let _ = std::fs::remove_file(path);
     }
 
