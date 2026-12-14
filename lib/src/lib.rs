@@ -89,6 +89,7 @@ pub use widgets::{
     StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Subscription, Switch,
     SwitchTemplate, SwitchTransition,
     Text, TextField, TextFieldParts, TextFieldState, TextFieldTemplate,
+    sanitize, sanitize_for_mode, sanitize_multiline,
     DiagnosticsInfo, StateStore,
     ToggleParts,
     VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget, WidgetKey, Wrap,

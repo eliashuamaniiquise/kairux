@@ -30,7 +30,9 @@ pub(crate) struct CachedLayout {
     /// trees retain O(n) unique skeleton memory instead of
     /// O(n^2) duplicated subtrees.
     children: Vec<Arc<CachedLayout>>,
-    text_positions: std::sync::Arc<[(usize, f32)]>,
+    text_positions: std::sync::Arc<[(usize, f32, f32)]>,
+    text_height: usize,
+    text_line_height: usize,
     measured_width: usize,
     measured_height: usize,
     safe_pad: (usize, usize, usize, usize),
@@ -68,7 +70,7 @@ impl CachedLayout {
         // accounted under their own entries, not here).
         let mut bytes = size_of::<CachedLayout>()
             + 2 * size_of::<usize>()
-            + layout.text_positions.len() * size_of::<(usize, f32)>()
+            + layout.text_positions.len() * size_of::<(usize, f32, f32)>()
             + layout.children.len() * size_of::<Arc<CachedLayout>>();
         let mut children = Vec::with_capacity(layout.children.len());
         for (_, _, child) in &layout.children {
@@ -110,6 +112,8 @@ impl CachedLayout {
                 axis: layout.axis,
                 children,
                 text_positions: layout.text_positions.clone(),
+                text_height: layout.text_height,
+                text_line_height: layout.text_line_height,
                 measured_width: layout.measured_width,
                 measured_height: layout.measured_height,
                 safe_pad: layout.safe_pad,
@@ -147,6 +151,8 @@ impl CachedLayout {
             height: self.height,
             children,
             text_positions: self.text_positions.clone(),
+            text_height: self.text_height,
+            text_line_height: self.text_line_height,
             measured_width: self.measured_width,
             measured_height: self.measured_height,
             safe_pad: self.safe_pad,
@@ -323,6 +329,8 @@ mod detached_accounting_tests {
             axis: None,
             children,
             text_positions: Arc::from(&[][..]),
+            text_height: 0,
+            text_line_height: 0,
             measured_width: 1,
             measured_height: 1,
             safe_pad: (0, 0, 0, 0),

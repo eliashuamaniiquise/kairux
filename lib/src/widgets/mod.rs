@@ -279,7 +279,9 @@ mod surface;
 pub use icon::{Icon, IconButton, IconGlyph};
 pub use surface::{Surface, SurfaceTone};
 pub use image::{Image, RgbImage};
-pub use textfield::{TextField, TextFieldState};
+pub use textfield::{
+    TextField, TextFieldState, sanitize, sanitize_for_mode, sanitize_multiline,
+};
 
 /// Contenedor decorable con los modificadores de View.
 pub fn container(child: View) -> View {

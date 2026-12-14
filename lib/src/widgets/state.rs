@@ -305,6 +305,11 @@ pub struct TextSnapshot {
     pub text: String,
     pub selection_utf16: (usize, usize),
     pub composing_utf16: Option<(usize, usize)>,
+    /// Whether the editor accepts line breaks (M07.3):
+    /// hosts configure the IME from this (Android
+    /// `TYPE_TEXT_FLAG_MULTI_LINE` + enter inserts a
+    /// newline instead of the done action).
+    pub multiline: bool,
 }
 
 pub(crate) type TextSnapshotHandler = Box<dyn FnMut(&dyn Any) -> Option<TextSnapshot> + Send>;

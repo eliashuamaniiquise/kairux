@@ -602,6 +602,10 @@ impl<'list> Compositor<'list> {
                 selection,
                 cursor,
                 scroll_x,
+                multiline,
+                min_lines: _,
+                max_lines: _,
+                scroll_y,
                 placeholder_color,
                 selection_color,
                 cursor_color,
@@ -614,67 +618,161 @@ impl<'list> Compositor<'list> {
                 } else {
                     text
                 };
-                let pos_of = |offset: usize| -> f32 {
-                    let mut best = 0.0f32;
-                    for &(byte, x) in layout.text_positions.iter() {
+                // `(x, y)` of the last recorded boundary at
+                // or before `offset` (multiline: a wrap
+                // boundary resolves to the next line start).
+                let pos_of = |offset: usize| -> (f32, f32) {
+                    let mut best = (0.0f32, 0.0f32);
+                    for &(byte, x, y) in layout.text_positions.iter() {
                         if byte <= offset {
-                            best = x;
+                            best = (x, y);
                         } else {
                             break;
                         }
                     }
                     best
                 };
-                let text_w = layout.text_positions.last().map(|&(_, x)| x).unwrap_or(0.0);
-                // Scroll horizontal efectivo: clamp al rango y
-                // ajuste para mantener el cursor visible.
-                let max_scroll = (text_w - inner_w).max(0.0);
-                let mut eff = (*scroll_x as f32).clamp(0.0, max_scroll);
-                if let Some(cursor_offset) = cursor {
-                    let cx = pos_of(*cursor_offset);
-                    if cx < eff {
-                        eff = cx;
-                    } else if cx >= eff + inner_w {
-                        eff = cx - inner_w + 1.0;
+                // Horizontal scroll is single-line only:
+                // multiline text wraps instead.
+                let eff_x = if *multiline {
+                    0.0
+                } else {
+                    let text_w = layout.text_positions.last().map(|&(_, x, _)| x).unwrap_or(0.0);
+                    let max_scroll = (text_w - inner_w).max(0.0);
+                    let mut eff = (*scroll_x as f32).clamp(0.0, max_scroll);
+                    if let Some(cursor_offset) = cursor {
+                        let cx = pos_of(*cursor_offset).0;
+                        if cx < eff {
+                            eff = cx;
+                        } else if cx >= eff + inner_w {
+                            eff = cx - inner_w + 1.0;
+                        }
+                        eff = eff.clamp(0.0, max_scroll);
                     }
-                    eff = eff.clamp(0.0, max_scroll);
-                }
-                let eff_i = eff as i128;
+                    eff
+                };
+                // Vertical scroll is multiline only and
+                // follows the same keep-cursor-visible rule
+                // over the natural text height.
+                let eff_y = if *multiline {
+                    let max_scroll = (layout.text_height as f32 - inner_h as f32).max(0.0);
+                    let mut eff = (*scroll_y as f32).clamp(0.0, max_scroll);
+                    if let Some(cursor_offset) = cursor {
+                        let cy = pos_of(*cursor_offset).1;
+                        if cy < eff {
+                            eff = cy;
+                        } else if cy >= eff + inner_h as f32 {
+                            eff = cy - inner_h as f32 + 1.0;
+                        }
+                        eff = eff.clamp(0.0, max_scroll);
+                    }
+                    eff
+                } else {
+                    0.0
+                };
+                let eff_x_i = eff_x as i128;
+                let eff_y_i = eff_y as i128;
                 // All field content goes under its bounds: the
                 // clip the former walk passed to selection,
                 // typography and cursor alike.
                 self.push_clip(bounds, clip_rect, to_device);
-                // Fondo de selección (antes del texto).
+                // Selection background (before the text), one
+                // rect per visual line when multiline.
                 if selection.1 > selection.0 {
-                    let x0 = content_x + pos_of(selection.0) as i128 - eff_i;
-                    let x1 = content_x + pos_of(selection.1) as i128 - eff_i;
-                    if x1 > x0 {
-                        self.push_fill(
-                            RoundedRect {
-                                x: x0,
-                                y: content_y,
-                                width: (x1 - x0) as usize,
-                                height: inner_h,
-                                radius: 0,
-                            },
-                            *selection_color,
-                            *selection_color,
-                            to_device,
-                        );
+                    if *multiline {
+                        let line_px = layout.text_line_height.max(1) as i128;
+                        let mut line_tops: Vec<f32> = Vec::new();
+                        for &(_, _, y) in layout.text_positions.iter() {
+                            if !line_tops.contains(&y) {
+                                line_tops.push(y);
+                            }
+                        }
+                        for ly in line_tops {
+                            let mut line_bytes: Option<(usize, usize)> = None;
+                            for &(byte, _, y) in layout.text_positions.iter() {
+                                if y == ly {
+                                    line_bytes = Some(match line_bytes {
+                                        None => (byte, byte),
+                                        Some((first, _)) => (first, byte),
+                                    });
+                                }
+                            }
+                            let Some((line_start, line_end)) = line_bytes else {
+                                continue;
+                            };
+                            let lo = selection.0.clamp(line_start, line_end);
+                            let hi = selection.1.clamp(line_start, line_end);
+                            if hi <= lo {
+                                continue;
+                            }
+                            let pos_in_line = |offset: usize| -> f32 {
+                                let mut best = 0.0f32;
+                                for &(byte, x, y) in layout.text_positions.iter() {
+                                    if y == ly && byte <= offset {
+                                        best = x;
+                                    }
+                                }
+                                best
+                            };
+                            let x0 = content_x + pos_in_line(lo) as i128 - eff_x_i;
+                            let x1 = content_x + pos_in_line(hi) as i128 - eff_x_i;
+                            if x1 > x0 {
+                                self.push_fill(
+                                    RoundedRect {
+                                        x: x0,
+                                        y: content_y + ly as i128 - eff_y_i,
+                                        width: (x1 - x0) as usize,
+                                        height: line_px as usize,
+                                        radius: 0,
+                                    },
+                                    *selection_color,
+                                    *selection_color,
+                                    to_device,
+                                );
+                            }
+                        }
+                    } else {
+                        let x0 = content_x + pos_of(selection.0).0 as i128 - eff_x_i;
+                        let x1 = content_x + pos_of(selection.1).0 as i128 - eff_x_i;
+                        if x1 > x0 {
+                            self.push_fill(
+                                RoundedRect {
+                                    x: x0,
+                                    y: content_y,
+                                    width: (x1 - x0) as usize,
+                                    height: inner_h,
+                                    radius: 0,
+                                },
+                                *selection_color,
+                                *selection_color,
+                                to_device,
+                            );
+                        }
                     }
                 }
-                // Hit-testing tipográfico (posiciones absolutas).
+                // Typographic hit-testing (absolute positions).
                 if let Some(id) = layout.view.button {
                     let positions = layout
                         .text_positions
                         .iter()
-                        .map(|&(byte, x)| (byte, content_x + x as i128 - eff_i))
+                        .map(|&(byte, x, y)| {
+                            (
+                                byte,
+                                content_x + x as i128 - eff_x_i,
+                                content_y + y as i128 - eff_y_i,
+                            )
+                        })
                         .collect();
-                    self.text_areas.push(TextHitArea { id, positions, inverse: device_inverse });
+                    self.text_areas.push(TextHitArea {
+                        id,
+                        positions,
+                        line_height: layout.text_line_height.max(1) as i128,
+                        inverse: device_inverse,
+                    });
                 }
                 self.list.push(DrawCommand::DrawText {
-                    x: content_x - eff_i,
-                    y: content_y,
+                    x: content_x - eff_x_i,
+                    y: content_y - eff_y_i,
                     transform: to_device,
                     value: shown.to_string(),
                     color: if text.is_empty() {
@@ -684,19 +782,41 @@ impl<'list> Compositor<'list> {
                     },
                     family: family.clone(),
                     style: *style,
-                    wrap: crate::typography::TextWrap::None,
+                    // Paint wraps at the measured width (the
+                    // same bound measure used), never wider.
+                    wrap: if *multiline {
+                        crate::typography::TextWrap::Word
+                    } else {
+                        crate::typography::TextWrap::None
+                    },
                     align: crate::typography::TextAlign::Start,
-                    max_width: None,
+                    max_width: if *multiline {
+                        Some(
+                            layout
+                                .measured_width
+                                .saturating_sub(inset) as f32,
+                        )
+                    } else {
+                        None
+                    },
                 });
-                // Cursor (sobre texto y selección).
+                // Cursor (over text and selection).
                 if let Some(cursor_offset) = cursor {
-                    let cx = content_x + pos_of(*cursor_offset) as i128 - eff_i;
+                    let (cx, cy) = pos_of(*cursor_offset);
+                    let (cursor_y, cursor_h) = if *multiline {
+                        (
+                            content_y + cy as i128 - eff_y_i,
+                            layout.text_line_height.max(1),
+                        )
+                    } else {
+                        (content_y, inner_h)
+                    };
                     self.push_fill(
                         RoundedRect {
-                            x: cx,
-                            y: content_y,
+                            x: content_x + cx as i128 - eff_x_i,
+                            y: cursor_y,
                             width: 1,
-                            height: inner_h,
+                            height: cursor_h,
                             radius: 0,
                         },
                         *cursor_color,

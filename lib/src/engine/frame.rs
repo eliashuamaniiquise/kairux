@@ -54,10 +54,13 @@ pub(super) struct HitArea {
 }
 
 /// Typographic hit areas recorded when painting a text
-/// field: `(byte_offset, absolute_x)` per boundary.
+/// field: `(byte_offset, absolute_x, absolute_y)` per
+/// boundary, `y` being the visual line top.
 pub(super) struct TextHitArea {
     pub(super) id: ButtonId,
-    pub(super) positions: Vec<(usize, i128)>,
+    pub(super) positions: Vec<(usize, i128, i128)>,
+    /// Visual line height in logical px (at least 1).
+    pub(super) line_height: i128,
     /// Device→layout inverse under a render transform.
     pub(super) inverse: Option<crate::core::Transform2D>,
 }
@@ -1594,19 +1597,37 @@ impl Frame {
         // Under a render transform the query point is mapped
         // back into layout space before nearest-boundary lookup.
         let target = match area.inverse {
-            Some(inverse) => inverse
-                .map_point(crate::core::Point::new(x as f32, y as f32))
-                .x as i128,
-            None => x as i128,
+            Some(inverse) => {
+                let point = inverse.map_point(crate::core::Point::new(x as f32, y as f32));
+                (point.x as i128, point.y as i128)
+            }
+            None => (x as i128, y as i128),
         };
-        let mut best: Option<(usize, i128)> = None;
-        for &(offset, pos_x) in &area.positions {
-            let distance = (pos_x - target).abs();
-            if best.is_none_or(|(_, best_distance)| distance < best_distance) {
-                best = Some((offset, distance));
+        // Nearest visual line first (distance to its
+        // [top, top + line_height) band), then nearest
+        // boundary within it; ties keep the smaller offset.
+        // Single-line areas have one line, so this reduces
+        // to the historical nearest-x rule.
+        let line_height = area.line_height.max(1);
+        let mut best: Option<(usize, i128, i128)> = None;
+        for &(offset, pos_x, pos_y) in &area.positions {
+            let dy = if target.1 < pos_y {
+                pos_y - target.1
+            } else if target.1 >= pos_y + line_height {
+                target.1 - (pos_y + line_height) + 1
+            } else {
+                0
+            };
+            let dx = (pos_x - target.0).abs();
+            let better = match best {
+                None => true,
+                Some((_, best_dy, best_dx)) => (dy, dx) < (best_dy, best_dx),
+            };
+            if better {
+                best = Some((offset, dy, dx));
             }
         }
-        best.map(|(offset, _)| offset)
+        best.map(|(offset, _, _)| offset)
     }
 
     /// Cancela una pulsación al iniciar un gesto o perder el puntero.

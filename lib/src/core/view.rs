@@ -256,8 +256,15 @@ pub(crate) enum Content {
         align: TextAlign,
     },
     Reveal(u16, Box<View>),
-    /// Single-line editor controller snapshot at build time. The engine measures
-    /// with plain text metrics and derives cursor positions from glyphs.
+    /// Editor controller snapshot at build time. The engine
+    /// measures with plain text metrics and derives cursor
+    /// positions from glyphs. In multiline mode the text wraps
+    /// at the measured width, the box height follows the
+    /// visual line count (bounded by `min_lines`/`max_lines`,
+    /// with `max_lines == 0` meaning unbounded), and
+    /// `scroll_y` is the preferred vertical offset in logical
+    /// px (the compositor clamps it and keeps the cursor
+    /// visible, like `scroll_x`).
     TextField {
         text: String,
         color: Color,
@@ -271,6 +278,10 @@ pub(crate) enum Content {
         /// Preferred horizontal offset in logical cells. The engine clamps it to
         /// keep the cursor visible.
         scroll_x: usize,
+        multiline: bool,
+        min_lines: usize,
+        max_lines: usize,
+        scroll_y: usize,
         placeholder_color: Color,
         selection_color: Color,
         cursor_color: Color,
@@ -443,6 +454,10 @@ impl Clone for Content {
                 selection,
                 cursor,
                 scroll_x,
+                multiline,
+                min_lines,
+                max_lines,
+                scroll_y,
                 placeholder_color,
                 selection_color,
                 cursor_color,
@@ -455,6 +470,10 @@ impl Clone for Content {
                 selection: *selection,
                 cursor: *cursor,
                 scroll_x: *scroll_x,
+                multiline: *multiline,
+                min_lines: *min_lines,
+                max_lines: *max_lines,
+                scroll_y: *scroll_y,
                 placeholder_color: *placeholder_color,
                 selection_color: *selection_color,
                 cursor_color: *cursor_color,
@@ -756,6 +775,9 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             placeholder,
             style,
             family,
+            multiline,
+            min_lines,
+            max_lines,
             ..
         } => {
             mix(hasher, 6u8);
@@ -767,6 +789,12 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             mix(hasher, shown);
             mix(hasher, style_hash(style));
             mix(hasher, family_hash(family));
+            // Measure-affecting mode only: selection, cursor
+            // and scroll offsets are paint-only and excluded
+            // so typing reuses the cached measurement.
+            mix(hasher, *multiline);
+            mix(hasher, *min_lines);
+            mix(hasher, *max_lines);
             false
         }
         Content::Reveal(progress, _) => {
@@ -1677,6 +1705,10 @@ impl View {
                 selection,
                 cursor,
                 scroll_x,
+                multiline,
+                min_lines,
+                max_lines,
+                scroll_y,
                 placeholder_color,
                 selection_color,
                 cursor_color,
@@ -1695,6 +1727,10 @@ impl View {
                 mix(&mut hasher, selection);
                 mix(&mut hasher, cursor);
                 mix(&mut hasher, scroll_x);
+                mix(&mut hasher, *multiline);
+                mix(&mut hasher, *min_lines);
+                mix(&mut hasher, *max_lines);
+                mix(&mut hasher, *scroll_y);
                 color(&mut hasher, Some(*placeholder_color));
                 color(&mut hasher, Some(*selection_color));
                 color(&mut hasher, Some(*cursor_color));

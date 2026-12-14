@@ -62,8 +62,8 @@ fn child_minimums(
 /// Shared empty text-position slice for the overwhelming
 /// majority of nodes (KPA-03B): avoids a zero-size Arc
 /// allocation per measured node.
-fn empty_text_positions() -> std::sync::Arc<[(usize, f32)]> {
-    static EMPTY: std::sync::OnceLock<std::sync::Arc<[(usize, f32)]>> =
+fn empty_text_positions() -> std::sync::Arc<[(usize, f32, f32)]> {
+    static EMPTY: std::sync::OnceLock<std::sync::Arc<[(usize, f32, f32)]>> =
         std::sync::OnceLock::new();
     EMPTY.get_or_init(|| std::sync::Arc::from(&[][..])).clone()
 }
@@ -100,11 +100,18 @@ pub(super) struct Layout<'a> {
     pub(super) width: usize,
     pub(super) height: usize,
     pub(super) children: Vec<(usize, usize, Layout<'a>)>,
-    /// Insertion positions `(byte_offset, x)` of a text
-    /// field (empty on other views). Shared immutable
+    /// Insertion positions `(byte_offset, x, y)` of a text
+    /// field (empty on other views; `y` is the visual line
+    /// top, 0 for single-line fields). Shared immutable
     /// storage (KPA-03B): cache hits hand out the skeleton's
     /// slice instead of deep-cloning it per restore.
-    pub(super) text_positions: std::sync::Arc<[(usize, f32)]>,
+    pub(super) text_positions: std::sync::Arc<[(usize, f32, f32)]>,
+    /// Natural text height in logical px before any
+    /// min/max-line clamping (text fields only; 0 elsewhere).
+    pub(super) text_height: usize,
+    /// Logical line height in px (text fields only; 0
+    /// elsewhere).
+    pub(super) text_line_height: usize,
     /// Natural measured size, before any parent allocation
     /// overwrote `width`/`height` in arrange (Phase 07H.2
     /// overflow inspector).
@@ -322,7 +329,9 @@ impl<'a> Layout<'a> {
         );
         let mut axis = None;
         let mut children = Vec::new();
-        let mut text_positions: Vec<(usize, f32)> = Vec::new();
+        let mut text_positions: Vec<(usize, f32, f32)> = Vec::new();
+        let mut text_height = 0usize;
+        let mut text_line_height = 0usize;
         let mut safe_pad = (0usize, 0usize, 0usize, 0usize);
         let mut baseline = 0usize;
         let (width, height) = match &view.content {
@@ -350,6 +359,9 @@ impl<'a> Layout<'a> {
                 placeholder,
                 style,
                 family,
+                multiline,
+                min_lines,
+                max_lines,
                 ..
             } => {
                 let shown: &str = if text.is_empty() {
@@ -357,22 +369,65 @@ impl<'a> Layout<'a> {
                 } else {
                     text
                 };
-                let config = LayoutConfig::new().density(density).wrap(TextWrap::None);
+                // One text layout for measure and paint (no
+                // duplicate shaping): single-line fields keep
+                // the historical no-wrap layout; multiline
+                // fields wrap at the inner width they will be
+                // painted at, so logical and visual lines
+                // anywhere else come from this same result.
+                let inner_avail = available_width.map(|avail| avail.saturating_sub(inset));
+                let config = if *multiline {
+                    let mut config = LayoutConfig::new().density(density).wrap(TextWrap::Word);
+                    if let Some(inner) = inner_avail.filter(|inner| *inner > 0) {
+                        config = config.max_width(inner as f32 * density);
+                    }
+                    config
+                } else {
+                    LayoutConfig::new().density(density).wrap(TextWrap::None)
+                };
                 let managed = fonts.layout(family, shown, style, &config)?;
-                if let Some(line) = managed.layout.lines.first() {
+                // Exact logical line step for glyph-line
+                // positions (paint parity); whole pixels
+                // for the field's own line-count bounds.
+                let raw_line_step = managed.layout.line_height / density;
+                let line_height_logical =
+                    if raw_line_step.is_finite() && raw_line_step > 0.0 {
+                        raw_line_step
+                    } else {
+                        1.0
+                    };
+                text_line_height = line_height_logical.ceil().max(1.0) as usize;
+                text_height = managed.layout.logical_height().ceil().max(0.0) as usize;
+                if *multiline {
+                    for (index, line) in managed.layout.lines.iter().enumerate() {
+                        let y = index as f32 * line_height_logical;
+                        for glyph in &line.glyphs {
+                            text_positions.push((glyph.byte_index, glyph.x / density, y));
+                        }
+                        let end_byte = line
+                            .glyphs
+                            .last()
+                            .map(|glyph| glyph.byte_index + glyph.character.len_utf8())
+                            .unwrap_or(0);
+                        text_positions.push((end_byte, line.width / density, y));
+                    }
+                    if text_positions.is_empty() {
+                        text_positions.push((0, 0.0, 0.0));
+                    }
+                } else if let Some(line) = managed.layout.lines.first() {
                     text_positions = line
                         .glyphs
                         .iter()
-                        .map(|glyph| (glyph.byte_index, glyph.x / density))
+                        .map(|glyph| (glyph.byte_index, glyph.x / density, 0.0))
                         .collect();
                     let end_byte = line
                         .glyphs
                         .last()
                         .map(|glyph| glyph.byte_index + glyph.character.len_utf8())
                         .unwrap_or(0);
-                    text_positions.push((end_byte, line.width / density));
+                    text_positions.push((end_byte, line.width / density, 0.0));
                 } else {
-                    text_positions.push((0, 0.0));
+                    text_positions.push((0, 0.0, 0.0));
                 }
                 // Single-line fields scroll internally
                 // (scroll_x), so their measured width
@@ -386,20 +441,33 @@ impl<'a> Layout<'a> {
                 // by padding keeps the natural width, as
                 // before LAY-02 (fields never invented a
                 // zero measure from padding saturation).
+                // Multiline fields instead fill the bounded
+                // inner width they wrapped at, so measure and
+                // paint wrap identically under stretch.
                 let natural = managed.layout.logical_width().ceil().max(0.0) as usize;
-                let width = match available_width {
-                    None => natural,
-                    Some(avail) if avail > inset => natural.min(avail - inset),
-                    Some(_) => natural,
+                let width = match (available_width, *multiline) {
+                    (None, _) => natural,
+                    (Some(avail), true) if avail > inset => avail - inset,
+                    (Some(avail), false) if avail > inset => natural.min(avail - inset),
+                    (Some(_), _) => natural,
                 };
                 if managed.layout.ascender.is_finite() {
                     baseline =
                         view.padding + (managed.layout.ascender / density).max(0.0).ceil() as usize;
                 }
-                (
-                    width,
-                    managed.layout.logical_height().ceil().max(0.0) as usize,
-                )
+                let height = if *multiline {
+                    let line_px = text_line_height.max(1);
+                    let min_h = (*min_lines).max(1).saturating_mul(line_px);
+                    let max_h = if *max_lines > 0 {
+                        (*max_lines * line_px).max(min_h)
+                    } else {
+                        usize::MAX
+                    };
+                    text_height.clamp(min_h, max_h)
+                } else {
+                    text_height
+                };
+                (width, height)
             }
             Content::Typography {
                 value,
@@ -909,6 +977,8 @@ impl<'a> Layout<'a> {
             } else {
                 std::sync::Arc::from(text_positions)
             },
+            text_height,
+            text_line_height,
             measured_width: final_width,
             measured_height: final_height,
             safe_pad,

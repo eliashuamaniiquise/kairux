@@ -32,6 +32,14 @@ pub struct TextFieldState {
     last_action: Option<&'static str>,
     enabled: bool,
     readonly: bool,
+    /// Preferred vertical scroll offset in logical px
+    /// (multiline mode; the compositor clamps it and keeps
+    /// the cursor visible).
+    scroll_y: usize,
+    /// Editing mode last synchronized by the widget build.
+    /// The controller text always satisfies this mode's
+    /// sanitization policy (TYP-09 boundary).
+    multiline: bool,
 }
 
 impl TextFieldState {
@@ -39,11 +47,13 @@ impl TextFieldState {
         Self {
             controller: TextEditingController::with_text(initial),
             scroll_x: 0,
+            scroll_y: 0,
             drag_anchor: None,
             drag_restore: None,
             last_action: None,
             enabled,
             readonly,
+            multiline: false,
         }
     }
 
@@ -57,6 +67,53 @@ impl TextFieldState {
 
     pub fn scroll_x(&self) -> usize {
         self.scroll_x
+    }
+
+    pub fn scroll_y(&self) -> usize {
+        self.scroll_y
+    }
+
+    pub fn is_multiline(&self) -> bool {
+        self.multiline
+    }
+
+    /// Clears the text (and both scroll offsets). Used by
+    /// composite controls such as `SearchField`; returns
+    /// whether anything changed.
+    pub fn clear_text(&mut self) -> bool {
+        let changed = self.controller.clear();
+        if changed {
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+        }
+        changed
+    }
+
+    /// Synchronizes the editing mode (TYP-09 single
+    /// sanitization boundary): the stored text is rewritten
+    /// under the mode policy, preserving the selection by
+    /// character index. Called by `TextField::build` before
+    /// any read, so keyboard, IME, semantics, programmatic
+    /// and initial text all converge to one invariant.
+    pub fn sync_mode(&mut self, multiline: bool) {
+        self.multiline = multiline;
+        let (cleaned, map) = sanitize_for_mode_map(self.controller.text(), multiline);
+        if cleaned != self.controller.text() {
+            let selection = self.controller.selection();
+            let current = self.controller.text().to_string();
+            let map_offset = |offset: usize| -> usize {
+                let clamped = crate::editing::clamp_to_boundary(&current, offset);
+                let char_index = current[..clamped].chars().count();
+                map[char_index.min(map.len() - 1)]
+            };
+            let anchor = map_offset(selection.anchor());
+            let focus = map_offset(selection.focus());
+            self.controller.set_text(cleaned);
+            let _ = self.controller.set_selection(anchor, focus);
+        }
+        if !multiline {
+            self.scroll_y = 0;
+        }
     }
 
     /// Última operación de edición aplicada (etiqueta fija,
@@ -82,24 +139,35 @@ impl TextFieldState {
     }
 }
 
-/// Campo de edición de una sola línea.
+/// Text editor, single-line by default and multiline in
+/// configuration (`multiline`/`min_lines`/`max_lines`) over
+/// the same controller and geometry (TYP-07).
 ///
-/// - Registra el destino de foco con su `WidgetKey` (la misma
-///   identidad que su estado): tap sobre el campo lo enfoca y
-///   posiciona el cursor por geometría tipográfica real.
-/// - Arrastre horizontal selecciona (ancla en el Down);
-///   arrastrar fuera del campo no desplaza el scroll exterior
-///   (captura de puntero de 8.5) ni transfiere el gesto a otro
-///   editor si la identidad cambia (guarda de sesión del Runtime).
-/// - Los eventos de edición (`TextInput`/`EditCommand`) solo
-///   llegan con foco lógico + foco de ventana; sin foco se
-///   rechazan sin efecto. Solo lectura: foco y selección sí,
-///   mutaciones no. Deshabilitado: ni foco ni edición.
-/// - Entrada de una línea: los saltos de línea, retornos,
-///   tabulaciones y controles insertados por cualquier vía se
-///   sustituyen por un espacio al mostrar (el controlador
-///   general conserva su contrato; ver `sanitize`).
-/// - Cursor fijo visible con foco (sin parpadeo en esta fase).
+/// - Registers the focus destination with its `WidgetKey`
+///   (the same identity as its state): tapping the field
+///   focuses it and positions the cursor from real
+///   typographic geometry. Multiline hit-testing resolves
+///   the visual line from the pointer height.
+/// - Dragging selects (anchored at Down); dragging out of
+///   the field does not scroll the exterior (pointer
+///   capture) nor transfer the gesture to another editor
+///   if identity changes (Runtime session guard).
+/// - Edit events (`TextInput`/`EditCommand`) only arrive
+///   with logical focus + window focus; without focus they
+///   are rejected without effect. Read-only: focus and
+///   selection yes, mutations no. Disabled: neither.
+/// - One sanitization boundary for every insertion path
+///   (TYP-09): single-line mode replaces line breaks, tabs
+///   and controls with spaces (keyboard, IME commit and
+///   composing, semantics set-value, initial text and
+///   programmatic assignment all converge here at build);
+///   multiline mode normalizes CRLF/CR to LF, maps tabs to
+///   a space and drops other controls. `InsertNewline`
+///   inserts a break only in multiline mode; in
+///   single-line mode it is a no-op (see validation:
+///   a submit attempt).
+/// - Cursor fixed visible with focus (no blinking in this
+///   phase).
 pub struct TextField {
     key: WidgetKey,
     button_id: ButtonId,
@@ -118,6 +186,9 @@ pub struct TextField {
     theme_override: Option<crate::MaterialTheme>,
     control_style: ComponentStyle,
     state: ControlState,
+    multiline: bool,
+    min_lines: usize,
+    max_lines: usize,
     label_view: Option<View>,
     helper_view: Option<View>,
     prefix_view: Option<View>,
@@ -146,6 +217,9 @@ impl TextField {
             theme_override: None,
             control_style: ComponentStyle::new(),
             state: ControlState::default(),
+            multiline: false,
+            min_lines: 0,
+            max_lines: 0,
             label_view: None,
             helper_view: None,
             prefix_view: None,
@@ -172,6 +246,36 @@ impl TextField {
 
     pub fn readonly(mut self, readonly: bool) -> Self {
         self.readonly = readonly;
+        self
+    }
+
+    /// Multiline editing (TYP-07): explicit line breaks,
+    /// wrapping at the field width, up/down navigation over
+    /// logical lines and an internal vertical viewport.
+    /// Default minimum height is 3 lines (see `min_lines`).
+    pub fn multiline(mut self, multiline: bool) -> Self {
+        self.multiline = multiline;
+        self
+    }
+
+    /// Minimum visual lines the box reserves (enables
+    /// multiline mode when greater than 1).
+    pub fn min_lines(mut self, lines: usize) -> Self {
+        self.min_lines = lines;
+        if lines > 1 {
+            self.multiline = true;
+        }
+        self
+    }
+
+    /// Maximum visual lines before the internal viewport
+    /// scrolls (0 = unbounded, the box grows with content;
+    /// enables multiline mode when greater than 0).
+    pub fn max_lines(mut self, lines: usize) -> Self {
+        self.max_lines = lines;
+        if lines > 0 {
+            self.multiline = true;
+        }
         self
     }
 
@@ -284,13 +388,28 @@ impl TextField {
         let state = ctx.state::<TextFieldState>(&key, || {
             TextFieldState::new_enabled(initial, init_enabled, init_readonly)
         });
-        let (text, selection, cursor_offset, scroll_x) = {
+        // Effective mode and the TYP-09 boundary: whatever
+        // path wrote the controller, the stored text
+        // satisfies the mode policy before anything reads it.
+        let multiline = self.multiline || self.min_lines > 1 || self.max_lines > 0;
+        let effective_min_lines = if self.min_lines > 0 {
+            self.min_lines.max(1)
+        } else if multiline {
+            3
+        } else {
+            1
+        };
+        let effective_max_lines = if multiline { self.max_lines } else { 0 };
+        state.sync_mode(multiline);
+        state.sync_flags(self.enabled, self.readonly);
+        let (text, selection, cursor_offset, scroll_x, scroll_y) = {
             let controller = &state.controller;
             (
                 controller.text().to_string(),
                 (controller.selection().start(), controller.selection().end()),
                 controller.cursor(),
                 state.scroll_x,
+                state.scroll_y,
             )
         };
         ctx.register_focus(&key, self.enabled, Some(self.button_id));
@@ -304,11 +423,11 @@ impl TextField {
         );
         if self.enabled && !self.readonly {
             let value_key = key.clone();
-            ctx.register_value_action(value_key, |state: &mut TextFieldState, call| {
+            ctx.register_value_action(value_key, move |state: &mut TextFieldState, call| {
                 use crate::widgets::{SemanticsActionCall, SemanticsValue};
                 match call {
                     SemanticsActionCall::SetValue(SemanticsValue::Text(text)) => {
-                        state.controller.set_text(text)
+                        state.controller.set_text(sanitize_for_mode(&text, multiline))
                     }
                     _ => false,
                 }
@@ -362,13 +481,30 @@ impl TextField {
         let padding = modifiers.padding_value();
         let readonly = self.readonly;
         let enabled = self.enabled;
+        // Scroll-estimate line height for keyboard-driven
+        // cursor visibility (the compositor re-derives the
+        // exact effective offset at paint time).
+        let line_hint = {
+            let style = resolved.text_style().unwrap_or(self.style);
+            let hint = style.size * style.line_height.unwrap_or(1.25);
+            if hint.is_finite() && hint > 0.0 {
+                hint.ceil() as usize
+            } else {
+                1
+            }
+        };
+        let visible_lines = if effective_max_lines > 0 {
+            effective_max_lines
+        } else {
+            usize::MAX
+        };
         if enabled {
             let handler_key = key.clone();
             ctx.bind_pointer(
                 self.button_id,
                 handler_key,
                 move |state: &mut TextFieldState, sample: &PointerSample| {
-                    pointer_edit(state, sample, readonly, padding)
+                    pointer_edit(state, sample, readonly, padding, multiline)
                 },
             );
             let text_key = key.clone();
@@ -376,7 +512,8 @@ impl TextField {
                 text_key,
                 move |state: &mut TextFieldState, event: &EditEvent| {
                     state.sync_flags(enabled, readonly);
-                    apply_edit_event(state, event, readonly)
+                    state.sync_mode(multiline);
+                    apply_edit_event(state, event, readonly, multiline, line_hint, visible_lines)
                 },
             );
             ctx.bind_text_snapshot(key.clone(), |state: &TextFieldState| {
@@ -392,12 +529,17 @@ impl TextField {
                     text: c.text().to_string(),
                     selection_utf16: (s0, e0),
                     composing_utf16: comp,
+                    multiline: state.is_multiline(),
                 })
             });
         }
 
         let focused = self.enabled && ctx.is_focused(&key);
-        let display = sanitize(&text);
+        let display = sanitize_for_mode(&text, multiline);
+        let placeholder = self
+            .placeholder
+            .clone()
+            .map(|text| sanitize_for_mode(&text, multiline));
         let placeholder_color = if !self.enabled {
             if styled {
                 theme.colors.on_surface_variant
@@ -436,12 +578,16 @@ impl TextField {
         };
         let content = Content::TextField {
             text: display,
-            placeholder: self.placeholder.clone(),
+            placeholder,
             style: resolved.text_style().unwrap_or(self.style),
             family,
             selection,
             cursor: if focused { Some(cursor_offset) } else { None },
             scroll_x,
+            multiline,
+            min_lines: effective_min_lines,
+            max_lines: effective_max_lines,
+            scroll_y,
             placeholder_color,
             selection_color,
             cursor_color,
@@ -502,13 +648,62 @@ impl StatefulWidget for TextField {
     }
 }
 
-/// Política de una línea: saltos, retornos, tabulaciones y
-/// controles se muestran como un espacio (1 byte → 1 byte,
-/// offsets preservados).
+/// Single-line policy: line breaks, tabs and controls are
+/// shown as a space. Kept for compatibility; new code goes
+/// through `sanitize_for_mode` at the insertion boundary.
 pub fn sanitize(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
+    sanitize_for_mode(text, false)
+}
+
+/// Multiline policy (TYP-09): CRLF and CR normalize to LF,
+/// tabs become one space, and every other control
+/// (including C1 controls and DEL) is dropped. Line breaks
+/// are preserved; logical lines are the `\n`-separated
+/// segments of the normalized text.
+pub fn sanitize_multiline(text: &str) -> String {
+    sanitize_for_mode(text, true)
+}
+
+/// Applies the mode policy to `text` (see `sanitize` and
+/// `sanitize_multiline`). This is the single sanitization
+/// boundary for keyboard, IME, semantics, initial and
+/// programmatic text in `TextField`.
+pub fn sanitize_for_mode(text: &str, multiline: bool) -> String {
+    sanitize_for_mode_map(text, multiline).0
+}
+
+/// Sanitizes and records, for every character boundary of
+/// the input (index 0..=char count), the byte offset of
+/// that boundary in the cleaned text, so a selection can be
+/// remapped across normalization.
+fn sanitize_for_mode_map(text: &str, multiline: bool) -> (String, Vec<usize>) {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.chars().count() + 1);
+    map.push(0);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if multiline && c == '\r' && chars.peek() == Some(&'\n') {
+            cleaned.push('\n');
+            map.push(cleaned.len());
+            chars.next();
+            map.push(cleaned.len());
+        } else if multiline && (c == '\r' || c == '\n') {
+            cleaned.push('\n');
+            map.push(cleaned.len());
+        } else if multiline && c == '\t' {
+            cleaned.push(' ');
+            map.push(cleaned.len());
+        } else if multiline && c.is_control() {
+            map.push(cleaned.len());
+        } else if !multiline && c.is_control() {
+            cleaned.push(' ');
+            map.push(cleaned.len());
+        } else {
+            cleaned.push(c);
+            map.push(cleaned.len());
+        }
+    }
+    (cleaned, map)
 }
 
 fn pointer_edit(
@@ -516,6 +711,7 @@ fn pointer_edit(
     sample: &PointerSample,
     readonly: bool,
     padding: usize,
+    multiline: bool,
 ) -> bool {
     let Some(offset) = sample.text_offset else {
         return false;
@@ -561,9 +757,28 @@ fn pointer_edit(
             PointerPhase::Enter | PointerPhase::Leave => "pointer cursor",
         });
         adjust_scroll(state, sample, padding);
+        if multiline {
+            adjust_scroll_y(state, sample, padding);
+        }
     }
     let _ = readonly; // selection/cursor are allowed read-only
     changed
+}
+
+/// Vertical counterpart of `adjust_scroll`: keeps the
+/// pointer's line inside the field's inner height.
+fn adjust_scroll_y(state: &mut TextFieldState, sample: &PointerSample, padding: usize) {
+    let (_rx, ry, _rw, rh) = sample.rect;
+    let inner = rh.saturating_sub(padding.saturating_mul(2));
+    if inner == 0 {
+        return;
+    }
+    let rel = sample.y.saturating_sub(ry);
+    if rel < state.scroll_y {
+        state.scroll_y = rel;
+    } else if rel >= state.scroll_y + inner {
+        state.scroll_y = rel - inner + 1;
+    }
 }
 
 fn adjust_scroll(state: &mut TextFieldState, sample: &PointerSample, padding: usize) {
@@ -580,73 +795,127 @@ fn adjust_scroll(state: &mut TextFieldState, sample: &PointerSample, padding: us
     }
 }
 
-fn apply_edit_event(state: &mut TextFieldState, event: &EditEvent, readonly: bool) -> bool {
+fn apply_edit_event(
+    state: &mut TextFieldState,
+    event: &EditEvent,
+    readonly: bool,
+    multiline: bool,
+    line_hint: usize,
+    visible_lines: usize,
+) -> bool {
     let (changed, label) = match event {
         EditEvent::Text(inserted) => {
             if readonly {
                 return false;
             }
-            let cleaned: String = sanitize(inserted);
-            (state.controller.insert_text(&cleaned), "texto insertado")
+            let cleaned = sanitize_for_mode(inserted, multiline);
+            (state.controller.insert_text(&cleaned), "inserted text")
         }
         EditEvent::Command(command) => match command {
             EditCommand::Backspace => (
                 !readonly && state.controller.delete_backward(),
-                "borrar atrás",
+                "backspace",
             ),
-            EditCommand::InsertNewline => (false, "salto de línea"),
+            // Multiline: a real line break. Single-line: the
+            // command is a submit attempt (handled by the
+            // caller through `validation_requested`; here it
+            // edits nothing).
+            EditCommand::InsertNewline => (
+                multiline && !readonly && state.controller.insert_newline(),
+                "inserted newline",
+            ),
             EditCommand::Delete => (
                 !readonly && state.controller.delete_forward(),
-                "borrar adelante",
+                "delete forward",
             ),
-            EditCommand::MoveLeft => (state.controller.move_left(), "izquierda"),
-            EditCommand::MoveRight => (state.controller.move_right(), "derecha"),
-            EditCommand::MoveStart => (state.controller.move_start(), "inicio"),
-            EditCommand::MoveEnd => (state.controller.move_end(), "fin"),
-            EditCommand::MoveUp => (state.controller.move_up(), "arriba"),
-            EditCommand::MoveDown => (state.controller.move_down(), "abajo"),
-            EditCommand::SelectAll => (state.controller.select_all(), "seleccionar todo"),
+            EditCommand::MoveLeft => (state.controller.move_left(), "move left"),
+            EditCommand::MoveRight => (state.controller.move_right(), "move right"),
+            // Home/End: line boundaries when multiline,
+            // buffer boundaries when single-line (identical
+            // there, since there is only one line).
+            EditCommand::MoveStart => {
+                let changed = if multiline {
+                    let target = state.controller.line_start_of(state.controller.cursor());
+                    state.controller.set_cursor(target).unwrap_or(false)
+                } else {
+                    state.controller.move_start()
+                };
+                (changed, "move to line start")
+            }
+            EditCommand::MoveEnd => {
+                let changed = if multiline {
+                    let target = state.controller.line_end_of(state.controller.cursor());
+                    state.controller.set_cursor(target).unwrap_or(false)
+                } else {
+                    state.controller.move_end()
+                };
+                (changed, "move to line end")
+            }
+            EditCommand::MoveUp => (state.controller.move_up(), "move up"),
+            EditCommand::MoveDown => (state.controller.move_down(), "move down"),
+            EditCommand::SelectAll => (state.controller.select_all(), "select all"),
             EditCommand::ExtendSelectionLeft => (
                 state.controller.extend_selection_left(),
-                "extender selección ←",
+                "extend selection left",
             ),
             EditCommand::ExtendSelectionRight => (
                 state.controller.extend_selection_right(),
-                "extender selección →",
+                "extend selection right",
             ),
-            EditCommand::ExtendSelectionStart => (
-                state.controller.extend_selection_start(),
-                "extender al inicio",
-            ),
+            EditCommand::ExtendSelectionStart => {
+                let changed = if multiline {
+                    let focus = state.controller.cursor();
+                    let target = state.controller.line_start_of(focus);
+                    let anchor = state.controller.selection().anchor();
+                    state.controller.set_selection(anchor, target).unwrap_or(false)
+                } else {
+                    state.controller.extend_selection_start()
+                };
+                (changed, "extend selection to line start")
+            }
             EditCommand::ExtendSelectionUp => (
                 state.controller.extend_selection_up(),
-                "extender selección ↑",
+                "extend selection up",
             ),
             EditCommand::ExtendSelectionDown => (
                 state.controller.extend_selection_down(),
-                "extender selección ↓",
+                "extend selection down",
             ),
             EditCommand::ExtendSelectionEnd => {
-                (state.controller.extend_selection_end(), "extender al final")
+                let changed = if multiline {
+                    let focus = state.controller.cursor();
+                    let target = state.controller.line_end_of(focus);
+                    let anchor = state.controller.selection().anchor();
+                    state.controller.set_selection(anchor, target).unwrap_or(false)
+                } else {
+                    state.controller.extend_selection_end()
+                };
+                (changed, "extend selection to line end")
             }
         },
         EditEvent::ImeCommit {
             text,
             new_cursor_position,
-        } => (
-            !readonly && state.controller.commit_text(text, *new_cursor_position),
-            "ime commit",
-        ),
+        } => {
+            let cleaned = sanitize_for_mode(text, multiline);
+            (
+                !readonly && state.controller.commit_text(&cleaned, *new_cursor_position),
+                "ime commit",
+            )
+        }
         EditEvent::ImeSetComposing {
             text,
             new_cursor_position,
-        } => (
-            !readonly
-                && state
-                    .controller
-                    .set_composing_text(text, *new_cursor_position),
-            "ime composing",
-        ),
+        } => {
+            let cleaned = sanitize_for_mode(text, multiline);
+            (
+                !readonly
+                    && state
+                        .controller
+                        .set_composing_text(&cleaned, *new_cursor_position),
+                "ime composing",
+            )
+        }
         EditEvent::ImeSetComposingRegion {
             start_utf16,
             end_utf16,
@@ -696,6 +965,85 @@ fn apply_edit_event(state: &mut TextFieldState, event: &EditEvent, readonly: boo
     };
     if changed {
         state.last_action = Some(label);
+        if multiline {
+            ensure_cursor_line_visible(state, line_hint, visible_lines);
+        }
     }
     changed
+}
+
+/// Keeps the cursor's logical line inside the bounded
+/// viewport (`visible_lines`); a no-op when unbounded.
+/// Wrapped visual lines are aligned exactly by the
+/// compositor's effective offset; this tracks the stored
+/// preference the pointer path also updates.
+fn ensure_cursor_line_visible(state: &mut TextFieldState, line_hint: usize, visible_lines: usize) {
+    if line_hint == 0 || visible_lines == 0 || visible_lines == usize::MAX {
+        return;
+    }
+    let cursor = state.controller.cursor();
+    let line = state.controller.text()[..cursor]
+        .chars()
+        .filter(|c| *c == '\n')
+        .count();
+    let cy = line.saturating_mul(line_hint);
+    let inner = visible_lines.saturating_mul(line_hint);
+    if cy < state.scroll_y {
+        state.scroll_y = cy;
+    } else if cy >= state.scroll_y.saturating_add(inner) {
+        state.scroll_y = cy.saturating_sub(inner).saturating_add(line_hint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_line_policy_replaces_all_controls() {
+        assert_eq!(sanitize("a\nb\rc\td"), "a b c d");
+        // C1 controls (two-byte UTF-8) become one space;
+        // the insertion boundary makes length changes
+        // safe now (TYP-09).
+        assert_eq!(sanitize("a\u{85}b"), "a b");
+        assert_eq!(sanitize_for_mode("a\u{7f}b", false), "a b");
+    }
+
+    #[test]
+    fn multiline_policy_normalizes_breaks_and_drops_controls() {
+        assert_eq!(sanitize_multiline("a\r\nb\rc\nd"), "a\nb\nc\nd");
+        assert_eq!(sanitize_multiline("a\tb\u{85}c\u{7f}d"), "a bcd");
+        assert_eq!(sanitize_for_mode("a\nb", true), "a\nb");
+    }
+
+    #[test]
+    fn sync_mode_single_line_rewrites_text_and_keeps_selection() {
+        let mut state = TextFieldState::new_enabled("ab\ncd".to_string(), true, false);
+        state.controller_mut().set_selection(1, 4).expect("selection");
+        state.sync_mode(false);
+        assert_eq!(state.controller().text(), "ab cd");
+        // Character indexes preserved: anchor after 'a',
+        // focus after 'c' in the cleaned text.
+        assert_eq!(state.controller().selection().anchor(), 1);
+        assert_eq!(state.controller().selection().focus(), 4);
+    }
+
+    #[test]
+    fn sync_mode_multiline_normalizes_crlf_and_keeps_selection() {
+        let mut state = TextFieldState::new_enabled("ab\r\ncd".to_string(), true, false);
+        state.controller_mut().set_cursor(5).expect("cursor");
+        state.sync_mode(true);
+        assert_eq!(state.controller().text(), "ab\ncd");
+        assert!(state.is_multiline());
+        // Offset 5 (after 'c') maps past the collapsed CRLF.
+        assert_eq!(state.controller().cursor(), 4);
+    }
+
+    #[test]
+    fn sync_mode_multiline_keeps_breaks() {
+        let mut state = TextFieldState::new_enabled("a\nb".to_string(), true, false);
+        state.sync_mode(true);
+        assert_eq!(state.controller().text(), "a\nb");
+        assert!(state.is_multiline());
+    }
 }
