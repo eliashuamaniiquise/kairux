@@ -8,7 +8,7 @@ use kairux::gallery::{GalleryApp, GalleryScreen};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, KeyChord, KeyCode, KeyModifiers, Runtime};
 use kairux::widgets::{
-    BuildContext, Column, SearchField, SegmentedControl, SegmentedState, Select, SelectOption,
+    BuildContext, Column, SearchField, SegmentedControl, SegmentedState, Select,
     SelectState, TextField, TextFieldState, ValidationTiming, WidgetKey, min_length_validator,
 };
 use kairux::{ButtonId, ScrollId, SemanticsAction, View};

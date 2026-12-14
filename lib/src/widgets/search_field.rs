@@ -152,7 +152,7 @@ impl SearchField {
             field = field.themed_with(theme);
         }
         if !self.control_style.is_empty() {
-            field = field.control_style(self.control_style.clone());
+            field = field.control_style(self.control_style);
         }
         if enabled && !text.is_empty() {
             let clear = IconButton::new(self.clear_button_id, IconGlyph::Close, "Clear search")

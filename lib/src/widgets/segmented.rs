@@ -179,10 +179,10 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
             .filter(|index| options[*index].enabled)
             .or_else(|| options.iter().position(|option| option.enabled))
             .map(|index| ButtonId(self.first_button_id.0 + index as u64));
-        if any_enabled {
-            if let Some(id) = focus_id {
-                ctx.register_focus(&key, true, Some(id));
-            }
+        if any_enabled
+            && let Some(id) = focus_id
+        {
+            ctx.register_focus(&key, true, Some(id));
         }
 
         // Bindings. The group is a single Tab stop (its
@@ -234,9 +234,11 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
         for (index, option) in options.iter().enumerate() {
             let option_id = ButtonId(self.first_button_id.0 + index as u64);
             let is_selected = shown_index == Some(index);
-            let mut state = ControlState::default();
-            state.enabled = master_enabled && option.enabled;
-            state.selected = is_selected;
+            let state = ControlState {
+                enabled: master_enabled && option.enabled,
+                selected: is_selected,
+                ..ControlState::default()
+            };
             let button = Button::new(option.label.clone())
                 .id(option_id)
                 .variant_with_theme(

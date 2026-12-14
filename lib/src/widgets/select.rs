@@ -458,10 +458,12 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                     .build(),
             )
             .build();
-        let mut field_state = ControlState::default();
-        field_state.enabled = enabled;
-        field_state.focused = ctx.is_focused(&key);
-        field_state.selected = shown_value.is_some();
+        let field_state = ControlState {
+            enabled,
+            focused: ctx.is_focused(&key),
+            selected: shown_value.is_some(),
+            ..ControlState::default()
+        };
         let field_view = Button::new("")
             .id(self.button_id)
             .child(field_row)
@@ -546,10 +548,12 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             let option_id = ButtonId(self.first_option_button_id.0 + index as u64);
             let is_shown = shown_index == Some(index);
             let is_highlighted = highlighted == Some(index);
-            let mut state = ControlState::default();
-            state.enabled = option.enabled;
-            state.selected = is_shown;
-            state.focused = is_highlighted;
+            let state = ControlState {
+                enabled: option.enabled,
+                selected: is_shown,
+                focused: is_highlighted,
+                ..ControlState::default()
+            };
             let button = Button::new(option.label.clone())
                 .id(option_id)
                 .variant_with_theme(
