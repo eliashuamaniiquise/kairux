@@ -35,15 +35,22 @@ claimed.
   Characters mapped by no font render the primary `.notdef`
   (gid 0) — layout never fails for a missing glyph.
 - System-font discovery (`discover_system_fonts`, up to 16
-  parseable faces in sorted path order) is wired at the real
-  launch sites since M06.7: desktop `run_with_config` and the
+  faces in sorted path order) is wired at the real launch
+  sites since M06.7: desktop `run_with_config` and the
   `--ppm` export, and the Android host `install()`. It is
   deliberately not called from `Runtime::new`, so unit tests
-  stay filesystem-independent. Because selection stops at the
-  first 16 parseable faces, symbol fonts may still miss on
-  some systems (observed on Android: combining marks resolve,
-  U+2713 remains `.notdef`); coverage-aware selection is
-  future work.
+  stay filesystem-independent. Since KPA-09A registration is
+  path-only: font bytes load and parse lazily on first
+  fallback use (`Font::from_path`), cutting discovery from
+  ~13 ms to ~2 ms on the measured Linux host, at the cost of
+  a one-time parse spike (~13 ms worst case) on the first
+  layout that needs a missing glyph. Because selection stops
+  at the first 16 faces in sorted order, symbol fonts may
+  still miss on some systems (observed on Android: combining
+  marks resolve, U+2713 remains `.notdef` — the symbol faces
+  sit at sorted positions ~131 of 188); coverage-aware
+  selection and lazy per-character resolution are future
+  work.
 - Kerning is never applied across a font switch.
 - Font formats: glyf-outline TrueType (sfnt `0x00010000`)
   with cmap formats 4/12 only. CFF/OTTO, TTC collections and

@@ -382,6 +382,41 @@ Incremental text shaping, cluster-aware fallback beyond the
 existing chain, full bidi/complex shaping and multiline
 editing remain future work.
 
+##### KPA-09A — Startup, Lazy Initialization & Adaptive Resource Management (completed)
+
+Startup critical path measured on Linux (release probe) and
+Android (cold `am start -W`, meminfo): process/runtime and
+frame creation are ~1 ms, builtin font registration ~0.03 ms
+(table-directory validation only — no change warranted),
+system-font discovery was ~13–17 ms (directory walk of 662
+files ~3 ms + reading ~14 MiB of font bytes ~12 ms; parse
+validation itself was negligible, which a lazy-parse ablation
+proved), Vulkan context/device creation ~125 ms on RADV
+(measured once per process; retained because explicit-GPU
+creation must fail loudly at startup), and Android cold
+launch ~1250 ms median end-to-end (process + runtime +
+first frame, dominated by platform/driver work). Changes:
+system-font discovery now registers paths only
+(`Font::from_path`, bytes load via `OnceLock` on first use)
+— discovery measures ~2.1 ms, with a documented one-time
+~13 ms parse spike on the first missing-glyph layout
+(cap stays 16 because that spike scales with chain length;
+symbol fonts at sorted positions ~131/188 on Android remain
+out of reach). CPU blur/shadow scratch buffers (KPA-06A)
+gain a lifecycle trim: capacity above 16 MiB retained is
+shrunk toward last-used length at pause
+(`release_gpu_caches`) and at cache-invalidation points
+only — never per frame, so no oscillation; a 1080p-class
+blur scratch (~100 MiB of planes for sigma-10-class radii)
+is the motivating retention. Android cold PSS measured
+~107 MiB after (vs ~111 MiB before, within variance; font
+bytes no longer resident at startup), suspended ~61 MiB.
+Builtin registration, Vulkan pipeline laziness (already
+lazy except the two always-required pipelines), and AVX2
+detection (std-cached) were audited and left unchanged with
+measurements recorded. First-frame correctness verified on
+device (lazy fallback resolves combining marks identically).
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan
