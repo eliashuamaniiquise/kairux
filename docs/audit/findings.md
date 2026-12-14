@@ -135,19 +135,19 @@ register as audited; resolution status lives in the table's Status column.
 | TYP-20 | Tests | P3 | Confirmed gaps | M09 | Typography test-shape gaps (stub suite, manual visual) |
 | SEC-01 | Android FFI | **P0** | **Fixed in M00.1** (`fe4aca5`) | M10 | Destroy races worker wake → use-after-free |
 | SEC-02 | Android FFI | P2 | **Fixed in M00.1** (`fe4aca5`) | M10 | Dangling `HOST_STATE` on install-failure path |
-| SEC-03 | JNI | P2 | Potential | M10 | JNI exceptions never checked |
-| SEC-04 | JNI | P2 | Potential | M10 | Panics unwind across JNI entries |
-| SEC-05 | Engine API | P2 | Confirmed design | M10 | Safe `NativeSurface` exposes raw pointers to GPU |
-| SEC-06 | Vulkan | P3 | Potential (latent) | M10 | `GpuBuffer::Drop` frees mapped memory |
+| SEC-03 | JNI | P2 | **Fixed in M06.9A** (`722eef2`) | M10 | JNI exceptions never checked |
+| SEC-04 | JNI | P2 | **Fixed in M06.9A** (`722eef2`) | M10 | Panics unwind across JNI entries |
+| SEC-05 | Engine API | P2 | **Fixed in M06.9A** (`722eef2`) | M10 | Safe `NativeSurface` exposes raw pointers to GPU |
+| SEC-06 | Vulkan | P3 | **Fixed in M06.9A** (`722eef2`) | M10 | `GpuBuffer::Drop` frees mapped memory |
 | SEC-07 | Vulkan | P3 | Potential | M10 | No device-lost recovery (with REN-03) |
-| SEC-08 | Linux/Vulkan | P3 | Potential | M10 | X11 display closed before surface detach |
-| SEC-09 | X11 | P3 | Potential | M10 | No X error handlers / no XInitThreads |
+| SEC-08 | Linux/Vulkan | P3 | **Fixed in M06.9A** (`722eef2`) | M10 | X11 display closed before surface detach |
+| SEC-09 | X11 | P3 | **Fixed in M06.9A** (`722eef2`) | M10 | No X error handlers / no XInitThreads |
 | SEC-10 | Android input | P3 | Potential | M05 | Secondary POINTER_UP can end primary tap early |
 | SEC-11 | Vulkan WSI | P4 | Potential | M10 | Unchecked enumeration results (panic-class only) |
 | SEC-12 | Runtime | P4 | **Fixed in M04** (`aff2d15`, Weak sink capture) | M04 | `spawn_into` sink forms Arc self-cycle |
 | PLA-01 | Platforms | P3 | Confirmed gap | M10 | Windows/macOS: no tick/wake/keyboard/wheel/resize |
 | PLA-02 | Windows | P4 | Potential | M10 | Bitmap-in-window-property lifetime by ordering |
-| PLA-03 | macOS | P4 | Confirmed minor leak | M10 | `Object::own` leaks alloc ref on init failure |
+| PLA-03 | macOS | P4 | **Fixed in M06.9A** (`722eef2`) | M10 | `Object::own` leaks alloc ref on init failure |
 | API-01 | Public API | P3 | Documented in M01 (builders canonical; functional fns retained compat) | M01 | Functional vs builder duality at root |
 | API-02 | Public API | P2 | **Fixed in M01** (`fb485d0`) | M01 | `run_app` name overload, different signatures |
 | API-03 | Public API | P4 | **Fixed in M01** (`fb485d0`) | M01 | `pick` renamed `pick_size_class`; name unreachable |
@@ -1150,11 +1150,24 @@ check or clear on path. Acceptance: install-failure leaves HOST_STATE null.
 `:300,308,414-415,426,431,440`. Pending exception + continued JNI = UB/abort.
 Fix: type + check after fallible calls, clear+log+default. Acceptance:
 throwing Java callback → logged, no VM fatal.
+Resolution (M06.9A, `722eef2`): `ExceptionOccurred` is typed;
+`clear_pending_exception` (check → clear → release throwable →
+log) guards GetObjectClass/GetMethodID/CallVoidMethodA in the
+frame-request callback, string reads (length/chars failures),
+and string/array allocation helpers (null results and failed
+region sets clear, log, and degrade to safe defaults).
 
 **SEC-04 — Panics unwind across JNI (P2, potential, M10).**
 All `native*` entries (`jni_bridge.rs:460-723`) lack `catch_unwind` (only
 `nativeFrame`/debug poll wrapped). Fix: boundary wrap returning false/null.
 Acceptance: panicking app via IME/a11y path aborts call, not process.
+Resolution (M06.9A, `722eef2`): every ImeBridge entry is wrapped
+in `jni_guard` (`catch_unwind` → logged safe default), including
+the release-dead live-text poll (its call was compiled out in
+release under a debug cfg; containment is now unconditional and
+the cfg moved inside). A panic poisons the host lock, which
+suspends state access (entries degrade to defaults) instead of
+trusting possibly inconsistent state.
 
 **SEC-05 — Safe `NativeSurface` exposes raw pointers (P2, confirmed design, M10).**
 Location: `engine/backend/mod.rs:35-59` (public Copy enum with `*mut c_void`),
@@ -1163,10 +1176,18 @@ Location: `engine/backend/mod.rs:35-59` (public Copy enum with `*mut c_void`),
 driver dereferences. Fix: unsafe constructors / crate-private mint token /
 `unsafe fn set_native_surface`. Acceptance: attaching a surface requires
 `unsafe`; host sites updated explicitly. Coordinate with M01 (breaking).
+Resolution (M06.9A, `722eef2`): `NativeSurface` is now an opaque
+struct with private fields; fabrication requires the documented
+`unsafe` constructors `NativeSurface::xlib`/`::android` (validity,
+lifetime-until-detach, thread and ownership contracts). Attaching
+stays safe. A `compile_fail` doctest pins safe-code rejection;
+both host call sites updated with SAFETY contracts.
 
 **SEC-06 — `GpuBuffer::Drop` frees mapped memory (P3, potential latent, M10).**
 `gpu/vulkan/memory.rs:44,153-187`: Drop never unmaps; unreachable today
 (all callers unmap immediately). Fix: Drop unmaps if mapped.
+Resolution (M06.9A, `722eef2`): Drop unmaps when mapped before
+destroy/free; unreachable in current call flow, now invariant-safe.
 
 **SEC-07 — No device-lost recovery (P3, potential, M10).**
 `VK_ERROR_DEVICE_LOST` (`ffi.rs:60`) referenced nowhere; execution errors
@@ -1178,12 +1199,22 @@ No `clear_native_surface` in `platforms/linux/`; `Connection` drops first
 (`mod.rs:19-24` declared `:240`). `vkDestroySurfaceKHR` after
 `XCloseDisplay` — currently tolerated by Mesa. Fix: RAII/explicit detach on
 all exits. Acceptance: validation-clean close after native present.
+Resolution (M06.9A, `722eef2`): `run` shadows the runtime parameter
+after opening the connection so the frame (swapchain/surface
+destruction) drops before `XCloseDisplay`, and both graceful
+exit paths detach explicitly first. Error exits before attach
+never created a surface, so they are ordering-safe.
 
 **SEC-09 — X11 error handlers/threading (P3, potential, M10).**
 Zero hits for `XSetErrorHandler|XSetIOErrorHandler|XInitThreads`.
 Default handler `exit(1)`s on protocol errors; shared Display with Vulkan
 threads without `XInitThreads`. Fix: returning handlers + thread init if
 sharing intended. Acceptance: induced X error logs instead of exiting.
+Resolution (M06.9A, `722eef2`): `XInitThreads` runs before
+`XOpenDisplay` and a returning error handler logs protocol
+errors instead of exiting (IO errors keep Xlib's fatal contract,
+as they cannot return). The same declarations serve the
+display used by Vulkan WSI surface creation.
 
 **SEC-10 — Android secondary POINTER_UP ends primary tap (P3, potential, M05).**
 `input.rs:434-446` ignores action index; POINTER_UP for finger #2 passes
@@ -1217,6 +1248,54 @@ in Window guard, or assert order. Acceptance: lifetime structurally owned.
 **PLA-03 — macOS `Object::own` alloc leak (P4, confirmed minor, M10).**
 `platforms/macos/mod.rs:18-26`: init-failure path leaks +1 alloc ref per
 failed present. Fix: release on error. Acceptance: leak-free forced failures.
+Resolution (M06.9A, `722eef2`): all four alloc/init sites now use
+`Object::own_init`, which releases the alloc reference when init
+returns nil (nil messaging makes the failed-alloc case safe).
+Cross-checked with `cargo check --target aarch64-apple-darwin`;
+no physical macOS validation is claimed.
+
+**M06.9 audit reconciliation (H-01..H-13 -> existing entries).**
+H-01 NativeSurface soundness = SEC-05 (CONFIRMED by code path;
+fixed M06.9A). H-02 JNI panic/exception boundaries = SEC-03 +
+SEC-04 (CONFIRMED still present at `b6ee249`: entries unwrapped,
+pending exceptions unchecked on most paths; fixed M06.9A).
+H-07 JavaVM ABI = new verification item: the
+`JNINativeInterface` field order matches the installed NDK
+`jni.h` for all 213 declared fields (table truncated after
+`SetLongArrayRegion`, safe for prefix access) and
+`JavaVMInvokeInterface` indices 3-6 match; one hygiene defect
+fixed (GetEnv version argument typed as pointer instead of
+`jint`). H-09 = SEC-08 + SEC-09 (fixed M06.9A). H-10 = SEC-06
+(fixed M06.9A). H-13 = PLA-03 (fixed M06.9A, cross-checked
+only). H-03 (font table reads) = pending M06.9B inspection;
+preliminary reading: the lazy branch of `Font::read_range`
+allocates `len` bytes before validating against the stored
+file size (allocation-before-validation on malformed tables).
+H-04 (GSUB expansion) = pending M06.9B; preliminary reading:
+coverage format 2 expands every range into a `Vec` with no
+aggregate cap (a 6-byte record can claim 65536 entries).
+H-05 (CLI framework cache) = CONFIRMED by code reading in the
+CLI repo (reuse checks only `rev-parse HEAD`; tracked
+modifications and untracked executable inputs pass):
+prepared scope for M06.9C with owner coordination — on cache
+reuse require HEAD match *and* empty `git status --porcelain`
+(clean tracked + untracked), rejecting symlinked build inputs;
+never execute an unverified cached script; the cache dir is
+tool-owned so re-clone on mismatch is safe. H-06 (signing
+credentials) = CONFIRMED on this machine: the dev keystore is
+mode 0644 while its password file is 0600 (fix in M06.9C:
+restrictive modes from creation and on existing files; no
+credential regeneration). H-08 (Android app security):
+launcher `exported=true` + `singleTask` are required behavior
+and stay; no explicit `allowBackup` (targetSdk 33 defaults it
+off) — M06.9C adds the explicit attribute in templates.
+H-11 (CI supply chain) = CONFIRMED: actions are referenced by
+mutable tags (`@v4`, `@stable`) with no `permissions:` block;
+pin to immutable commits in M06.9C. H-12 (device identifiers)
+= CONFIRMED present in current docs (11 occurrences of the
+unit serial across 5 files, plus published history);
+M06.9C removes them from the current tree with generic
+examples and does not rewrite published history.
 
 Platform classification (evidence-based): Linux/X11 **interaction** (real
 host, resize/DPI-scaled paths, XIM, hover/cursor/wake; visual verification

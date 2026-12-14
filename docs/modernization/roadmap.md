@@ -628,6 +628,37 @@ CPU buckets suffice at current scales), PGO (no measurable
 gain). Recommendation: close M06.8 and transition to M07;
 M07 is not started by this entry.
 
+##### M06.9A — Native Safety & FFI Hardening (completed)
+
+Security increment reconciling H-01..H-13 against SEC-03/04/05/
+06/08/09 and PLA-02/03 in `docs/audit/findings.md`, then fixing
+the M06.9A block (H-01, H-02, H-07, H-09, H-10, H-13) in
+`722eef2`. `NativeSurface` is now opaque: safe code cannot
+fabricate one (compile-fail doctest), and the documented
+`unsafe` constructors carry validity/lifetime/thread
+contracts; both host sites updated. Every JNI entry is
+panic-contained with safe defaults (a contained panic poisons
+the host lock, suspending state access instead of trusting
+inconsistent state), pending exceptions are checked and
+cleared at the fallible boundaries, and the JavaVM/JNIEnv ABI
+was verified field-by-field against the installed NDK `jni.h`
+(one hygiene fix: GetEnv's version argument is now `jint`).
+Linux/X11 lifetime: the runtime is shadowed so GPU teardown
+drops before `XCloseDisplay`, graceful exits detach
+explicitly, `XInitThreads` runs before opening the display,
+and protocol errors log instead of exiting. `GpuBuffer::Drop`
+unmaps mapped memory; macOS alloc/init pairs release on init
+failure (cross-checked for aarch64-apple-darwin, no physical
+macOS claim). Validation: lib 293 + Vulkan 325 tests and
+doctests green, host/Android clippy clean, and a physical
+Adreno 619 session over the rebuilt package (native present,
+IME text commit through the hardened bridge, no panics).
+H-03/H-04 (typography parser bounds), H-05/H-06/H-08/H-11/H-12
+(distribution/supply chain) are reconciled with prepared
+scopes in findings and belong to M06.9B/M06.9C; the CLI cache
+fix requires owner coordination (secondary repository) and
+was not modified here.
+
 ##### KPA-04B — Own Font Resolution & Coverage Optimization (completed)
 
 Fallback resolution is now truly lazy (KPA-09A left one
