@@ -687,6 +687,11 @@ pub struct DiagnosticsInfo {
     pub fallback_reason: String,
     pub retained_evictions: u64,
     pub render_target_generation: u64,
+    /// GPU submission / SSBO / layer-failure counters (M06.4).
+    pub gpu_submissions: u64,
+    pub layer_alloc_failures: u64,
+    pub coverage_ssbo_bytes: usize,
+    pub backdrop_snapshot_bytes: usize,
     /// Retained-layer cache counters (lifetime) + entries.
     pub layer_cache_hits: u64,
     pub layer_cache_misses: u64,

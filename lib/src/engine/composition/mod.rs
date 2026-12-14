@@ -37,4 +37,7 @@ pub(super) struct LayerStats {
     pub(super) filter_duration: Duration,
     /// Pixels touched by layer compositing/filtering.
     pub(super) pixels_processed: u64,
+    /// Premultiplied bytes copied into backdrop snapshots
+    /// during the last frame (CPU backend; region-sized).
+    pub(super) backdrop_snapshot_bytes: usize,
 }
