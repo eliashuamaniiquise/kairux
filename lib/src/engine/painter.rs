@@ -443,7 +443,7 @@ impl Painter {
                 // dibuja en la posición entera cuantizada, sin
                 // volver a sumar el desplazamiento subpíxel.
                 let glyph = fonts.glyph_at(
-                    managed.font_id,
+                    positioned.font_id,
                     positioned.id,
                     managed.layout.font_size,
                     positioned.position.offset,

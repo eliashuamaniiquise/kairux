@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::{FontParseError, FontParser, GlyphId, Kerning, SubpixelPosition, TextStyle};
+use super::{FontId, FontParseError, FontParser, GlyphId, Kerning, SubpixelPosition, TextStyle};
 
 /// Alineación horizontal del texto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -144,6 +144,10 @@ impl From<FontParseError> for LayoutError {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PositionedGlyph {
     pub id: GlyphId,
+    /// Font that supplied this glyph (fallback resolution,
+    /// M06.5); `FontId(0)` when produced through the direct
+    /// single-parser `TextLayout::layout` entry point.
+    pub font_id: FontId,
     pub character: char,
 
     /// Posición horizontal del origen del glifo.
@@ -223,6 +227,7 @@ impl LayoutResult {
 #[derive(Debug, Clone, Copy)]
 struct GlyphItem {
     id: GlyphId,
+    font_id: FontId,
     character: char,
     byte_index: usize,
     advance: f32,
@@ -241,8 +246,8 @@ impl LineBuilder {
         self.items.is_empty()
     }
 
-    fn last_id(&self) -> Option<GlyphId> {
-        self.items.last().map(|item| item.id)
+    fn last_item(&self) -> Option<GlyphItem> {
+        self.items.last().copied()
     }
 
     fn append(&mut self, item: GlyphItem, spacing: f32) {
@@ -269,6 +274,25 @@ impl TextLayout {
         style: &TextStyle,
         config: &LayoutConfig,
     ) -> Result<LayoutResult, LayoutError> {
+        // Direct single-font entry point: positioned glyphs
+        // carry the sentinel FontId(0) (no manager registry).
+        Self::layout_with_fonts(&[(FontId(0), parser)], text, style, config)
+    }
+
+    /// Layout with ordered cross-font fallback (M06.5):
+    /// `fonts[0]` is the primary font supplying line metrics;
+    /// each character resolves to the first font in the list
+    /// that maps it, ending at the primary font's `.notdef`
+    /// (gid 0) — never a layout failure for a missing glyph.
+    pub fn layout_with_fonts(
+        fonts: &[(FontId, &FontParser<'_>)],
+        text: &str,
+        style: &TextStyle,
+        config: &LayoutConfig,
+    ) -> Result<LayoutResult, LayoutError> {
+        let Some(&(primary_id, parser)) = fonts.first() else {
+            return Err(LayoutError::InvalidMetrics);
+        };
         Self::validate(style, config)?;
 
         let font_size = style.size * config.density;
@@ -344,7 +368,7 @@ impl TextLayout {
                     }
 
                     Self::compose_paragraph(
-                        parser,
+                        fonts,
                         &paragraph,
                         &mut current,
                         &mut result,
@@ -372,24 +396,44 @@ impl TextLayout {
 
                     let mapped = if character == '\t' { ' ' } else { character };
 
-                    // Missing-glyph policy (Phase M00.1,
-                    // TYP-01): an unmapped character must
-                    // not fail the whole frame. Fall back
-                    // to glyph 0 (.notdef) of the same font;
-                    // per-glyph cross-font fallback arrives
-                    // with shaping in M06. The original char
-                    // is kept in the GlyphItem so byte
-                    // offsets, selection and cursor geometry
-                    // stay exact; only the outline differs.
-                    let id = parser.glyph_id(mapped)?.unwrap_or(GlyphId(0));
-
-                    let horizontal = parser.horizontal_metrics(id)?;
+                    // Cross-font fallback (TYP-01, completed in
+                    // M06.5): the first font in the ordered list
+                    // mapping this character supplies the glyph;
+                    // only a character mapped by no font renders
+                    // the primary font's glyph 0 (.notdef). The
+                    // original char stays in the GlyphItem so
+                    // byte offsets, selection and cursor geometry
+                    // remain exact across font switches.
+                    let mut resolved: Option<(FontId, GlyphId)> = None;
+                    for &(candidate_id, candidate) in fonts {
+                        match candidate.glyph_id(mapped) {
+                            Ok(Some(gid)) => {
+                                resolved = Some((candidate_id, gid));
+                                break;
+                            }
+                            Ok(None) => continue,
+                            Err(error) => {
+                                if candidate_id == primary_id {
+                                    return Err(error.into());
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    let (font_id, id) = resolved.unwrap_or((primary_id, GlyphId(0)));
+                    let font_parser = fonts
+                        .iter()
+                        .find(|(candidate_id, _)| *candidate_id == font_id)
+                        .map(|(_, candidate)| *candidate)
+                        .unwrap_or(parser);
+                    let horizontal = font_parser.horizontal_metrics(id)?;
 
                     let advance = f32::from(horizontal.advance_width) * scale;
 
                     for _ in 0..repetitions {
                         paragraph.push(GlyphItem {
                             id,
+                            font_id,
                             character: mapped,
                             byte_index: index,
                             advance,
@@ -400,7 +444,7 @@ impl TextLayout {
         }
 
         Self::compose_paragraph(
-            parser,
+            fonts,
             &paragraph,
             &mut current,
             &mut result,
@@ -451,9 +495,9 @@ impl TextLayout {
 
     /// Calcula el espacio entre dos glifos.
     fn spacing(
-        parser: &FontParser<'_>,
-        previous: Option<GlyphId>,
-        next: GlyphId,
+        fonts: &[(FontId, &FontParser<'_>)],
+        previous: Option<GlyphItem>,
+        next: GlyphItem,
         size: f32,
         letter_spacing: f32,
         kerning: bool,
@@ -462,8 +506,13 @@ impl TextLayout {
             return Ok(0.0);
         };
 
-        let adjustment = if kerning {
-            Kerning::pixels(parser, previous, next, size)?
+        // Kerning applies only within one font (M06.5 fallback
+        // runs never kern across a font switch).
+        let adjustment = if kerning && previous.font_id == next.font_id {
+            match fonts.iter().find(|(id, _)| *id == next.font_id) {
+                Some((_, parser)) => Kerning::pixels(parser, previous.id, next.id, size)?,
+                None => 0.0,
+            }
         } else {
             0.0
         };
@@ -474,7 +523,7 @@ impl TextLayout {
     /// Compone un párrafo aplicando su modo de ajuste.
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn compose_paragraph(
-        parser: &FontParser<'_>,
+        fonts: &[(FontId, &FontParser<'_>)],
         items: &[GlyphItem],
         current: &mut LineBuilder,
         result: &mut LayoutResult,
@@ -486,7 +535,7 @@ impl TextLayout {
         if config.wrap != TextWrap::Word {
             for &item in items {
                 Self::append_item(
-                    parser,
+                    fonts,
                     item,
                     current,
                     result,
@@ -519,7 +568,7 @@ impl TextLayout {
             if whitespace {
                 for &item in group {
                     Self::append_item(
-                        parser,
+                        fonts,
                         item,
                         current,
                         result,
@@ -536,19 +585,19 @@ impl TextLayout {
             // Calcular el ancho de la palabra antes
             // de agregarla a la línea.
             let mut width = current.width;
-            let mut previous = current.last_id();
+            let mut previous = current.last_item();
 
             for item in group {
                 width += Self::spacing(
-                    parser,
+                    fonts,
                     previous,
-                    item.id,
+                    *item,
                     result.font_size,
                     letter_spacing,
                     config.kerning,
                 )? + item.advance;
 
-                previous = Some(item.id);
+                previous = Some(*item);
             }
 
             if max_width.is_some_and(|max| width > max) && !current.is_empty() {
@@ -559,7 +608,7 @@ impl TextLayout {
             // utilizar ajuste por caracteres.
             for &item in group {
                 Self::append_item(
-                    parser,
+                    fonts,
                     item,
                     current,
                     result,
@@ -583,7 +632,7 @@ impl TextLayout {
 
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn append_item(
-        parser: &FontParser<'_>,
+        fonts: &[(FontId, &FontParser<'_>)],
         item: GlyphItem,
         current: &mut LineBuilder,
         result: &mut LayoutResult,
@@ -593,9 +642,9 @@ impl TextLayout {
         first_baseline: f32,
     ) -> Result<(), LayoutError> {
         let mut spacing = Self::spacing(
-            parser,
-            current.last_id(),
-            item.id,
+            fonts,
+            current.last_item(),
+            item,
             result.font_size,
             letter_spacing,
             config.kerning,
@@ -684,6 +733,7 @@ impl TextLayout {
 
             glyphs.push(PositionedGlyph {
                 id: item.id,
+                font_id: item.font_id,
                 character: item.character,
                 x,
                 y,

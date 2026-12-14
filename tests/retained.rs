@@ -142,6 +142,22 @@ fn semantics_only_change_busts_reuse_and_refreshes_tree() {
 }
 
 #[test]
+fn missing_glyph_renders_tofu_without_failing_frame() {
+    // TYP-01: emoji absent from Roboto renders .notdef and the
+    // rest of the frame still presents (previously a hard error).
+    let scene = Text::new("A😀B").build();
+    let mut frame = Frame::new(200, 80, Color(250, 250, 250)).unwrap();
+    frame.render(&scene).unwrap();
+    let pixels = frame.pixels();
+    assert!(
+        pixels.iter().any(|p| *p != Color(250, 250, 250)),
+        "text with an unmapped emoji must still paint (tofu + neighbours)"
+    );
+    let stats = frame.frame_stats();
+    assert!(stats.draw_commands > 0);
+}
+
+#[test]
 fn partial_skips_disjoint_commands_and_matches_full() {
     let mut frame = Frame::new(320, 760, Color(250, 250, 250)).unwrap();
     frame.render(&rows_scene(usize::MAX)).unwrap();

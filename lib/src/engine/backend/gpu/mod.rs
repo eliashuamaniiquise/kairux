@@ -2691,7 +2691,7 @@ impl GpuBackend {
                 for positioned in &line.glyphs {
                     let glyph = fonts
                         .glyph_at(
-                            managed.font_id,
+                            positioned.font_id,
                             positioned.id,
                             managed.layout.font_size,
                             positioned.position.offset,
@@ -2702,7 +2702,7 @@ impl GpuBackend {
                         continue;
                     }
                     let key = (
-                        managed.font_id.0,
+                        positioned.font_id.0,
                         positioned.id.0,
                         managed.layout.font_size.to_bits(),
                         positioned.position.offset.x_index(),
@@ -2781,6 +2781,23 @@ impl GpuBackend {
         &mut self,
         pending: &[(self::glyph_atlas::GlyphKey, Glyph)],
     ) -> GpuResult<()> {
+        // REN-12: a glyph larger than an atlas page must surface
+        // as an error (Auto falls back to CPU and renders it;
+        // strict GPU fails loudly) — never a silently missing
+        // quad. Checked before any packing so a rejected batch
+        // leaves the atlas untouched.
+        for (_, glyph) in pending {
+            if !self::glyph_atlas::GlyphAtlas::glyph_fits_page(
+                glyph.width() as u32,
+                glyph.height() as u32,
+                self.atlas.page_dim(),
+            ) {
+                self.stats.glyph_errors += 1;
+                return Err(GpuError::Unsupported(
+                    "glyph larger than atlas page".to_string(),
+                ));
+            }
+        }
         let mut placements: Vec<(usize, self::glyph_atlas::AtlasRect, usize)> = Vec::new();
         let mut touched: Vec<usize> = Vec::new();
         for (idx, (key, glyph)) in pending.iter().enumerate() {
@@ -2800,8 +2817,14 @@ impl GpuBackend {
                     }
                     placements.push((rect.page, rect, idx));
                 }
-                Err(_) => {
+                Err(error) => {
+                    // Mid-batch failure (e.g. page creation OOM):
+                    // flush so half-packed entries whose uploads
+                    // never happened cannot be hit next frame,
+                    // then propagate instead of dropping glyphs.
                     self.stats.glyph_errors += 1;
+                    self.atlas.flush_all(self.frame_no);
+                    return Err(error);
                 }
             }
         }

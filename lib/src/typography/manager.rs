@@ -101,6 +101,10 @@ pub struct FontManager {
     /// Bumped on register/unregister (cache keys elsewhere
     /// include it, e.g. the engine layout cache).
     generation: Cell<u64>,
+
+    /// Ordered cross-font fallback chain (M06.5): fonts tried
+    /// per character when the primary font has no glyph.
+    fallback_fonts: Vec<FontId>,
 }
 
 /// Exact key for shaped-layout results.
@@ -119,6 +123,7 @@ struct LayoutCacheKey {
     wrap: u8,
     density_bits: u32,
     kerning: bool,
+    fallbacks_hash: u64,
 }
 
 fn layout_cache_key(
@@ -126,6 +131,7 @@ fn layout_cache_key(
     text: &str,
     style: &TextStyle,
     config: &LayoutConfig,
+    fallbacks_hash: u64,
 ) -> LayoutCacheKey {
     use super::{FontStyle as FS, FontWidth as FWi, TextAlign, TextWrap};
     LayoutCacheKey {
@@ -164,6 +170,7 @@ fn layout_cache_key(
         },
         density_bits: config.density.to_bits(),
         kerning: config.kerning,
+        fallbacks_hash,
     }
 }
 
@@ -183,6 +190,7 @@ impl FontManager {
             layout_cache_hits: Cell::new(0),
             layout_cache_misses: Cell::new(0),
             generation: Cell::new(0),
+            fallback_fonts: Vec::new(),
         }
     }
 
@@ -214,6 +222,7 @@ impl FontManager {
 
     /// Elimina una fuente y sus glifos almacenados.
     pub fn unregister(&mut self, id: FontId) -> bool {
+        self.fallback_fonts.retain(|candidate| *candidate != id);
         if self.fonts.remove(&id).is_some() {
             self.cache.remove_font(id);
             self.parsed_fonts.borrow_mut().remove(&id);
@@ -310,6 +319,117 @@ impl FontManager {
     pub fn resolve_with_fallback(&self, family: &FontFamily, style: &TextStyle) -> Option<FontId> {
         self.resolve(family, style)
             .or_else(|| self.resolve(&self.default_family, style))
+    }
+
+    /// Adds a registered font to the ordered fallback chain
+    /// consulted per character when the primary font has no
+    /// glyph (M06.5). Layouts are re-keyed immediately.
+    pub fn register_fallback(&mut self, font_id: FontId) -> Result<(), FontManagerError> {
+        if !self.fonts.contains_key(&font_id) {
+            return Err(FontManagerError::FontNotFound);
+        }
+        if !self.fallback_fonts.contains(&font_id) {
+            self.fallback_fonts.push(font_id);
+            self.layout_cache.borrow_mut().clear();
+            self.generation.set(self.generation.get() + 1);
+        }
+        Ok(())
+    }
+
+    /// The ordered fallback chain (primary fonts are not
+    /// included; resolution decides those per layout).
+    pub fn fallback_fonts(&self) -> &[FontId] {
+        &self.fallback_fonts
+    }
+
+    fn fallbacks_hash(&self) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for id in &self.fallback_fonts {
+            hash ^= id.0.wrapping_mul(0x100_0000_01b3);
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+        hash
+    }
+
+    /// Discovers system TTF fonts in the platform font
+    /// directories and registers up to 16 of them (sorted by
+    /// path, parse failures skipped) as the fallback chain.
+    /// Only glyf/sfnt fonts the builtin parser accepts are
+    /// usable; nothing is redistributed — fonts stay on the
+    /// user's system. Returns how many were registered.
+    pub fn discover_system_fonts(&mut self) -> Result<usize, FontManagerError> {
+        use std::path::PathBuf;
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        #[cfg(target_os = "android")]
+        dirs.push(PathBuf::from("/system/fonts"));
+        #[cfg(target_os = "linux")]
+        {
+            dirs.push(PathBuf::from("/usr/share/fonts"));
+            if let Some(home) = std::env::var_os("HOME") {
+                let home = PathBuf::from(home);
+                dirs.push(home.join(".fonts"));
+                dirs.push(home.join(".local/share/fonts"));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            dirs.push(PathBuf::from("/System/Library/Fonts"));
+            if let Some(home) = std::env::var_os("HOME") {
+                dirs.push(PathBuf::from(home).join("Library/Fonts"));
+            }
+        }
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            dirs.push(PathBuf::from(root).join("Fonts"));
+        }
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut stack = dirs;
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path
+                    .extension()
+                    .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("ttf"))
+                {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        // Filesystem sizes bound registration memory: skip
+        // oversized faces (full CJK TTCs are .ttc and already
+        // excluded by the .ttf filter above).
+        const MAX_DISCOVERED_BYTES: u64 = 32 * 1024 * 1024;
+        let mut registered = 0usize;
+        for path in files {
+            if registered >= 16 {
+                break;
+            }
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if metadata.len() > MAX_DISCOVERED_BYTES {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let stem = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let font = Font::new(FontFamily::custom(stem), bytes);
+            if let Ok(id) = self.register(font) {
+                let _ = self.register_fallback(id);
+                registered += 1;
+            }
+        }
+        Ok(registered)
     }
 
     /// Obtiene las métricas generales de una fuente.
@@ -510,7 +630,7 @@ impl FontManager {
         if !self.fonts.contains_key(&font_id) {
             return Err(FontManagerError::FontNotFound);
         }
-        let key = layout_cache_key(font_id, text, style, config);
+        let key = layout_cache_key(font_id, text, style, config, self.fallbacks_hash());
         if let Some(cached) = self.layout_cache.borrow().get(&key) {
             self.layout_cache_hits.set(self.layout_cache_hits.get() + 1);
             return Ok(ManagedLayout {
@@ -522,7 +642,29 @@ impl FontManager {
             .set(self.layout_cache_misses.get() + 1);
         let parsed = self.parsed_font(font_id)?;
         let parser = FontParser::from_parsed(&parsed);
-        let layout = TextLayout::layout(&parser, text, style, config)?;
+        // Ordered fallback parsers (primary first). Arcs are
+        // collected before any parser borrows them, so the
+        // vector of parsers outlives this call safely.
+        let mut fallback_parsed: Vec<Arc<ParsedFont>> = Vec::new();
+        let mut fallback_ids: Vec<FontId> = Vec::new();
+        for candidate in self.fallback_fonts.clone() {
+            if candidate == font_id {
+                continue;
+            }
+            if let Ok(parsed_fallback) = self.parsed_font(candidate) {
+                fallback_ids.push(candidate);
+                fallback_parsed.push(parsed_fallback);
+            }
+        }
+        let mut owned_fonts: Vec<(FontId, FontParser<'_>)> = vec![(font_id, parser)];
+        for (candidate_id, parsed_fallback) in fallback_ids.iter().zip(&fallback_parsed) {
+            owned_fonts.push((*candidate_id, FontParser::from_parsed(parsed_fallback)));
+        }
+        let fonts: Vec<(FontId, &FontParser<'_>)> = owned_fonts
+            .iter()
+            .map(|(id, parser)| (*id, parser))
+            .collect();
+        let layout = TextLayout::layout_with_fonts(&fonts, text, style, config)?;
         {
             let mut cache = self.layout_cache.borrow_mut();
             if cache.len() >= 2048 {
@@ -625,6 +767,38 @@ mod tests {
         let font = manager.font(id).unwrap();
 
         assert_eq!(font.weight(), FontWeight::Bold);
+    }
+
+    #[test]
+    fn fallback_font_supplies_missing_glyphs() {
+        // TYP-01 completion (M06.5): a character the primary
+        // font cannot map resolves through the fallback chain
+        // instead of rendering .notdef. Skips gracefully on
+        // machines without discoverable system fonts (or where
+        // the primary already covers the probe character).
+        let mut manager = FontManager::with_builtin_fonts().unwrap();
+        let style = TextStyle::new(20.0);
+        let primary = manager.resolve(&FontFamily::Roboto, &style).unwrap();
+        if manager.glyph_id(primary, '\u{2713}').unwrap().is_some() {
+            return;
+        }
+        let discovered = manager.discover_system_fonts().unwrap();
+        if discovered == 0 {
+            return;
+        }
+        let managed = manager
+            .layout(&FontFamily::Roboto, "OK \u{2713}", &style, &LayoutConfig::default())
+            .unwrap();
+        let check = managed
+            .layout
+            .lines
+            .iter()
+            .flat_map(|line| &line.glyphs)
+            .find(|glyph| glyph.character == '\u{2713}')
+            .expect("check mark glyph must be laid out");
+        assert_ne!(check.id.0, 0, "fallback must supply a real glyph, not .notdef");
+        assert_ne!(check.font_id, primary, "glyph must come from a fallback font");
+        assert_ne!(check.font_id, FontId(0));
     }
 
     #[test]
