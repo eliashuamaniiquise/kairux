@@ -94,7 +94,7 @@ register as audited; resolution status lives in the table's Status column.
 | REN-03 | Rendering | P1 | **Fixed in M00.1** (`1a55cf3`, propagation; recovery partial); recovery classes formalized in M06.1 (ADR-P5: recreate/surface-recreate/deferred-fallback/fatal-explicit) | M06 | GPU execute/finish swallow all errors; no device-lost path |
 | REN-04 | Rendering | **P0** | **Confirmed by construction; fixed in M00.1** (`1a55cf3`); discipline preserved and re-verified in M06.1 (ADR-P4) | M06 | Present-mode shared buffers race the other frame slot |
 | REN-05 | Rendering | P2 | **Fixed in M06.2** (CPU text/images test rotated clips per pixel via inverse mapping; regression test `cpu_text_respects_rotated_clip_exactly`) | M06.2 | CPU text ignores exact transformed-clip test |
-| REN-06 | Rendering | P2 | Partially resolved in M06.3 (bounded retention + composition-free reuse; segment replay remains M06.4) | M06 | Retained OwnedDrawCommand is write-only, byte-uncapped |
+| REN-06 | Rendering | P2 | Partially resolved in M06.3 (bounded retention + composition-free reuse); owned clone removed in KPA-06A (accounting scalars only; segment replay remains future work) | M06 | Retained OwnedDrawCommand is write-only, byte-uncapped |
 | REN-07 | Rendering | P2 | Partially resolved in M06.3 (CPU bounds filtering + honest counters; GPU recording still full) | M06 | "Partial" does not skip execution; metric hides it |
 | REN-08 | Rendering | P2 | Partially resolved in M06.4 (aggregate admission bound; tiled binning deferred with measurements) | M06 | Vector coverage has no aggregate SSBO bound or binning |
 | REN-09 | Rendering | P2 | **Fixed in M06.4** (exhaustion propagates; Auto→CPU, strict→error) | M06 | Pool exhaustion silently drops layers; strict check is estimator |
@@ -597,10 +597,12 @@ Acceptance: deep-chain scaling linear.
 KPA-00 measurement: the retained owned-command clone runs on
 every executed frame with no execution consumer (Performance
 Lab scene: 1,073 commands / ~435 KiB retained cloned per
-frame) — the largest confirmed allocation hotspot, sized for
-KPA-01. Text is shaped at measure time and again in the
-backend, but warm layout-cache hits bring re-shaping to
-~0.001–0.002 ms per string in release probes.
+frame) — the largest confirmed allocation hotspot.
+Resolution (KPA-06A): clone eliminated; retention keeps
+(count, estimated bytes) scalars only. Text is shaped at
+measure time and again in the backend, but warm layout-cache
+hits bring re-shaping to ~0.001–0.002 ms per string in
+release probes.
 Fresh children/text-position vecs per node, discarded flex first-pass,
 cache capture/restore clones, arrange scratch vecs, compositor string/family
 clones per frame, typography cache clones whole results. Fix: Cow text in
@@ -695,6 +697,14 @@ entirely (proven by `composition_duration == 0` and preserved
 registrations in `tests/retained.rs`). Segment-level replay of
 unchanged regions into Partial remains future work (M06.4);
 Partial instead avoids raster work via bounds filtering.
+
+Update (KPA-06A): the retained owned-command clone itself was
+removed — it fed only diagnostics accounting (counts/bytes/
+evictions), now kept as scalars estimated without cloning.
+No execution consumer existed (`as_borrowed`/`translated`
+had zero callers), so reuse/damage/interaction behavior is
+unchanged and executed frames no longer duplicate text/path
+payloads (~435 KiB/frame on the PerformanceLab scene).
 
 **REN-07 — Partial does not skip execution (P2, confirmed/by-design limit, M06).**
 CPU re-executes full list per damage rect (≤8×, text re-shaped each time,

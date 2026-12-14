@@ -320,6 +320,39 @@ KPA-03/KPA-02 (layout hashing at larger tree sizes), with
 KPA-05/KPA-08 deferred until measurements demand them.
 No speculative optimizations were implemented in KPA-00.
 
+##### KPA-06A — Own CPU Rasterization Acceleration (completed)
+
+First KPA implementation block, scoped to the two largest
+measured costs. (1) Retained owned-command cloning removed:
+retention now keeps only (count, estimated bytes) accounting
+scalars — the owned clone had no execution consumer (reuse
+keeps backend pixels; partial executes from the fresh list),
+so every executed frame stopped duplicating text/path
+payloads (~435 KiB/frame on the PerformanceLab scene).
+Reuse/damage/interaction semantics and eviction accounting
+are unchanged; segment replay remains deferred. (2) CPU
+rasterization: Gaussian blur keeps its exact separable
+semantics and rounding, with the full-surface clone removed,
+clamp-free interior fast paths, reusable backend scratch,
+edge-replicated padded SIMD passes (AVX2 on x86_64,
+runtime-detected, separate mul+add with no FMA so results
+are bit-identical to the scalar reference), an O(n)
+sliding-window dilate for drop shadows, slice-based layer
+composition and mask application, and an exact two-stop
+gradient-mask fast path (scalar + AVX2). Release medians vs
+KPA-00 baselines (checksums unchanged): blur-regions-100
+190.8 -> ~69-76 ms, shadow-layers-100 73.0 -> 45.9,
+mask-layers-1000 193.1 -> 98.9, backdrop-100 104.8 -> 59.1,
+combined-layers-100 162.6 -> 86.9. The aspirational 40 ms
+blur target was not reached (the no-filter layer floor is
+~24 ms of the scene); correctness was not traded for speed.
+NEON kernels are deferred: ARM64 runs the portable scalar
+paths (correct, unaccelerated) because a CPU-backend device
+validation path is unavailable while the GPU override is
+forced. Parallel rasterization was evaluated and deferred
+(scheduling/synchronization risk without a demonstrated
+need at current surface sizes).
+
 #### M06.7 — Rendering Integration & Final Acceptance (completed)
 
 Integration review of the M06.1–M06.6 contracts (CPU/Vulkan
