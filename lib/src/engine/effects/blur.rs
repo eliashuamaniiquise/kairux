@@ -28,6 +28,17 @@ pub(crate) const MAX_SIGMA_PHYSICAL: f32 = 64.0;
 /// Maximum kernel radius (half-width) in pixels.
 pub(crate) const MAX_RADIUS: usize = 192;
 
+/// Kernel radius for `sigma` (mirrors `gaussian_kernel`).
+#[cfg(target_arch = "aarch64")]
+fn blur_radius(sigma: f32) -> usize {
+    let sigma = clamp_sigma(sigma);
+    if sigma <= 0.0 {
+        0
+    } else {
+        ((sigma * 3.0).ceil() as usize).min(MAX_RADIUS)
+    }
+}
+
 fn clamp_sigma(sigma: f32) -> f32 {
     if sigma.is_finite() {
         sigma.clamp(0.0, MAX_SIGMA_PHYSICAL)
@@ -87,15 +98,16 @@ fn clamp_index(index: i64, max: usize) -> usize {
 #[derive(Default)]
 pub(crate) struct BlurScratch {
     aos: Vec<[f32; 4]>,
-    /// Planar buffers for the AVX2 path (x86_64 only; other
-    /// targets run the AoS scalar path and never touch these).
-    #[cfg(target_arch = "x86_64")]
+    /// Planar buffers for the SIMD paths (x86_64 AVX2 and
+    /// aarch64 NEON; other targets run the AoS scalar path
+    /// and never touch these).
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     planes_a: Vec<f32>,
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     planes_b: Vec<f32>,
     /// Edge-replicated padded planes for the AVX2 paths
     /// (sized for the largest radius seen; contents per call).
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     planes_pad: Vec<f32>,
 }
 
@@ -112,7 +124,7 @@ impl BlurScratch {
         // Mutated only on x86_64 (planar fields are cfg-gated).
         #[allow(unused_mut)]
         let mut total: usize = self.aos.capacity() * size_of::<[f32; 4]>();
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             total += self.planes_a.capacity() * size_of::<f32>()
                 + self.planes_b.capacity() * size_of::<f32>()
@@ -122,7 +134,7 @@ impl BlurScratch {
             return;
         }
         trim_scratch_vec(&mut self.aos);
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             trim_scratch_vec(&mut self.planes_a);
             trim_scratch_vec(&mut self.planes_b);
@@ -151,6 +163,14 @@ fn avx2_available() -> bool {
     std::arch::is_x86_feature_detected!("avx2")
 }
 
+/// NEON is part of the aarch64 baseline on Linux/Android, but
+/// detection is kept explicit and uniform with the AVX2 path
+/// (std caches the result; cost is one cached load).
+#[cfg(target_arch = "aarch64")]
+fn neon_available() -> bool {
+    std::arch::is_aarch64_feature_detected!("neon")
+}
+
 /// Blurs a single-channel coverage buffer in place (separable,
 /// clamped edges) with a caller-owned scratch buffer (reused
 /// across calls by the CPU backend; contents are overwritten).
@@ -169,6 +189,15 @@ pub(crate) fn blur_alpha_scratch(
         // indices derived from width/height bounds above.
         unsafe {
             blur_alpha_avx2(values, width, height, sigma, tmp);
+        }
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if neon_available() {
+        // SAFETY: NEON presence just detected; same index
+        // invariants as the AVX2 kernel.
+        unsafe {
+            blur_alpha_neon(values, width, height, sigma, tmp);
         }
         return;
     }
@@ -259,6 +288,19 @@ pub(crate) fn gaussian_blur_scratch(
         // kernel's index invariants.
         unsafe {
             gaussian_blur_planar_avx2(surface, sigma, scratch);
+        }
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if neon_available() && blur_radius(sigma) >= 9 {
+        // SAFETY: NEON presence just detected; same index
+        // invariants as the AVX2 planar kernel. The radius
+        // threshold is measured on device (Snapdragon 695):
+        // NEON planar wins from sigma>=3 (radius 9) and loses
+        // at sigma=1 (deinterleave/pad overhead dominates),
+        // so small radii stay on the scalar AoS path.
+        unsafe {
+            gaussian_blur_planar_neon(surface, sigma, scratch);
         }
         return;
     }
@@ -505,7 +547,7 @@ unsafe fn vconv_padded_avx2<const GROUPED: bool>(
 
 /// Builds an edge-replicated horizontally padded copy of one
 /// plane into `pad` (row stride `width + 2*radius`).
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn pad_h(src: &[f32], pad: &mut [f32], width: usize, height: usize, radius: usize) {
     let pw = width + 2 * radius;
     for y in 0..height {
@@ -520,7 +562,7 @@ fn pad_h(src: &[f32], pad: &mut [f32], width: usize, height: usize, radius: usiz
 /// Builds an edge-replicated vertically padded copy of one
 /// plane into `pad` (row stride `width`, `height + 2*radius`
 /// rows).
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn pad_v(src: &[f32], pad: &mut [f32], width: usize, height: usize, radius: usize) {
     for yy in 0..height + 2 * radius {
         let sy = yy.saturating_sub(radius).min(height - 1);
@@ -578,13 +620,7 @@ unsafe fn gaussian_blur_planar_avx2(
     let plane = width * height;
     ensure_len_f32(&mut scratch.planes_a, plane * 4);
     ensure_len_f32(&mut scratch.planes_b, plane * 4);
-    // Deinterleave surface pixels into four f32 planes.
-    for (i, p) in surface.pixels().iter().enumerate() {
-        scratch.planes_a[i] = f32::from(p.r);
-        scratch.planes_a[plane + i] = f32::from(p.g);
-        scratch.planes_a[2 * plane + i] = f32::from(p.b);
-        scratch.planes_a[3 * plane + i] = f32::from(p.a);
-    }
+    deinterleave_planes(surface.pixels(), &mut scratch.planes_a, plane);
     // Horizontal pass per channel over edge-replicated
     // padded planes (separate left/right taps: GROUPED=false
     // matches the scalar surface reference order).
@@ -700,6 +736,310 @@ unsafe fn gaussian_blur_planar_avx2(
             x += 1;
         }
     }
+    }
+}
+
+// ---------------------------------------------------------------------
+// NEON kernels (aarch64, runtime-detected; NEON is baseline on
+// aarch64 Linux/Android). Mirrors of the AVX2 padded kernels at
+// 128-bit width: same accumulation order and grouping with
+// separate mul+add (never FMA), so results are bit-identical to
+// the scalar reference. Interior blocks are 4 pixels wide;
+// tails use the same scalar formulas.
+// ---------------------------------------------------------------------
+
+/// Deinterleaves premultiplied pixels into four f32 planes
+/// (shared by the AVX2 and NEON planar paths).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn deinterleave_planes(pixels: &[Premultiplied], out: &mut [f32], plane: usize) {
+    for (i, p) in pixels.iter().enumerate() {
+        out[i] = f32::from(p.r);
+        out[plane + i] = f32::from(p.g);
+        out[2 * plane + i] = f32::from(p.b);
+        out[3 * plane + i] = f32::from(p.a);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn hconv_padded_neon<const GROUPED: bool>(
+    src: &[f32],
+    dst: &mut [f32],
+    pw: usize,
+    width: usize,
+    height: usize,
+    kernel: &[f32],
+    radius: usize,
+) {
+    use std::arch::aarch64::*;
+    // SAFETY: padded source layout (pw = width + 2*radius);
+    // block/tap indices stay inside the padded rows by
+    // construction (cx +/- i within [0, pw) for x < width).
+    unsafe {
+        for y in 0..height {
+            let prow = y * pw;
+            let row = y * width;
+            let mut x = 0usize;
+            while x + 4 <= width {
+                let cx = prow + x + radius;
+                let mut acc = vmulq_f32(
+                    vld1q_f32(src.as_ptr().add(cx)),
+                    vdupq_n_f32(kernel[0]),
+                );
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let wl = vdupq_n_f32(weight);
+                    let l = vld1q_f32(src.as_ptr().add(cx - i));
+                    let r = vld1q_f32(src.as_ptr().add(cx + i));
+                    acc = if GROUPED {
+                        vaddq_f32(acc, vmulq_f32(wl, vaddq_f32(l, r)))
+                    } else {
+                        vaddq_f32(vaddq_f32(acc, vmulq_f32(wl, l)), vmulq_f32(wl, r))
+                    };
+                }
+                vst1q_f32(dst.as_mut_ptr().add(row + x), acc);
+                x += 4;
+            }
+            while x < width {
+                let cx = prow + x + radius;
+                let mut acc = src[cx] * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let l = src[cx - i];
+                    let r = src[cx + i];
+                    if GROUPED {
+                        acc += weight * (l + r);
+                    } else {
+                        acc += l * weight;
+                        acc += r * weight;
+                    }
+                }
+                dst[row + x] = acc;
+                x += 1;
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn vconv_padded_neon<const GROUPED: bool>(
+    src: &[f32],
+    dst: &mut [f32],
+    width: usize,
+    height: usize,
+    kernel: &[f32],
+    radius: usize,
+) {
+    use std::arch::aarch64::*;
+    // SAFETY: padded source has height + 2*radius rows; tap
+    // row offsets stay inside it for every output row.
+    unsafe {
+        for y in 0..height {
+            let prow = (y + radius) * width;
+            let row = y * width;
+            let mut x = 0usize;
+            while x + 4 <= width {
+                let cx = prow + x;
+                let mut acc = vmulq_f32(
+                    vld1q_f32(src.as_ptr().add(cx)),
+                    vdupq_n_f32(kernel[0]),
+                );
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let wl = vdupq_n_f32(weight);
+                    let up = vld1q_f32(src.as_ptr().add(cx - i * width));
+                    let down = vld1q_f32(src.as_ptr().add(cx + i * width));
+                    acc = if GROUPED {
+                        vaddq_f32(acc, vmulq_f32(wl, vaddq_f32(up, down)))
+                    } else {
+                        vaddq_f32(vaddq_f32(acc, vmulq_f32(wl, up)), vmulq_f32(wl, down))
+                    };
+                }
+                vst1q_f32(dst.as_mut_ptr().add(row + x), acc);
+                x += 4;
+            }
+            while x < width {
+                let cx = prow + x;
+                let mut acc = src[cx] * kernel[0];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let up = src[cx - i * width];
+                    let down = src[cx + i * width];
+                    if GROUPED {
+                        acc += weight * (up + down);
+                    } else {
+                        acc += up * weight;
+                        acc += down * weight;
+                    }
+                }
+                dst[row + x] = acc;
+                x += 1;
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn blur_alpha_neon(
+    values: &mut [f32],
+    width: usize,
+    height: usize,
+    sigma: f32,
+    tmp: &mut Vec<f32>,
+) {
+    if width == 0 || height == 0 || values.len() < width * height {
+        return;
+    }
+    let kernel = gaussian_kernel(sigma);
+    let radius = kernel.len() - 1;
+    if radius == 0 {
+        return;
+    }
+    // SAFETY: NEON detected by dispatcher; padded buffers are
+    // sized exactly and indices stay within them.
+    unsafe {
+        ensure_len_f32(tmp, (width + 2 * radius) * height);
+        pad_h(values, tmp, width, height, radius);
+        hconv_padded_neon::<true>(tmp, values, width + 2 * radius, width, height, &kernel, radius);
+        ensure_len_f32(tmp, width * (height + 2 * radius));
+        pad_v(values, tmp, width, height, radius);
+        vconv_padded_neon::<true>(tmp, values, width, height, &kernel, radius);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn gaussian_blur_planar_neon(
+    surface: &mut RgbaSurface,
+    sigma: f32,
+    scratch: &mut BlurScratch,
+) {
+    use std::arch::aarch64::*;
+    // SAFETY: NEON detected by dispatcher; all loads/stores
+    // are in-bounds by the padded-layout invariants (see the
+    // AVX2 twin), and finalize reads only values it stored.
+    unsafe {
+        let (width, height) = surface.pixel_dimensions();
+        if width == 0 || height == 0 {
+            return;
+        }
+        let kernel = gaussian_kernel(sigma);
+        let radius = kernel.len() - 1;
+        if radius == 0 {
+            return;
+        }
+        let plane = width * height;
+        ensure_len_f32(&mut scratch.planes_a, plane * 4);
+        ensure_len_f32(&mut scratch.planes_b, plane * 4);
+        deinterleave_planes(surface.pixels(), &mut scratch.planes_a, plane);
+        // Horizontal pass per channel over edge-replicated
+        // padded planes (GROUPED=false matches the scalar
+        // surface reference order).
+        let pw = width + 2 * radius;
+        ensure_len_f32(&mut scratch.planes_pad, 4 * pw * height);
+        for (src_c, pad_c) in scratch
+            .planes_a
+            .chunks(plane)
+            .zip(scratch.planes_pad.chunks_mut(pw * height))
+        {
+            pad_h(src_c, pad_c, width, height, radius);
+        }
+        for (pad_c, dst_c) in scratch
+            .planes_pad
+            .chunks(pw * height)
+            .zip(scratch.planes_b.chunks_mut(plane))
+        {
+            hconv_padded_neon::<false>(pad_c, dst_c, pw, width, height, &kernel, radius);
+        }
+        // Vertical pass over padded planes with NEON finalize:
+        // round-half-away via +0.5 and FCVTZU truncation
+        // (acc >= 0: positive weights over u8-sourced values),
+        // rgb clamped to alpha and to 255 in the u32 domain
+        // (mirrors clamp255 + Premultiplied::new exactly).
+        let ph = height + 2 * radius;
+        let plane_p = width * ph;
+        ensure_len_f32(&mut scratch.planes_pad, 4 * plane_p);
+        for (src_c, pad_c) in scratch
+            .planes_b
+            .chunks(plane)
+            .zip(scratch.planes_pad.chunks_mut(plane_p))
+        {
+            pad_v(src_c, pad_c, width, height, radius);
+        }
+        let (b_rgb, b_alpha) = scratch.planes_pad.split_at_mut(plane_p * 3);
+        let (b_rg, b_b) = b_rgb.split_at_mut(plane_p * 2);
+        let (b_r, b_g) = b_rg.split_at_mut(plane_p);
+        let planes: [&[f32]; 4] = [b_r, b_g, b_b, b_alpha];
+        let clamp255 = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+        let pixels = surface.pixels_mut();
+        let half = vdupq_n_f32(0.5);
+        let max255 = vdupq_n_u32(255);
+        for y in 0..height {
+            let prow = (y + radius) * width;
+            let row = y * width;
+            let mut x = 0usize;
+            while x + 4 <= width {
+                let mut accs = [vdupq_n_f32(0.0); 4];
+                for c in 0..4 {
+                    accs[c] = vmulq_f32(
+                        vld1q_f32(planes[c].as_ptr().add(prow + x)),
+                        vdupq_n_f32(kernel[0]),
+                    );
+                }
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let wl = vdupq_n_f32(weight);
+                    for c in 0..4 {
+                        let up = vld1q_f32(planes[c].as_ptr().add(prow + x - i * width));
+                        let down = vld1q_f32(planes[c].as_ptr().add(prow + x + i * width));
+                        accs[c] = vaddq_f32(accs[c], vmulq_f32(wl, vaddq_f32(up, down)));
+                    }
+                }
+                let mut ir = [vdupq_n_u32(0); 4];
+                for c in 0..4 {
+                    ir[c] = vcvtq_u32_f32(vaddq_f32(accs[c], half));
+                }
+                ir[0] = vminq_u32(ir[0], ir[3]);
+                ir[1] = vminq_u32(ir[1], ir[3]);
+                ir[2] = vminq_u32(ir[2], ir[3]);
+                for c in 0..4 {
+                    ir[c] = vminq_u32(ir[c], max255);
+                }
+                let mut stacks = [[0u32; 4]; 4];
+                for c in 0..4 {
+                    vst1q_u32(stacks[c].as_mut_ptr(), ir[c]);
+                }
+                for lane in 0..4 {
+                    pixels[row + x + lane] = Premultiplied::new(
+                        stacks[0][lane] as u8,
+                        stacks[1][lane] as u8,
+                        stacks[2][lane] as u8,
+                        stacks[3][lane] as u8,
+                    );
+                }
+                x += 4;
+            }
+            while x < width {
+                let idx = prow + x;
+                let mut acc = [
+                    planes[0][idx] * kernel[0],
+                    planes[1][idx] * kernel[0],
+                    planes[2][idx] * kernel[0],
+                    planes[3][idx] * kernel[0],
+                ];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let up = idx - i * width;
+                    let down = idx + i * width;
+                    for c in 0..4 {
+                        acc[c] += (planes[c][up] + planes[c][down]) * weight;
+                    }
+                }
+                pixels[row + x] = Premultiplied::new(
+                    clamp255(acc[0]),
+                    clamp255(acc[1]),
+                    clamp255(acc[2]),
+                    clamp255(acc[3]),
+                );
+                x += 1;
+            }
+        }
     }
 }
 
@@ -874,4 +1214,5 @@ mod tests {
         assert!(values.iter().all(|v| (v - 0.5).abs() < 1e-5));
     }
 }
+
 
