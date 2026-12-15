@@ -40,7 +40,7 @@ impl LiveLayout {
             .peekable();
         let root = read_node(&mut lines, 0)?;
         if let Some((line, _, _)) = lines.next() {
-            return Err(format!("línea {line}: se esperaba una sola raíz"));
+            return Err(format!("line {line}: expected a single root"));
         }
         Ok(Self(root))
     }
@@ -98,11 +98,11 @@ fn read_node<'a>(
     let (line, indent, source) = lines.next().ok_or("falta un widget")?;
     if depth > 32 || indent != depth * 2 {
         return Err(format!(
-            "línea {line}: usa dos espacios por nivel (máximo 32 niveles)"
+            "line {line}: use two spaces per level (maximum 32 levels)"
         ));
     }
     let (widget, args) = source.split_once(' ').unwrap_or((source, ""));
-    let error = || format!("línea {line}: parámetros inválidos para {widget}");
+    let error = || format!("line {line}: invalid parameters for {widget}");
     let number = |value: &str| -> Result<usize, String> {
         value
             .parse::<usize>()
@@ -170,9 +170,7 @@ fn read_node<'a>(
                 label.into(),
             ))
         }
-        _ => Err(format!(
-            "línea {line}: widget desconocido o inválido: {widget}"
-        )),
+        _ => Err(format!("line {line}: unknown or invalid widget: {widget}")),
     }
 }
 
