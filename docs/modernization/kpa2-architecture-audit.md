@@ -1,0 +1,240 @@
+# KPA-II.0 — Integrated Engine Architecture Audit
+
+Evidence-first audit of the current framework (HEAD `bf9524e`).
+Scope: source inspection plus focused measurements on existing
+fixtures. No production refactoring in this increment. The
+9.0–9.5/10 assessment is a planning objective defined by the
+capability criteria in §7, not a measured ranking.
+
+## 1. Architecture map (from source)
+
+One Runtime (`lib/src/runtime/`, ~11.5k lines) owns the
+`StateStore`, reactive subscriptions, retained regions, event
+dispatch, the frame scheduler (`FrameScheduler`), and the task
+hub. Applications rebuild `View` trees (`lib/src/core/view.rs`,
+2047 lines); the engine (`lib/src/engine/`, ~35.7k lines)
+layouts them (`layout.rs`, `layout_cache.rs`), composes them
+into a `DisplayList` (`compositor.rs`, 1412 lines), and executes
+on the CPU rasterizer (`backend/cpu.rs`, `painter.rs`,
+`raster/`, `effects/`) or the own Vulkan backend
+(`backend/gpu/mod.rs`, 8972 lines, incl. `vulkan/pipeline.rs`
+2356 lines). Typography (`lib/src/typography/`, ~11k lines)
+shapes and rasterizes glyphs into the shared glyph cache
+consumed by both backends. Widgets (~19k lines) are builders
+over `View` content; editing (`lib/src/editing/`) owns text
+controllers and the single `ClipboardService`.
+
+Frame flow per executed frame: build (Runtime) → measure/
+arrange with layout cache → damage computation over node
+bounds by path identity → paint-key check
+((layout hash, paint hash, font generation, pressed, scroll
+hash)) → composition walk → backend execution (partial when
+eligible; full-frame reuse when the key matches and damage is
+empty). There is no second visual tree, Runtime or cache
+system; the lists above are the whole map.
+
+## 2. Strengths to preserve (verified)
+
+- **Localized damage**: changed-text frames raster in ~38 µs
+  (partial plan); identical frames reuse wholesale (0 raster).
+- **Regional builds**: M08.2 evidence stands (retained
+  animation 0 root + 29 regional builds vs 29 root before).
+- **Layout cache**: incremental layout at 1280×720 measures
+  0.009 ms cached vs 0.023 ms reference on the bench scene.
+- **No DisplayList clone on the hot path**: retention keeps
+  only count/byte scalars (KPA-06A); partial execution replays
+  from the fresh list.
+- **GPU retained layers**: content-keyed
+  (`hash + width + height + format`), bounded 32 entries in a
+  256 MB target pool, filterless/backdrop-free only.
+- **Scratch reuse + SIMD**: blur/shadow scratch pools in the
+  CPU backend; AVX2/NEON runtime-detected kernels in
+  `effects/blur.rs`/`mask.rs` with scalar parity fallbacks.
+- **Glyph cache**: slab + LRU (`typography/cache.rs`); warm
+  GPU glyph bench re-renders at 0.016 ms median.
+- **R06.2 fast-path consolidation**: integral translations
+  share the identity span path pixel-exactly.
+
+## 3. Confirmed problems (evidence-linked)
+
+### P1. Two full-tree hash traversals per frame, unconditional
+`Frame::render` computes `layout_hash()` and `paint_hash()`
+(recursive walks over every node, `core/view.rs:838/1756`)
+plus bounds-based damage — three O(n) traversals before the
+reuse check can even succeed. The bench's reused-frame cost
+(0.037 ms median for a 33-command scene) scales with tree
+size, not with change size. Candidate: one combined
+traversal, or memoized hashes for retained subtrees.
+Impact: every frame. Risk: low (hash values are internal;
+must stay collision-equivalent in behavior).
+
+### P2. `View` is 672 bytes per node (structural)
+Measured `size_of`: `View` 672 B, `Content` 168 B,
+`DrawCommand` 144 B. Every root rebuild allocates a fresh
+tree of these plus per-node children vectors and strings.
+Regional builds bound the damage; root-heavy apps pay the
+full churn. Candidate: field-size audit (which inline fields
+dominate; semantics/overlay payloads are `Option` boxes in
+places already). Impact: allocation/memory on rebuild-heavy
+workloads. Risk: medium (core type, wide API surface).
+
+### P3. Paint-key binding invalidates reuse on any geometry change; CPU has no layer-content cache
+R06.1 mechanism, still current: transform/geometry changes
+alter the paint key and force conservative damage, so scroll
+frames execute fully (dashboard card shift raster 3.18 ms).
+GPU retains layer content by hash/size; CPU does not.
+Candidate: research spike on narrower execution planning
+(content identity + local geometry vs screen position),
+gated on subpixel/backdrop correctness analysis. Impact:
+high on scroll. Risk: high — do not rush.
+
+### P4. Fast-path eligibility stops at rects/rounded-rects
+Circles, strokes and arbitrary paths always tessellate, even
+when integral and axis-aligned. Each primitive needs its own
+equivalence proof (R06.2 pattern) before widening. Impact:
+custom-paint-heavy scenes. Risk: medium per primitive.
+
+### P5. GPU backend is a 8,972-line monolith
+`backend/gpu/mod.rs` concentrates submission, resources,
+glyphs, layers and presentation; `vulkan/pipeline.rs` adds
+2,356 more. This is an ownership/comprehension risk, not a
+measured perf defect. Candidate: responsibility split with
+zero behavior change, only when touching those areas anyway.
+
+### P6. Layout-cache restore cost is unmeasured
+Hits/misses are counted (35/51 on the bench scene), but
+restore still materializes skeletons (`layout_cache.rs`
+detached-skeleton accounting). No bottleneck is claimed;
+measure restore cost per hit before proposing changes.
+
+### P7. Typography capability gaps (not perf)
+GSUB ligature subset only (no GPOS positioning/marks), no
+bidi/RTL, no Arabic/Indic shaping, no color glyphs, glyf-only
+fonts. These are missing capabilities with their own
+increments (§5), not refactoring targets.
+
+### P8. Synchronous clipboard providers on the dispatch thread
+Bounded by design (X11 conversion ≤250 ms on paste; Android
+JNI hop inline on the main thread in the normal path), but
+they are synchronous platform calls inside editing dispatch.
+No bottleneck demonstrated (user-initiated, rare); keep the
+bounds and revisit only with evidence.
+
+## 4. Workload matrix (existing fixtures only)
+
+| ID | Workload | Existing fixture | KPA-II.0 evidence |
+|---|---|---|---|
+| W01 | Minimal static | gallery screens, bench scene | bench cold 5.2–10.4 ms by resolution |
+| W02 | Retained unchanged frame | pipeline_bench repeats | reuse: 0.037 ms median, raster 0 |
+| W03 | Localized reactive update | dashboard localized; R06 E3 | raster 38 µs (partial) |
+| W04 | Virtualized scrolling | dashboard integrated harness | scroll P50/P95 below |
+| W05 | Transformed CustomPaint | translation fixture (m082_measure) | 5.16 → 0.40 ms raster (R06.2) |
+| W06 | Vector editor | examples `editor-vectorial` (not run; untouched) | bench vector scenarios |
+| W07 | Text-heavy | typography suites + glyph bench | warm glyphs 0.016 ms (GPU bench) |
+| W08 | Animated dashboard | m082_measure harness (M08.2 numbers preserved) | not re-run this increment |
+| W09 | Nested overlays | overlays suite | green in regression suites |
+| W10 | Resize/density | R06.1 E7/E8 | density raster 2.58 ms; viewport 1.68 ms |
+| W11 | GPU resource-heavy | pipeline_bench GPU section | rects A/B readback split |
+| W12 | Resource churn | `gpu_sustained_churn_stays_bounded` | green (Vulkan executed) |
+| W13 | Professional dashboard | integrated harness | table in §6 |
+
+## 5. Typography and multimedia (separate capabilities)
+
+Typography architecture is sound at its boundaries (discovery
+→ parse cache → segmented layout → shaping subset → glyph
+cache → backend upload/raster). Missing capabilities are
+additive modules behind those boundaries: bidi algorithm,
+Arabic/Indic shaping, GPOS/mark positioning, color-glyph
+tables, CFF/TTC/variable support. Each needs its own
+specification data (Unicode/OpenType) and tests; none is a
+refactoring side-effect.
+
+Multimedia (decode/audio/video/streaming) does not exist in
+the framework core today. Any future work must first evaluate
+native OS codecs per platform vs own demux/decode boundaries;
+no external codec dependency is authorized by KPA-II.0, and
+applications remain free to use third-party crates (the
+zero-dependency rule binds the framework core only).
+
+## 6. Reproducible baseline (this machine, HEAD `bf9524e`)
+
+Hardware: AMD Ryzen 5 7520U, Linux x86_64, release profile.
+Toolchain: default rustc 1.100.1 (both baseline runs below);
+MSRV 1.88 is a correctness gate, not the measurement tool.
+
+pipeline_bench (CPU): checksums PASS (gate). Cold first
+renders 5.24/6.69/9.06/10.40 ms at 640×420…2560×1440;
+reused-frame median ≈0.037 ms at all resolutions;
+incremental layout 0.009 ms cached vs 0.023 ms reference.
+
+Dashboard `integrated_metrics_10k` (single run, isolated
+copy of the unmodified examples source): construction
+25.1 ms, warm 1.73 ms, scroll P50 8.42 ms / P95 9.00 ms,
+localized 8.10 ms, search 5.99 ms, sorting 15.2 ms,
+idle 1.45 ms, RSS 31.4 MB, materialized 5 (1 after search).
+Historical M09.5 medians remain the comparison dataset;
+single-run variance on this machine is ±20 % class, so no
+improvement/regression is claimed from one run.
+
+GPU (offscreen bench, preserved from M10.1): 1000 rects
+@1280×720 — 1.04 ms without readback vs 4.58 ms with;
+never summed with asynchronous GPU execution timestamps.
+
+## 7. Capability criteria for the 9.0–9.5 objective
+
+Measurable definitions (no percentages without these):
+
+| Area | Criterion examples |
+|---|---|
+| Runtime | Localized update cost independent of tree size (regional raster < 0.1 ms on reference fixture); identical-frame reuse cost O(1)-ish after P1 |
+| Layout | Cached-measure median ≤ 25 % of reference on bench scene; restore cost measured per hit |
+| Graphics CPU | Primitive fast-path coverage list with pixel-equivalence tests per primitive; scroll-shift raster of the reference card < 1.0 ms (aspirational, from 3.18 ms) |
+| Graphics GPU | Offscreen no-readback frame ≤ CPU wall on reference scenes; retained-layer hit rate reported on scroll workloads |
+| Typography | UAX #29 + line-break suites green; bidi/RTL shaping per Unicode conformance samples (future capability) |
+| Design system | Component contract suites green (existing) |
+| Navigation/animation | M08 contracts green; transform-only frames execute partial plans |
+| Developer tools | Inspector/profiler/runtime snapshot non-interference tests green (existing) |
+| Platforms | Physical acceptance matrix rows green per OS (M10 track) |
+| Accessibility | A11Y-01/02/03 closed with device/bridge evidence |
+| Multimedia | Explicit absent-or-present declaration per capability; no silent gaps |
+
+Advanced aspirational dashboard targets (research objectives,
+not gates): construction 15 ms, warm 1.2 ms, scroll P95
+5.0 ms, localized 2.0 ms, search 3.5 ms, sorting 10.0 ms,
+idle 0.8 ms. Application-owned data processing is measured
+and optimized separately; framework targets never disguise
+application cost.
+
+## 8. Ranked refactoring candidates
+
+1. **Single-pass frame fingerprint** (P1): merge layout+paint
+   hash traversals; measurable on reuse-heavy workloads;
+   low risk. → KPA-II.1 first slice.
+2. **Layout-cache restore measurement** (P6): evidence only,
+   then decide. → KPA-II.2 opener.
+3. **Per-primitive fast-path widening** (P4): circles first
+   (span-fill equivalence like R06.2), each with golden
+   equivalence. → KPA-II.5 slices.
+4. **Execution-planning research** (P3): content-identity
+   reuse below frame granularity; spike with correctness
+   analysis (subpixel, backdrop, clips). → KPA-II.4 research.
+5. **`View` size audit** (P2): field-by-field; only with
+   allocation measurements on rebuild-heavy fixtures.
+   → KPA-II.7.
+6. **GPU monolith split** (P5): mechanical, only when areas
+   are touched. → KPA-II.6 hygiene.
+
+## 9. Recommended KPA-II sequence
+
+KPA-II.0 audit (this document) → II.1 runtime/invalidation
+(P1 first) → II.2 layout (restore measurement) → II.3
+typography architecture (capability design doc, no
+implementation bundle) → II.4 DisplayList/compositor
+(P3 spike) → II.5 CPU graphics (P4 slices) → II.6 Vulkan
+(P5 split + sync audit) → II.7 memory/resources (P2) →
+II.8 integrated execution (animation/damage interplay) →
+II.9 integrated acceptance (dashboard A/B + workload matrix
+re-run). Typography capabilities (bidi, shaping, color
+fonts) and multimedia remain separate capability tracks
+after their engine boundaries exist; M10 platform work
+continues independently.
