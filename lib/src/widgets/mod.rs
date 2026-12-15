@@ -142,7 +142,10 @@ pub fn text(value: impl Into<String>, style: TextStyle, color: Color) -> View {
 
 mod align;
 pub mod inspector;
-pub use inspector::{InspectorConstraints, InspectorNode, InspectorSnapshot, InspectorTransform};
+pub use inspector::{
+    InspectorConstraints, InspectorNode, InspectorSnapshot, InspectorTransform, RegionCount,
+    RuntimeSnapshot, ScopeCount,
+};
 mod animation;
 mod checkbox;
 mod appbar;

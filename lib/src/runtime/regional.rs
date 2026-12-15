@@ -428,6 +428,7 @@ impl<A: Application> Runtime<A> {
         ctx.set_focused_snapshot(shared.focused.clone());
         ctx.set_inspector_snapshot_cache(self.last_inspector_snapshot.clone());
         ctx.set_overflow_reports(self.frame.overflow_reports().to_vec());
+        ctx.set_runtime_snapshot_cache(self.last_runtime_snapshot.clone());
         ctx.set_pointer_snapshot(
             shared.hovered,
             shared.pressed,
@@ -675,6 +676,10 @@ impl<A: Application> Runtime<A> {
             self.frame.set_inspector_enabled(enabled);
         }
         self.refresh_inspector_snapshot();
+        if let Some(enabled) = outcome.runtime_inspection_enabled {
+            self.runtime_inspection_enabled = enabled;
+        }
+        self.refresh_runtime_snapshot();
         Ok(elapsed)
     }
 }

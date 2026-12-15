@@ -19,7 +19,7 @@
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use crate::widgets::Signal;
@@ -117,6 +117,8 @@ struct PoolState {
     available: Condvar,
     shutdown: AtomicBool,
     started: Mutex<usize>,
+    /// Workers currently executing a job (M09.4).
+    running: AtomicUsize,
 }
 
 /// Maximum concurrent worker threads (RT-07): spawns beyond
@@ -151,8 +153,26 @@ fn pool_worker(pool: Arc<PoolState>) {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         };
+        pool.running.fetch_add(1, Ordering::SeqCst);
         job();
+        pool.running.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// Read-only task accounting (M09.4): exact counters and
+/// queue gauges, never payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCounts {
+    /// Jobs admitted to the pool (lifetime).
+    pub submitted: u64,
+    /// Completions delivered to sinks (lifetime).
+    pub delivered: u64,
+    /// Workers executing right now.
+    pub running: usize,
+    /// Jobs waiting for a worker (exact queue depth).
+    pub queued_jobs: usize,
+    /// Completions awaiting UI delivery (exact depth).
+    pub pending_deliveries: usize,
 }
 
 struct HubInner {
@@ -163,6 +183,10 @@ struct HubInner {
     controls: Mutex<HashMap<u64, Arc<Control>>>,
     generations: Mutex<HashMap<usize, u64>>,
     next_generation: AtomicU64,
+    /// Admitted (queued) submissions (M09.4).
+    submitted: AtomicU64,
+    /// Completions delivered to sinks (M09.4).
+    delivered_total: AtomicU64,
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     next_id: AtomicU64,
     pool: Arc<PoolState>,
@@ -300,6 +324,8 @@ impl TaskHub {
                 controls: Mutex::new(HashMap::new()),
                 generations: Mutex::new(HashMap::new()),
                 next_generation: AtomicU64::new(1),
+            submitted: AtomicU64::new(0),
+            delivered_total: AtomicU64::new(0),
                 wake: Mutex::new(None),
                 next_id: AtomicU64::new(1),
                 pool: Arc::new(PoolState {
@@ -307,6 +333,7 @@ impl TaskHub {
                     available: Condvar::new(),
                     shutdown: AtomicBool::new(false),
                     started: Mutex::new(0),
+                    running: AtomicUsize::new(0),
                 }),
                 accepting: AtomicBool::new(true),
             }),
@@ -428,6 +455,29 @@ impl TaskHub {
         }
     }
 
+    /// Read-only accounting snapshot (M09.4): counters
+    /// and queue depths; never consumes queued work.
+    pub fn task_counts(&self) -> TaskCounts {
+        TaskCounts {
+            submitted: self.inner.submitted.load(Ordering::SeqCst),
+            delivered: self.inner.delivered_total.load(Ordering::SeqCst),
+            running: self.inner.pool.running.load(Ordering::SeqCst),
+            queued_jobs: self
+                .inner
+                .pool
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+            pending_deliveries: self
+                .inner
+                .queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+        }
+    }
+
     /// Drains the completion queue, invoking each live sink
     /// once. Called by the Runtime on the UI thread at tick,
     /// flush and dispatch boundaries. Returns how many
@@ -480,6 +530,9 @@ impl TaskHub {
                 let _ = catch_unwind(AssertUnwindSafe(|| sink(completion)));
                 delivered += 1;
             }
+            self.inner
+                .delivered_total
+                .fetch_add(1, Ordering::SeqCst);
             // No sink: cancelled or superseded before the
             // worker finished — dropped as stale.
         }
@@ -585,6 +638,7 @@ impl TaskHub {
                 Some("too many pending tasks".to_string())
             } else {
                 jobs.push_back(job);
+                self.inner.submitted.fetch_add(1, Ordering::SeqCst);
                 None
             }
         };

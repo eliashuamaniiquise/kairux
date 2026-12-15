@@ -122,6 +122,8 @@ impl std::error::Error for StateError {}
 #[derive(Default)]
 pub struct StateStore {
     entries: HashMap<WidgetKey, Box<dyn Any>>,
+    /// Entries dropped by GC retention (M09.4).
+    gc_reclaimed_total: u64,
     events: component::EventAllocator,
     /// Monotonic per-key detector incarnation counter (M05.3 §20):
     /// never reused, so a reinserted detector cannot inherit a
@@ -169,12 +171,34 @@ impl StateStore {
         present: &HashSet<WidgetKey>,
         scope_suffixes: &[String],
     ) {
+        let before = self.entries.len();
         self.entries.retain(|key, _| {
             present.contains(key)
                 || scope_suffixes
                     .iter()
                     .any(|suffix| key.scope().ends_with(suffix.as_str()))
         });
+        self.gc_reclaimed_total = self
+            .gc_reclaimed_total
+            .saturating_add((before - self.entries.len()) as u64);
+    }
+
+    /// Cumulative entries dropped by GC retention (M09.4).
+    pub(crate) fn gc_reclaimed_total(&self) -> u64 {
+        self.gc_reclaimed_total
+    }
+
+    /// Entry counts grouped by widget scope, sorted by
+    /// scope (M09.4). Keys only — payloads never read.
+    pub(crate) fn scope_entry_counts(&self) -> Vec<(String, usize)> {
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for key in self.entries.keys() {
+            *counts.entry(key.scope()).or_default() += 1;
+        }
+        let mut scopes: Vec<(String, usize)> =
+            counts.into_iter().map(|(scope, n)| (scope.to_string(), n)).collect();
+        scopes.sort_by(|a, b| a.0.cmp(&b.0));
+        scopes
     }
 
     pub(crate) fn rollback_insertions(&mut self, keys: Vec<WidgetKey>) {
@@ -258,6 +282,8 @@ pub(crate) struct BuildOutcome {
     pub(crate) focus_requests: Vec<WidgetKey>,
     /// Inspector enable claim from this build (M09.2).
     pub(crate) inspector_enabled: Option<bool>,
+    /// Runtime-inspection enable claim (M09.4).
+    pub(crate) runtime_inspection_enabled: Option<bool>,
     pub(crate) inserted: Vec<WidgetKey>,
     pub(crate) bindings: Vec<ButtonBinding>,
     pub(crate) pointer_bindings: Vec<PointerBinding>,
@@ -975,6 +1001,10 @@ pub struct BuildContext<'store> {
     focus_requests: Vec<WidgetKey>,
     /// Inspector enable claim for this build (M09.2).
     inspector_claim: Option<bool>,
+    /// Runtime-inspection enable claim (M09.4).
+    runtime_inspection_claim: Option<bool>,
+    /// Last runtime snapshot installed for this build.
+    runtime_snapshot: Option<std::sync::Arc<crate::widgets::RuntimeSnapshot>>,
     /// Last converted inspector snapshot installed for
     /// this build (M09.2).
     inspector_snapshot: Option<std::sync::Arc<crate::widgets::InspectorSnapshot>>,
@@ -1103,6 +1133,8 @@ impl<'store> BuildContext<'store> {
             retained_scope_suffixes: Vec::new(),
             focus_requests: Vec::new(),
             inspector_claim: None,
+            runtime_inspection_claim: None,
+            runtime_snapshot: None,
             inspector_snapshot: None,
             overflow_reports: Vec::new(),
             staged: HashMap::new(),
@@ -1324,6 +1356,26 @@ impl<'store> BuildContext<'store> {
 
     pub(crate) fn set_overflow_reports(&mut self, reports: Vec<crate::OverflowReport>) {
         self.overflow_reports = reports;
+    }
+
+    /// Claims runtime-inspection refresh for this build
+    /// (M09.4): the Runtime converts a fresh snapshot at
+    /// commit when enabled and caches it for the next build.
+    pub fn set_runtime_inspection_enabled(&mut self, enabled: bool) {
+        self.runtime_inspection_claim = Some(enabled);
+    }
+
+    /// Last converted runtime snapshot, if inspection ran
+    /// on an applied build (M09.4).
+    pub fn runtime_snapshot(&self) -> Option<&crate::widgets::RuntimeSnapshot> {
+        self.runtime_snapshot.as_deref()
+    }
+
+    pub(crate) fn set_runtime_snapshot_cache(
+        &mut self,
+        snapshot: Option<std::sync::Arc<crate::widgets::RuntimeSnapshot>>,
+    ) {
+        self.runtime_snapshot = snapshot;
     }
 
     /// Retains a key without claiming it. Virtual lists use this for visited rows
@@ -2265,6 +2317,7 @@ impl<'store> BuildContext<'store> {
             retention_scope_suffixes: std::mem::take(&mut self.retained_scope_suffixes),
             focus_requests: std::mem::take(&mut self.focus_requests),
             inspector_enabled: self.inspector_claim,
+            runtime_inspection_enabled: self.runtime_inspection_claim,
             inserted,
             bindings: std::mem::take(&mut self.bindings),
             pointer_bindings: std::mem::take(&mut self.pointer_bindings),

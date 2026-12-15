@@ -102,6 +102,7 @@ pub use widgets::{
     FormValidator, ValidationTiming, max_length_validator, min_length_validator,
     required_validator, sanitize, sanitize_for_mode, sanitize_multiline,
     DiagnosticsInfo, InspectorConstraints, InspectorNode, InspectorSnapshot, InspectorTransform,
+    RegionCount, RuntimeSnapshot, ScopeCount,
     StateStore,
     ToggleParts,
     VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget, WidgetKey, Wrap,

@@ -17,14 +17,30 @@ pub(super) fn fmt_opt_ms(value: Option<f64>, unavailable: &str) -> String {
 }
 use crate::View;
 use crate::material::MaterialTheme;
-use crate::widgets::{BuildContext, Column, Text};
+use crate::widgets::{BuildContext, Button, Column, Text, WidgetKey};
+use crate::ButtonId;
+
+#[derive(Default)]
+struct RuntimeDiagState {
+    on: bool,
+}
 
 /// Pantalla de diagnóstico: solo métricas reales del Runtime
 /// de esta construcción (ver `DiagnosticsInfo`). Sin FPS
 /// inventados ni refresco permanente: los valores se capturan
 /// al construir la raíz (navegar o tocar un botón reconstruye).
-pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext) -> View {
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let _ = app;
+    let runtime_key = WidgetKey::new("gallery-diag", "runtime");
+    let runtime_on = ctx
+        .state::<RuntimeDiagState>(&runtime_key, RuntimeDiagState::default)
+        .on;
+    ctx.bind_button(ButtonId(1901), runtime_key.clone(), |state: &mut RuntimeDiagState| {
+        state.on = !state.on;
+        true
+    });
+    ctx.set_runtime_inspection_enabled(runtime_on);
+    let runtime_snapshot = ctx.runtime_snapshot().cloned();
     let d = ctx.diagnostics();
     let row = |label: &str, value: String| {
         Text::new(format!("{label}: {value}"))
@@ -218,9 +234,63 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Filas virtualizadas construidas (último build)", d.virtualized_items_constructed.to_string()))
                 .child(row("Foco actual", d.focused_widget.clone().unwrap_or_else(|| "—".to_string()))),
         ))
+        .child(section(
+            theme,
+            "Runtime y memoria (snapshot)",
+            "Contabilidad de solo lectura del Runtime (M09.4): conteos exactos del registro y tamaños registrados; las estimaciones se marcan como tales. Sin payloads ni claves crudas.",
+            {
+                let mut column = Column::new().spacing(4);
+                column = column.child(
+                    Button::new(if runtime_on {
+                        "Runtime/Memory snapshot: ON"
+                    } else {
+                        "Runtime/Memory snapshot: OFF"
+                    })
+                    .id(ButtonId(1901)),
+                );
+                match &runtime_snapshot {
+                    Some(snap) => {
+                        column = column
+                            .child(row("Estados retenidos", snap.state_entries.to_string()))
+                            .child(row("Reclamados por GC (sesión)", snap.gc_reclaimed_total.to_string()))
+                            .child(row("Scopes (id local: entradas)", snap.scopes.iter().take(6).map(|s| format!("#{}:{}", s.scope_id, s.entries)).collect::<Vec<_>>().join(", ")))
+                            .child(row("Reclamados en raíz", snap.root_claimed_entries.to_string()))
+                            .child(row("Regiones retenidas", format!("{} ({})", snap.retained_regions.len(), snap.retained_regions.iter().take(6).map(|r| format!("#{}:{}/{}/{}", r.region_id, r.claimed, r.callbacks, r.animations)).collect::<Vec<_>>().join(", "))))
+                            .child(row("Suscripciones (total/regionales)", format!("{}/{}", snap.subscriptions_total, snap.subscriptions_regional)))
+                            .child(row("Animaciones (total/activas)", format!("{}/{} (scheduler {})", snap.animations_total, snap.animations_active, if snap.scheduler_animation_active { "activo" } else { "inactivo" })))
+                            .child(row("Scroll (controladores/actividades)", format!("{}/{}", snap.scroll_controllers, snap.scroll_activities_active)))
+                            .child(row("Gestos (detectores/bindings/contactos)", format!("{}/{}/{}", snap.gesture_detectors, snap.gesture_bindings, snap.pointer_contacts)))
+                            .child(row("Foco (destinos/presente)", format!("{}/{}", snap.focus_destinations, if snap.focused_present { "sí" } else { "no" })))
+                            .child(row("Tareas (enviadas/entregadas)", format!("{}/{}", snap.tasks_submitted, snap.tasks_delivered)))
+                            .child(row("Tareas (corriendo/en cola/pendientes)", format!("{}/{}/{}", snap.tasks_running, snap.tasks_queued, snap.tasks_pending_delivery)))
+                            .child(row("Rutas preservadas (offstage)", snap.preserved_route_entries.to_string()))
+                            .child(row("Memoria glifos (exacto registrado)", format!("{} B", snap.glyph_cache_bytes)))
+                            .child(row("Framebuffer (estimado)", format!("{} B", snap.framebuffer_bytes_estimate)))
+                            .child(row("Comandos retenidos (estimado)", format!("{} B", snap.retained_commands_bytes_estimate)))
+                            .child(row("DisplayList capacidad", format!("{} B", snap.display_list_capacity_bytes)))
+                            .child(row("Superficies intermedias (actual)", format!("{} B", snap.intermediate_bytes)))
+                            .child(row("GPU retenida/pico (contabilidad backend)", format!("{} B / {} B", snap.gpu_memory_bytes, snap.gpu_memory_peak_bytes)));
+                    }
+                    None => {
+                        column = column.child(wrapped_text_hint(
+                            theme,
+                            "Sin snapshot todavía: activa y reconstruye (el siguiente frame lo captura).",
+                        ));
+                    }
+                }
+                column.build()
+            },
+        ))
         .child(
             Text::new("Navega o toca un botón para reconstruir y refrescar estos valores.")
                 .wrap(crate::TextWrap::Word),
         )
+        .build()
+}
+
+fn wrapped_text_hint(theme: &MaterialTheme, text: &str) -> View {
+    Text::new(text.to_string())
+        .color(theme.colors.on_surface_variant)
+        .wrap(crate::TextWrap::Word)
         .build()
 }

@@ -784,3 +784,71 @@ fn measure_history_summary() {
         "MEASURE history-summary cached_export_200={cached_export:?} simulated_recompute_200={simulated_recompute:?}"
     );
 }
+
+// --- Runtime snapshot cost (M09.4) ---------------------------------------------
+
+struct CountMeasureApp {
+    count: usize,
+    drop_half: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Application for CountMeasureApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let limit = if self.drop_half.load(std::sync::atomic::Ordering::SeqCst) {
+            self.count / 2
+        } else {
+            self.count
+        };
+        for i in 0..limit {
+            let key = WidgetKey::new("bench", format!("k{i}"));
+            let _ = ctx.state::<u32>(&key, || 0);
+        }
+        Text::new("Counts")
+            .color(theme.colors.on_surface)
+            .build()
+    }
+}
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_runtime_snapshot() {
+    for count in [100usize, 1_000, 10_000] {
+        let drop_half = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut runtime = Runtime::new(
+            config(),
+            CountMeasureApp {
+                count,
+                drop_half: drop_half.clone(),
+            },
+        )
+        .unwrap();
+        runtime.render().unwrap();
+        let snap = runtime.runtime_snapshot();
+        // Conversion cost: 50 on-demand snapshots averaged.
+        let started = Instant::now();
+        for _ in 0..50 {
+            let _ = runtime.runtime_snapshot();
+        }
+        let convert_avg = started.elapsed() / 50;
+        let rss_before = rss_kb_measure();
+        drop_half.store(true, std::sync::atomic::Ordering::SeqCst);
+        runtime.invalidate();
+        runtime.flush().unwrap();
+        runtime.render().unwrap();
+        let after = runtime.runtime_snapshot();
+        eprintln!(
+            "MEASURE runtime-snapshot entries={count} convert_avg={convert_avg:?} entries_before={} entries_after_drop={} reclaimed={} rss_before={:?} rss_after={:?}",
+            snap.state_entries,
+            after.state_entries,
+            after.gc_reclaimed_total,
+            rss_before,
+            rss_kb_measure(),
+        );
+    }
+}

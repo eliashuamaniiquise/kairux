@@ -418,6 +418,9 @@ pub struct Runtime<A: Application> {
     route_retention_suffixes: Vec<String>,
     /// Last converted inspector snapshot (M09.2).
     last_inspector_snapshot: Option<std::sync::Arc<crate::widgets::InspectorSnapshot>>,
+    /// Runtime-inspection enablement + cache (M09.4).
+    runtime_inspection_enabled: bool,
+    last_runtime_snapshot: Option<std::sync::Arc<crate::widgets::RuntimeSnapshot>>,
     /// Retained regions whose claimed animations changed
     /// on the last tick (M08.2): consumed by the regional
     /// planner as explicit rebuild targets when no
@@ -635,6 +638,8 @@ struct BuildShared {
     inspector_snapshot: Option<std::sync::Arc<crate::widgets::InspectorSnapshot>>,
     /// Previous frame overflow reports for builds.
     overflow_reports: Vec<crate::OverflowReport>,
+    /// Last runtime snapshot for build contexts (M09.4).
+    runtime_snapshot: Option<std::sync::Arc<crate::widgets::RuntimeSnapshot>>,
 }
 
 fn build_with_store<A: Application>(
@@ -657,6 +662,7 @@ fn build_with_store<A: Application>(
     ctx.set_focused_snapshot(shared.focused.clone());
     ctx.set_inspector_snapshot_cache(shared.inspector_snapshot.clone());
     ctx.set_overflow_reports(shared.overflow_reports.clone());
+    ctx.set_runtime_snapshot_cache(shared.runtime_snapshot.clone());
     ctx.set_pointer_snapshot(
         shared.hovered,
         shared.pressed,
@@ -1236,6 +1242,122 @@ impl<A: Application> Runtime<A> {
         viewport
     }
 
+    /// Enables runtime-inspection caching for builds
+    /// (M09.4): while enabled, each commit converts a
+    /// fresh snapshot for `BuildContext::runtime_snapshot`.
+    /// Direct `runtime_snapshot()` calls always convert
+    /// on demand regardless of this flag.
+    pub fn set_runtime_inspection_enabled(&mut self, enabled: bool) {
+        self.runtime_inspection_enabled = enabled;
+        self.refresh_runtime_snapshot();
+    }
+
+    /// On-demand runtime/memory accounting snapshot
+    /// (M09.4): converted from live registries on each
+    /// call; never retains payloads or raw keys.
+    pub fn runtime_snapshot(&self) -> crate::widgets::RuntimeSnapshot {
+        self.build_runtime_snapshot()
+    }
+
+    fn refresh_runtime_snapshot(&mut self) {
+        if self.runtime_inspection_enabled {
+            self.last_runtime_snapshot =
+                Some(std::sync::Arc::new(self.build_runtime_snapshot()));
+        } else {
+            self.last_runtime_snapshot = None;
+        }
+    }
+
+    fn build_runtime_snapshot(&self) -> crate::widgets::RuntimeSnapshot {
+        use crate::widgets::{RegionCount, RuntimeSnapshot, ScopeCount};
+        let raw_scopes = self.store.scope_entry_counts();
+        let scopes_truncated = raw_scopes.len() > crate::widgets::inspector::RUNTIME_SNAPSHOT_SCOPE_CAP;
+        let scopes: Vec<ScopeCount> = raw_scopes
+            .iter()
+            .take(crate::widgets::inspector::RUNTIME_SNAPSHOT_SCOPE_CAP)
+            .enumerate()
+            .map(|(index, (_, entries))| ScopeCount {
+                scope_id: index as u32,
+                entries: *entries,
+            })
+            .collect();
+        let mut region_keys: Vec<WidgetKey> = self.retained_regions.keys().cloned().collect();
+        region_keys.sort_by(|a, b| {
+            a.scope()
+                .cmp(b.scope())
+                .then_with(|| a.name().cmp(b.name()))
+        });
+        let retained_regions: Vec<RegionCount> = region_keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let region = &self.retained_regions[key];
+                RegionCount {
+                    region_id: index as u32,
+                    claimed: region.claimed.len(),
+                    callbacks: region.callback_sites.len(),
+                    animations: region.animation_keys.len(),
+                }
+            })
+            .collect();
+        let preserved_route_entries = self
+            .route_retention_suffixes
+            .iter()
+            .filter_map(|suffix| {
+                suffix
+                    .strip_prefix("#route/")
+                    .and_then(|rest| rest.strip_suffix('/'))
+                    .and_then(|id| id.parse::<u64>().ok())
+            })
+            .collect::<std::collections::HashSet<u64>>()
+            .len();
+        let stats = self.frame.frame_stats();
+        let glyph = self.frame.typography().cache_stats();
+        let (phys_w, phys_h) = self.frame.pixel_dimensions();
+        let tasks = self.hub.task_counts();
+        RuntimeSnapshot {
+            state_entries: self.store.len(),
+            scopes,
+            scopes_truncated,
+            root_claimed_entries: self.root_claimed.len(),
+            retained_regions,
+            subscriptions_total: self.signal_subscriptions.len(),
+            subscriptions_regional: self
+                .signal_subscriptions
+                .iter()
+                .filter(|subscription| subscription.owner.is_some())
+                .count(),
+            animations_total: self.animation_registry.len(),
+            animations_active: self
+                .animation_registry
+                .values()
+                .filter(|controller| controller.is_active())
+                .count(),
+            scheduler_animation_active: self.scheduler.animation_active(),
+            scroll_controllers: self.scroll_controllers.len(),
+            scroll_activities_active: self.scroll_activities.len(),
+            gesture_detectors: self.detectors.len(),
+            gesture_bindings: self.gesture_bindings.len(),
+            pointer_contacts: self.sequences.len(),
+            focus_destinations: self.focus.destinations().len(),
+            focused_present: self.focus.focused().is_some(),
+            tasks_submitted: tasks.submitted,
+            tasks_delivered: tasks.delivered,
+            tasks_running: tasks.running,
+            tasks_queued: tasks.queued_jobs,
+            tasks_pending_delivery: tasks.pending_deliveries,
+            preserved_route_entries,
+            gc_reclaimed_total: self.store.gc_reclaimed_total(),
+            glyph_cache_bytes: glyph.used_bytes,
+            framebuffer_bytes_estimate: phys_w.saturating_mul(phys_h).saturating_mul(3),
+            retained_commands_bytes_estimate: stats.retained_bytes,
+            display_list_capacity_bytes: stats.display_list_bytes,
+            intermediate_bytes: stats.intermediate_bytes,
+            gpu_memory_bytes: stats.gpu_memory_bytes,
+            gpu_memory_peak_bytes: self.frame.gpu_info().memory_peak_bytes,
+        }
+    }
+
     /// Enables inspector capture for subsequent frames
     /// (M09.2; capture runs in debug builds only).
     pub fn set_inspector_enabled(&mut self, enabled: bool) {
@@ -1576,6 +1698,7 @@ impl<A: Application> Runtime<A> {
                     focused,
                     inspector_snapshot: self.last_inspector_snapshot.clone(),
                     overflow_reports: self.frame.overflow_reports().to_vec(),
+                    runtime_snapshot: self.last_runtime_snapshot.clone(),
                 }
             );
             self.last_build_duration = build_started.elapsed();
@@ -1711,6 +1834,7 @@ impl<A: Application> Runtime<A> {
         let (retained_paths, _) = self.root.retained_paths();
         let retention_suffixes = outcome.retention_scope_suffixes.clone();
         let inspector_enabled = outcome.inspector_enabled;
+        let runtime_inspection_enabled = outcome.runtime_inspection_enabled;
         let focus_requests = outcome.focus_requests.clone();
         store.retain_present(&outcome.retained, &retention_suffixes);
         store.commit_events(outcome.events);
@@ -1764,6 +1888,10 @@ impl<A: Application> Runtime<A> {
             self.frame.set_inspector_enabled(enabled);
         }
         self.refresh_inspector_snapshot();
+        if let Some(enabled) = runtime_inspection_enabled {
+            self.runtime_inspection_enabled = enabled;
+        }
+        self.refresh_runtime_snapshot();
         self.builder_constraints = staged_constraints;
         self.builder_unconverged_warned = staged_unconverged_warned;
         self.store = store;

@@ -280,6 +280,7 @@ impl<A: Application> Runtime<A> {
             focused: None,
             inspector_snapshot: None,
             overflow_reports: Vec::new(),
+            runtime_snapshot: None,
         };
         let mut built = build_with_store(
             &application,
@@ -385,6 +386,8 @@ impl<A: Application> Runtime<A> {
             retained_regions,
             route_retention_suffixes,
             last_inspector_snapshot: None,
+            runtime_inspection_enabled: false,
+            last_runtime_snapshot: None,
             pending_animation_regions: Vec::new(),
             retained_paths,
             dependency_owners,
@@ -475,6 +478,10 @@ impl<A: Application> Runtime<A> {
             runtime.frame.set_inspector_enabled(enabled);
         }
         runtime.refresh_inspector_snapshot();
+        if let Some(enabled) = outcome.runtime_inspection_enabled {
+            runtime.runtime_inspection_enabled = enabled;
+        }
+        runtime.refresh_runtime_snapshot();
         Ok(runtime)
     }
 

@@ -341,3 +341,89 @@ pub(crate) fn presented_aabb(
     let max_y = corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
     (min_x, min_y, max_x - min_x, max_y - min_y)
 }
+
+/// Entries grouped by widget scope, identified by a
+/// snapshot-local ordinal (scope strings themselves are
+/// never exposed: they can carry application data).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeCount {
+    pub scope_id: u32,
+    pub entries: usize,
+}
+
+/// One retained region's claim accounting, by local id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionCount {
+    pub region_id: u32,
+    pub claimed: usize,
+    pub callbacks: usize,
+    pub animations: usize,
+}
+
+/// Read-only runtime/memory accounting snapshot
+/// (M09.4). Counts are exact where the Runtime owns the
+/// ledger; byte fields are classified per-field in the
+/// docs — estimates are never presented as exact
+/// allocations, and no total is computed across
+/// overlapping categories. Application-owned data
+/// (Navigator entries, signal values, task payloads,
+/// widget keys) is never included.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeSnapshot {
+    /// StateStore entries currently retained.
+    pub state_entries: usize,
+    /// Entries per scope (local ids, sorted by scope).
+    pub scopes: Vec<ScopeCount>,
+    /// True when the scope list hit its cap.
+    pub scopes_truncated: bool,
+    /// Entries claimed outside any retained region.
+    pub root_claimed_entries: usize,
+    /// Retained regions with their claim accounting.
+    pub retained_regions: Vec<RegionCount>,
+    /// Signal subscriptions (total / region-owned).
+    pub subscriptions_total: usize,
+    pub subscriptions_regional: usize,
+    /// Animation registry (total / active).
+    pub animations_total: usize,
+    pub animations_active: usize,
+    /// Scheduler reports an animation deadline pending.
+    pub scheduler_animation_active: bool,
+    /// Registered scroll controllers / active activities.
+    pub scroll_controllers: usize,
+    pub scroll_activities_active: usize,
+    /// Gesture detectors / bindings / live contacts.
+    pub gesture_detectors: usize,
+    pub gesture_bindings: usize,
+    pub pointer_contacts: usize,
+    /// Focus destinations / any focus held.
+    pub focus_destinations: usize,
+    pub focused_present: bool,
+    /// Task hub (exact counters and queue depths).
+    pub tasks_submitted: u64,
+    pub tasks_delivered: u64,
+    pub tasks_running: usize,
+    pub tasks_queued: usize,
+    pub tasks_pending_delivery: usize,
+    /// Distinct preserved route entries currently
+    /// retaining scoped state (M08.5 suffix registry).
+    pub preserved_route_entries: usize,
+    /// StateStore entries dropped by GC retention (lifetime).
+    pub gc_reclaimed_total: u64,
+    /// Glyph cache bytes (exact recorded allocation size).
+    pub glyph_cache_bytes: usize,
+    /// Framebuffer bytes estimate (w*h*3, not an allocation).
+    pub framebuffer_bytes_estimate: usize,
+    /// Retained draw-command bytes (approximate retained size).
+    pub retained_commands_bytes_estimate: usize,
+    /// DisplayList capacity bytes (vec capacity × element size).
+    pub display_list_capacity_bytes: usize,
+    /// Current intermediate surface bytes (recorded gauge).
+    pub intermediate_bytes: usize,
+    /// GPU memory held (backend logical accounting).
+    pub gpu_memory_bytes: usize,
+    /// GPU memory peak (backend logical accounting).
+    pub gpu_memory_peak_bytes: usize,
+}
+
+/// Cap for the scope list in a runtime snapshot.
+pub(crate) const RUNTIME_SNAPSHOT_SCOPE_CAP: usize = 128;
