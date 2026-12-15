@@ -815,6 +815,20 @@ fn memory_lab(
                     "GPU logical memory",
                     format!("{} B", snap.gpu_memory_bytes),
                 ),
+                (
+                    "View structural size (size_of)",
+                    format!(
+                        "{} B (was 672 B before KPA-II.7)",
+                        std::mem::size_of::<crate::View>()
+                    ),
+                ),
+                (
+                    "Materialized inspector nodes",
+                    match ctx.inspector_snapshot() {
+                        Some(inspector) => inspector.nodes.len().to_string(),
+                        None => "unavailable (enable Layout inspector)".to_string(),
+                    },
+                ),
             ] {
                 col = col.child(row(theme, label, value));
             }
