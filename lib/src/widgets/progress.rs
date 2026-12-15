@@ -284,3 +284,45 @@ impl CustomPaint for CirclePaint {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widgets::{DiagnosticsInfo, StateStore};
+
+    fn finish_with(ctx: BuildContext, view: &View) -> usize {
+        ctx.finish(view)
+            .expect("build finishes")
+            .animation_handles
+            .len()
+    }
+
+    #[test]
+    fn determinate_claims_no_animation() {
+        let mut store = StateStore::default();
+        let ctx = BuildContext::new(&mut store);
+        let view = CircularProgress::determinate(0.5).build();
+        assert_eq!(finish_with(ctx, &view), 0);
+    }
+
+    #[test]
+    fn indeterminate_reduced_motion_claims_no_animation() {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        let mut diagnostics = DiagnosticsInfo::default();
+        diagnostics.reduced_motion = true;
+        ctx.set_diagnostics(diagnostics);
+        let view = CircularProgress::indeterminate(WidgetKey::new("test", "spin"))
+            .build_with_context(&mut ctx);
+        assert_eq!(finish_with(ctx, &view), 0);
+    }
+
+    #[test]
+    fn indeterminate_claims_one_controller() {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        let view = CircularProgress::indeterminate(WidgetKey::new("test", "spin"))
+            .build_with_context(&mut ctx);
+        assert_eq!(finish_with(ctx, &view), 1);
+    }
+}

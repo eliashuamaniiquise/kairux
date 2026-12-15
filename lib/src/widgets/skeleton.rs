@@ -93,3 +93,33 @@ impl Widget for Skeleton {
         Skeleton::build(self, ctx)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widgets::{DiagnosticsInfo, StateStore};
+
+    #[test]
+    fn reduced_motion_claims_no_animation() {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        let mut diagnostics = DiagnosticsInfo::default();
+        diagnostics.reduced_motion = true;
+        ctx.set_diagnostics(diagnostics);
+        let view = Skeleton::new(WidgetKey::new("test", "sk")).build(&mut ctx);
+        let outcome = ctx.finish(&view).expect("build finishes");
+        assert!(
+            outcome.animation_handles.is_empty(),
+            "reduced motion renders statically without claiming a controller"
+        );
+    }
+
+    #[test]
+    fn normal_motion_claims_one_pulse_controller() {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        let view = Skeleton::new(WidgetKey::new("test", "sk")).build(&mut ctx);
+        let outcome = ctx.finish(&view).expect("build finishes");
+        assert_eq!(outcome.animation_handles.len(), 1);
+    }
+}
