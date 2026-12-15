@@ -173,9 +173,13 @@ as acceptance references; none begins automatically.
   invalidation.** Single predicate; paint-only ticks
   stop forcing Rebuild (measured against RT-22 staging
   and animation frame counts before/after).
-- **M08.3 — `motion::Transition` removal (API-30).**
-  Migrate keyboard-scroll reveal and the gallery legacy
-  demo; delete the public legacy type.
+- **M08.3 — `motion::Transition` removal (API-30). Done:**
+  migrate keyboard-scroll reveal and the gallery legacy
+  demo; delete the legacy implementation. A `Copy`
+  compatibility adapter over `Curve` remains in
+  `widgets::animation` only for published examples that
+  store the type by value (removal conditioned on their
+  authorized migration).
 - **M08.4 — Gesture-driven transitions.** Scrub helper
   (pan → `seek`, velocity complete/reverse) demonstrated
   as swipe-back in the Gallery; `AnimatedBuilder` /

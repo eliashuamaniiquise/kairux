@@ -177,7 +177,7 @@ register as audited; resolution status lives in the table's Status column.
 | API-27 | Types | P3 | **Fixed in M03** (`e034c05` Length-based setters; SizedBox exact documented exception) | M03 | "None = intrinsic" expressed three ways |
 | API-28 | Public API | P4 | Documented in M01 (spec §9) | M01 | Bool setters vs argless opt-ins mixed |
 | API-29 | Public API | P3 | **Fixed in M01** (`fb485d0` root completed + `debug` tier) | M01 | Diagnostics half in/half out of root facade |
-| API-30 | Legacy | P3 | Confirmed | M08 | `motion::Transition` superseded, still exported/used |
+| API-30 | Legacy | P3 | Resolved in M08.3 | M08.3 | `motion::Transition` superseded, still exported/used |
 | API-31 | Legacy | P3 | Deprecated-by-documentation in M01; attribute/removal M08 | M01 | `state::State<T>` coexists with StateStore system |
 | API-32 | Legacy/tools | P3 | Confirmed | M09 | `live_layout` public dev subsystem, no root items |
 | API-33 | Public API | P3 | Deferred (documented; removal needs M11 launcher renegotiation) | M01 | Demo/example code (`component_gallery`, Counter) in facade |
@@ -1511,14 +1511,14 @@ Fix: root-export `Text`; deprecate fn trio over one cycle.
 Same setter in builders (`modifiers.rs:585-593`); `View` has only `gap()`.
 Fix: add `View::spacing` alias or document deliberate split.
 
-**API-07 — Four transition concepts (P3, resolved vocabulary in M08.1; removal pending API-30/M08.3).**
+**API-07 — Four transition concepts (P3, resolved in M08.1+M08.3).**
 `motion::Transition`, `SwitchTransition`, `NavTransition`, `transition_pair()`.
 M08.1 consolidated the public vocabulary on `SwitchTransition`
 (+ derived `SlideBack`): Navigator operations derive it via
 `Navigator::transition_token`, the overlay host renders the
 same kinds (Scale now scales), and `NavTransition` remains
 the passive record. The legacy `motion::Transition` type
-itself is removed only in M08.3 (API-30).
+itself was removed in M08.3 (API-30; see its entry).
 
 **API-08 — Naming collisions (P4, confirmed, M01).**
 `typography()` fn vs `material::Typography` struct (case-only);
@@ -1685,10 +1685,18 @@ Root exports `GpuInfo` (50+ pub fields) + `LayoutDebugConfig` but not
 but opaque (len/contains pub(crate)); `live_layout` root module with zero
 root items. Fix: tier diagnostics in `advanced`/debug module in M01.
 
-**API-30 — `motion::Transition` legacy (P3, confirmed, M08).**
-Private module, root-exported type (`lib.rs:8,78`); superseded by 07F
-system; still used by gallery + keyboard_scroll (`runtime/keyboard_scroll.rs:69`);
-no `#[deprecated]` anywhere in crate. Fix: deprecate in M08, remove next cycle.
+**API-30 — `motion::Transition` legacy (P3, resolved in M08.3).**
+The `motion` module and its smoothstep implementation are deleted.
+Internal consumers migrated to the authoritative infrastructure:
+keyboard-scroll reveal evaluates `Curve::EaseInOut` directly, and
+the Gallery reveal/Performance Lab drive an app-owned
+`AnimationController` from `GalleryApp::tick`. A minimal `Copy`
+compatibility adapter named `Transition` (easing delegated to
+`Curve`, no second timing engine) remains in `widgets::animation`
+solely so the published examples that store it by value
+(brasa-cine, panel-escolar) keep compiling without unauthorized
+changes to their repository; removal is conditioned on their
+migration under separate authorization.
 
 **API-31 — `state::State<T>` legacy (P3, confirmed, M01).**
 27-line wrapper (`state.rs:2-27`) root-exported; overlaps StateStore

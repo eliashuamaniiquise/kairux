@@ -1580,6 +1580,19 @@ workloads, root path preserved for root-owned claims).
 No scheduler rewrite, no new invalidation system.
 API-30 removal remains M08.3.
 
+M08.3 (completed, Linux-validated): `motion::Transition`
+legacy implementation deleted (API-30). Internal consumers
+migrated to the authoritative infrastructure (keyboard-scroll
+reveal evaluates `Curve::EaseInOut`; Gallery reveal and
+Performance Lab drive an app-owned `AnimationController`).
+A minimal `Copy` compatibility adapter (`widgets::Transition`,
+easing delegated to `Curve`) remains only for the two
+published examples that store it by value and could not be
+modified without separate authorization; all nine examples
+compile unchanged against the consolidated framework.
+Reduced-motion unity and regional animation invalidation
+(M08.2) verified preserved.
+
 ## M09 — Debug & Developer Tools
 
 Goal: trustworthy diagnostics and test infrastructure.
