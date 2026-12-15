@@ -1480,6 +1480,42 @@ APK was installed this increment, and M08 was not started.
 CLI template synchronization remains deferred
 distribution work under separate authorization.
 
+### M07.5 acceptance addendum — visual refinement & integrated metrics
+
+The pilot received a final visual refinement on Linux:
+metric summaries became themed `Card`s in a fixed-width
+Wrap grid with headline figures and thousands formatting;
+recent projects became themed cards with a percentage
+readout beside each bar; the sidebar gained a headline
+and divider; selected navigation entries take their
+variant content color in all three modes (expanded,
+rail, bottom) instead of a forced tone that vanished on
+the filled container; page content scrolls as a whole so
+short viewports and long sections stay reachable; and
+the project form's field area scrolls inside a
+viewport-derived bounded region (the Gallery
+`SizedBox`+`VerticalScroll` composition), keeping dialog
+actions inside even a 360-high landscape viewport.
+Synthetic Runtime fixtures at 1440x900, 960x1080,
+800x600, 840x360 and 393x840 verify navigation-mode
+transitions, control containment, selection preservation
+across layouts, dialog reachability and page scrolling;
+all pre-existing pilot workflows (CRUD, search/filter/
+sort, tasks, clients, settings, persistence) pass
+unchanged. No framework code changed in this addendum:
+the selected-icon contrast was an application-level
+color override, and the dialog containment uses existing
+scroll primitives. Integrated release metrics for the
+dashboard itself (10,000 logical projects, CPU Runtime,
+480x800 logical): construction + first render 28.3 ms,
+warm render 2.2 ms, scroll frame P50 10.0 ms / P95
+12.0 ms over 60 frames, localized update 9.0 ms,
+search/filter 7.3 ms, wide sorting 19.2 ms, idle render
+1.6 ms, 5 materialized cards in the window, process RSS
+~31 MB (headless test process; GPU resources not
+applicable on the CPU backend). Physical Android
+acceptance remains pending explicit owner authorization.
+
 ## M08 — Animation & Navigation
 
 Goal: one transition vocabulary on the M04 runtime.
