@@ -90,7 +90,7 @@ pub use widgets::{
     StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Subscription, Switch,
     SwitchTemplate, SwitchTransition,
     Dialog, DialogAction, SearchField, SegmentedControl, SegmentedOption, SegmentedState,
-    Select, SelectOption, Toast,
+    Select, SelectOption, SortDirection, Toast,
     SelectState, Text, TextField, TextFieldParts,
     TextFieldState, TextFieldTemplate,
     FormValidator, ValidationTiming, max_length_validator, min_length_validator,

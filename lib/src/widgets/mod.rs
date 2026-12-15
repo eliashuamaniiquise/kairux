@@ -211,7 +211,7 @@ pub use container::Container;
 pub use counter::{CounterState, CounterWidget};
 pub use dialog::{Dialog, DialogAction};
 pub use toast::Toast;
-pub use data_table::{DataColumn, DataTable, DataTableState};
+pub use data_table::{DataColumn, DataTable, DataTableState, SortDirection};
 pub use feedback::{Alert, AlertSeverity, EmptyState};
 pub use skeleton::Skeleton;
 pub use custom::Custom;
