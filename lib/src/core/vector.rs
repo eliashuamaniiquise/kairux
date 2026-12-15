@@ -44,9 +44,9 @@ impl Point {
     }
 
     pub fn distance_to(self, other: Point) -> f32 {
-        let dx = other.x - self.x;
-        let dy = other.y - self.y;
-        (dx * dx + dy * dy).sqrt()
+        // hypot avoids intermediate overflow/underflow of
+        // dx*dx + dy*dy (KMF.1/MAT-01).
+        (other.x - self.x).hypot(other.y - self.y)
     }
 }
 
@@ -105,22 +105,37 @@ impl Vector {
         self.x * self.x + self.y * self.y
     }
 
+    /// Euclidean length via `hypot`: finite whenever the
+    /// true magnitude is representable in f32 (no spurious
+    /// overflow at 1e20 or underflow at 1e-30, MAT-01).
     pub fn length(self) -> f32 {
-        self.length_squared().sqrt()
+        self.x.hypot(self.y)
     }
 
     /// Unit vector in the same direction, or `None` for a
-    /// zero/non-finite vector.
+    /// zero/non-finite vector. Uses maximum-component
+    /// scaling (m = max|x|,|y|; q = v/m; result q/|q|) so
+    /// normalization succeeds whenever the *direction* is
+    /// representable, even when the magnitude itself
+    /// overflows f32 (KMF.1/MAT-01).
     pub fn normalized(self) -> Option<Vector> {
-        let len = self.length();
-        if len.is_finite() && len > 0.0 {
-            Some(Vector {
-                x: self.x / len,
-                y: self.y / len,
-            })
-        } else {
-            None
+        if !self.is_finite() {
+            return None;
         }
+        let m = self.x.abs().max(self.y.abs());
+        if m == 0.0 {
+            return None;
+        }
+        let qx = self.x / m;
+        let qy = self.y / m;
+        let len = qx.hypot(qy);
+        if !(len.is_finite() && len > 0.0) {
+            return None;
+        }
+        Some(Vector {
+            x: qx / len,
+            y: qy / len,
+        })
     }
 
     pub fn dot(self, other: Vector) -> f32 {
@@ -872,5 +887,57 @@ mod tests {
         let mut plain = Path::new();
         plain.add_rounded_rect(Rect::new(1.0, 2.0, 30.0, 10.0), 0.0);
         assert_eq!(plain.bounds(), Rect::new(1.0, 2.0, 30.0, 10.0));
+    }
+    #[test]
+    fn mat01_extreme_length_and_normalization() {
+        // Overflow: true length ~1.414e20 (representable).
+        let big = Vector::new(1e20, 1e20);
+        let len = big.length();
+        assert!(len.is_finite());
+        let reference = (1e20f64).hypot(1e20) as f32;
+        assert!((len - reference).abs() / reference < 1e-5);
+        let n = big.normalized().expect("direction representable");
+        let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((n.x - inv_sqrt2).abs() < 1e-6 && (n.y - inv_sqrt2).abs() < 1e-6);
+        // Underflow: true length ~1.414e-30 (normal f32 range).
+        let tiny = Vector::new(1e-30, -1e-30);
+        let len = tiny.length();
+        assert!(len > 0.0 && len.is_finite());
+        let reference = (1e-30f64).hypot(1e-30) as f32;
+        assert!((len - reference).abs() / reference < 1e-5);
+        let n = tiny.normalized().expect("direction representable");
+        assert!((n.x - inv_sqrt2).abs() < 1e-6);
+        assert!((n.y + inv_sqrt2).abs() < 1e-6);
+        // Subnormal components: direction still normalizes.
+        let sub = Vector::new(f32::from_bits(1), f32::from_bits(1));
+        let n = sub.normalized().expect("subnormal direction");
+        assert!((n.x - inv_sqrt2).abs() < 1e-3);
+        // Mixed scale: dominant component preserved.
+        let mixed = Vector::new(1e30, 1.0);
+        let n = mixed.normalized().unwrap();
+        assert!(n.x > 0.999999 && n.y.abs() < 1e-6);
+        assert!((n.length() - 1.0).abs() < 1e-6);
+        // Zero / NaN / Inf contracts preserved.
+        assert_eq!(Vector::ZERO.normalized(), None);
+        assert_eq!(Vector::new(f32::NAN, 1.0).normalized(), None);
+        assert_eq!(Vector::new(f32::INFINITY, 1.0).normalized(), None);
+        assert_eq!(Vector::new(1.0, f32::NEG_INFINITY).normalized(), None);
+        // f32::MAX magnitude: length finite-ish boundary:
+        // hypot(f32::MAX, 0) == f32::MAX (representable).
+        assert_eq!(Vector::new(f32::MAX, 0.0).length(), f32::MAX);
+        // length_squared semantics unchanged (may overflow).
+        assert!(Vector::new(1e20, 1e20).length_squared().is_infinite());
+        // Symmetry: negated vector normalizes negated.
+        let a = Vector::new(3e18, -4e18).normalized().unwrap();
+        let b = Vector::new(-3e18, 4e18).normalized().unwrap();
+        assert!((a.x + b.x).abs() < 1e-6 && (a.y + b.y).abs() < 1e-6);
+        // distance_to across extremes.
+    }
+
+    #[test]
+    fn mat01_distance_extreme_finite() {
+        let d = Point::new(-1e20, 0.0).distance_to(Point::new(1e20, 0.0));
+        assert!(d.is_finite());
+        assert!((d - 2e20).abs() / 2e20 < 1e-5);
     }
 }
