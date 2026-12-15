@@ -327,3 +327,80 @@ post-change measurement → focused correctness regression.
 A reproducible integrated dashboard benchmark vs the
 M07.5 baseline is prepared in M09.5 and requires owner
 authorization to touch the examples repository.
+
+## M09.5 — testing infrastructure and integrated acceptance (status)
+
+Track A (delivered): shared harness `tests/common/mod.rs`
+adopted by inspector/runtime_snapshot/keyboard pilots
+(config, virtual clock, pointer/key/edit dispatch,
+semantics activation, legacy button scan); golden-frame
+suite `tests/golden.rs` (4 committed PPM fixtures,
+byte-exact CPU comparison, regeneration only via the
+ignored `generate_golden_fixtures` test); GPU
+PASS/FAIL/SKIP contract via `common::gpu_frame` +
+`KAIRUX_STRICT_GPU` adopted in gpu/incremental/
+transforms suites; deterministic bench checksum gate
+`scripts/check_bench_checksums.py` with committed
+`benches/checksums.txt` (23 CPU entries, timings never
+asserted) and a dedicated CI job; CI gains release-check
+and rustdoc `-D warnings` steps (6 pre-existing rustdoc
+warnings fixed; inspector capture items scoped with
+`cfg_attr(not(debug_assertions), allow(dead_code))` so
+release checks are warning-free). Developer guide:
+`docs/testing.md`.
+
+Track B (delivered as research, examples untouched):
+controlled A/B of the existing dashboard harness
+(`integrated_metrics_10k`, release, CPU headless,
+480x800 density 1, 10,000 projects, 60 scroll samples,
+sorting at 1280x800) in isolated copies pointing at
+framework worktrees A=`0fd3ff1` (M07.5) and B=`b188023`
+(current). Machine: AMD Ryzen 5 7520U, Linux x86_64,
+default rustc 1.100.1 for both sides. Medians of 3 runs
+(A -> B): construction 27.5 -> 28.3 ms, warm 2.13 ->
+2.22 ms, scroll P50 9.24 -> 9.38 ms, scroll P95 11.1 ->
+10.9 ms, localized 9.4 -> 9.0 ms, search 6.9 -> 6.5 ms,
+sorting 17.9 -> 18.0 ms, idle 1.76 -> 1.48 ms, RSS
+~31.1 -> ~31.3 MB, materialized 5 (1 after search) on
+both. Differences are within run-to-run variance:
+no measured regression or improvement is claimed.
+Aspirational targets remain unmet and are not gates.
+
+CPU vs Vulkan (separate copy, `backend=gpu` +
+vulkan feature): warm wall-clock 6.1-6.7 ms vs CPU
+2.2 ms. Last warm frame phases: layout 225 us,
+composition 65 us, recorded raster 907 us, GPU submit
+80 us, fence wait 2 us, readback 5.70 ms (dominant,
+headless mirror), asynchronous GPU execution 3.38 ms
+on submission 8 (overlapping the readback wait, never
+summed with it); logical GPU memory ~10.2 MB (backend
+accounting); process RSS 68.9 MB including loader/
+driver (not framework attribution). First-frame
+construction ~220 ms includes Vulkan initialization.
+Native presentation was not measured; GPU timestamps
+are never compared directly with CPU frame durations.
+
+R01: on CPU the last warm frame attributes layout
+87 us + composition 32 us + raster 1.62 ms, so card
+rasterization dominates warm/scroll frames; event and
+application-data processing inside localized/search
+totals remain unavailable without owner-authorized
+app instrumentation. R02: M08.2 regional evidence
+stands; the dashboard harness does not split root vs
+regional builds, so no new claim is made. R03:
+window-only materialization confirmed (5 of 10,000);
+scroll cost follows raster of newly windowed cards.
+R04: process RSS parity on CPU; GPU logical accounting
+stays separate from process/driver memory. R05: M08.2/
+M08.4 paint-only measurements preserved, not
+extrapolated to the dashboard (no transform-only
+workload in the harness).
+
+M09 acceptance: M09.0-M09.5 are complete within their
+demonstrated scope. Deferred by design or pending
+owner/physical validation: API-30 adapter retirement
+(examples migration authorization), Windows/Android
+physical acceptance, MSVC verification, advanced IME
+and predictive Back, international typography limits,
+standalone/remote DevTools, and controlled-hardware
+timing gates.

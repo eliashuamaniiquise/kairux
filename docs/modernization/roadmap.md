@@ -1682,6 +1682,20 @@ R04 findings: conversion is linear in entries
 (2.3us/25us/574us at 100/1k/10k in the harness), no new
 allocator or registry was justified.
 
+M09.5 (completed, Linux-validated): testing
+infrastructure + integrated research — shared test
+harness (3 pilot suites), byte-exact PPM golden frames
+(4 fixtures, explicit regeneration), GPU PASS/FAIL/SKIP
+contract with `KAIRUX_STRICT_GPU`, deterministic bench
+checksum gate in CI (timings never asserted), release +
+rustdoc warning gates, and `docs/testing.md`. Controlled
+dashboard A/B (M07.5 `0fd3ff1` vs current, isolated
+copies, examples untouched): medians within variance,
+no regression claimed; CPU raster dominates warm frames
+(1.62 ms of ~2.2 ms), GPU headless wall-clock is dominated
+by mirror readback (5.70 ms), not device execution.
+Aspirational performance targets remain unmet (not gates).
+
 Goal: trustworthy diagnostics and test infrastructure.
 Findings: LAY-04/05/07/13 (inspector vs constraints, zero-height scroll
 report, reveal probe), RT-16 (live-patch pruning), API-32 (`live_layout`
