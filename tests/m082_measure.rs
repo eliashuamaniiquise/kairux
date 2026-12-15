@@ -11,9 +11,9 @@ use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::widgets::{
-    AnimationSpec, BuildContext, Button, Column, Curve, Custom, Navigator, OverlayKind,
-    OverlayView, SizedBox, SwitchTransition, Text, Transform, Tween, Widget, WidgetKey,
-    overlay_host_animated,
+    AnimationSpec, BuildContext, Button, Card, Column, Curve, Custom, Expanded, LinearProgressIndicator,
+    Navigator, OverlayKind, OverlayView, Row, SizedBox, SwitchTransition, Text, Transform, Tween,
+    Widget, WidgetKey, overlay_host_animated,
 };
 use kairux::{ButtonId, Color, CustomPaint, Frame, Paint, PaintSink, Rect, View};
 
@@ -1240,5 +1240,152 @@ fn measure_typography_baseline() {
     eprintln!(
         "MEASURE typo discovery: faces={discovered} elapsed={:?}",
         started.elapsed()
+    );
+}
+
+// --- Scroll-blit prototype (KPA-II.4, research only) -------------------------
+// Fixture-level simulation: integer scroll by copying the
+// previous frame's pixels plus a newly exposed strip render.
+// Not production code; measures equivalence + blit/strip cost.
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_scroll_blit_prototype() {
+    let theme = MaterialTheme::light();
+    let bg = Color(244, 244, 248);
+    const W: usize = 480;
+    const H: usize = 800;
+    let shifted = |offset: f32| -> View {
+        let mut col = Column::new().spacing(12);
+        for n in 0..12 {
+            let content = Column::new()
+                .spacing(6)
+                .stretch()
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(
+                            Expanded::new(
+                                Text::new(format!("Project card {n}"))
+                                    .style(theme.typography.label)
+                                    .color(theme.colors.on_surface)
+                                    .build(),
+                            )
+                            .build(),
+                        )
+                        .child(
+                            Text::new("Client · Active")
+                                .style(theme.typography.supporting)
+                                .color(theme.colors.on_surface_variant)
+                                .build(),
+                        )
+                        .build(),
+                )
+                .child(
+                    Row::new()
+                        .spacing(8)
+                        .child(
+                            Expanded::new(
+                                LinearProgressIndicator::new(0.42)
+                                    .progress_color(theme.colors.primary)
+                                    .track_color(theme.colors.primary_container)
+                                    .build(),
+                            )
+                            .build(),
+                        )
+                        .child(
+                            Text::new("42%")
+                                .style(theme.typography.supporting)
+                                .color(theme.colors.on_surface_variant)
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build();
+            col = col.child(Card::new().themed(&theme).child(content).build());
+        }
+        Transform::new()
+            .translation(0.0, -offset)
+            .child(col.build())
+            .build()
+    };
+    let render = |offset: f32, w: usize, h: usize| -> Frame {
+        let mut frame = Frame::new(w, h, bg).unwrap();
+        frame.render(&shifted(offset)).unwrap();
+        frame
+    };
+
+    let ref1 = render(0.0, W, H);
+    let ref2 = render(37.0, W, H);
+    let mut composite: Vec<Color> = ref1.pixels().to_vec();
+    composite.copy_within(37 * W..H * W, 0);
+    let strip = render(800.0, W, 37);
+    composite[(H - 37) * W..].copy_from_slice(strip.pixels());
+    let (mut diff, mut max_delta) = (0usize, 0u8);
+    for (a, b) in composite.iter().zip(ref2.pixels().iter()) {
+        if a != b {
+            diff += 1;
+            for d in [a.0.abs_diff(b.0), a.1.abs_diff(b.1), a.2.abs_diff(b.2)] {
+                max_delta = max_delta.max(d);
+            }
+        }
+    }
+    eprintln!(
+        "MEASURE blit int-up-37: differing_pixels={diff} max_delta={max_delta}"
+    );
+
+    // Fractional shift must not match a 37px blit.
+    let ref_frac = render(37.5, W, H);
+    let mut composite_frac: Vec<Color> = ref1.pixels().to_vec();
+    composite_frac.copy_within(37 * W..H * W, 0);
+    let (mut diff_f, mut max_f) = (0usize, 0u8);
+    for (i, (a, b)) in composite_frac.iter().zip(ref_frac.pixels().iter()).enumerate() {
+        if i >= (H - 37) * W {
+            break;
+        }
+        if a != b {
+            diff_f += 1;
+            for d in [a.0.abs_diff(b.0), a.1.abs_diff(b.1), a.2.abs_diff(b.2)] {
+                max_f = max_f.max(d);
+            }
+        }
+    }
+    eprintln!(
+        "MEASURE blit frac-37.5-by-37: differing_pixels={diff_f} max_delta={max_f} (ineligible)"
+    );
+
+    // Timings: full re-render vs blit memmove + strip render.
+    let mut full_frame = Frame::new(W, H, bg).unwrap();
+    let (mut full_totals, mut full_rasters) = (Vec::new(), Vec::new());
+    for i in 0..30 {
+        let view = shifted((i as f32) * 37.0);
+        let started = Instant::now();
+        full_frame.render(&view).unwrap();
+        full_totals.push(started.elapsed());
+        full_rasters.push(full_frame.frame_stats().raster_duration);
+    }
+    let src: Vec<Color> = ref1.pixels().to_vec();
+    let mut blit_times = Vec::new();
+    for _ in 0..50 {
+        let mut v = src.clone();
+        let started = Instant::now();
+        v.copy_within(37 * W..H * W, 0);
+        blit_times.push(started.elapsed());
+        std::hint::black_box(&v);
+    }
+    let mut strip_frame = Frame::new(W, 37, bg).unwrap();
+    let mut strip_rasters = Vec::new();
+    for i in 0..30 {
+        let view = shifted(800.0 + (i % 2) as f32);
+        strip_frame.render(&view).unwrap();
+        strip_rasters.push(strip_frame.frame_stats().raster_duration);
+    }
+    let (ft_med, _) = median_p95(full_totals);
+    let (fr_med, _) = median_p95(full_rasters);
+    let (bt_med, _) = median_p95(blit_times.clone());
+    let (sr_med, _) = median_p95(strip_rasters);
+    eprintln!(
+        "MEASURE blit timing: full_total_med={ft_med:?} full_raster_med={fr_med:?} blit_med={bt_med:?} strip_raster_med={sr_med:?} blit_plus_strip_med={:?}",
+        bt_med + sr_med
     );
 }
