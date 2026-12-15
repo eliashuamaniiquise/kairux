@@ -549,13 +549,6 @@ impl TextLayout {
                     &mut scale_cache,
                     &mut exec_state,
                 );
-                Self::apply_ligatures(
-                    lookup,
-                    &mut paragraph,
-                    font_size,
-                    &script_runs,
-                    &mut scale_cache,
-                )?;
                 Self::compose_paragraph(
                     lookup,
                     &grapheme_bounds,
@@ -662,13 +655,6 @@ impl TextLayout {
             &mut scale_cache,
             &mut exec_state,
         );
-        Self::apply_ligatures(
-            lookup,
-            &mut paragraph,
-            font_size,
-            &script_runs,
-            &mut scale_cache,
-        )?;
         Self::compose_paragraph(
             lookup,
             &grapheme_bounds,
@@ -845,90 +831,6 @@ impl TextLayout {
             }
             shift += paragraph.len() as i64 - before as i64;
         }
-    }
-
-    fn apply_ligatures(
-        lookup: &mut FontLookup<'_>,
-        items: &mut Vec<GlyphItem>,
-        font_size: f32,
-        script_runs: &[ScriptRun],
-        scale_cache: &mut Vec<(FontId, f32)>,
-    ) -> Result<(), LayoutError> {
-        if items.len() < 2 {
-            return Ok(());
-        }
-        // KPA-04A: run-based sweep. Per-font GSUB sets come from
-        // the parser cache (parsed once per font); run glyph ids
-        // are collected once per same-font run; the output vec
-        // is allocated only if a ligature actually matches
-        // (the common no-match case leaves `items` untouched).
-        let mut out: Option<Vec<GlyphItem>> = None;
-        let mut run_ids: Vec<GlyphId> = Vec::new();
-        let mut index = 0;
-        while index < items.len() {
-            let font_id = items[index].font_id;
-            let run_script = script_at(script_runs, items[index].byte_index);
-            let mut run_end = index + 1;
-            while run_end < items.len()
-                && items[run_end].font_id == font_id
-                && script_at(script_runs, items[run_end].byte_index) == run_script
-            {
-                run_end += 1;
-            }
-            let set = lookup.parser_for(font_id).map(|p| p.ligature_set());
-            let set = match set {
-                Some(set) if !set.is_empty() => Some(set),
-                _ => None,
-            };
-            let Some(set) = set else {
-                if let Some(out) = &mut out {
-                    out.extend_from_slice(&items[index..run_end]);
-                }
-                index = run_end;
-                continue;
-            };
-            run_ids.clear();
-            run_ids.extend(items[index..run_end].iter().map(|item| item.id));
-            let mut pos = 0;
-            while pos < run_ids.len() {
-                let matched = match set.match_at(&run_ids[pos..]) {
-                    Some((consumed, ligature)) if consumed > 1 => Some((consumed, ligature)),
-                    _ => None,
-                };
-                match matched {
-                    Some((consumed, ligature)) => {
-                        let parser = lookup.parser_for(font_id).expect("font present in set");
-                        // KMF.5/MAT-08: the ligature belongs to
-                        // the run's font; scale by its unitsPerEm.
-                        let scale = Self::scale_for(scale_cache, &parser, font_id, font_size);
-                        let advance =
-                            f32::from(parser.horizontal_metrics(ligature)?.advance_width) * scale;
-                        let out = out.get_or_insert_with(|| items[..index + pos].to_vec());
-                        out.push(GlyphItem {
-                            id: ligature,
-                            font_id,
-                            character: items[index + pos].character,
-                            byte_index: items[index + pos].byte_index,
-                            byte_end: items[index + pos + consumed - 1].byte_end,
-                            advance,
-                            components: consumed as u16,
-                        });
-                        pos += consumed;
-                    }
-                    None => {
-                        if let Some(out) = &mut out {
-                            out.push(items[index + pos]);
-                        }
-                        pos += 1;
-                    }
-                }
-            }
-            index = run_end;
-        }
-        if let Some(out) = out {
-            *items = out;
-        }
-        Ok(())
     }
 
     /// Calcula el espacio entre dos glifos.

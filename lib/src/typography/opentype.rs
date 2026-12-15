@@ -1036,4 +1036,40 @@ mod tests {
         let gtable = LayoutTable::parse(gpos).unwrap();
         assert!(!gtable.all_feature_lookups(b"kern").unwrap().is_empty());
     }
+    #[test]
+    fn coverage_expansion_hardening() {
+        // Moved from shaping.rs (KTE.3B): expansion must reject
+        // reversed/overlapping/unsorted/inconsistent records.
+        fn fmt2(ranges: &[(u16, u16, u16)]) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&2u16.to_be_bytes());
+            bytes.extend_from_slice(&(ranges.len() as u16).to_be_bytes());
+            for &(start, end, index) in ranges {
+                bytes.extend_from_slice(&start.to_be_bytes());
+                bytes.extend_from_slice(&end.to_be_bytes());
+                bytes.extend_from_slice(&index.to_be_bytes());
+            }
+            bytes
+        }
+        fn glyphs_of(ranges: &[(u16, u16, u16)]) -> Option<Vec<u16>> {
+            let bytes = fmt2(ranges);
+            coverage_glyphs(&super::super::kerning::Reader::new(&bytes))
+                .map(|v| v.iter().map(|g| g.0).collect())
+        }
+        assert_eq!(
+            glyphs_of(&[(0, 2, 0), (5, 6, 3), (10, 10, 5)]),
+            Some(vec![0, 1, 2, 5, 6, 10])
+        );
+        assert_eq!(glyphs_of(&[(5, 2, 0)]), None);
+        assert_eq!(glyphs_of(&[(0, 65535, 0), (0, 65535, 0)]), None);
+        assert_eq!(glyphs_of(&[(0, 10, 0), (5, 20, 11)]), None);
+        assert_eq!(glyphs_of(&[(10, 20, 0), (0, 5, 11)]), None);
+        assert_eq!(glyphs_of(&[(0, 2, 1)]), None);
+        let mut bytes = fmt2(&[(0, 2, 0), (5, 6, 3)]);
+        bytes.truncate(bytes.len() - 3);
+        assert_eq!(
+            coverage_glyphs(&super::super::kerning::Reader::new(&bytes)),
+            None
+        );
+    }
 }

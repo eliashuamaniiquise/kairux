@@ -16,7 +16,8 @@ use std::sync::Arc;
 use super::GlyphId;
 use super::kerning::Reader;
 use super::opentype::{
-    BudgetError, ExecutionBudget, GdefTable, LayoutTable, LookupFlags, LookupGuard, coverage_glyphs,
+    BudgetError, ExecutionBudget, GdefTable, GlyphClass, LayoutTable, LookupFlags, LookupGuard,
+    coverage_glyphs,
 };
 
 /// Glyph item in the transient shaping stream (single
@@ -264,6 +265,7 @@ pub(crate) struct ReverseSub {
 pub(crate) struct LookupPlan {
     pub id: u16,
     pub flags: LookupFlags,
+    pub mark_filtering_set: Option<u16>,
     pub kind: PlanKind,
 }
 
@@ -332,6 +334,7 @@ fn plan_for_lookup(
     Some(LookupPlan {
         id,
         flags: info.flags,
+        mark_filtering_set: info.mark_filtering_set,
         kind,
     })
 }
@@ -1030,9 +1033,100 @@ struct Applied {
     delta: i64,
 }
 
+/// Per-execution glyph-class cache: (glyph, class, attach class).
+pub(crate) type ClassCache = Vec<(u16, Option<GlyphClass>, u16)>;
+
+fn glyph_classes(
+    cache: &mut ClassCache,
+    gdef: Option<&GdefTable<'_>>,
+    gid: u16,
+) -> (Option<GlyphClass>, u16) {
+    if let Some(&(_, c, a)) = cache.iter().find(|&&(g, _, _)| g == gid) {
+        return (c, a);
+    }
+    let (c, a) = match gdef {
+        Some(g) => (
+            g.glyph_class(GlyphId(gid)),
+            g.mark_attach_class(GlyphId(gid)).unwrap_or(0),
+        ),
+        None => (None, 0),
+    };
+    cache.push((gid, c, a));
+    (c, a)
+}
+
+/// Lookup-flag filtering for non-current glyphs in a match
+/// (spec: flags never filter the current glyph). Missing
+/// GDEF conservatively ignores nothing.
+fn is_ignored(
+    gid: u16,
+    flags: LookupFlags,
+    mark_set: Option<u16>,
+    gdef: Option<&GdefTable<'_>>,
+    cache: &mut ClassCache,
+) -> bool {
+    let Some(gdef) = gdef else {
+        return false;
+    };
+    let (class, attach) = glyph_classes(cache, Some(gdef), gid);
+    let Some(class) = class else {
+        return false;
+    };
+    if flags.ignore_base_glyphs() && class == GlyphClass::Base {
+        return true;
+    }
+    if flags.ignore_ligatures() && class == GlyphClass::Ligature {
+        return true;
+    }
+    if class == GlyphClass::Mark {
+        if flags.ignore_marks() {
+            return true;
+        }
+        if flags.use_mark_filtering_set() {
+            let keep = mark_set
+                .and_then(|set| gdef.mark_glyph_set_contains(set, GlyphId(gid)))
+                .unwrap_or(false);
+            if !keep {
+                return true;
+            }
+        } else if flags.mark_attachment_type() != 0
+            && attach != u16::from(flags.mark_attachment_type())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Next index >= from (and < hi) not filtered out by flags.
+fn next_unignored(
+    seg: &[GlyphItem],
+    from: usize,
+    hi: usize,
+    plan: &LookupPlan,
+    gdef: Option<&GdefTable<'_>>,
+    cache: &mut ClassCache,
+) -> Option<usize> {
+    let mut i = from;
+    while i < hi {
+        if !is_ignored(
+            seg[i].id.0,
+            plan.flags,
+            plan.mark_filtering_set,
+            gdef,
+            cache,
+        ) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Execute every plan of `program` over `seg[lo..hi]`, in
 /// LookupList order. Stops all further work when the shared
 /// budget is exhausted (stream remains valid).
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 pub(crate) fn apply_program(
     seg: &mut Vec<GlyphItem>,
     lo: usize,
@@ -1043,9 +1137,20 @@ pub(crate) fn apply_program(
     gdef: Option<&GdefTable<'_>>,
 ) {
     let mut hi = hi;
+    let mut classes: ClassCache = Vec::new();
     for plan in &program.plans {
         let before = seg.len();
-        exec_scan(seg, lo, &mut hi, plan, program, state, adv, gdef);
+        exec_scan(
+            seg,
+            lo,
+            &mut hi,
+            plan,
+            program,
+            state,
+            adv,
+            gdef,
+            &mut classes,
+        );
         let _ = before;
         if state.guard.spend(0).is_err() {
             break;
@@ -1053,6 +1158,7 @@ pub(crate) fn apply_program(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn exec_scan(
     seg: &mut Vec<GlyphItem>,
     lo: usize,
@@ -1062,6 +1168,7 @@ fn exec_scan(
     state: &mut ExecState,
     adv: &mut dyn FnMut(super::FontId, GlyphId) -> f32,
     gdef: Option<&GdefTable<'_>>,
+    classes: &mut ClassCache,
 ) {
     if state.guard.enter(plan.id).is_err() {
         return;
@@ -1071,7 +1178,7 @@ fn exec_scan(
         if state.guard.spend(1).is_err() {
             break;
         }
-        match apply_at(seg, lo, *hi, i, plan, program, state, adv, gdef) {
+        match apply_at(seg, lo, *hi, i, plan, program, state, adv, gdef, classes) {
             Some(applied) => {
                 *hi = (*hi as i64 + applied.delta).max(0) as usize;
                 i = applied.next;
@@ -1084,6 +1191,7 @@ fn exec_scan(
 
 /// Try to apply `plan` with its first glyph at `pos`.
 /// `None` = no match (no mutation).
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn apply_at(
     seg: &mut Vec<GlyphItem>,
     lo: usize,
@@ -1094,8 +1202,9 @@ fn apply_at(
     state: &mut ExecState,
     adv: &mut dyn FnMut(super::FontId, GlyphId) -> f32,
     gdef: Option<&GdefTable<'_>>,
+    classes: &mut ClassCache,
 ) -> Option<Applied> {
-    let _ = (lo, hi, program, gdef);
+    let _ = (lo, hi, program);
     match &plan.kind {
         PlanKind::Single(subs) => {
             let item = seg[pos];
@@ -1155,6 +1264,58 @@ fn apply_at(
                     return Some(Applied {
                         next: pos + 1,
                         delta: 0,
+                    });
+                }
+            }
+            None
+        }
+        PlanKind::Ligature(subs) => {
+            let item = seg[pos];
+            for sub in subs {
+                let Ok(idx) = sub.coverage.binary_search(&item.id.0) else {
+                    continue;
+                };
+                for entry in &sub.sets[idx] {
+                    // Match remaining components over the
+                    // flag-filtered stream (skipped glyphs,
+                    // e.g. marks under IGNORE_MARKS, survive).
+                    let mut indices = vec![pos];
+                    let mut cursor = pos;
+                    let mut matched = true;
+                    for &comp in &entry.components[1..] {
+                        match next_unignored(seg, cursor + 1, hi, plan, gdef, classes) {
+                            Some(nidx) if seg[nidx].id.0 == comp => {
+                                indices.push(nidx);
+                                cursor = nidx;
+                            }
+                            _ => {
+                                matched = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !matched {
+                        continue;
+                    }
+                    let first = seg[pos];
+                    let byte_end = seg[*indices.last().expect("matched")].byte_end;
+                    let delta = 1 - indices.len() as i64;
+                    if state.grow(delta).is_err() {
+                        return None;
+                    }
+                    seg[pos] = GlyphItem {
+                        id: GlyphId(entry.glyph),
+                        advance: adv(first.font_id, GlyphId(entry.glyph)),
+                        byte_end,
+                        components: indices.len() as u16,
+                        ..first
+                    };
+                    for &drop_idx in indices[1..].iter().rev() {
+                        seg.remove(drop_idx);
+                    }
+                    return Some(Applied {
+                        next: pos + 1,
+                        delta,
                     });
                 }
             }
