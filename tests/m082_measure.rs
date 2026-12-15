@@ -975,3 +975,194 @@ fn measure_fingerprint_trees() {
         );
     }
 }
+
+// --- Layout-cache restoration (KPA-II.2) -------------------------------------
+// Phase costs come from FrameStats (layout_duration is the
+// aggregated measure/restore/arrange phase; hits/misses are
+// per-render deltas). No per-node timers.
+
+fn layout_tree_wide(n: usize, leaf: &str) -> View {
+    let mut col = Column::new();
+    for i in 0..n {
+        let text = if i == n / 2 { leaf.to_string() } else { format!("node {i}") };
+        col = col.child(Text::new(text).build());
+    }
+    col.build()
+}
+
+fn measure_layout_case(
+    name: &str,
+    frames: &mut [Frame],
+    views: &[View],
+    warmup: usize,
+) {
+    let frame = &mut frames[0];
+    for i in 0..warmup {
+        frame.render(&views[i % views.len()]).unwrap();
+    }
+    let (mut totals, mut layouts, mut hits, mut misses) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (i, view) in views.iter().enumerate() {
+        let _ = i;
+        frame.render(view).unwrap();
+        let stats = frame.frame_stats();
+        totals.push(stats.total_duration);
+        layouts.push(stats.layout_duration);
+        hits.push(stats.layout_cache_hits);
+        misses.push(stats.layout_cache_misses);
+    }
+    let (t_med, t_p95) = median_p95(totals);
+    let (l_med, l_p95) = median_p95(layouts);
+    let hits_med = {
+        let mut h = hits.clone();
+        h.sort();
+        h[h.len() / 2]
+    };
+    let misses_med = {
+        let mut m = misses.clone();
+        m.sort();
+        m[m.len() / 2]
+    };
+    eprintln!(
+        "MEASURE layout {name}: total_med={t_med:?} total_p95={t_p95:?} layout_med={l_med:?} layout_p95={l_p95:?} hits_med={hits_med} misses_med={misses_med}"
+    );
+}
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_layout_cache() {
+    let bg = Color(244, 244, 248);
+    for n in [100usize, 1000, 10000] {
+        // Cold (fresh frames): first-render miss path.
+        let view = layout_tree_wide(n, "leaf");
+        let mut colds = Vec::new();
+        let mut cold_layouts = Vec::new();
+        let mut cold_misses = Vec::new();
+        for _ in 0..10 {
+            let mut frame = Frame::new(480, 800, bg).unwrap();
+            frame.render(&view).unwrap();
+            let stats = frame.frame_stats();
+            colds.push(stats.total_duration);
+            cold_layouts.push(stats.layout_duration);
+            cold_misses.push(stats.layout_cache_misses);
+        }
+        let (c_med, _) = median_p95(colds.clone());
+        let (cl_med, _) = median_p95(cold_layouts);
+        let mut cm = cold_misses.clone();
+        cm.sort();
+        eprintln!(
+            "MEASURE layout cold-wide-{n}: total_med={c_med:?} layout_med={cl_med:?} misses_med={}",
+            cm[cm.len() / 2]
+        );
+
+        // Unchanged frame (root hit + reuse).
+        let mut frames = [Frame::new(480, 800, bg).unwrap()];
+        let same: Vec<View> = (0..30).map(|_| layout_tree_wide(n, "leaf")).collect();
+        measure_layout_case(&format!("hit-wide-{n}"), &mut frames, &same, 5);
+
+        // Localized layout change (middle leaf text alternates).
+        let mut frames = [Frame::new(480, 800, bg).unwrap()];
+        let changed: Vec<View> = (0..30)
+            .map(|i| layout_tree_wide(n, if i % 2 == 0 { "leaf-a" } else { "leaf-b" }))
+            .collect();
+        measure_layout_case(&format!("layout-change-wide-{n}"), &mut frames, &changed, 5);
+
+        // Localized paint change (background on root via wrapper).
+        let mut frames = [Frame::new(480, 800, bg).unwrap()];
+        let painted: Vec<View> = (0..30)
+            .map(|i| {
+                let inner = layout_tree_wide(n, "leaf");
+                if i % 2 == 0 {
+                    inner.background(Color(240, 240, 248))
+                } else {
+                    inner.background(Color(236, 236, 244))
+                }
+            })
+            .collect();
+        measure_layout_case(&format!("paint-change-wide-{n}"), &mut frames, &painted, 5);
+    }
+
+    // Deep tree unchanged + localized change at the leaf.
+    fn deep_tree(depth: usize, leaf: &str) -> View {
+        let mut view = Text::new(leaf.to_string()).build();
+        for _ in 0..depth {
+            view = Column::new().child(view).build();
+        }
+        view
+    }
+    let mut frames = [Frame::new(480, 800, bg).unwrap()];
+    let same_deep: Vec<View> = (0..30).map(|_| deep_tree(1000, "leaf")).collect();
+    measure_layout_case("hit-deep-1000", &mut frames, &same_deep, 5);
+    let mut frames = [Frame::new(480, 800, bg).unwrap()];
+    let changed_deep: Vec<View> = (0..30)
+        .map(|i| deep_tree(1000, if i % 2 == 0 { "leaf-a" } else { "leaf-b" }))
+        .collect();
+    measure_layout_case("layout-change-deep-1000", &mut frames, &changed_deep, 5);
+
+    // Scroll-equivalent shift (transform moves, layout identical).
+    let mut frames = [Frame::new(480, 800, bg).unwrap()];
+    let shifted: Vec<View> = (0..30)
+        .map(|i| {
+            Transform::new()
+                .translation(0.0, -(i as f32) * 37.0)
+                .child(layout_tree_wide(1000, "leaf"))
+                .build()
+        })
+        .collect();
+    measure_layout_case("scroll-shift-wide-1000", &mut frames, &shifted, 5);
+
+    // Insertion/removal and reorder alternation.
+    fn wide_variant(n: usize, insert: bool, reorder: bool) -> View {
+        let mut col = Column::new();
+        let mut labels: Vec<String> = (0..n).map(|i| format!("node {i}")).collect();
+        if insert {
+            labels.insert(n / 2, "inserted".to_string());
+        }
+        if reorder {
+            let last = labels.len() - 1;
+            labels.swap(0, last);
+        }
+        for label in labels {
+            col = col.child(Text::new(label).build());
+        }
+        col.build()
+    }
+    let mut frames = [Frame::new(480, 800, bg).unwrap()];
+    let inserted: Vec<View> = (0..30)
+        .map(|i| wide_variant(1000, i % 2 == 1, false))
+        .collect();
+    measure_layout_case("insert-remove-wide-1000", &mut frames, &inserted, 5);
+    let mut frames = [Frame::new(480, 800, bg).unwrap()];
+    let reordered: Vec<View> = (0..30)
+        .map(|i| wide_variant(1000, false, i % 2 == 1))
+        .collect();
+    measure_layout_case("reorder-wide-1000", &mut frames, &reordered, 5);
+
+    // Viewport resize and density alternation (layout key changes).
+    for (name, second) in [
+        ("resize-wide-1000", (481usize, 1.0f32)),
+        ("density-wide-1000", (480usize, 1.25f32)),
+    ] {
+        let mut frame = Frame::new(480, 800, bg).unwrap();
+        let view = layout_tree_wide(1000, "leaf");
+        for _ in 0..5 {
+            frame.render(&view).unwrap();
+        }
+        let (mut totals, mut layouts) = (Vec::new(), Vec::new());
+        for i in 0..30 {
+            if i % 2 == 0 {
+                frame.resize_with_density_f32(480, 800, 1.0).unwrap();
+            } else {
+                frame.resize_with_density_f32(second.0, 800, second.1).unwrap();
+            }
+            let started = Instant::now();
+            frame.render(&view).unwrap();
+            totals.push(started.elapsed());
+            layouts.push(frame.frame_stats().layout_duration);
+        }
+        let (t_med, t_p95) = median_p95(totals);
+        let (l_med, l_p95) = median_p95(layouts);
+        eprintln!(
+            "MEASURE layout {name}: total_med={t_med:?} total_p95={t_p95:?} layout_med={l_med:?} layout_p95={l_p95:?}"
+        );
+    }
+}
