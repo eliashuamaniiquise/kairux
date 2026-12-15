@@ -319,3 +319,59 @@ re-run). Typography capabilities (bidi, shaping, color
 fonts) and multimedia remain separate capability tracks
 after their engine boundaries exist; M10 platform work
 continues independently.
+
+## KPA-II.9 — consolidated acceptance (final)
+
+Campaign comparison basis: pre-KPA-II production baseline
+`bf9524e` vs final candidate HEAD (post-II.9H). Distribution
+pin `ea7d4db` remains untouched pending a separate owner
+decision; the candidate is ahead of it by design.
+
+### Integrated dashboard (identical source, isolated copies)
+Medians of 2 runs each (480×800, density 1, release):
+construction 27.5 → 26.4 ms, warm 1.83 → 1.95 ms, scroll
+P50 8.79 → 8.96 ms, scroll P95 9.62 → 11.18 ms, localized
+8.41 → 9.56 ms, search 6.51 → 7.45 ms, sorting 17.4 →
+18.6 ms, idle 1.33 → 1.43 ms, RSS 31.3 → 31.4 MB. All
+within run-to-run variance at these sample sizes: **no
+integrated improvement or regression is claimed**. Small
+displacement protocols (16–240 px) remain 0-blit in the
+dashboard (virtualized stream misalignment + profitability,
+documented in II.8). Advanced targets (construction 15,
+warm 1.2, scroll P95 5.0, localized 2.0, search 3.5,
+sorting 10.0, idle 0.8 ms) are **not achieved** by either
+revision on this workload; isolated fixture gains
+(fingerprint, scroll-blit, strokes, allocation counts)
+are real but do not compound into dashboard totals because
+application-owned processing and full-frame raster dominate.
+
+### Capability assessment (evidence-based)
+
+| Area | Demonstrated | Partial | Planned / unsupported |
+|---|---|---|---|
+| Graphics | CPU/Vulkan parity suites, span fast paths, retained GPU layers, scroll reuse (CPU) | Analytic circles (AA decision pending) | Vulkan scroll-copy, horizontal blit |
+| Runtime | Unified fingerprints, regional invalidation, scheduler, task hub counters | Virtualized command matching | Stable render identity (research) |
+| Layout | Incremental cache, inspector, eviction fix (II.8) | Restore materialization retained by evidence | — |
+| Design system | 180 registered gallery demos, themes, responsive | — | — |
+| Navigation/animation | Stack, transitions, swipe-back, preservation | Predictive Back (Android) deferred | — |
+| Developer tools | Widget/Layout/Runtime/Memory inspectors, profiler, Engine Labs | — | Remote/standalone DevTools deferred by design |
+| Typography | Latin/accents/combining, UAX #29, GSUB liga, GPOS kern | Line breaking UAX #14 subset | Bidi, Arabic, Indic, color, CFF/variable (KTE.1–10) |
+| Native platforms | Linux X11 (native Vulkan verified), Android partial physical | Windows implemented, physical pending; macOS minimal | Wayland host, MSVC verification |
+| Accessibility | Semantics tree + Android provider | TalkBack spoken validation pending | AT-SPI, UIA, AX bridges; live regions |
+| Multimedia | — | — | No decode/audio/video in core (applications may use own crates) |
+| Production readiness | 0.0.x with full gates (tests/clippy/fmt/GPU/checksums) | Distribution pin lags candidate | Pin update + CLI sync are owner decisions |
+
+No competitive ranking is claimed; the 9.0–9.5 objective
+remains a planning goal measured against the criteria in
+§7 of the II.0 audit, point by point, in future increments.
+
+### Distribution readiness
+Candidate HEAD is ahead of the distributed pin `ea7d4db`
+by the full M09.3→II.9H range. A pin update requires:
+(1) owner authorization, (2) `release.toml`
+`framework_revision` bump, (3) CLI `SDK_REV` bump and
+template verification (manifest/theme parity already
+synced at `ea7d4db` era; re-verify at bump time),
+(4) examples need no change (relative path deps), (5) web
+capability copy refresh (ECO-01). No release artifacts are
+produced by this increment.

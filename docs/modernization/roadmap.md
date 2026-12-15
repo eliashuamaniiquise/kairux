@@ -1799,6 +1799,17 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.9 (completed, final acceptance): consolidated gate
+green on the candidate (workspace 1,035 tests, clippy
+default+Vulkan, rustdoc, fmt blocking, bench checksum gate,
+strict GPU 20/20+19/19 executed on RADV 610M, windows-gnu
+check, 1.88 workspace green except two known parallel-load
+flakes that pass isolated). Dashboard A/B (bf9524e vs final,
+2 runs each) within variance on every metric — no integrated
+claim. Capability assessment, limitations register and
+distribution-readiness notes recorded in the audit's final
+section. Pin still `ea7d4db` pending owner decision.
+
 KPA-II.9H (completed, hardening): external-audit remediation
 — pinned toolchain (rust-toolchain.toml 1.100.1 + explicit
 CI inputs + non-blocking rolling-stable job; MSRV pinned
