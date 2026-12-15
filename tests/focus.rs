@@ -6,8 +6,8 @@ use kairux::gallery::{GalleryApp, GalleryScreen};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, PointerButton, Runtime};
 use kairux::widgets::{
-    BuildContext, Column, CounterState, CounterWidget, Focusable, Row, Slider, SliderState,
-    Text, VirtualList, WidgetKey,
+    BuildContext, Column, CounterState, CounterWidget, Focusable, Row, Slider, SliderState, Text,
+    VirtualList, WidgetKey,
 };
 use kairux::{Button, ButtonId, Color, ScrollId, View};
 
@@ -130,13 +130,20 @@ fn focused_name(runtime: &Runtime<FocusApp>) -> Option<String> {
 fn request_transfer_clear_and_traversal() {
     let mut runtime = Runtime::new(config(), FocusApp::default()).unwrap();
     assert_eq!(runtime.focused_widget(), None);
-    assert_eq!(runtime.focus_destination_count(), 4, "a, b, c y off registrados");
+    assert_eq!(
+        runtime.focus_destination_count(),
+        4,
+        "a, b, c y off registrados"
+    );
 
     assert!(runtime.request_focus(&key("a")).unwrap());
     assert_eq!(focused_name(&runtime).as_deref(), Some("a"));
     // Repetida: sin cambio ni invalidación.
     assert!(!runtime.request_focus(&key("a")).unwrap());
-    assert_eq!(runtime.pending_invalidation(), kairux::runtime::Invalidation::Rebuild);
+    assert_eq!(
+        runtime.pending_invalidation(),
+        kairux::runtime::Invalidation::Rebuild
+    );
     runtime.flush().unwrap();
 
     // Siguiente salta al próximo habilitado; al final se detiene (sin circular).
@@ -219,7 +226,11 @@ fn removal_clears_focus_without_transfer_and_reinsertion_is_clean() {
         })
         .unwrap();
     runtime.flush().unwrap();
-    assert_eq!(runtime.focused_widget(), None, "reinsertar no restaura foco solo");
+    assert_eq!(
+        runtime.focused_widget(),
+        None,
+        "reinsertar no restaura foco solo"
+    );
     assert!(runtime.request_focus(&key("a")).unwrap());
 }
 
@@ -248,7 +259,10 @@ fn suspension_preserves_logical_focus_and_blocks_requests() {
     runtime.flush().unwrap();
     runtime.pause().unwrap();
     assert_eq!(focused_name(&runtime).as_deref(), Some("b"), "conservado");
-    assert!(!runtime.request_focus(&key("a")).unwrap(), "suspendido: no-op");
+    assert!(
+        !runtime.request_focus(&key("a")).unwrap(),
+        "suspendido: no-op"
+    );
     assert!(!runtime.focus_next().unwrap());
     runtime.resume().unwrap();
     assert_eq!(focused_name(&runtime).as_deref(), Some("b"));
@@ -324,20 +338,17 @@ impl Application for VirtualFocusApp {
                     .overscan(2)
                     .item_key(|index| format!("item-{index}"))
                     .item_builder(|index, ctx| {
-                        Focusable::new(WidgetKey::new(
-                            "v-focus-rows",
-                            format!("item-{index}"),
-                        ))
-                        .button_id(ButtonId(700_000 + index as u64))
-                        .padding(6)
-                        .child(
-                            CounterWidget::new(
-                                WidgetKey::new("v-rows", format!("item-{index}")),
-                                ButtonId(710_000 + index as u64),
+                        Focusable::new(WidgetKey::new("v-focus-rows", format!("item-{index}")))
+                            .button_id(ButtonId(700_000 + index as u64))
+                            .padding(6)
+                            .child(
+                                CounterWidget::new(
+                                    WidgetKey::new("v-rows", format!("item-{index}")),
+                                    ButtonId(710_000 + index as u64),
+                                )
+                                .build(ctx),
                             )
-                            .build(ctx),
-                        )
-                        .build(ctx)
+                            .build(ctx)
                     })
                     .build(ctx),
             )
@@ -396,7 +407,10 @@ fn focus_clears_when_row_leaves_built_window_but_state_retains() {
         .unwrap();
     runtime.render().unwrap();
     assert_eq!(runtime.focused_widget(), None);
-    assert!(runtime.request_focus(&row0).unwrap(), "sí puede restaurarse explícitamente");
+    assert!(
+        runtime.request_focus(&row0).unwrap(),
+        "sí puede restaurarse explícitamente"
+    );
 }
 
 #[test]
@@ -438,7 +452,11 @@ fn slider_capture_is_independent_from_focus() {
             y,
         })
         .unwrap();
-    assert_eq!(focused_name(&runtime).as_deref(), Some("a"), "el arrastre no mueve el foco");
+    assert_eq!(
+        focused_name(&runtime).as_deref(),
+        Some("a"),
+        "el arrastre no mueve el foco"
+    );
     let slider_now = runtime
         .widget_state::<SliderState>(&key("slider"))
         .map(|s| s.value())

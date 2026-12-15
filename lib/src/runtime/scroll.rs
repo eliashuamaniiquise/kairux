@@ -55,10 +55,7 @@ impl<A: Application> Runtime<A> {
         Some(self.metrics_for_area(&area))
     }
 
-    pub(super) fn metrics_for_area(
-        &self,
-        area: &crate::engine::ScrollArea,
-    ) -> ScrollMetrics {
+    pub(super) fn metrics_for_area(&self, area: &crate::engine::ScrollArea) -> ScrollMetrics {
         let state = self.frame.scroll_state(area.id);
         ScrollMetrics {
             offset: state.position,
@@ -80,12 +77,12 @@ impl<A: Application> Runtime<A> {
                 let dragging = self.sequences.values().any(|sequence| {
                     sequence.scroll_target == Some(id)
                         && matches!(
-                        sequence.arena.winner_kind(),
-                        Some(
-                            crate::runtime::gesture::RecognizerKind::VerticalScroll
-                                | crate::runtime::gesture::RecognizerKind::HorizontalScroll
+                            sequence.arena.winner_kind(),
+                            Some(
+                                crate::runtime::gesture::RecognizerKind::VerticalScroll
+                                    | crate::runtime::gesture::RecognizerKind::HorizontalScroll
+                            )
                         )
-                    )
                 });
                 if dragging {
                     ScrollActivityState::Dragging
@@ -100,7 +97,8 @@ impl<A: Application> Runtime<A> {
     pub(super) fn scroll_metrics_map(&self) -> HashMap<crate::ScrollId, ScrollMetrics> {
         let mut map = HashMap::new();
         for area in self.frame.scroll_areas() {
-            map.entry(area.id).or_insert_with(|| self.metrics_for_area(&area));
+            map.entry(area.id)
+                .or_insert_with(|| self.metrics_for_area(&area));
         }
         map
     }
@@ -280,9 +278,7 @@ impl<A: Application> Runtime<A> {
                 self.scroll_activities.remove(&scroll_id);
                 let target = match area.direction {
                     crate::core::ScrollDirection::Vertical => (current.0, area.max_offset.1),
-                    crate::core::ScrollDirection::Horizontal => {
-                        (area.max_offset.0, current.1)
-                    }
+                    crate::core::ScrollDirection::Horizontal => (area.max_offset.0, current.1),
                 };
                 self.jump_scroll_position(scroll_id, target);
             }
@@ -423,7 +419,9 @@ impl<A: Application> Runtime<A> {
             velocity.0 * BALLISTIC_TAU_SECS * (1.0 - decay),
             velocity.1 * BALLISTIC_TAU_SECS * (1.0 - decay),
         );
-        let (consumed, remaining) = self.frame.scroll_area_by(scroll_id, displacement.0, displacement.1);
+        let (consumed, remaining) =
+            self.frame
+                .scroll_area_by(scroll_id, displacement.0, displacement.1);
         let decayed = (velocity.0 * decay, velocity.1 * decay);
         let axis_velocity = match area.direction {
             crate::core::ScrollDirection::Vertical => decayed.1,

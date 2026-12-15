@@ -255,11 +255,9 @@ impl<A: Application> Runtime<A> {
         let mut builder_constraints: std::sync::Arc<
             std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
         > = std::sync::Arc::new(std::collections::HashMap::new());
-        let dirty_signals = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::HashSet::new(),
-        ));
-        let painted_rects =
-            std::sync::Arc::new(frame.button_rects_snapshot());
+        let dirty_signals =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let painted_rects = std::sync::Arc::new(frame.button_rects_snapshot());
         let shared = |builder_constraints: &std::sync::Arc<
             std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
         >| BuildShared {
@@ -353,10 +351,7 @@ impl<A: Application> Runtime<A> {
         store.commit_events(outcome.events);
         for (scroll_id, delta) in &outcome.scroll_adjustments {
             let current = frame.scroll_state(*scroll_id).position;
-            frame.set_scroll_position(
-                *scroll_id,
-                (current.0 + delta.0, current.1 + delta.1),
-            );
+            frame.set_scroll_position(*scroll_id, (current.0 + delta.0, current.1 + delta.1));
         }
         let layout_debug_config = outcome.layout_debug.unwrap_or_default();
         if outcome.layout_debug.is_some() {

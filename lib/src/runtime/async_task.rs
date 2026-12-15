@@ -283,9 +283,7 @@ impl HubInner {
             .queue
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while queue.len() >= MAX_PENDING_COMPLETIONS
-            && !self.pool.shutdown.load(Ordering::SeqCst)
-        {
+        while queue.len() >= MAX_PENDING_COMPLETIONS && !self.pool.shutdown.load(Ordering::SeqCst) {
             queue = self
                 .space
                 .wait(queue)
@@ -324,8 +322,8 @@ impl TaskHub {
                 controls: Mutex::new(HashMap::new()),
                 generations: Mutex::new(HashMap::new()),
                 next_generation: AtomicU64::new(1),
-            submitted: AtomicU64::new(0),
-            delivered_total: AtomicU64::new(0),
+                submitted: AtomicU64::new(0),
+                delivered_total: AtomicU64::new(0),
                 wake: Mutex::new(None),
                 next_id: AtomicU64::new(1),
                 pool: Arc::new(PoolState {
@@ -530,9 +528,7 @@ impl TaskHub {
                 let _ = catch_unwind(AssertUnwindSafe(|| sink(completion)));
                 delivered += 1;
             }
-            self.inner
-                .delivered_total
-                .fetch_add(1, Ordering::SeqCst);
+            self.inner.delivered_total.fetch_add(1, Ordering::SeqCst);
             // No sink: cancelled or superseded before the
             // worker finished — dropped as stale.
         }
@@ -865,7 +861,9 @@ mod tests {
     }
 
     fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-        mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     #[test]
@@ -1076,9 +1074,8 @@ mod tests {
             assert!(Instant::now() < deadline, "blockers must occupy the pool");
             std::thread::sleep(Duration::from_millis(1));
         }
-        let signals: Vec<Signal<AsyncValue<u32>>> = (0..1100)
-            .map(|_| Signal::new(AsyncValue::Idle))
-            .collect();
+        let signals: Vec<Signal<AsyncValue<u32>>> =
+            (0..1100).map(|_| Signal::new(AsyncValue::Idle)).collect();
         for signal in &signals {
             hub.spawn_into(signal, |_token| Ok::<_, String>(1u32));
         }
@@ -1102,9 +1099,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(
-            signals
-                .iter()
-                .all(|signal| matches!(signal.get(), AsyncValue::Success(1) | AsyncValue::Error(_)))
+            signals.iter().all(|signal| matches!(
+                signal.get(),
+                AsyncValue::Success(1) | AsyncValue::Error(_)
+            ))
         );
         assert!(lock(&hub.inner.generations).is_empty(), "generations leak");
         assert!(lock(&hub.inner.controls).is_empty(), "controls leak");

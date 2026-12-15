@@ -39,10 +39,9 @@ impl ShadowScratch {
 
     /// Lifecycle trim (KPA-09A): same policy as `BlurScratch`.
     pub(crate) fn trim(&mut self) {
-        let total: usize = (self.silhouette.capacity()
-            + self.shifted.capacity()
-            + self.tmp.capacity())
-            * size_of::<f32>();
+        let total: usize =
+            (self.silhouette.capacity() + self.shifted.capacity() + self.tmp.capacity())
+                * size_of::<f32>();
         if total <= 16 * 1024 * 1024 {
             return;
         }
@@ -168,7 +167,13 @@ pub(crate) fn apply_drop_shadow_scratch(
         scratch.shifted[dst_row + x_lo..dst_row + x_hi]
             .copy_from_slice(&scratch.silhouette[src_row + src_lo..src_row + src_lo + len]);
     }
-    blur_alpha_scratch(&mut scratch.shifted, width, height, blur_sigma, &mut scratch.tmp);
+    blur_alpha_scratch(
+        &mut scratch.shifted,
+        width,
+        height,
+        blur_sigma,
+        &mut scratch.tmp,
+    );
     let tint = color.premultiplied();
     for (pixel, &cov) in surface.pixels_mut().iter_mut().zip(scratch.shifted.iter()) {
         let factor = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -207,8 +212,7 @@ pub(crate) fn composite_coverage_shadow_scratch(
     for row in 0..mask_height {
         let y = origin_y + row as i64;
         for col in 0..mask_width {
-            let factor =
-                (coverage[row * mask_width + col].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let factor = (coverage[row * mask_width + col].clamp(0.0, 1.0) * 255.0).round() as u8;
             if factor == 0 {
                 continue;
             }
@@ -241,8 +245,14 @@ mod tests {
                 surface.set_premult(x, y, Premultiplied::from_rgb(Color(255, 255, 255)));
             }
         }
-        let processed =
-            apply_drop_shadow_scratch(&mut surface, ColorA::new(0, 0, 0, 128), (3, 2), 1.0, 0.0, &mut ShadowScratch::new());
+        let processed = apply_drop_shadow_scratch(
+            &mut surface,
+            ColorA::new(0, 0, 0, 128),
+            (3, 2),
+            1.0,
+            0.0,
+            &mut ShadowScratch::new(),
+        );
         assert_eq!(processed, 400);
         // Content intact (white over its own shadow).
         assert_eq!(surface.premult_at(7, 7).a, 255);
@@ -299,7 +309,14 @@ mod tests {
     #[test]
     fn transparent_content_casts_no_shadow() {
         let mut surface = RgbaSurface::new_transparent_physical(8, 8).unwrap();
-        apply_drop_shadow_scratch(&mut surface, ColorA::new(0, 0, 0, 255), (2, 2), 2.0, 1.0, &mut ShadowScratch::new());
+        apply_drop_shadow_scratch(
+            &mut surface,
+            ColorA::new(0, 0, 0, 255),
+            (2, 2),
+            2.0,
+            1.0,
+            &mut ShadowScratch::new(),
+        );
         assert!(
             surface
                 .pixels()

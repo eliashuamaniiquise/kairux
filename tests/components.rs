@@ -8,9 +8,8 @@ use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::widgets::{
-    AppBar, Avatar, Badge, Card, Chip, CounterState, Divider, GALLERY_COUNTER_IDS,
-    GALLERY_TILE_ID, LinearProgressIndicator, ListTile, Text, WidgetKey, component_gallery,
-    container, expanded,
+    AppBar, Avatar, Badge, Card, Chip, CounterState, Divider, GALLERY_COUNTER_IDS, GALLERY_TILE_ID,
+    LinearProgressIndicator, ListTile, Text, WidgetKey, component_gallery, container, expanded,
 };
 use kairux::{
     ButtonId, Color, Column, CrossAxisAlignment, Frame, Row, ScrollId, SizedBox, Spacer, View,
@@ -25,7 +24,9 @@ const INK: Color = Color(255, 255, 255);
 
 fn render(root: &View, width: usize, height: usize, density: f32) -> Frame {
     let mut frame = Frame::new(width, height, CLEAR).unwrap();
-    frame.resize_with_density_f32(width, height, density).unwrap();
+    frame
+        .resize_with_density_f32(width, height, density)
+        .unwrap();
     frame.render(root).unwrap();
     frame
 }
@@ -104,7 +105,10 @@ fn appbar_trailing_glues_right_and_height_applies() {
     // Fondo de la barra presente; badge a la derecha.
     assert!(pixel(&frame, 120, 2, 2) == BLUE || first_pixel(&frame, 120, 70, BLUE).is_some());
     let badge_at = first_pixel(&frame, 120, 70, RED).expect("badge visible");
-    assert!(badge_at.0 >= 100, "trailing pegado a la derecha: {badge_at:?}");
+    assert!(
+        badge_at.0 >= 100,
+        "trailing pegado a la derecha: {badge_at:?}"
+    );
     // Título a la izquierda (hay tinta clara en la zona izquierda).
     let title_ink = (0..60).any(|x| (0..70).any(|y| pixel(&frame, 120, x, y) == INK));
     assert!(title_ink);
@@ -188,7 +192,10 @@ fn list_tile_matches_functional_at_densities() {
         let a = render(&functional_root, 160, 60, density).pixels().to_vec();
         let b = render(&declarative, 160, 60, density).pixels().to_vec();
         let different = a.iter().zip(&b).filter(|(x, y)| x != y).count();
-        assert_eq!(different, 0, "densidad {density}: {different} píxeles distintos");
+        assert_eq!(
+            different, 0,
+            "densidad {density}: {different} píxeles distintos"
+        );
     }
     let _ = container;
 }
@@ -270,9 +277,13 @@ fn progress_values_and_normalization() {
     assert_eq!(LinearProgressIndicator::normalized(2.5), 1.0);
     assert_eq!(LinearProgressIndicator::normalized(0.25), 0.25);
 
-    for (value, expected_pct) in
-        [(0.0f32, 0usize), (0.25, 25), (0.5, 50), (0.75, 75), (1.0, 100)]
-    {
+    for (value, expected_pct) in [
+        (0.0f32, 0usize),
+        (0.25, 25),
+        (0.5, 50),
+        (0.75, 75),
+        (1.0, 100),
+    ] {
         let scene = Column::new()
             .stretch()
             .child(
@@ -323,7 +334,10 @@ fn chip_and_badge_defaults_and_custom_content() {
     let badge = Badge::count(12).build();
     assert!(intrinsic(&badge).0 >= 16);
     let frame = render(&badge, 60, 30, 1.0);
-    assert!(first_pixel(&frame, 60, 30, RED).is_some(), "badge rojo por defecto");
+    assert!(
+        first_pixel(&frame, 60, 30, RED).is_some(),
+        "badge rojo por defecto"
+    );
 }
 
 #[test]
@@ -409,13 +423,7 @@ impl Application for GalleryApp {
     ) -> View {
         Column::new()
             .stretch()
-            .child(
-                vertical_scroll(
-                    ScrollId(9),
-                    component_gallery(theme, ctx),
-                )
-                .flex(1),
-            )
+            .child(vertical_scroll(ScrollId(9), component_gallery(theme, ctx)).flex(1))
             .build()
     }
 
@@ -447,7 +455,11 @@ fn gallery_counters_tile_and_scroll_work_together() {
         .parse()
         .unwrap();
     let mut runtime = Runtime::new(config, GalleryApp { tile_clicks: 0 }).unwrap();
-    assert_eq!(runtime.local_state_len(), 3, "tres contadores de la galería");
+    assert_eq!(
+        runtime.local_state_len(),
+        3,
+        "tres contadores de la galería"
+    );
 
     click_in_gallery(&mut runtime, GALLERY_COUNTER_IDS[0]);
     click_in_gallery(&mut runtime, GALLERY_COUNTER_IDS[0]);

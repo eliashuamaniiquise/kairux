@@ -134,7 +134,10 @@ impl Checkbox {
         // Style resolution (Phase 07B). Unstyled checkboxes
         // keep the legacy fixed palette pixel for pixel.
         let styled = self.themed || self.theme_override.is_some() || !self.control_style.is_empty();
-        let theme = self.theme_override.clone().unwrap_or_else(|| ctx.theme().clone());
+        let theme = self
+            .theme_override
+            .clone()
+            .unwrap_or_else(|| ctx.theme().clone());
         let mut state = self.state;
         state.enabled = self.enabled;
         // Automatic interaction state (Phase 07G): focus,
@@ -164,15 +167,24 @@ impl Checkbox {
         // do not recolor the indicator itself.
         let resolved: ResolvedStyle =
             ResolvedStyle::resolve(&[legacy, token_layer, self.control_style, state_layer]);
-        let checked_fill = resolved.background_color().map(|c| c.rgb()).unwrap_or(PRIMARY);
+        let checked_fill = resolved
+            .background_color()
+            .map(|c| c.rgb())
+            .unwrap_or(PRIMARY);
         let mark_color = if styled {
-            resolved.foreground_color().map(|c| c.rgb()).unwrap_or(Color(255, 255, 255))
+            resolved
+                .foreground_color()
+                .map(|c| c.rgb())
+                .unwrap_or(Color(255, 255, 255))
         } else {
             Color(255, 255, 255)
         };
         let (fill, outline) = if !self.enabled {
             let disabled = if styled {
-                resolved.outline_color().map(|c| c.rgb()).unwrap_or(DISABLED)
+                resolved
+                    .outline_color()
+                    .map(|c| c.rgb())
+                    .unwrap_or(DISABLED)
             } else {
                 DISABLED
             };
@@ -213,7 +225,8 @@ impl Checkbox {
                 if styled {
                     resolved
                         .foreground_color()
-                        .map(|c| c.rgb()).unwrap_or(theme.colors.on_surface_variant)
+                        .map(|c| c.rgb())
+                        .unwrap_or(theme.colors.on_surface_variant)
                 } else {
                     DISABLED
                 }

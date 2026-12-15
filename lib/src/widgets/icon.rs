@@ -9,7 +9,9 @@
 
 use crate::core::{Path, Point};
 use crate::material::MaterialTheme;
-use crate::widgets::style::{ComponentStyle, ComponentVariant, ControlState, resolve_control_style};
+use crate::widgets::style::{
+    ComponentStyle, ComponentVariant, ControlState, resolve_control_style,
+};
 use crate::widgets::{BuildContext, Button, Widget};
 use crate::{ColorA, CustomPaint, Paint, PaintSink, View};
 
@@ -123,12 +125,7 @@ fn circle_poly(cx: f32, cy: f32, r: f32, scale: f32) -> Path {
 }
 
 /// Paints one glyph at `size` logical px (24-unit grid scaled).
-fn paint_glyph(
-    canvas: &mut dyn PaintSink,
-    glyph: IconGlyph,
-    size: f32,
-    color: ColorA,
-) {
+fn paint_glyph(canvas: &mut dyn PaintSink, glyph: IconGlyph, size: f32, color: ColorA) {
     let s = (size.max(0.0)) / 24.0;
     let fill = Paint::solid(color.rgb()).with_opacity(color.a);
     let stroke = |width: f32| {
@@ -174,20 +171,14 @@ fn paint_glyph(
             }
         }
         IconGlyph::Back => {
-            canvas.draw_path(
-                &poly(&[(19.0, 12.0), (6.0, 12.0)], s, false),
-                &stroke(2.2),
-            );
+            canvas.draw_path(&poly(&[(19.0, 12.0), (6.0, 12.0)], s, false), &stroke(2.2));
             canvas.draw_path(
                 &poly(&[(11.0, 6.0), (5.0, 12.0), (11.0, 18.0)], s, false),
                 &stroke(2.2),
             );
         }
         IconGlyph::Forward => {
-            canvas.draw_path(
-                &poly(&[(5.0, 12.0), (18.0, 12.0)], s, false),
-                &stroke(2.2),
-            );
+            canvas.draw_path(&poly(&[(5.0, 12.0), (18.0, 12.0)], s, false), &stroke(2.2));
             canvas.draw_path(
                 &poly(&[(13.0, 6.0), (19.0, 12.0), (13.0, 18.0)], s, false),
                 &stroke(2.2),
@@ -208,7 +199,13 @@ fn paint_glyph(
         IconGlyph::Edit => {
             canvas.draw_path(
                 &poly(
-                    &[(4.0, 20.0), (5.0, 15.5), (16.5, 4.5), (19.5, 7.5), (8.5, 19.0)],
+                    &[
+                        (4.0, 20.0),
+                        (5.0, 15.5),
+                        (16.5, 4.5),
+                        (19.5, 7.5),
+                        (8.5, 19.0),
+                    ],
                     s,
                     true,
                 ),
@@ -222,7 +219,11 @@ fn paint_glyph(
                 &stroke(2.0),
             );
             canvas.draw_path(
-                &poly(&[(6.0, 7.0), (7.2, 20.0), (16.8, 20.0), (18.0, 7.0)], s, true),
+                &poly(
+                    &[(6.0, 7.0), (7.2, 20.0), (16.8, 20.0), (18.0, 7.0)],
+                    s,
+                    true,
+                ),
                 &stroke(2.0),
             );
             canvas.draw_path(&seg((10.0, 11.0), (10.0, 17.0)), &stroke(1.8));
@@ -230,15 +231,27 @@ fn paint_glyph(
         }
         IconGlyph::Save => {
             canvas.draw_path(
-                &poly(&[(5.0, 4.0), (19.0, 4.0), (19.0, 20.0), (5.0, 20.0)], s, true),
+                &poly(
+                    &[(5.0, 4.0), (19.0, 4.0), (19.0, 20.0), (5.0, 20.0)],
+                    s,
+                    true,
+                ),
                 &stroke(2.0),
             );
             canvas.draw_path(
-                &poly(&[(8.5, 4.0), (15.5, 4.0), (15.5, 10.0), (8.5, 10.0)], s, true),
+                &poly(
+                    &[(8.5, 4.0), (15.5, 4.0), (15.5, 10.0), (8.5, 10.0)],
+                    s,
+                    true,
+                ),
                 &fill,
             );
             canvas.draw_path(
-                &poly(&[(9.0, 14.5), (15.0, 14.5), (15.0, 20.0), (9.0, 20.0)], s, true),
+                &poly(
+                    &[(9.0, 14.5), (15.0, 14.5), (15.0, 20.0), (9.0, 20.0)],
+                    s,
+                    true,
+                ),
                 &fill,
             );
         }
@@ -291,7 +304,8 @@ fn paint_glyph(
             let inner = (15.5f32, 12.0f32, 7.0f32);
             let steps = 20;
             for i in 0..=steps {
-                let a = std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::TAU / (steps as f32) * 0.78;
+                let a = std::f32::consts::FRAC_PI_2
+                    + (i as f32) * std::f32::consts::TAU / (steps as f32) * 0.78;
                 let p = Point::new(
                     (outer.0 + outer.2 * a.cos()) * s,
                     (outer.1 + outer.2 * a.sin()) * s,
@@ -303,7 +317,8 @@ fn paint_glyph(
                 }
             }
             for i in (0..=steps).rev() {
-                let a = std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::TAU / (steps as f32) * 0.78;
+                let a = std::f32::consts::FRAC_PI_2
+                    + (i as f32) * std::f32::consts::TAU / (steps as f32) * 0.78;
                 let p = Point::new(
                     (inner.0 + inner.2 * a.cos()) * s,
                     (inner.1 + inner.2 * a.sin()) * s,
@@ -388,10 +403,8 @@ impl Icon {
         .build();
         match &self.label {
             Some(label) => view.semantics(
-                crate::widgets::SemanticsDesc::new(
-                    crate::widgets::AccessibilityRole::Image,
-                )
-                .label(label.clone()),
+                crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Image)
+                    .label(label.clone()),
             ),
             None => view,
         }
@@ -447,11 +460,7 @@ impl IconButton {
     /// Stable identity is required (API-21): there is no
     /// id-less form. `label` is the accessible name and is
     /// required to be non-empty (debug-asserted).
-    pub fn new(
-        id: crate::ButtonId,
-        glyph: IconGlyph,
-        label: impl Into<String>,
-    ) -> Self {
+    pub fn new(id: crate::ButtonId, glyph: IconGlyph, label: impl Into<String>) -> Self {
         let label = label.into();
         debug_assert!(
             !label.is_empty(),
@@ -613,12 +622,8 @@ mod tests {
     #[test]
     fn catalog_renders_nonempty_glyphs() {
         for glyph in IconGlyph::ALL {
-            let mut frame =
-                Frame::new(48, 48, Color(255, 255, 255)).expect("cpu frame");
-            let view = Icon::new(*glyph)
-                .size(24.0)
-                .color(Color(0, 0, 0))
-                .build();
+            let mut frame = Frame::new(48, 48, Color(255, 255, 255)).expect("cpu frame");
+            let view = Icon::new(*glyph).size(24.0).color(Color(0, 0, 0)).build();
             frame.render(&view).expect("render icon");
             assert!(
                 frame.pixels().iter().any(|&p| p != Color(255, 255, 255)),
@@ -643,16 +648,12 @@ mod tests {
             return Some(label.clone());
         }
         match &view.content {
-            crate::Content::Stack(_, children) => children
-                .iter()
-                .find_map(find_semantics_label),
+            crate::Content::Stack(_, children) => children.iter().find_map(find_semantics_label),
             crate::Content::Scroll { child, .. }
             | crate::Content::Reveal(_, child)
             | crate::Content::Box { child, .. }
             | crate::Content::SafeArea { child, .. }
-            | crate::Content::Transform { child, .. } => {
-                find_semantics_label(child)
-            }
+            | crate::Content::Transform { child, .. } => find_semantics_label(child),
             _ => None,
         }
     }
@@ -661,8 +662,7 @@ mod tests {
     fn icon_button_carries_accessible_label_and_no_warning() {
         let mut store = StateStore::default();
         let mut ctx = BuildContext::new(&mut store);
-        let view = IconButton::new(ButtonId(7), IconGlyph::Search, "Buscar")
-            .build(&mut ctx);
+        let view = IconButton::new(ButtonId(7), IconGlyph::Search, "Buscar").build(&mut ctx);
         assert_eq!(find_semantics_label(&view).as_deref(), Some("Buscar"));
         let outcome = ctx.finish(&view).expect("build finishes");
         assert_eq!(outcome.interaction_warnings, 0);
@@ -678,9 +678,7 @@ mod tests {
 
         let mut store = StateStore::default();
         let ctx = BuildContext::new(&mut store);
-        let view = Button::new("Live")
-            .id(ButtonId(9))
-            .build_with_context(&ctx);
+        let view = Button::new("Live").id(ButtonId(9)).build_with_context(&ctx);
         let outcome = ctx.finish(&view).expect("build finishes");
         assert_eq!(outcome.interaction_warnings, 0);
     }

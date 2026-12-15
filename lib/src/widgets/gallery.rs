@@ -3,8 +3,8 @@
 //! para ambos consumidores, sin duplicar la aplicación.
 
 use super::{
-    AppBar, Avatar, Badge, BuildContext, Chip, Column, CounterWidget, Divider, ListTile, Row,
-    Text, WidgetKey,
+    AppBar, Avatar, Badge, BuildContext, Chip, Column, CounterWidget, Divider, ListTile, Row, Text,
+    WidgetKey,
 };
 use crate::material::MaterialTheme;
 use crate::{ButtonId, View};
@@ -28,7 +28,8 @@ pub fn component_gallery(theme: &MaterialTheme, ctx: &mut BuildContext) -> View 
 
     let mut counters = Row::new().spacing(12);
     for (name, id) in ["a", "b", "c"].into_iter().zip(GALLERY_COUNTER_IDS) {
-        counters = counters.child(CounterWidget::new(WidgetKey::new("gallery", name), id).build(ctx));
+        counters =
+            counters.child(CounterWidget::new(WidgetKey::new("gallery", name), id).build(ctx));
     }
 
     Column::new()
@@ -36,11 +37,7 @@ pub fn component_gallery(theme: &MaterialTheme, ctx: &mut BuildContext) -> View 
         .stretch()
         .child(
             AppBar::new()
-                .title(theme.styled_text(
-                    "Galeria",
-                    theme.typography.title,
-                    colors.on_surface,
-                ))
+                .title(theme.styled_text("Galeria", theme.typography.title, colors.on_surface))
                 .trailing(
                     Badge::new("8.4")
                         .background(colors.secondary_container)

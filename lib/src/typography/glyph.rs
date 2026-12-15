@@ -26,11 +26,7 @@ pub struct Glyph {
 }
 
 impl Glyph {
-    pub fn new(
-        id: GlyphId,
-        metrics: GlyphMetrics,
-        coverage: impl Into<Arc<[u8]>>,
-    ) -> Option<Self> {
+    pub fn new(id: GlyphId, metrics: GlyphMetrics, coverage: impl Into<Arc<[u8]>>) -> Option<Self> {
         let coverage = coverage.into();
 
         let expected = metrics.width.checked_mul(metrics.height)?;
@@ -80,8 +76,6 @@ impl Glyph {
             return None;
         }
 
-        self.coverage
-            .get(y * self.width() + x)
-            .copied()
+        self.coverage.get(y * self.width() + x).copied()
     }
 }

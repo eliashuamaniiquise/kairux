@@ -29,7 +29,14 @@ impl KeyboardScroll {
     pub(super) fn reveal(&mut self, id: ScrollId, from: usize, to: usize, now: Instant) {
         self.original.entry(id).or_insert(from);
         if self.active.get(&id).is_none_or(|motion| motion.to != to) {
-            self.active.insert(id, ScrollMotion { from, to, started: now });
+            self.active.insert(
+                id,
+                ScrollMotion {
+                    from,
+                    to,
+                    started: now,
+                },
+            );
         }
     }
 
@@ -41,7 +48,14 @@ impl KeyboardScroll {
             if from == *to {
                 return false;
             }
-            self.active.insert(id, ScrollMotion { from, to: *to, started: now });
+            self.active.insert(
+                id,
+                ScrollMotion {
+                    from,
+                    to: *to,
+                    started: now,
+                },
+            );
             true
         });
     }

@@ -134,7 +134,11 @@ fn vertical_drag_scrolls_and_cancels_the_tap() {
     move_to(&mut rt, 1, x, y.saturating_sub(80), 1_050_000); // crosses slop: scroll claims
     move_to(&mut rt, 1, x, y.saturating_sub(160), 1_100_000); // drag continues
     up(&mut rt, 1, x, y.saturating_sub(160), 1_150_000);
-    assert_eq!(clicks.load(Ordering::SeqCst), 0, "rejected tap never clicks");
+    assert_eq!(
+        clicks.load(Ordering::SeqCst),
+        0,
+        "rejected tap never clicks"
+    );
     assert!(
         rt.frame().scroll_offset(ScrollId(1)) > 0,
         "scroll participant applied the drag"
@@ -151,14 +155,11 @@ impl Application for SliderScrollApp {
     }
 
     fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
-        let slider = Slider::new(
-            WidgetKey::new("arena", "slider"),
-            ButtonId(20),
-        )
-        .range(0.0, 100.0)
-        .initial(25.0)
-        .step(5.0)
-        .build(ctx);
+        let slider = Slider::new(WidgetKey::new("arena", "slider"), ButtonId(20))
+            .range(0.0, 100.0)
+            .initial(25.0)
+            .step(5.0)
+            .build(ctx);
         VerticalScroll::new(ScrollId(2))
             .child(
                 Column::new()
@@ -325,7 +326,11 @@ fn simultaneous_contacts_keep_independent_sequences() {
         "secondary contact never steals the single Frame press"
     );
     up(&mut rt, 2, bx, by, 1_050_000);
-    assert_eq!(b_clicks.load(Ordering::SeqCst), 0, "non-primary tap never clicks");
+    assert_eq!(
+        b_clicks.load(Ordering::SeqCst),
+        0,
+        "non-primary tap never clicks"
+    );
     assert_eq!(rt.active_pointer_contacts(), 1);
     up(&mut rt, 1, ax, ay, 1_100_000);
     assert_eq!(a_clicks.load(Ordering::SeqCst), 1);
@@ -370,10 +375,7 @@ impl Application for NestedScrollApp {
                     .child(
                         kairux::widgets::SizedBox::new()
                             .size(400, 400)
-                            .child(
-                                VerticalScroll::new(ScrollId(2))
-                                    .child(tall_rows(30)),
-                            ),
+                            .child(VerticalScroll::new(ScrollId(2)).child(tall_rows(30))),
                     )
                     .child(tall_rows(60)),
             )
@@ -393,7 +395,11 @@ fn nested_drag_chains_remainder_to_the_outer_scroll() {
     let inner = rt.frame().scroll_offset(ScrollId(2));
     let outer = rt.frame().scroll_offset(ScrollId(1));
     assert!(inner > 0 && outer > 0, "inner {inner} outer {outer}");
-    assert_eq!(inner + outer, 270, "GST-04 remainder chaining keeps the total");
+    assert_eq!(
+        inner + outer,
+        270,
+        "GST-04 remainder chaining keeps the total"
+    );
 }
 
 #[test]

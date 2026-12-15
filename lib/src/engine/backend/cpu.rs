@@ -267,9 +267,9 @@ impl CpuBackend {
                 let dst_pixels = parent_surface.pixels_mut();
                 for y in y_lo..y_hi {
                     let src_row = &src_pixels[y * width + x_lo..y * width + x_hi];
-                    let dst_row = &mut dst_pixels
-                        [(dy0 as usize + y) * parent_w + (dx0 as usize + x_lo)
-                            ..(dy0 as usize + y) * parent_w + (dx0 as usize + x_hi)];
+                    let dst_row = &mut dst_pixels[(dy0 as usize + y) * parent_w
+                        + (dx0 as usize + x_lo)
+                        ..(dy0 as usize + y) * parent_w + (dx0 as usize + x_hi)];
                     for (dst_px, &source) in dst_row.iter_mut().zip(src_row.iter()) {
                         if source.a == 0 && skip_transparent {
                             continue;
@@ -285,8 +285,8 @@ impl CpuBackend {
                 mode,
                 BlendMode::SourceOver
                     | BlendMode::DestinationOver
-                                | BlendMode::Multiply
-                                | BlendMode::Screen
+                    | BlendMode::Multiply
+                    | BlendMode::Screen
             );
             let dx0 = state.origin_x;
             let dy0 = state.origin_y;
@@ -299,9 +299,8 @@ impl CpuBackend {
             let dst_pixels = self.surface.pixels_mut();
             for y in y_lo..y_hi {
                 let src_row = &src_pixels[y * width + x_lo..y * width + x_hi];
-                let dst_row = &mut dst_pixels
-                    [(dy0 as usize + y) * main_w + (dx0 as usize + x_lo)
-                        ..(dy0 as usize + y) * main_w + (dx0 as usize + x_hi)];
+                let dst_row = &mut dst_pixels[(dy0 as usize + y) * main_w + (dx0 as usize + x_lo)
+                    ..(dy0 as usize + y) * main_w + (dx0 as usize + x_hi)];
                 for (dst_px, &source) in dst_row.iter_mut().zip(src_row.iter()) {
                     if source.a == 0 && skip_transparent {
                         continue;
@@ -477,8 +476,10 @@ impl CpuBackend {
             }
         }
         self.stats.filter_duration += started.elapsed();
-        self.stats.backdrop_snapshot_bytes =
-            self.stats.backdrop_snapshot_bytes.saturating_add(width * height * 4);
+        self.stats.backdrop_snapshot_bytes = self
+            .stats
+            .backdrop_snapshot_bytes
+            .saturating_add(width * height * 4);
         self.stats.pixels_processed = self
             .stats
             .pixels_processed
@@ -591,9 +592,15 @@ fn draw_text_rgba(
                     fwd_pt.map_point(Point::new(left as f32, (top + gh as i128) as f32)),
                 ];
                 let min_x = corners.iter().map(|pt| pt.x).fold(f32::INFINITY, f32::min);
-                let max_x = corners.iter().map(|pt| pt.x).fold(f32::NEG_INFINITY, f32::max);
+                let max_x = corners
+                    .iter()
+                    .map(|pt| pt.x)
+                    .fold(f32::NEG_INFINITY, f32::max);
                 let min_y = corners.iter().map(|pt| pt.y).fold(f32::INFINITY, f32::min);
-                let max_y = corners.iter().map(|pt| pt.y).fold(f32::NEG_INFINITY, f32::max);
+                let max_y = corners
+                    .iter()
+                    .map(|pt| pt.y)
+                    .fold(f32::NEG_INFINITY, f32::max);
                 if min_x.is_finite()
                     && max_x.is_finite()
                     && min_y.is_finite()
@@ -603,48 +610,47 @@ fn draw_text_rgba(
                         min_y.floor() as i128,
                         (max_x.ceil() - min_x.floor()).max(0.0) as usize,
                         (max_y.ceil() - min_y.floor()).max(0.0) as usize,
-                    ) {
-                        for row in area.top..area.bottom {
-                            let local_y = row as i64 - origin_y;
-                            if local_y < 0 {
+                    )
+                {
+                    for row in area.top..area.bottom {
+                        let local_y = row as i64 - origin_y;
+                        if local_y < 0 {
+                            continue;
+                        }
+                        for column in area.left..area.right {
+                            let local_x = column as i64 - origin_x;
+                            if local_x < 0 {
                                 continue;
                             }
-                            for column in area.left..area.right {
-                                let local_x = column as i64 - origin_x;
-                                if local_x < 0 {
-                                    continue;
-                                }
-                                let layout_pt = inv_pt.map_point(Point::new(
-                                    column as f32 + 0.5,
-                                    row as f32 + 0.5,
+                            let layout_pt =
+                                inv_pt.map_point(Point::new(column as f32 + 0.5, row as f32 + 0.5));
+                            let gx = layout_pt.x - left as f32;
+                            let gy = layout_pt.y - top as f32;
+                            if gx < 0.0 || gy < 0.0 || gx >= gw as f32 || gy >= gh as f32 {
+                                continue;
+                            }
+                            if !rotated_clips_allow(
+                                rotated_clips,
+                                column as f32 + 0.5,
+                                row as f32 + 0.5,
+                                density,
+                            ) {
+                                continue;
+                            }
+                            let coverage = glyph.coverage()[gy as usize * gw + gx as usize];
+                            if coverage > 0 {
+                                let source = Premultiplied::from_color_a(ColorA::new(
+                                    color.0, color.1, color.2, coverage,
                                 ));
-                                let gx = layout_pt.x - left as f32;
-                                let gy = layout_pt.y - top as f32;
-                                if gx < 0.0 || gy < 0.0 || gx >= gw as f32 || gy >= gh as f32 {
-                                    continue;
-                                }
-                                if !rotated_clips_allow(
-                                    rotated_clips,
-                                    column as f32 + 0.5,
-                                    row as f32 + 0.5,
-                                    density,
-                                ) {
-                                    continue;
-                                }
-                                let coverage = glyph.coverage()[gy as usize * gw + gx as usize];
-                                if coverage > 0 {
-                                    let source = Premultiplied::from_color_a(ColorA::new(
-                                        color.0, color.1, color.2, coverage,
-                                    ));
-                                    surface.blend_pixel(
-                                        local_x as usize,
-                                        local_y as usize,
-                                        source,
-                                        BlendMode::SourceOver,
-                                    );
-                                }
+                                surface.blend_pixel(
+                                    local_x as usize,
+                                    local_y as usize,
+                                    source,
+                                    BlendMode::SourceOver,
+                                );
                             }
                         }
+                    }
                 }
                 continue;
             }
@@ -969,7 +975,15 @@ impl RenderBackend for CpuBackend {
                     if self.layers.is_empty() {
                         let effective = self.effective_clip();
                         let clip = effective.axis;
-                        Painter::draw_image(&mut self.surface, *image, clip, *rect, *opacity, *transform, &effective.rotated);
+                        Painter::draw_image(
+                            &mut self.surface,
+                            *image,
+                            clip,
+                            *rect,
+                            *opacity,
+                            *transform,
+                            &effective.rotated,
+                        );
                     } else {
                         let effective = self.effective_clip();
                         let clip = effective.axis;
@@ -1003,25 +1017,25 @@ impl RenderBackend for CpuBackend {
                                 ];
                                 let min_x =
                                     corners.iter().map(|pt| pt.x).fold(f32::INFINITY, f32::min);
-                                let max_x =
-                                    corners.iter().map(|pt| pt.x).fold(f32::NEG_INFINITY, f32::max);
+                                let max_x = corners
+                                    .iter()
+                                    .map(|pt| pt.x)
+                                    .fold(f32::NEG_INFINITY, f32::max);
                                 let min_y =
                                     corners.iter().map(|pt| pt.y).fold(f32::INFINITY, f32::min);
-                                let max_y =
-                                    corners.iter().map(|pt| pt.y).fold(f32::NEG_INFINITY, f32::max);
+                                let max_y = corners
+                                    .iter()
+                                    .map(|pt| pt.y)
+                                    .fold(f32::NEG_INFINITY, f32::max);
                                 if min_x.is_finite()
                                     && max_x.is_finite()
                                     && min_y.is_finite()
                                     && max_y.is_finite()
                                 {
-                                    let x0 = (min_x.floor() as i64)
-                                        .max(device_clip.left as i64);
-                                    let y0 = (min_y.floor() as i64)
-                                        .max(device_clip.top as i64);
-                                    let x1 = (max_x.ceil() as i64)
-                                        .min(device_clip.right as i64);
-                                    let y1 = (max_y.ceil() as i64)
-                                        .min(device_clip.bottom as i64);
+                                    let x0 = (min_x.floor() as i64).max(device_clip.left as i64);
+                                    let y0 = (min_y.floor() as i64).max(device_clip.top as i64);
+                                    let x1 = (max_x.ceil() as i64).min(device_clip.right as i64);
+                                    let y1 = (max_y.ceil() as i64).min(device_clip.bottom as i64);
                                     for device_y in y0..y1 {
                                         let local_y = device_y - layer.origin_y;
                                         if local_y < 0 {
@@ -1046,19 +1060,16 @@ impl RenderBackend for CpuBackend {
                                             ));
                                             let lx = layout_pt.x - left;
                                             let ly = layout_pt.y - top;
-                                            if lx < 0.0
-                                                || ly < 0.0
-                                                || lx >= width
-                                                || ly >= height
-                                            {
+                                            if lx < 0.0 || ly < 0.0 || lx >= width || ly >= height {
                                                 continue;
                                             }
                                             let u = lx / width.max(1.0) * image.width as f32 - 0.5;
-                                            let v = ly / height.max(1.0) * image.height as f32 - 0.5;
+                                            let v =
+                                                ly / height.max(1.0) * image.height as f32 - 0.5;
                                             let (r, g, b) = sample_bilinear(image, u, v);
-                                            let source = Premultiplied::from_color_a(
-                                                ColorA::new(r, g, b, *opacity),
-                                            );
+                                            let source = Premultiplied::from_color_a(ColorA::new(
+                                                r, g, b, *opacity,
+                                            ));
                                             surface.blend_pixel(
                                                 local_x as usize,
                                                 local_y as usize,
@@ -1159,10 +1170,8 @@ impl RenderBackend for CpuBackend {
                         let (main_w, main_h) = self.surface.pixel_dimensions();
                         let effective = self.effective_clip();
                         let rotated_clips = effective.rotated.clone();
-                        let device_clip = effective
-                            .axis
-                            .scaled_f32(density)
-                            .clamped(main_w, main_h);
+                        let device_clip =
+                            effective.axis.scaled_f32(density).clamped(main_w, main_h);
                         if let Some(layer) = self.layers.last_mut()
                             && let Some(surface) = layer.surface.as_mut()
                         {
@@ -1342,9 +1351,9 @@ impl RenderBackend for CpuBackend {
         physical_height: usize,
         density: f32,
     ) -> io::Result<()> {
-        let result = self
-            .surface
-            .resize_physical_with_density(physical_width, physical_height, density);
+        let result =
+            self.surface
+                .resize_physical_with_density(physical_width, physical_height, density);
         if result.is_ok() {
             self.target_generation += 1;
         }

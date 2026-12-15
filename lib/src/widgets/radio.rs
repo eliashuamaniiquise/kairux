@@ -98,19 +98,14 @@ impl RadioGroup {
             } else {
                 OUTLINE
             };
-            let mut indicator = SizedBox::new()
-                .size(18, 18)
-                .rounded(9)
-                .outline(dot_color);
+            let mut indicator = SizedBox::new().size(18, 18).rounded(9).outline(dot_color);
             if is_selected {
-                indicator = indicator.child(
-                    Align::center(
-                        SizedBox::new()
-                            .size(9, 9)
-                            .rounded(5)
-                            .background(if option.enabled { PRIMARY } else { DISABLED }),
-                    ),
-                );
+                indicator = indicator.child(Align::center(
+                    SizedBox::new()
+                        .size(9, 9)
+                        .rounded(5)
+                        .background(if option.enabled { PRIMARY } else { DISABLED }),
+                ));
             }
             let row = Row::new()
                 .spacing(8)

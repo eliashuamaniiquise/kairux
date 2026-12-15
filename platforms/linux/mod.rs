@@ -390,8 +390,7 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
     // runtime binding below; `window` was created on it
     // above and outlives the attach period.
     let surface = unsafe { crate::NativeSurface::xlib(display.cast(), window) };
-    if runtime.frame_mut().set_native_surface(&surface)
-    {
+    if runtime.frame_mut().set_native_surface(&surface) {
         native_size = (width, height);
         runtime.dispatch(Event::Resize {
             width: (width as usize).div_ceil(scale),
@@ -520,7 +519,13 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
-                apply_cursor(display, window, &runtime, &mut cursor_cache, &mut last_cursor);
+                apply_cursor(
+                    display,
+                    window,
+                    &runtime,
+                    &mut cursor_cache,
+                    &mut last_cursor,
+                );
             }
             BUTTON_PRESS | BUTTON_RELEASE => {
                 let pointer = unsafe { event.button };
@@ -566,12 +571,11 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                             WHEEL_STEP
                         };
                         // Shift swaps axes at the host boundary (M05.3).
-                        let (delta, horizontal_delta) =
-                            if x_modifiers(pointer.state).shift {
-                                (0, step)
-                            } else {
-                                (step, 0)
-                            };
+                        let (delta, horizontal_delta) = if x_modifiers(pointer.state).shift {
+                            (0, step)
+                        } else {
+                            (step, 0)
+                        };
                         runtime.dispatch(Event::Scroll {
                             x,
                             y,
@@ -585,12 +589,11 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                         } else {
                             WHEEL_STEP
                         };
-                        let (delta, horizontal_delta) =
-                            if x_modifiers(pointer.state).shift {
-                                (step, 0)
-                            } else {
-                                (0, step)
-                            };
+                        let (delta, horizontal_delta) = if x_modifiers(pointer.state).shift {
+                            (step, 0)
+                        } else {
+                            (0, step)
+                        };
                         runtime.dispatch(Event::Scroll {
                             x,
                             y,
@@ -608,7 +611,13 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
-                apply_cursor(display, window, &runtime, &mut cursor_cache, &mut last_cursor);
+                apply_cursor(
+                    display,
+                    window,
+                    &runtime,
+                    &mut cursor_cache,
+                    &mut last_cursor,
+                );
             }
             MOTION_NOTIFY => {
                 // `event.button` and the motion event share
@@ -652,7 +661,13 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
-                apply_cursor(display, window, &runtime, &mut cursor_cache, &mut last_cursor);
+                apply_cursor(
+                    display,
+                    window,
+                    &runtime,
+                    &mut cursor_cache,
+                    &mut last_cursor,
+                );
             }
             LEAVE_NOTIFY => {
                 if runtime
@@ -669,7 +684,13 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
-                apply_cursor(display, window, &runtime, &mut cursor_cache, &mut last_cursor);
+                apply_cursor(
+                    display,
+                    window,
+                    &runtime,
+                    &mut cursor_cache,
+                    &mut last_cursor,
+                );
             }
             FOCUS_IN => {
                 keyboard.set_focus(true);
@@ -680,7 +701,13 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                 runtime.set_window_focused(false);
                 // Sin foco, la liberación puede perderse en otra
                 // ventana: la pulsación se cancela de verdad.
-                if runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 })?.render_needed {
+                if runtime
+                    .dispatch(Event::PointerCancel {
+                        pointer: kairux::runtime::PointerId::PRIMARY,
+                        time_us: 0,
+                    })?
+                    .render_needed
+                {
                     runtime.render()?;
                     if !runtime.frame().presents_natively() {
                         image.update(runtime.frame(), scale, visual);

@@ -51,9 +51,7 @@ fn launch_inner(config: AppConfig, application: impl Application) -> Result<(), 
             let path = args
                 .next()
                 .filter(|_| args.next().is_none())
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "use --ppm file.ppm")
-                })?;
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "use --ppm file.ppm"))?;
             let mut runtime = Runtime::new(config, application)?;
             discover_fallback_fonts(&mut runtime);
             runtime

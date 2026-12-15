@@ -455,9 +455,9 @@ fn mix(a: Color, b: Color, amount: f32) -> Color {
 #[cfg(test)]
 mod theme_mode_tests {
     use super::*;
+    use crate::ColorA;
     use crate::runtime::AppConfig;
     use crate::widgets::{BuildContext, ComponentStyle, StateStore};
-    use crate::ColorA;
     use std::str::FromStr;
 
     #[test]
@@ -471,11 +471,15 @@ mod theme_mode_tests {
         assert!(!ThemeMode::System.resolves_dark(Some(false)));
         assert!(!ThemeMode::System.resolves_dark(None));
         assert_eq!(
-            MaterialTheme::for_mode(ThemeMode::Dark, Some(false)).colors.surface,
+            MaterialTheme::for_mode(ThemeMode::Dark, Some(false))
+                .colors
+                .surface,
             MaterialTheme::dark().colors.surface
         );
         assert_eq!(
-            MaterialTheme::for_mode(ThemeMode::System, None).colors.surface,
+            MaterialTheme::for_mode(ThemeMode::System, None)
+                .colors
+                .surface,
             MaterialTheme::light().colors.surface
         );
     }
@@ -488,7 +492,10 @@ mod theme_mode_tests {
         let inside = ctx.with_theme(MaterialTheme::light(), |c| c.theme().colors.surface);
         assert_eq!(inside, MaterialTheme::light().colors.surface);
         // Sibling scope keeps the root theme.
-        assert_eq!(ctx.theme().colors.surface, MaterialTheme::dark().colors.surface);
+        assert_eq!(
+            ctx.theme().colors.surface,
+            MaterialTheme::dark().colors.surface
+        );
         // Derived themes mutate only the clone.
         let derived = ctx.with_derived_theme(
             |t| {
@@ -497,7 +504,10 @@ mod theme_mode_tests {
             |c| c.theme().colors.primary,
         );
         assert_eq!(derived, Color(9, 9, 9));
-        assert_eq!(ctx.theme().colors.primary, MaterialTheme::dark().colors.primary);
+        assert_eq!(
+            ctx.theme().colors.primary,
+            MaterialTheme::dark().colors.primary
+        );
     }
 
     #[test]
@@ -512,7 +522,10 @@ mod theme_mode_tests {
         );
         let dark = AppConfig::from_str("theme = dark\n").unwrap();
         assert_eq!(dark.theme_mode(), ThemeMode::Dark);
-        assert_eq!(dark.theme().colors.surface, MaterialTheme::dark().colors.surface);
+        assert_eq!(
+            dark.theme().colors.surface,
+            MaterialTheme::dark().colors.surface
+        );
         // Explicit instances are accepted verbatim.
         let custom = AppConfig::default().with_theme_mode(ThemeMode::Dark);
         assert_eq!(custom.theme_mode(), ThemeMode::Dark);

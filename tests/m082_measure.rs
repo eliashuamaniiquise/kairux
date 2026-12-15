@@ -11,9 +11,9 @@ use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::widgets::{
-    AnimationSpec, BuildContext, Button, Card, Column, Curve, Custom, Expanded, LinearProgressIndicator,
-    Navigator, OverlayKind, OverlayView, Row, SizedBox, SwitchTransition, Text, Transform, Tween,
-    Widget, WidgetKey, overlay_host_animated,
+    AnimationSpec, BuildContext, Button, Card, Column, Curve, Custom, Expanded,
+    LinearProgressIndicator, Navigator, OverlayKind, OverlayView, Row, SizedBox, SwitchTransition,
+    Text, Transform, Tween, Widget, WidgetKey, overlay_host_animated,
 };
 use kairux::{ButtonId, Color, CustomPaint, Frame, Paint, PaintSink, Point, Rect, View};
 
@@ -85,10 +85,7 @@ fn boxes(
     let spec = AnimationSpec::new(Duration::from_millis(1000), Curve::Linear);
     let mut column = Column::new().spacing(2);
     for i in 0..count {
-        let controller = ctx.animation(
-            &WidgetKey::new("m082", format!("box-{i}")),
-            spec,
-        );
+        let controller = ctx.animation(&WidgetKey::new("m082", format!("box-{i}")), spec);
         controller.play_if_new();
         let v = controller.value(&Tween::new(0.0f32, 1.0));
         let plain = SizedBox::new().size(120, 16).background(RED).build();
@@ -146,7 +143,11 @@ fn config() -> AppConfig {
         .unwrap()
 }
 
-fn measure<A: Application>(runtime: &mut Runtime<A>, snaps: &Arc<Mutex<Vec<DiagSnap>>>, label: &str) {
+fn measure<A: Application>(
+    runtime: &mut Runtime<A>,
+    snaps: &Arc<Mutex<Vec<DiagSnap>>>,
+    label: &str,
+) {
     runtime.render().unwrap();
     let start_len = snaps.lock().unwrap().len();
     // Drive frames only through tick() with a virtual
@@ -157,7 +158,9 @@ fn measure<A: Application>(runtime: &mut Runtime<A>, snaps: &Arc<Mutex<Vec<DiagS
     let mut times = Vec::new();
     for i in 0..30 {
         let t = Instant::now();
-        runtime.tick(base + Duration::from_millis(33 * (i + 1))).unwrap();
+        runtime
+            .tick(base + Duration::from_millis(33 * (i + 1)))
+            .unwrap();
         times.push(t.elapsed());
     }
     runtime.render().unwrap();
@@ -336,7 +339,9 @@ impl Application for OverlayScaleApp {
         record_snap(ctx, &self.snaps);
         let viewport = ctx.viewport();
         let key = WidgetKey::new("m082-overlay", "state");
-        let open = ctx.state::<OverlayScaleState>(&key, OverlayScaleState::default).open;
+        let open = ctx
+            .state::<OverlayScaleState>(&key, OverlayScaleState::default)
+            .open;
         ctx.bind_button(ButtonId(20), key.clone(), |s: &mut OverlayScaleState| {
             s.open = true;
             true
@@ -346,15 +351,17 @@ impl Application for OverlayScaleApp {
             .child(Button::new("Open").id(ButtonId(20)))
             .build();
         let views = if open {
-            vec![OverlayView::new(
-                OverlayKind::Dialog,
-                SizedBox::new().size(200, 100).background(RED).build(),
-            )
-            .animated(
-                WidgetKey::new("m082-overlay", "anim"),
-                AnimationSpec::new(Duration::from_millis(1000), Curve::Linear),
-                SwitchTransition::Scale,
-            )]
+            vec![
+                OverlayView::new(
+                    OverlayKind::Dialog,
+                    SizedBox::new().size(200, 100).background(RED).build(),
+                )
+                .animated(
+                    WidgetKey::new("m082-overlay", "anim"),
+                    AnimationSpec::new(Duration::from_millis(1000), Curve::Linear),
+                    SwitchTransition::Scale,
+                ),
+            ]
         } else {
             Vec::new()
         };
@@ -457,30 +464,31 @@ fn measure_swipe_scrub() {
         let start_len = snaps.lock().unwrap().len();
         let mut update_times = Vec::new();
         let mut t = 1_000_000u64;
-        let send = |runtime: &mut Runtime<SwipeMeasureApp>, x: usize, y: usize, up: bool, t: u64| {
-            let event = if up {
-                Event::PointerUp {
-                    button: PointerButton::Primary,
-                    x,
-                    y,
-                    pointer: PointerId::PRIMARY,
-                    device: PointerDevice::Mouse,
-                    time_us: t,
-                    modifiers: Default::default(),
-                }
-            } else {
-                Event::PointerDown {
-                    button: PointerButton::Primary,
-                    x,
-                    y,
-                    pointer: PointerId::PRIMARY,
-                    device: PointerDevice::Mouse,
-                    time_us: t,
-                    modifiers: Default::default(),
-                }
+        let send =
+            |runtime: &mut Runtime<SwipeMeasureApp>, x: usize, y: usize, up: bool, t: u64| {
+                let event = if up {
+                    Event::PointerUp {
+                        button: PointerButton::Primary,
+                        x,
+                        y,
+                        pointer: PointerId::PRIMARY,
+                        device: PointerDevice::Mouse,
+                        time_us: t,
+                        modifiers: Default::default(),
+                    }
+                } else {
+                    Event::PointerDown {
+                        button: PointerButton::Primary,
+                        x,
+                        y,
+                        pointer: PointerId::PRIMARY,
+                        device: PointerDevice::Mouse,
+                        time_us: t,
+                        modifiers: Default::default(),
+                    }
+                };
+                runtime.dispatch(event).unwrap();
             };
-            runtime.dispatch(event).unwrap();
-        };
         send(&mut runtime, 20, 30, false, t);
         for i in 1..=30usize {
             t += 33_000;
@@ -504,7 +512,9 @@ fn measure_swipe_scrub() {
         let base = Instant::now();
         for i in 0..30 {
             let started = Instant::now();
-            runtime.tick(base + Duration::from_millis(33 * (i + 1))).unwrap();
+            runtime
+                .tick(base + Duration::from_millis(33 * (i + 1)))
+                .unwrap();
             settle_times.push(started.elapsed());
         }
         runtime.render().unwrap();
@@ -568,22 +578,33 @@ impl Application for PreserveMeasureApp {
             (state.nav.current_entry_id(), state.nav.entry_ids().to_vec())
         };
         self.preservation.prepare(ctx, entry, &ids);
-        ctx.bind_button(ButtonId(10), skey.clone(), |s: &mut PreserveMeasureState| {
-            s.nav.push(PreserveScreen::Detail);
-            true
-        });
-        ctx.bind_button(ButtonId(13), skey.clone(), |s: &mut PreserveMeasureState| {
-            s.nav.pop_to_root();
-            true
-        });
+        ctx.bind_button(
+            ButtonId(10),
+            skey.clone(),
+            |s: &mut PreserveMeasureState| {
+                s.nav.push(PreserveScreen::Detail);
+                true
+            },
+        );
+        ctx.bind_button(
+            ButtonId(13),
+            skey.clone(),
+            |s: &mut PreserveMeasureState| {
+                s.nav.pop_to_root();
+                true
+            },
+        );
         Column::new()
             .spacing(8)
             .child(Button::new("Push").id(ButtonId(10)))
             .child(Button::new("To root").id(ButtonId(13)))
             .child(
-                Checkbox::new(route_key(entry, &WidgetKey::new("m082-preserve", "check")), ButtonId(14))
-                    .label("Entry check")
-                    .build(ctx),
+                Checkbox::new(
+                    route_key(entry, &WidgetKey::new("m082-preserve", "check")),
+                    ButtonId(14),
+                )
+                .label("Entry check")
+                .build(ctx),
             )
             .child(Text::new("Root").color(theme.colors.on_surface))
             .build()
@@ -643,7 +664,10 @@ fn measure_preservation_depths() {
         );
         let after = Instant::now() + Duration::from_millis(33);
         runtime.tick(after).unwrap();
-        assert!(runtime.frame_wait(after).is_none(), "idle scheduling after restore");
+        assert!(
+            runtime.frame_wait(after).is_none(),
+            "idle scheduling after restore"
+        );
     }
 }
 
@@ -657,7 +681,11 @@ struct InspectorMeasureApp {
 impl Application for InspectorMeasureApp {
     fn build(&self, theme: &MaterialTheme) -> View {
         let alt = self.flip.load(std::sync::atomic::Ordering::SeqCst);
-        let bg = if alt { Color(30, 80, 200) } else { Color(200, 30, 30) };
+        let bg = if alt {
+            Color(30, 80, 200)
+        } else {
+            Color(200, 30, 30)
+        };
         let mut column = Column::new().spacing(0);
         for _ in 0..self.count {
             column = column.child(SizedBox::new().size(100, 10).background(bg).build());
@@ -718,14 +746,23 @@ fn measure_inspector_cost() {
                 .map(|s| s.nodes.len())
                 .unwrap_or(0);
             let est_bytes = runtime.inspector_snapshot().map_or(0, |s| {
-                s.nodes.iter().map(|n| 200 + n.path.len() * 8).sum::<usize>()
+                s.nodes
+                    .iter()
+                    .map(|n| 200 + n.path.len() * 8)
+                    .sum::<usize>()
             });
             eprintln!(
                 "MEASURE inspector count={count} state={state} p50={:?} p95={:?} convert_total={convert:?} nodes={nodes} truncated={} limit={} est_bytes~{est_bytes}",
                 times[10],
                 times[18],
-                runtime.inspector_snapshot().map(|s| s.truncated).unwrap_or(false),
-                runtime.inspector_snapshot().map(|s| s.node_limit).unwrap_or(0),
+                runtime
+                    .inspector_snapshot()
+                    .map(|s| s.truncated)
+                    .unwrap_or(false),
+                runtime
+                    .inspector_snapshot()
+                    .map(|s| s.node_limit)
+                    .unwrap_or(0),
             );
         }
     }
@@ -750,11 +787,10 @@ fn measure_history_summary() {
     // Fill the 240-sample ring with alternating frames.
     let base = Instant::now();
     for i in 0..240 {
-        flip.store(
-            i % 2 == 0,
-            std::sync::atomic::Ordering::SeqCst,
-        );
-        runtime.tick(base + Duration::from_millis(33 * (i as u64 + 1))).unwrap();
+        flip.store(i % 2 == 0, std::sync::atomic::Ordering::SeqCst);
+        runtime
+            .tick(base + Duration::from_millis(33 * (i as u64 + 1)))
+            .unwrap();
     }
     runtime.render().unwrap();
     let _ = &snaps;
@@ -810,9 +846,7 @@ impl Application for CountMeasureApp {
             let key = WidgetKey::new("bench", format!("k{i}"));
             let _ = ctx.state::<u32>(&key, || 0);
         }
-        Text::new("Counts")
-            .color(theme.colors.on_surface)
-            .build()
+        Text::new("Counts").color(theme.colors.on_surface).build()
     }
 }
 
@@ -903,9 +937,7 @@ fn measure_translation_fastpath() {
     for (name, bake) in [("translated-canvas", false), ("baked-identity", true)] {
         let views: Vec<View> = offsets
             .iter()
-            .map(|&o| {
-                Custom::from_paint(TranslationScene { offset: o, bake }).build()
-            })
+            .map(|&o| Custom::from_paint(TranslationScene { offset: o, bake }).build())
             .collect();
         let mut frame = Frame::new(480, 800, Color(244, 244, 248)).unwrap();
         for v in &views[..5] {
@@ -984,23 +1016,23 @@ fn measure_fingerprint_trees() {
 fn layout_tree_wide(n: usize, leaf: &str) -> View {
     let mut col = Column::new();
     for i in 0..n {
-        let text = if i == n / 2 { leaf.to_string() } else { format!("node {i}") };
+        let text = if i == n / 2 {
+            leaf.to_string()
+        } else {
+            format!("node {i}")
+        };
         col = col.child(Text::new(text).build());
     }
     col.build()
 }
 
-fn measure_layout_case(
-    name: &str,
-    frames: &mut [Frame],
-    views: &[View],
-    warmup: usize,
-) {
+fn measure_layout_case(name: &str, frames: &mut [Frame], views: &[View], warmup: usize) {
     let frame = &mut frames[0];
     for i in 0..warmup {
         frame.render(&views[i % views.len()]).unwrap();
     }
-    let (mut totals, mut layouts, mut hits, mut misses) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut totals, mut layouts, mut hits, mut misses) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (i, view) in views.iter().enumerate() {
         let _ = i;
         frame.render(view).unwrap();
@@ -1152,7 +1184,9 @@ fn measure_layout_cache() {
             if i % 2 == 0 {
                 frame.resize_with_density_f32(480, 800, 1.0).unwrap();
             } else {
-                frame.resize_with_density_f32(second.0, 800, second.1).unwrap();
+                frame
+                    .resize_with_density_f32(second.0, 800, second.1)
+                    .unwrap();
             }
             let started = Instant::now();
             frame.render(&view).unwrap();
@@ -1402,9 +1436,11 @@ impl CustomPaint for PrimScene {
                 PrimKind::LinesV => {
                     canvas.draw_line(Point::new(x, y - 8.0), Point::new(x, y + 8.0), &stroke)
                 }
-                PrimKind::LinesDiag => {
-                    canvas.draw_line(Point::new(x - 6.0, y - 6.0), Point::new(x + 6.0, y + 6.0), &stroke)
-                }
+                PrimKind::LinesDiag => canvas.draw_line(
+                    Point::new(x - 6.0, y - 6.0),
+                    Point::new(x + 6.0, y + 6.0),
+                    &stroke,
+                ),
             }
         }
     }

@@ -281,10 +281,10 @@ impl Application for OverlayApp {
                 if self
                     .overlays
                     .top()
-                    .is_some_and(|entry| entry.dismiss_on_barrier)
-                => {
-                    let _ = self.overlays.pop();
-                }
+                    .is_some_and(|entry| entry.dismiss_on_barrier) =>
+            {
+                let _ = self.overlays.pop();
+            }
             _ => {}
         }
     }
@@ -593,7 +593,11 @@ fn navigator_transition_token_maps_direction_and_sequence() {
 
     nav.pop();
     let popped = nav.transition_token();
-    assert_eq!(popped.1, SwitchTransition::SlideBack, "Pop derives SlideBack");
+    assert_eq!(
+        popped.1,
+        SwitchTransition::SlideBack,
+        "Pop derives SlideBack"
+    );
     assert!(popped.0 > second.0);
 
     nav.replace(Screen::Home);
@@ -685,7 +689,9 @@ impl Application for BackApp {
         let views = if overlay_open {
             vec![OverlayView::new(
                 OverlayKind::Dialog,
-                Text::new("OverlayPanel").color(theme.colors.on_surface).build(),
+                Text::new("OverlayPanel")
+                    .color(theme.colors.on_surface)
+                    .build(),
             )]
         } else {
             Vec::new()
@@ -709,8 +715,8 @@ fn has_semantics_label<A: Application>(runtime: &Runtime<A>, label: &str) -> boo
 
 #[test]
 fn back_precedence_overlay_then_navigator_then_on_back() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let called = Arc::new(AtomicBool::new(false));
     let mut runtime = Runtime::new(
@@ -729,14 +735,23 @@ fn back_precedence_overlay_then_navigator_then_on_back() {
     // Back 1: overlay closes; navigator and on_back untouched.
     runtime.dispatch(Event::BackRequested).unwrap();
     runtime.render().unwrap();
-    assert!(!has_semantics_label(&runtime, "OverlayPanel"), "overlay consumed Back");
-    assert!(has_semantics_label(&runtime, "Detail"), "navigator not popped yet");
+    assert!(
+        !has_semantics_label(&runtime, "OverlayPanel"),
+        "overlay consumed Back"
+    );
+    assert!(
+        has_semantics_label(&runtime, "Detail"),
+        "navigator not popped yet"
+    );
     assert!(!called.load(Ordering::SeqCst));
 
     // Back 2: navigator pops to Home.
     runtime.dispatch(Event::BackRequested).unwrap();
     runtime.render().unwrap();
-    assert!(has_semantics_label(&runtime, "Home"), "navigator consumed Back");
+    assert!(
+        has_semantics_label(&runtime, "Home"),
+        "navigator consumed Back"
+    );
     assert!(!called.load(Ordering::SeqCst));
 
     // Back 3: only Application::on_back remains.
@@ -846,8 +861,7 @@ impl Application for SwipeTestApp {
             .clone();
         let previewing = target.is_some()
             && outgoing.is_some()
-            && (handle.is_active()
-                || (controller.is_active() && progress > 0.0 && progress < 1.0));
+            && (handle.is_active() || (controller.is_active() && progress > 0.0 && progress < 1.0));
         let panel = swipe_panel_for(theme, &current);
         let rendered = if previewing {
             transition_pair(
@@ -888,7 +902,9 @@ impl Application for SwipeTestApp {
                 &viewport,
                 vec![OverlayView::new(
                     OverlayKind::Dialog,
-                    Text::new("OverlayPanel").color(theme.colors.on_surface).build(),
+                    Text::new("OverlayPanel")
+                        .color(theme.colors.on_surface)
+                        .build(),
                 )],
                 BARRIER_ID,
             )
@@ -954,17 +970,14 @@ fn swipe_up(runtime: &mut Runtime<SwipeTestApp>, x: usize, y: usize, t: u64) {
 
 /// Drives a horizontal pan starting near the panel's left
 /// edge. `steps` are (dx_px, dt_us) increments.
-fn swipe_pan(
-    runtime: &mut Runtime<SwipeTestApp>,
-    steps: &[(isize, u64)],
-) -> (usize, usize) {
+fn swipe_pan(runtime: &mut Runtime<SwipeTestApp>, steps: &[(isize, u64)]) -> (usize, usize) {
     let node = runtime
         .semantics_tree()
         .iter()
         .find(|n| {
-            n.label.as_deref().is_some_and(|label| {
-                label == "DetailScreen" || label == "SettingsScreen"
-            })
+            n.label
+                .as_deref()
+                .is_some_and(|label| label == "DetailScreen" || label == "SettingsScreen")
         })
         .expect("detail panel text")
         .clone();
@@ -1017,9 +1030,16 @@ fn swipe_commit_pops_exactly_once_and_preserves_result() {
     // History untouched until the build consumes the commit.
     settle(&mut runtime, 40);
 
-    assert!(current_label_present(&runtime, "HomeScreen"), "committed pop shows Home");
+    assert!(
+        current_label_present(&runtime, "HomeScreen"),
+        "committed pop shows Home"
+    );
     assert!(!handle.is_active());
-    assert_eq!(handle.take_decision(), None, "decision consumed exactly once");
+    assert_eq!(
+        handle.take_decision(),
+        None,
+        "decision consumed exactly once"
+    );
     let state = runtime
         .widget_state::<SwipeTestState>(&key("swipe-test"))
         .expect("swipe state");
@@ -1046,7 +1066,10 @@ fn swipe_cancel_and_reversal_preserve_stack() {
     }
     swipe_pan(&mut runtime, &steps);
     settle(&mut runtime, 40);
-    assert!(current_label_present(&runtime, "DetailScreen"), "cancel keeps Detail");
+    assert!(
+        current_label_present(&runtime, "DetailScreen"),
+        "cancel keeps Detail"
+    );
     assert!(!current_label_present(&runtime, "HomeScreen"));
 
     // Pan to 60% then reverse back to 10%: release cancels.
@@ -1059,7 +1082,10 @@ fn swipe_cancel_and_reversal_preserve_stack() {
     }
     swipe_pan(&mut runtime, &out_and_back);
     settle(&mut runtime, 40);
-    assert!(current_label_present(&runtime, "DetailScreen"), "reversal cancels");
+    assert!(
+        current_label_present(&runtime, "DetailScreen"),
+        "reversal cancels"
+    );
     let state = runtime
         .widget_state::<SwipeTestState>(&key("swipe-test"))
         .expect("state");
@@ -1073,10 +1099,18 @@ fn swipe_fast_release_commits_below_progress_threshold() {
     click(&mut runtime, ButtonId(10));
 
     // 20% of width in ~80ms total: velocity >> 500px/s.
-    let steps = [(24isize, 16_000u64), (24, 16_000), (24, 16_000), (24, 16_000)];
+    let steps = [
+        (24isize, 16_000u64),
+        (24, 16_000),
+        (24, 16_000),
+        (24, 16_000),
+    ];
     swipe_pan(&mut runtime, &steps);
     settle(&mut runtime, 40);
-    assert!(current_label_present(&runtime, "HomeScreen"), "velocity commit popped");
+    assert!(
+        current_label_present(&runtime, "HomeScreen"),
+        "velocity commit popped"
+    );
 }
 
 #[test]
@@ -1095,8 +1129,14 @@ fn swipe_overlay_blocks_gesture_and_precedence() {
     }
     swipe_pan(&mut runtime, &steps);
     settle(&mut runtime, 10);
-    assert!(current_label_present(&runtime, "OverlayPanel"), "overlay untouched");
-    assert!(current_label_present(&runtime, "DetailScreen"), "no pop under modal");
+    assert!(
+        current_label_present(&runtime, "OverlayPanel"),
+        "overlay untouched"
+    );
+    assert!(
+        current_label_present(&runtime, "DetailScreen"),
+        "no pop under modal"
+    );
     assert_eq!(handle.take_decision(), None, "detector never engaged");
 }
 
@@ -1117,7 +1157,10 @@ fn swipe_reduced_motion_settles_instantly() {
     now += std::time::Duration::from_millis(33);
     runtime.tick(now).unwrap();
     runtime.render().unwrap();
-    assert!(current_label_present(&runtime, "DetailScreen"), "reduced cancel settles immediately");
+    assert!(
+        current_label_present(&runtime, "DetailScreen"),
+        "reduced cancel settles immediately"
+    );
 
     // Commit case: 70% release; one tick lands popped.
     let mut steps = Vec::new();
@@ -1128,7 +1171,10 @@ fn swipe_reduced_motion_settles_instantly() {
     now += std::time::Duration::from_millis(33);
     runtime.tick(now).unwrap();
     runtime.render().unwrap();
-    assert!(current_label_present(&runtime, "HomeScreen"), "reduced commit settles immediately");
+    assert!(
+        current_label_present(&runtime, "HomeScreen"),
+        "reduced commit settles immediately"
+    );
 }
 
 #[test]
@@ -1150,7 +1196,10 @@ fn swipe_interrupt_settle_and_resize_during_drag() {
         runtime.tick(now).unwrap();
     }
     runtime.render().unwrap();
-    assert!(current_label_present(&runtime, "DetailScreen"), "still settling on Detail");
+    assert!(
+        current_label_present(&runtime, "DetailScreen"),
+        "still settling on Detail"
+    );
 
     // Resize mid-gesture: narrow the viewport, keep
     // dragging; normalization restarts from the grabbed
@@ -1266,30 +1315,31 @@ fn swipe_scrub_invalidation_follows_retained_ownership() {
         .unwrap();
         runtime.render().unwrap();
         let start = snaps.lock().unwrap().len();
-        let down = |runtime: &mut Runtime<RegionalSwipeApp>, x: usize, y: usize, t: u64, up: bool| {
-            let event = if up {
-                Event::PointerUp {
-                    button: PointerButton::Primary,
-                    x,
-                    y,
-                    pointer: PointerId::PRIMARY,
-                    device: PointerDevice::Mouse,
-                    time_us: t,
-                    modifiers: Default::default(),
-                }
-            } else {
-                Event::PointerDown {
-                    button: PointerButton::Primary,
-                    x,
-                    y,
-                    pointer: PointerId::PRIMARY,
-                    device: PointerDevice::Mouse,
-                    time_us: t,
-                    modifiers: Default::default(),
-                }
+        let down =
+            |runtime: &mut Runtime<RegionalSwipeApp>, x: usize, y: usize, t: u64, up: bool| {
+                let event = if up {
+                    Event::PointerUp {
+                        button: PointerButton::Primary,
+                        x,
+                        y,
+                        pointer: PointerId::PRIMARY,
+                        device: PointerDevice::Mouse,
+                        time_us: t,
+                        modifiers: Default::default(),
+                    }
+                } else {
+                    Event::PointerDown {
+                        button: PointerButton::Primary,
+                        x,
+                        y,
+                        pointer: PointerId::PRIMARY,
+                        device: PointerDevice::Mouse,
+                        time_us: t,
+                        modifiers: Default::default(),
+                    }
+                };
+                runtime.dispatch(event).unwrap();
             };
-            runtime.dispatch(event).unwrap();
-        };
         down(&mut runtime, 20, 30, 1_000_000, false);
         for i in 1..=8usize {
             runtime
@@ -1314,10 +1364,19 @@ fn swipe_scrub_invalidation_follows_retained_ownership() {
         let root_delta = last.0 - first.0;
         let regional_delta = last.1 - first.1;
         if retained {
-            assert!(regional_delta >= 4, "scrub rebuilds the region: {regional_delta}");
-            assert_eq!(root_delta, 0, "scrub skips root builds inside a retained region");
+            assert!(
+                regional_delta >= 4,
+                "scrub rebuilds the region: {regional_delta}"
+            );
+            assert_eq!(
+                root_delta, 0,
+                "scrub skips root builds inside a retained region"
+            );
         } else {
-            assert!(root_delta >= 4, "root-owned scrub rebuilds root: {root_delta}");
+            assert!(
+                root_delta >= 4,
+                "root-owned scrub rebuilds root: {root_delta}"
+            );
             assert_eq!(regional_delta, 0);
         }
     }
@@ -1334,15 +1393,26 @@ fn navigator_entry_identity_is_unique_per_entry() {
     nav.push(Screen::Detail("x".to_string()));
     let second = nav.current_entry_id();
     assert_ne!(root, first);
-    assert_ne!(first, second, "equal route values still get distinct identities");
+    assert_ne!(
+        first, second,
+        "equal route values still get distinct identities"
+    );
     assert_eq!(nav.entry_ids().len(), 3);
     assert_eq!(nav.entry_ids()[0], root);
 
     nav.pop();
-    assert_eq!(nav.current_entry_id(), first, "identity survives pop of the newer entry");
+    assert_eq!(
+        nav.current_entry_id(),
+        first,
+        "identity survives pop of the newer entry"
+    );
 
     nav.replace(Screen::Settings);
-    assert_ne!(nav.current_entry_id(), first, "replace mints a fresh identity");
+    assert_ne!(
+        nav.current_entry_id(),
+        first,
+        "replace mints a fresh identity"
+    );
     let replaced = nav.current_entry_id();
 
     nav.push(Screen::Detail("y".to_string()));
@@ -1393,7 +1463,17 @@ impl Application for PreserveApp {
         let viewport = ctx.viewport();
         let skey = key("preserve-state");
         let handle = self.handle.clone();
-        let (current, current_entry, entry_ids, hide_field, shrink, target, target_entry, previous, last_view_arc) = {
+        let (
+            current,
+            current_entry,
+            entry_ids,
+            hide_field,
+            shrink,
+            target,
+            target_entry,
+            previous,
+            last_view_arc,
+        ) = {
             let state = ctx.state::<PreserveState>(&skey, || PreserveState {
                 nav: Navigator::new(Screen::Home),
                 hide_field: false,
@@ -1411,8 +1491,7 @@ impl Application for PreserveApp {
             if handle.is_active() {
                 if state.target.is_none() {
                     state.target = previous.clone();
-                    state.target_entry =
-                        state.nav.entry_ids().iter().rev().nth(1).copied();
+                    state.target_entry = state.nav.entry_ids().iter().rev().nth(1).copied();
                 }
             } else if !settling {
                 state.target = None;
@@ -1463,40 +1542,32 @@ impl Application for PreserveApp {
                 let mut column = Column::new().spacing(4);
                 if !hide_field {
                     column = column.child(
-                        TextField::new(
-                            kairux::widgets::route_key(entry, &key("pfield")),
-                            P_FIELD,
-                        )
-                        .placeholder("Field")
-                        .build(ctx),
+                        TextField::new(kairux::widgets::route_key(entry, &key("pfield")), P_FIELD)
+                            .placeholder("Field")
+                            .build(ctx),
                     );
                 }
                 column = column
                     .child(
-                        Checkbox::new(
-                            kairux::widgets::route_key(entry, &key("pcheck")),
-                            P_CHECK,
-                        )
-                        .label("Check")
-                        .build(ctx),
+                        Checkbox::new(kairux::widgets::route_key(entry, &key("pcheck")), P_CHECK)
+                            .label("Check")
+                            .build(ctx),
                     )
                     .child(
                         SizedBox::new()
                             .height(120)
-                            .child(
-                                VerticalScroll::new(P_SCROLL).child(
-                                    Column::new().spacing(0).children((0..items).map(|i| {
-                                        SizedBox::new()
-                                            .height(20)
-                                            .child(
-                                                Text::new(format!("Item {i}"))
-                                                    .color(theme.colors.on_surface)
-                                                    .build(),
-                                            )
-                                            .build()
-                                    })),
-                                ),
-                            )
+                            .child(VerticalScroll::new(P_SCROLL).child(
+                                Column::new().spacing(0).children((0..items).map(|i| {
+                                    SizedBox::new()
+                                        .height(20)
+                                        .child(
+                                            Text::new(format!("Item {i}"))
+                                                .color(theme.colors.on_surface)
+                                                .build(),
+                                        )
+                                        .build()
+                                })),
+                            ))
                             .build(),
                     );
                 column.build()
@@ -1505,12 +1576,9 @@ impl Application for PreserveApp {
                 .spacing(4)
                 .child(Text::new("DetailScreen").color(theme.colors.on_surface))
                 .child(
-                    Checkbox::new(
-                        kairux::widgets::route_key(entry, &key("dcheck")),
-                        P_DCHECK,
-                    )
-                    .label("DCheck")
-                    .build(ctx),
+                    Checkbox::new(kairux::widgets::route_key(entry, &key("dcheck")), P_DCHECK)
+                        .label("DCheck")
+                        .build(ctx),
                 )
                 .build(),
             Screen::Settings => Text::new("SettingsScreen")
@@ -1528,8 +1596,7 @@ impl Application for PreserveApp {
             .clone();
         let previewing = target.is_some()
             && outgoing.is_some()
-            && (handle.is_active()
-                || (controller.is_active() && progress > 0.0 && progress < 1.0));
+            && (handle.is_active() || (controller.is_active() && progress > 0.0 && progress < 1.0));
         let panel = panel_for(ctx, &current, current_entry);
         let rendered = if previewing {
             transition_pair(
@@ -1581,7 +1648,13 @@ fn preserve_label_present(runtime: &Runtime<PreserveApp>, label: &str) -> bool {
         .any(|node| node.label.as_deref() == Some(label))
 }
 
-fn preserve_runtime(max_preserved: usize) -> (Runtime<PreserveApp>, kairux::widgets::SwipeBackHandle, std::sync::Arc<std::sync::Mutex<Vec<usize>>>) {
+fn preserve_runtime(
+    max_preserved: usize,
+) -> (
+    Runtime<PreserveApp>,
+    kairux::widgets::SwipeBackHandle,
+    std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+) {
     let handle = kairux::widgets::SwipeBackHandle::new();
     let scroll_snaps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let runtime = Runtime::new(
@@ -1626,7 +1699,11 @@ fn preservation_restores_text_check_scroll_and_focus() {
 
     click(&mut runtime, P_FIELD);
     preserve_type(&mut runtime, "hola");
-    assert_eq!(runtime.focused_widget(), Some(&field_key), "field focused after typing");
+    assert_eq!(
+        runtime.focused_widget(),
+        Some(&field_key),
+        "field focused after typing"
+    );
     click(&mut runtime, P_CHECK);
     assert_eq!(runtime.widget_state::<bool>(&check_key), Some(&true));
     let focus_before_push = runtime.focused_widget().cloned();
@@ -1650,21 +1727,36 @@ fn preservation_restores_text_check_scroll_and_focus() {
     runtime.render().unwrap();
 
     click(&mut runtime, ButtonId(10)); // Push Detail (rebuild records the offset)
-    let scrolled = *scroll_snaps.lock().unwrap().last().expect("offset recorded");
+    let scrolled = *scroll_snaps
+        .lock()
+        .unwrap()
+        .last()
+        .expect("offset recorded");
     assert!(scrolled > 0, "list scrolled before push: {scrolled}");
     assert!(preserve_label_present(&runtime, "DetailScreen"));
     assert!(
         !preserve_label_present(&runtime, "Item 0"),
         "offstage Home contributes no semantics"
     );
-    assert!(runtime.focused_widget() != Some(&field_key), "offstage focus inactive");
+    assert!(
+        runtime.focused_widget() != Some(&field_key),
+        "offstage focus inactive"
+    );
     click(&mut runtime, ButtonId(13)); // Pop back Home
     let restored_text = runtime
         .widget_state::<kairux::widgets::TextFieldState>(&field_key)
         .map(|state| state.controller().text().to_string());
     assert_eq!(restored_text.as_deref(), Some("hola"), "text preserved");
-    assert_eq!(runtime.widget_state::<bool>(&check_key), Some(&true), "check preserved");
-    let restored_offset = *scroll_snaps.lock().unwrap().last().expect("offset recorded");
+    assert_eq!(
+        runtime.widget_state::<bool>(&check_key),
+        Some(&true),
+        "check preserved"
+    );
+    let restored_offset = *scroll_snaps
+        .lock()
+        .unwrap()
+        .last()
+        .expect("offset recorded");
     assert_eq!(restored_offset, scrolled, "scroll offset restored");
     assert_eq!(
         runtime.focused_widget(),
@@ -1687,7 +1779,11 @@ fn repeated_route_values_have_independent_state() {
     let entry_b = preserve_home_entry(&runtime);
     assert_ne!(entry_a, entry_b);
     let key_b = preserve_scoped(&runtime, entry_b, "dcheck");
-    assert_ne!(runtime.widget_state::<bool>(&key_b), Some(&true), "entry B starts unchecked");
+    assert_ne!(
+        runtime.widget_state::<bool>(&key_b),
+        Some(&true),
+        "entry B starts unchecked"
+    );
 
     click(&mut runtime, P_DCHECK); // check B too, then pop to A
     click(&mut runtime, ButtonId(13));
@@ -1783,7 +1879,14 @@ fn scroll_restore_clamps_and_focus_fallback_is_safe() {
     click(&mut runtime, ButtonId(13)); // Pop home (field hidden, list shrunk)
 
     let restored = *scroll_snaps.lock().unwrap().last().expect("offset");
-    assert!(restored < scrolled, "restored offset clamped: {restored} < {scrolled}");
-    assert_eq!(runtime.focused_widget(), None, "removed destination: safe focus fallback");
+    assert!(
+        restored < scrolled,
+        "restored offset clamped: {restored} < {scrolled}"
+    );
+    assert_eq!(
+        runtime.focused_widget(),
+        None,
+        "removed destination: safe focus fallback"
+    );
     let _ = field_key;
 }

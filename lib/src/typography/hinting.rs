@@ -27,10 +27,7 @@ impl HintingMode {
 }
 
 impl std::fmt::Display for HintingMode {
-    fn fmt(
-        &self,
-        f: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.name())
     }
 }
@@ -82,26 +79,17 @@ impl HintingConfig {
         self
     }
 
-    pub fn with_max_size(
-        mut self,
-        max_size: f32,
-    ) -> Self {
+    pub fn with_max_size(mut self, max_size: f32) -> Self {
         self.max_size = max_size;
         self
     }
 
-    pub fn with_strength(
-        mut self,
-        strength: f32,
-    ) -> Self {
+    pub fn with_strength(mut self, strength: f32) -> Self {
         self.strength = strength;
         self
     }
 
-    pub fn with_alignment_threshold(
-        mut self,
-        threshold: f32,
-    ) -> Self {
+    pub fn with_alignment_threshold(mut self, threshold: f32) -> Self {
         self.alignment_threshold = threshold;
         self
     }
@@ -112,8 +100,7 @@ impl HintingConfig {
             && self.strength.is_finite()
             && (0.0..=1.0).contains(&self.strength)
             && self.alignment_threshold.is_finite()
-            && (0.0..=1.0)
-                .contains(&self.alignment_threshold)
+            && (0.0..=1.0).contains(&self.alignment_threshold)
     }
 
     pub fn is_enabled(&self, size: f32) -> bool {
@@ -136,20 +123,12 @@ pub struct AlignmentZone {
 }
 
 impl AlignmentZone {
-    pub fn new(
-        position: f32,
-        target: f32,
-    ) -> Option<Self> {
-        if !position.is_finite()
-            || !target.is_finite()
-        {
+    pub fn new(position: f32, target: f32) -> Option<Self> {
+        if !position.is_finite() || !target.is_finite() {
             return None;
         }
 
-        Some(Self {
-            position,
-            target,
-        })
+        Some(Self { position, target })
     }
 
     /// Crea una zona ajustada al píxel más cercano.
@@ -212,29 +191,20 @@ impl Hinting {
     }
 
     /// Determina si un eje admite ajustes.
-    pub fn supports_axis(
-        mode: HintingMode,
-        axis: HintAxis,
-    ) -> bool {
+    pub fn supports_axis(mode: HintingMode, axis: HintAxis) -> bool {
         match mode {
             HintingMode::None => false,
 
-            HintingMode::Light => {
-                axis == HintAxis::Vertical
-            }
+            HintingMode::Light => axis == HintAxis::Vertical,
 
-            HintingMode::Normal
-            | HintingMode::Strong => true,
+            HintingMode::Normal | HintingMode::Strong => true,
         }
     }
 
     /// Intensidad progresiva según el tamaño físico.
     ///
     /// Reduce el efecto en tamaños grandes.
-    pub fn effective_strength(
-        size: f32,
-        config: &HintingConfig,
-    ) -> f32 {
+    pub fn effective_strength(size: f32, config: &HintingConfig) -> f32 {
         if !config.is_enabled(size) {
             return 0.0;
         }
@@ -251,15 +221,10 @@ impl Hinting {
         let size_factor = if size <= fade_start {
             1.0
         } else {
-            (
-                (config.max_size - size)
-                    / fade_start
-            ).clamp(0.0, 1.0)
+            ((config.max_size - size) / fade_start).clamp(0.0, 1.0)
         };
 
-        config.strength
-            * mode_strength
-            * size_factor
+        config.strength * mode_strength * size_factor
     }
 
     /// Ajusta una coordenada cercana a una zona
@@ -271,9 +236,7 @@ impl Hinting {
         zones: &[AlignmentZone],
         config: &HintingConfig,
     ) -> f32 {
-        if !value.is_finite()
-            || !config.is_enabled(size)
-            || !Self::supports_axis(config.mode, axis)
+        if !value.is_finite() || !config.is_enabled(size) || !Self::supports_axis(config.mode, axis)
         {
             return value;
         }
@@ -282,14 +245,11 @@ impl Hinting {
         let mut distance = f32::INFINITY;
 
         for zone in zones {
-            if !zone.position.is_finite()
-                || !zone.target.is_finite()
-            {
+            if !zone.position.is_finite() || !zone.target.is_finite() {
                 continue;
             }
 
-            let current_distance =
-                (value - zone.position).abs();
+            let current_distance = (value - zone.position).abs();
 
             if current_distance < distance {
                 distance = current_distance;
@@ -305,8 +265,7 @@ impl Hinting {
             return value;
         }
 
-        let strength =
-            Self::effective_strength(size, config);
+        let strength = Self::effective_strength(size, config);
 
         value + zone.displacement() * strength
     }
@@ -329,52 +288,36 @@ impl Hinting {
             Some(descender),
             x_height,
             cap_height,
-        ].into_iter().flatten() {
-            if let Some(zone) =
-                AlignmentZone::snapped(position)
-            {
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(zone) = AlignmentZone::snapped(position) {
                 zones.push(zone);
             }
         }
 
-        zones.sort_by(|a, b| {
-            a.position.total_cmp(&b.position)
-        });
+        zones.sort_by(|a, b| a.position.total_cmp(&b.position));
 
-        zones.dedup_by(|a, b| {
-            (a.position - b.position).abs() < 0.001
-        });
+        zones.dedup_by(|a, b| (a.position - b.position).abs() < 0.001);
 
         zones
     }
 
     /// Ajusta métricas verticales conservando
     /// el avance horizontal original.
-    pub fn metrics(
-        metrics: HintMetrics,
-        size: f32,
-        config: &HintingConfig,
-    ) -> HintMetrics {
-        if !metrics.is_valid()
-            || !config.is_enabled(size)
-        {
+    pub fn metrics(metrics: HintMetrics, size: f32, config: &HintingConfig) -> HintMetrics {
+        if !metrics.is_valid() || !config.is_enabled(size) {
             return metrics;
         }
 
-        let strength =
-            Self::effective_strength(size, config);
+        let strength = Self::effective_strength(size, config);
 
-        let ascender = metrics.ascender
-            + (
-                Self::snap(metrics.ascender)
-                    - metrics.ascender
-            ) * strength;
+        let ascender =
+            metrics.ascender + (Self::snap(metrics.ascender) - metrics.ascender) * strength;
 
-        let descender = metrics.descender
-            + (
-                Self::snap(metrics.descender)
-                    - metrics.descender
-            ) * strength;
+        let descender =
+            metrics.descender + (Self::snap(metrics.descender) - metrics.descender) * strength;
 
         HintMetrics {
             ascender,
@@ -390,33 +333,20 @@ impl Hinting {
     ///
     /// El llamador debe determinar previamente
     /// que el segmento corresponde a un trazo real.
-    pub fn stem_width(
-        width: f32,
-        size: f32,
-        config: &HintingConfig,
-    ) -> f32 {
-        if !width.is_finite()
-            || width <= 0.0
-            || !config.is_enabled(size)
-        {
+    pub fn stem_width(width: f32, size: f32, config: &HintingConfig) -> f32 {
+        if !width.is_finite() || width <= 0.0 || !config.is_enabled(size) {
             return width;
         }
 
         let target = match config.mode {
             HintingMode::None => width,
 
-            HintingMode::Light => {
-                Self::snap_half(width).max(0.5)
-            }
+            HintingMode::Light => Self::snap_half(width).max(0.5),
 
-            HintingMode::Normal
-            | HintingMode::Strong => {
-                Self::snap(width).max(1.0)
-            }
+            HintingMode::Normal | HintingMode::Strong => Self::snap(width).max(1.0),
         };
 
-        let strength =
-            Self::effective_strength(size, config);
+        let strength = Self::effective_strength(size, config);
 
         width + (target - width) * strength
     }
@@ -427,16 +357,12 @@ mod tests {
     use super::*;
 
     fn strong() -> HintingConfig {
-        HintingConfig::new(HintingMode::Strong)
-            .with_strength(1.0)
+        HintingConfig::new(HintingMode::Strong).with_strength(1.0)
     }
 
     #[test]
     fn default_hinting_mode() {
-        assert_eq!(
-            HintingMode::default(),
-            HintingMode::Light,
-        );
+        assert_eq!(HintingMode::default(), HintingMode::Light,);
     }
 
     #[test]
@@ -460,15 +386,11 @@ mod tests {
 
     #[test]
     fn disabled_hinting() {
-        let config =
-            HintingConfig::new(HintingMode::None);
+        let config = HintingConfig::new(HintingMode::None);
 
         assert!(!config.is_enabled(12.0));
 
-        assert_eq!(
-            Hinting::effective_strength(12.0, &config),
-            0.0,
-        );
+        assert_eq!(Hinting::effective_strength(12.0, &config), 0.0,);
     }
 
     #[test]
@@ -482,40 +404,27 @@ mod tests {
 
     #[test]
     fn light_hinting_preserves_horizontal_axis() {
-        assert!(
-            !Hinting::supports_axis(
-                HintingMode::Light,
-                HintAxis::Horizontal,
-            )
-        );
+        assert!(!Hinting::supports_axis(
+            HintingMode::Light,
+            HintAxis::Horizontal,
+        ));
 
-        assert!(
-            Hinting::supports_axis(
-                HintingMode::Light,
-                HintAxis::Vertical,
-            )
-        );
+        assert!(Hinting::supports_axis(
+            HintingMode::Light,
+            HintAxis::Vertical,
+        ));
     }
 
     #[test]
     fn strong_hinting_supports_both_axes() {
-        for axis in [
-            HintAxis::Horizontal,
-            HintAxis::Vertical,
-        ] {
-            assert!(
-                Hinting::supports_axis(
-                    HintingMode::Strong,
-                    axis,
-                )
-            );
+        for axis in [HintAxis::Horizontal, HintAxis::Vertical] {
+            assert!(Hinting::supports_axis(HintingMode::Strong, axis,));
         }
     }
 
     #[test]
     fn alignment_zone_creation() {
-        let zone =
-            AlignmentZone::snapped(10.8).unwrap();
+        let zone = AlignmentZone::snapped(10.8).unwrap();
 
         assert_eq!(zone.position, 10.8);
         assert_eq!(zone.target, 11.0);
@@ -523,70 +432,39 @@ mod tests {
 
     #[test]
     fn reject_invalid_alignment_zone() {
-        assert!(
-            AlignmentZone::new(
-                f32::NAN,
-                10.0,
-            ).is_none()
-        );
+        assert!(AlignmentZone::new(f32::NAN, 10.0,).is_none());
 
-        assert!(
-            AlignmentZone::snapped(
-                f32::INFINITY
-            ).is_none()
-        );
+        assert!(AlignmentZone::snapped(f32::INFINITY).is_none());
     }
 
     #[test]
     fn align_nearby_coordinate() {
-        let zones = [
-            AlignmentZone::new(10.4, 10.0).unwrap(),
-        ];
+        let zones = [AlignmentZone::new(10.4, 10.0).unwrap()];
 
-        let value = Hinting::align_coordinate(
-            10.4,
-            HintAxis::Vertical,
-            12.0,
-            &zones,
-            &strong(),
-        );
+        let value = Hinting::align_coordinate(10.4, HintAxis::Vertical, 12.0, &zones, &strong());
 
         assert!((value - 10.0).abs() < 0.001);
     }
 
     #[test]
     fn preserve_distant_coordinate() {
-        let zones = [
-            AlignmentZone::new(10.4, 10.0).unwrap(),
-        ];
+        let zones = [AlignmentZone::new(10.4, 10.0).unwrap()];
 
-        let value = Hinting::align_coordinate(
-            15.3,
-            HintAxis::Vertical,
-            12.0,
-            &zones,
-            &strong(),
-        );
+        let value = Hinting::align_coordinate(15.3, HintAxis::Vertical, 12.0, &zones, &strong());
 
         assert_eq!(value, 15.3);
     }
 
     #[test]
     fn create_vertical_zones() {
-        let zones = Hinting::vertical_zones(
-            14.2,
-            -3.7,
-            Some(8.4),
-            Some(11.7),
-        );
+        let zones = Hinting::vertical_zones(14.2, -3.7, Some(8.4), Some(11.7));
 
         assert_eq!(zones.len(), 5);
 
         assert!(
-            zones.iter().any(|zone| {
-                zone.position == 0.0
-                    && zone.target == 0.0
-            })
+            zones
+                .iter()
+                .any(|zone| { zone.position == 0.0 && zone.target == 0.0 })
         );
     }
 
@@ -599,52 +477,29 @@ mod tests {
             advance_x: 7.35,
         };
 
-        let hinted = Hinting::metrics(
-            metrics,
-            12.0,
-            &strong(),
-        );
+        let hinted = Hinting::metrics(metrics, 12.0, &strong());
 
-        assert_eq!(
-            hinted.advance_x,
-            metrics.advance_x,
-        );
+        assert_eq!(hinted.advance_x, metrics.advance_x,);
 
-        assert_eq!(
-            hinted.ascender,
-            12.0,
-        );
+        assert_eq!(hinted.ascender, 12.0,);
 
-        assert_eq!(
-            hinted.descender,
-            -3.0,
-        );
+        assert_eq!(hinted.descender, -3.0,);
     }
 
     #[test]
     fn strength_decreases_with_size() {
         let config = strong();
 
-        let small = Hinting::effective_strength(
-            10.0,
-            &config,
-        );
+        let small = Hinting::effective_strength(10.0, &config);
 
-        let large = Hinting::effective_strength(
-            20.0,
-            &config,
-        );
+        let large = Hinting::effective_strength(20.0, &config);
 
         assert!(small > large);
     }
 
     #[test]
     fn adjust_thin_stem() {
-        let value = Hinting::stem_width(
-            0.8,
-            12.0,
-            &strong(),
-        );
+        let value = Hinting::stem_width(0.8, 12.0, &strong());
 
         assert_eq!(value, 1.0);
     }
@@ -652,20 +507,11 @@ mod tests {
     #[test]
     fn reject_invalid_configuration() {
         for config in [
-            HintingConfig::default()
-                .with_strength(-1.0),
-
-            HintingConfig::default()
-                .with_strength(2.0),
-
-            HintingConfig::default()
-                .with_max_size(0.0),
-
-            HintingConfig::default()
-                .with_max_size(f32::NAN),
-
-            HintingConfig::default()
-                .with_alignment_threshold(-0.5),
+            HintingConfig::default().with_strength(-1.0),
+            HintingConfig::default().with_strength(2.0),
+            HintingConfig::default().with_max_size(0.0),
+            HintingConfig::default().with_max_size(f32::NAN),
+            HintingConfig::default().with_alignment_threshold(-0.5),
         ] {
             assert!(!config.is_valid());
             assert!(!config.is_enabled(12.0));

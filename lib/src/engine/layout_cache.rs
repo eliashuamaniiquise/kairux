@@ -80,20 +80,23 @@ impl CachedLayout {
             // measured with (KPA-03B: a SafeArea parent passes
             // the consumed insets down, so the parent's key
             // would never match the child's entry).
-            let shared = cache.hashes.get(&(child.view as *const crate::View)).and_then(|&(h, _)| {
-                let c = &child.local_constraints;
-                let key = (
-                    h,
-                    c.max_width.map_or(u64::MAX, |w| w as u64),
-                    c.min_width as u64,
-                    generation,
-                    density_bits,
-                    c.max_height.map_or(u64::MAX, |h| h as u64),
-                    c.min_height as u64,
-                    child.safe_key,
-                );
-                cache.peek_arc(&key)
-            });
+            let shared = cache
+                .hashes
+                .get(&(child.view as *const crate::View))
+                .and_then(|&(h, _)| {
+                    let c = &child.local_constraints;
+                    let key = (
+                        h,
+                        c.max_width.map_or(u64::MAX, |w| w as u64),
+                        c.min_width as u64,
+                        generation,
+                        density_bits,
+                        c.max_height.map_or(u64::MAX, |h| h as u64),
+                        c.min_height as u64,
+                        child.safe_key,
+                    );
+                    cache.peek_arc(&key)
+                });
             let child_arc = match shared {
                 Some(arc) => arc,
                 None => {
@@ -161,7 +164,6 @@ impl CachedLayout {
             local_constraints: self.local_constraints,
         }
     }
-
 }
 
 /// Bounded content-addressed cache: (subtree hash,

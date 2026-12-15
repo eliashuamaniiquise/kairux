@@ -3,9 +3,7 @@
 use std::time::{Duration, Instant};
 
 use kairux::app::{AppConfig, Application};
-use kairux::editing::{
-    EditCommand, EditEvent, layout_geometry, scalar_count,
-};
+use kairux::editing::{EditCommand, EditEvent, layout_geometry, scalar_count};
 use kairux::gallery::{GalleryApp, GalleryScreen};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, PointerButton, Runtime};
@@ -19,7 +17,12 @@ const CURSOR: Color = Color(30, 100, 220);
 const SELECTION_BG: Color = Color(170, 205, 255);
 
 fn count_color<A: Application>(runtime: &Runtime<A>, color: Color) -> usize {
-    runtime.frame().pixels().iter().filter(|&&p| p == color).count()
+    runtime
+        .frame()
+        .pixels()
+        .iter()
+        .filter(|&&p| p == color)
+        .count()
 }
 
 fn config() -> AppConfig {
@@ -134,7 +137,11 @@ fn geometry_cursor_positions_and_hit_roundtrip() {
         assert_eq!(geometry.hit_test(x), offset, "offset {offset} en x={x}");
     }
     assert_eq!(geometry.hit_test(geometry.cursor_x(text.len())), text.len());
-    assert_eq!(geometry.hit_test(-50.0), 0, "antes del inicio: primer offset");
+    assert_eq!(
+        geometry.hit_test(-50.0),
+        0,
+        "antes del inicio: primer offset"
+    );
     assert_eq!(
         geometry.hit_test(10_000.0),
         text.len(),
@@ -214,7 +221,10 @@ fn tap_focuses_and_positions_cursor() {
         .widget_state::<TextFieldState>(&key("main"))
         .map(|s| s.controller().cursor())
         .unwrap();
-    assert!(cursor <= 2, "tap al inicio deja el cursor al principio: {cursor}");
+    assert!(
+        cursor <= 2,
+        "tap al inicio deja el cursor al principio: {cursor}"
+    );
 }
 
 #[test]
@@ -260,16 +270,17 @@ fn focused_cursor_and_selection_do_not_fill_the_field() {
         .iter()
         .filter(|p| p.0 < 80 && p.1 < 80 && p.2 < 80)
         .count();
-    assert!(dark_pixels > 0, "el texto se sigue viendo sobre la selección");
+    assert!(
+        dark_pixels > 0,
+        "el texto se sigue viendo sobre la selección"
+    );
 }
 
 #[test]
 fn text_input_and_commands_route_only_with_focus_and_window() {
     let mut runtime = Runtime::new(config(), FieldApp::default()).unwrap();
     // Sin foco: rechazado sin efecto.
-    let outcome = runtime
-        .dispatch(Event::TextInput("á".to_string()))
-        .unwrap();
+    let outcome = runtime.dispatch(Event::TextInput("á".to_string())).unwrap();
     assert_eq!(outcome, kairux::runtime::EventOutcome::default());
     assert_eq!(field_text(&runtime), "Hola");
 
@@ -286,9 +297,7 @@ fn text_input_and_commands_route_only_with_focus_and_window() {
 
     // Sin foco de ventana: rechazado.
     runtime.set_window_focused(false);
-    runtime
-        .dispatch(Event::TextInput("x".to_string()))
-        .unwrap();
+    runtime.dispatch(Event::TextInput("x".to_string())).unwrap();
     assert_eq!(field_text(&runtime), "Holaáé");
     runtime.set_window_focused(true);
 
@@ -303,7 +312,11 @@ fn text_input_and_commands_route_only_with_focus_and_window() {
     runtime
         .dispatch(Event::TextInput("Nuevo".to_string()))
         .unwrap();
-    assert_eq!(field_text(&runtime), "Nuevo", "insertar sustituye la selección");
+    assert_eq!(
+        field_text(&runtime),
+        "Nuevo",
+        "insertar sustituye la selección"
+    );
     runtime
         .dispatch(Event::EditCommand(EditCommand::MoveStart))
         .unwrap();
@@ -387,9 +400,7 @@ fn disabled_field_neither_focuses_nor_edits() {
         runtime.request_focus(&key("main")),
         Err(kairux::runtime::FocusError::Disabled(_))
     ));
-    runtime
-        .dispatch(Event::TextInput("x".to_string()))
-        .unwrap();
+    runtime.dispatch(Event::TextInput("x".to_string())).unwrap();
     assert_eq!(field_text(&runtime), "Hola");
     assert!(cursor_color_xs(&runtime).is_empty(), "sin cursor visible");
 }
@@ -406,9 +417,7 @@ fn readonly_field_focuses_and_selects_but_rejects_mutation() {
     .unwrap();
     click_field(&mut runtime, ButtonId(901));
     assert_eq!(runtime.focused_widget(), Some(&key("main")));
-    runtime
-        .dispatch(Event::TextInput("x".to_string()))
-        .unwrap();
+    runtime.dispatch(Event::TextInput("x".to_string())).unwrap();
     assert_eq!(field_text(&runtime), "Hola", "sin mutación en solo lectura");
     runtime
         .dispatch(Event::EditCommand(EditCommand::Backspace))
@@ -436,13 +445,11 @@ fn horizontal_scroll_keeps_cursor_visible_and_resize_keeps_clipping() {
         fn build_with_context(&self, _t: &MaterialTheme, ctx: &mut BuildContext) -> View {
             Column::new()
                 .child(
-                    SizedBox::new()
-                        .width(90)
-                        .child(
-                            TextField::new(key("long"), ButtonId(905))
-                                .initial("Una frase suficientemente larga para desplazar")
-                                .build(ctx),
-                        ),
+                    SizedBox::new().width(90).child(
+                        TextField::new(key("long"), ButtonId(905))
+                            .initial("Una frase suficientemente larga para desplazar")
+                            .build(ctx),
+                    ),
                 )
                 .build()
         }
@@ -451,7 +458,10 @@ fn horizontal_scroll_keeps_cursor_visible_and_resize_keeps_clipping() {
     click(&mut runtime, ButtonId(905));
     runtime.render().unwrap();
     let xs = cursor_color_xs(&runtime);
-    assert!(!xs.is_empty(), "cursor visible con texto desplazado (cursor al final)");
+    assert!(
+        !xs.is_empty(),
+        "cursor visible con texto desplazado (cursor al final)"
+    );
     assert!(
         xs.iter().all(|&x| x < 90),
         "el cursor queda dentro del campo (90px): {xs:?}"
@@ -473,7 +483,10 @@ fn horizontal_scroll_keeps_cursor_visible_and_resize_keeps_clipping() {
             }
         }
     }
-    assert!(min_x < 24, "cursor a la izquierda tras MoveStart: x={min_x}");
+    assert!(
+        min_x < 24,
+        "cursor a la izquierda tras MoveStart: x={min_x}"
+    );
 
     // Resize más ancho: sigue sin desbordar (clipping al nuevo viewport).
     runtime.resize(300, 300).unwrap();
@@ -488,20 +501,14 @@ fn suspension_preserves_editor_and_focus() {
     runtime
         .dispatch(Event::EditCommand(EditCommand::MoveEnd))
         .unwrap();
-    runtime
-        .dispatch(Event::TextInput("!".to_string()))
-        .unwrap();
+    runtime.dispatch(Event::TextInput("!".to_string())).unwrap();
     runtime.pause().unwrap();
     assert_eq!(field_text(&runtime), "Hola!");
     assert_eq!(runtime.focused_widget(), Some(&key("main")));
-    runtime
-        .dispatch(Event::TextInput("x".to_string()))
-        .unwrap();
+    runtime.dispatch(Event::TextInput("x".to_string())).unwrap();
     assert_eq!(field_text(&runtime), "Hola!", "suspendido: sin edición");
     runtime.resume().unwrap();
-    runtime
-        .dispatch(Event::TextInput("?".to_string()))
-        .unwrap();
+    runtime.dispatch(Event::TextInput("?".to_string())).unwrap();
     assert_eq!(field_text(&runtime), "Hola!?");
 }
 
@@ -557,10 +564,7 @@ fn gallery_textfields_are_real_and_independent() {
     runtime.render().unwrap();
     // El campo A (901) se enfoca con su tap y acepta la inserción por evento.
     click(&mut runtime, ButtonId(901));
-    assert_eq!(
-        runtime.focused_widget().map(|k| k.name()),
-        Some("field-a")
-    );
+    assert_eq!(runtime.focused_widget().map(|k| k.name()), Some("field-a"));
     // Simula el recorte del viewport por el teclado. El campo completo
     // estaba por debajo del nuevo borde antes de desplazar el scroll.
     let (field_x, field_top) = find_point(&mut runtime, ButtonId(901));
@@ -589,9 +593,7 @@ fn gallery_textfields_are_real_and_independent() {
     runtime.pointer_down(x, y + field_height - 1);
     assert_eq!(runtime.pressed_button(), Some(ButtonId(901)));
     runtime.pointer_cancel();
-    runtime
-        .dispatch(Event::TextInput("á".to_string()))
-        .unwrap();
+    runtime.dispatch(Event::TextInput("á".to_string())).unwrap();
     let text_a = runtime
         .widget_state::<TextFieldState>(&WidgetKey::new("focus", "field-a"))
         .map(|s| s.controller().text().to_string())
@@ -614,7 +616,10 @@ fn gallery_textfields_are_real_and_independent() {
     );
     runtime.tick(closed + Duration::from_millis(250)).unwrap();
     assert_eq!(runtime.frame().scroll_offset(ScrollId(50)), offset);
-    assert_eq!(find_point(&mut runtime, ButtonId(901)), (field_x, field_top));
+    assert_eq!(
+        find_point(&mut runtime, ButtonId(901)),
+        (field_x, field_top)
+    );
     let _ = EditEvent::Text(String::new());
     let _ = scalar_count("x");
 }
@@ -632,17 +637,17 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
             self.build_with_context(theme, &mut ctx)
         }
         fn build_with_context(&self, _t: &MaterialTheme, ctx: &mut BuildContext) -> View {
-            let mut rows = Column::new()
-                .spacing(4)
-                .child(
-                    TextField::new(key("scrolled"), ButtonId(910))
-                        .initial("Hola, Kairux")
-                        .build(ctx),
-                );
+            let mut rows = Column::new().spacing(4).child(
+                TextField::new(key("scrolled"), ButtonId(910))
+                    .initial("Hola, Kairux")
+                    .build(ctx),
+            );
             for i in 0..30 {
                 rows = rows.child(Text::new(format!("Fila {i}")));
             }
-            VerticalScroll::new(ScrollId(97)).child(rows.build()).build()
+            VerticalScroll::new(ScrollId(97))
+                .child(rows.build())
+                .build()
         }
     }
     let offset_of = |runtime: &Runtime<ScrollApp>| runtime.frame().scroll_offset(ScrollId(97));
@@ -697,7 +702,9 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
         0,
         "el arrastre vertical capturado por el campo no desplaza el scroll exterior"
     );
-    let state = runtime.widget_state::<TextFieldState>(&key("scrolled")).unwrap();
+    let state = runtime
+        .widget_state::<TextFieldState>(&key("scrolled"))
+        .unwrap();
     assert_eq!(state.controller().text(), "Hola, Kairux");
     assert_eq!(
         state.controller().selection().start(),
@@ -718,7 +725,12 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
             y,
         })
         .unwrap();
-    runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }).unwrap();
+    runtime
+        .dispatch(Event::PointerCancel {
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
+        })
+        .unwrap();
     assert_eq!(runtime.focused_widget(), Some(&key("scrolled")));
 
     // La rueda sobre el campo sí desplaza la región exterior.

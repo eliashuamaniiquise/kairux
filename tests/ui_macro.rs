@@ -4,15 +4,15 @@
 //! declarations fail compilation with targeted diagnostics
 //! (nested-cargo harness, no extra dependencies).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use kairux::Frame;
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::prelude::*;
 use kairux::runtime::Runtime;
 use kairux::widgets::BuildContext;
-use kairux::Frame;
 
 const START: ButtonId = ButtonId(1);
 
@@ -78,7 +78,11 @@ fn canonical_sketch_compiles_and_routes_clicks() {
     );
     runtime.pointer_down(cx, cy);
     runtime.pointer_up(cx, cy);
-    assert_eq!(clicks.load(Ordering::SeqCst), 1, "on_click const routing works");
+    assert_eq!(
+        clicks.load(Ordering::SeqCst),
+        1,
+        "on_click const routing works"
+    );
 }
 
 #[test]
@@ -109,15 +113,17 @@ fn ui_expansion_matches_builder_pixels() {
                 .child(Button::new("One").on_click(START))
                 .child(Button::new("Two")),
         )
-        .child(
-            SafeArea::new(Text::new("safe")).minimum_all(6),
-        )
+        .child(SafeArea::new(Text::new("safe")).minimum_all(6))
         .build();
     let mut a = Frame::new(240, 200, Color(0, 0, 0)).unwrap();
     let mut b = Frame::new(240, 200, Color(0, 0, 0)).unwrap();
     a.render(&via_ui).unwrap();
     b.render(&via_builders).unwrap();
-    assert_eq!(a.pixels(), b.pixels(), "ui! must expand to identical rendering");
+    assert_eq!(
+        a.pixels(),
+        b.pixels(),
+        "ui! must expand to identical rendering"
+    );
 }
 
 struct CtxApp;
@@ -250,7 +256,11 @@ fn length_keywords_resolve_in_ui() {
     let mut b = Frame::new(200, 100, Color(0, 0, 0)).unwrap();
     a.render(&via_ui).unwrap();
     b.render(&via_builders).unwrap();
-    assert_eq!(a.pixels(), b.pixels(), "Length keywords must match the builder form");
+    assert_eq!(
+        a.pixels(),
+        b.pixels(),
+        "Length keywords must match the builder form"
+    );
 
     // Whole-pixel dimensions keep the historical coercion.
     let tree = ui! {
@@ -312,7 +322,9 @@ fn invalid_declarations_fail_with_targeted_diagnostics() {
     let manifest = format!(
         "[package]\nname = \"ui-fail-probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
          [dependencies]\nkairux = {{ path = {:?} }}\n",
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).display().to_string()
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .display()
+            .to_string()
     );
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     let target_dir = root.join("target");
@@ -368,9 +380,7 @@ fn invalid_declarations_fail_with_targeted_diagnostics() {
     for (label, body, expect) in cases {
         std::fs::write(
             src.join("lib.rs"),
-            format!(
-                "use kairux::prelude::*;\nuse kairux::ui;\n{body}\n"
-            ),
+            format!("use kairux::prelude::*;\nuse kairux::ui;\n{body}\n"),
         )
         .unwrap();
         let out = Command::new(env!("CARGO"))

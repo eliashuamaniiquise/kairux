@@ -448,9 +448,7 @@ impl Application for RetargetApp {
 #[test]
 fn retarget_continues_from_current_value_without_jump() {
     let mut runtime = Runtime::new(config(480, 640), RetargetApp { alt: false }).unwrap();
-    let frame_colors = |runtime: &Runtime<RetargetApp>| {
-        runtime.frame().pixels().to_vec()
-    };
+    let frame_colors = |runtime: &Runtime<RetargetApp>| runtime.frame().pixels().to_vec();
     assert!(
         frame_colors(&runtime).contains(&Color(10, 20, 30)),
         "starts at the first target"
@@ -608,9 +606,10 @@ impl Application for SchedulerApp {
 
     fn on_click(&mut self, id: ButtonId) {
         if id == ButtonId(10)
-            && let Some(controller) = self.captured.lock().unwrap().as_ref() {
-                controller.play();
-            }
+            && let Some(controller) = self.captured.lock().unwrap().as_ref()
+        {
+            controller.play();
+        }
     }
 }
 
@@ -988,9 +987,18 @@ fn navigator_switcher_interruption_and_resize_settle() {
         .unwrap();
     runtime.render().unwrap();
 
-    assert!(switch_has(&runtime, "SettingsScreen"), "newest screen settled");
-    assert!(!switch_has(&runtime, "DetailScreen"), "interrupted outgoing released");
-    assert!(!switch_has(&runtime, "RootScreen"), "original outgoing released");
+    assert!(
+        switch_has(&runtime, "SettingsScreen"),
+        "newest screen settled"
+    );
+    assert!(
+        !switch_has(&runtime, "DetailScreen"),
+        "interrupted outgoing released"
+    );
+    assert!(
+        !switch_has(&runtime, "RootScreen"),
+        "original outgoing released"
+    );
     assert!(
         runtime.frame_wait(Instant::now()).is_none(),
         "scheduling terminates when the transition completes"
@@ -1044,7 +1052,9 @@ fn reduced_motion_precedence_override_wins_both_ways() {
     // Theme token reduced, no override: lands immediately.
     let mut runtime = Runtime::new(reduced_config(true), ReducedProbeApp).unwrap();
     runtime.render().unwrap();
-    runtime.tick(Instant::now() + Duration::from_millis(16)).unwrap();
+    runtime
+        .tick(Instant::now() + Duration::from_millis(16))
+        .unwrap();
     runtime.render().unwrap();
     assert_eq!(probe_percent(&runtime), 100, "theme token reduces");
 
@@ -1052,15 +1062,22 @@ fn reduced_motion_precedence_override_wins_both_ways() {
     let mut runtime = Runtime::new(reduced_config(true), ReducedProbeApp).unwrap();
     runtime.set_reduced_motion(false);
     runtime.render().unwrap();
-    runtime.tick(Instant::now() + Duration::from_millis(16)).unwrap();
+    runtime
+        .tick(Instant::now() + Duration::from_millis(16))
+        .unwrap();
     runtime.render().unwrap();
-    assert!(probe_percent(&runtime) < 100, "explicit override wins over theme token");
+    assert!(
+        probe_percent(&runtime) < 100,
+        "explicit override wins over theme token"
+    );
 
     // Theme token normal, override ON: lands immediately.
     let mut runtime = Runtime::new(reduced_config(false), ReducedProbeApp).unwrap();
     runtime.set_reduced_motion(true);
     runtime.render().unwrap();
-    runtime.tick(Instant::now() + Duration::from_millis(16)).unwrap();
+    runtime
+        .tick(Instant::now() + Duration::from_millis(16))
+        .unwrap();
     runtime.render().unwrap();
     assert_eq!(probe_percent(&runtime), 100, "host override reduces");
 }
@@ -1104,12 +1121,22 @@ fn functional_toast_timer_ignores_reduced_motion() {
             .any(|node| node.label.as_deref() == Some("Heads up"))
     };
     assert!(present(&runtime), "toast shown initially");
-    runtime.tick(Instant::now() + Duration::from_millis(100)).unwrap();
+    runtime
+        .tick(Instant::now() + Duration::from_millis(100))
+        .unwrap();
     runtime.render().unwrap();
-    assert!(present(&runtime), "functional timer not collapsed by reduced motion");
-    runtime.tick(Instant::now() + Duration::from_millis(500)).unwrap();
+    assert!(
+        present(&runtime),
+        "functional timer not collapsed by reduced motion"
+    );
+    runtime
+        .tick(Instant::now() + Duration::from_millis(500))
+        .unwrap();
     runtime.render().unwrap();
-    assert!(!present(&runtime), "functional timer expires at its duration");
+    assert!(
+        !present(&runtime),
+        "functional timer expires at its duration"
+    );
 }
 
 // --- Selective animation invalidation (M08.2) --------------------------------
@@ -1133,7 +1160,8 @@ impl Application for RegionalAnimApp {
     }
 
     fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
-        let boxes = |ctx: &mut BuildContext, snaps: &std::sync::Arc<std::sync::Mutex<Vec<CountSnap>>>| {
+        let boxes = |ctx: &mut BuildContext,
+                     snaps: &std::sync::Arc<std::sync::Mutex<Vec<CountSnap>>>| {
             let d = ctx.diagnostics();
             snaps.lock().unwrap().push(CountSnap {
                 root: d.root_build_executions,
@@ -1176,7 +1204,9 @@ fn retained_animation_ticks_rebuild_regionally_not_root() {
         let start = snaps.lock().unwrap().len();
         let base = Instant::now();
         for i in 0..20 {
-            runtime.tick(base + Duration::from_millis(33 * (i + 1))).unwrap();
+            runtime
+                .tick(base + Duration::from_millis(33 * (i + 1)))
+                .unwrap();
         }
         runtime.render().unwrap();
         let snaps = snaps.lock().unwrap();
@@ -1185,10 +1215,19 @@ fn retained_animation_ticks_rebuild_regionally_not_root() {
         let root_delta = last.root - first.root;
         let regional_delta = last.regional - first.regional;
         if retained {
-            assert!(regional_delta >= 15, "retained ticks rebuild regionally: {regional_delta}");
-            assert!(root_delta <= 1, "retained ticks skip root builds: {root_delta}");
+            assert!(
+                regional_delta >= 15,
+                "retained ticks rebuild regionally: {regional_delta}"
+            );
+            assert!(
+                root_delta <= 1,
+                "retained ticks skip root builds: {root_delta}"
+            );
         } else {
-            assert!(root_delta >= 15, "root-owned ticks keep the root path: {root_delta}");
+            assert!(
+                root_delta >= 15,
+                "root-owned ticks keep the root path: {root_delta}"
+            );
             assert_eq!(regional_delta, 0);
         }
         assert!(
@@ -1238,12 +1277,20 @@ fn diagnostics_fields_propagate_and_gpu_metric_is_canonical() {
     )
     .unwrap();
     runtime.render().unwrap();
-    runtime.tick(Instant::now() + Duration::from_millis(33)).unwrap();
+    runtime
+        .tick(Instant::now() + Duration::from_millis(33))
+        .unwrap();
     runtime.render().unwrap();
     let snaps = snaps.lock().unwrap();
     let diag = snaps.last().expect("diagnostics captured");
-    assert!(diag.animation_registry_total >= 1, "claimed controller counted");
-    assert!(diag.animation_registry_active >= 1, "playing controller active");
+    assert!(
+        diag.animation_registry_total >= 1,
+        "claimed controller counted"
+    );
+    assert!(
+        diag.animation_registry_active >= 1,
+        "playing controller active"
+    );
     assert_eq!(
         diag.gpu_time_ms,
         diag.gpu_execution_ms.unwrap_or(0.0),

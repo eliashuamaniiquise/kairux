@@ -15,10 +15,10 @@ pub(super) fn fmt_opt_ms(value: Option<f64>, unavailable: &str) -> String {
         None => unavailable.to_string(),
     }
 }
+use crate::ButtonId;
 use crate::View;
 use crate::material::MaterialTheme;
 use crate::widgets::{BuildContext, Button, Column, Text, WidgetKey};
-use crate::ButtonId;
 
 #[derive(Default)]
 struct RuntimeDiagState {
@@ -35,10 +35,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     let runtime_on = ctx
         .state::<RuntimeDiagState>(&runtime_key, RuntimeDiagState::default)
         .on;
-    ctx.bind_button(ButtonId(1901), runtime_key.clone(), |state: &mut RuntimeDiagState| {
-        state.on = !state.on;
-        true
-    });
+    ctx.bind_button(
+        ButtonId(1901),
+        runtime_key.clone(),
+        |state: &mut RuntimeDiagState| {
+            state.on = !state.on;
+            true
+        },
+    );
     ctx.set_runtime_inspection_enabled(runtime_on);
     let runtime_snapshot = ctx.runtime_snapshot().cloned();
     let d = ctx.diagnostics();

@@ -105,9 +105,14 @@ fn cpu_preference_and_auto_stay_on_cpu() {
 #[test]
 fn gpu_offscreen_render_matches_cpu_within_tolerance() {
     let view = Custom::from_paint(Scene).build();
-    let Some(mut gpu) = common::gpu_frame(200, 120, Color(10, 10, 10), "gpu_offscreen_render_matches_cpu_within_tolerance") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        200,
+        120,
+        Color(10, 10, 10),
+        "gpu_offscreen_render_matches_cpu_within_tolerance",
+    ) else {
+        return;
+    };
     let info = gpu.gpu_info();
     assert!(info.available, "GPU backend must report availability");
     assert!(
@@ -219,9 +224,14 @@ impl CustomPaint for VectorScene {
 #[test]
 fn gpu_vector_and_transformed_clip_match_cpu() {
     let view = Custom::from_paint(VectorScene).build();
-    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_vector_and_transformed_clip_match_cpu") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        240,
+        200,
+        Color(12, 12, 16),
+        "gpu_vector_and_transformed_clip_match_cpu",
+    ) else {
+        return;
+    };
     gpu.render(&view).expect("GPU vector render");
     let info = gpu.gpu_info();
     assert!(info.path_masks >= 3, "masks cached: {}", info.path_masks);
@@ -297,9 +307,14 @@ fn gpu_text_matches_cpu_and_persists_across_frames() {
                 .build(),
         )
         .build();
-    let Some(mut gpu) = common::gpu_frame(320, 120, Color(10, 10, 10), "gpu_text_matches_cpu_and_persists_across_frames") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        320,
+        120,
+        Color(10, 10, 10),
+        "gpu_text_matches_cpu_and_persists_across_frames",
+    ) else {
+        return;
+    };
     gpu.render(&view).expect("GPU text render");
     let info = gpu.gpu_info();
     assert!(
@@ -363,9 +378,14 @@ impl CustomPaint for BlendScene {
 #[test]
 fn gpu_strict_rejects_unsupported_blend_path() {
     let view = Custom::from_paint(BlendScene).build();
-    let Some(mut gpu) = common::gpu_frame(80, 60, Color(10, 10, 10), "gpu_strict_rejects_unsupported_blend_path") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        80,
+        60,
+        Color(10, 10, 10),
+        "gpu_strict_rejects_unsupported_blend_path",
+    ) else {
+        return;
+    };
     let result = gpu.render(&view);
     assert!(
         result.is_err(),
@@ -492,9 +512,11 @@ fn gpu_layers_effects_match_cpu() {
                 .opacity(180),
         )
         .build();
-    let Some(mut gpu) = common::gpu_frame(240, 330, Color(12, 12, 16), "gpu_layers_effects_match_cpu") else {
-            return;
-        };
+    let Some(mut gpu) =
+        common::gpu_frame(240, 330, Color(12, 12, 16), "gpu_layers_effects_match_cpu")
+    else {
+        return;
+    };
     gpu.render(&view).expect("GPU layers render");
     let info = gpu.gpu_info();
     assert!(
@@ -561,9 +583,14 @@ impl CustomPaint for DeepLayerScene {
 #[test]
 fn gpu_strict_rejects_excessive_layer_depth() {
     let view = Custom::from_paint(DeepLayerScene).build();
-    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_strict_rejects_excessive_layer_depth") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        240,
+        200,
+        Color(12, 12, 16),
+        "gpu_strict_rejects_excessive_layer_depth",
+    ) else {
+        return;
+    };
     assert!(
         gpu.render(&view).is_err(),
         "strict GPU must reject >8 nested layers explicitly"
@@ -580,9 +607,8 @@ fn cpu_backend_rejects_native_surface_attach() {
     // ever dereferencing the surface (default trait impl
     // returns false), so a dangling handle suffices here
     // and is never passed to a driver.
-    let surface = unsafe {
-        kairux::NativeSurface::android(std::ptr::NonNull::dangling().as_ptr(), 0, 0)
-    };
+    let surface =
+        unsafe { kairux::NativeSurface::android(std::ptr::NonNull::dangling().as_ptr(), 0, 0) };
     assert!(!frame.set_native_surface(&surface));
     assert!(!frame.presents_natively());
     // Detach with nothing attached is a safe no-op.
@@ -593,9 +619,14 @@ fn cpu_backend_rejects_native_surface_attach() {
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_detach_without_attach_is_noop() {
-    let Some(mut gpu) = common::gpu_frame(64, 64, Color(12, 12, 16), "gpu_detach_without_attach_is_noop") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        64,
+        64,
+        Color(12, 12, 16),
+        "gpu_detach_without_attach_is_noop",
+    ) else {
+        return;
+    };
     gpu.clear_native_surface();
     assert!(!gpu.presents_natively());
     let info = gpu.gpu_info();
@@ -672,9 +703,14 @@ impl CustomPaint for ChurnScene {
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_sustained_churn_stays_bounded() {
-    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_sustained_churn_stays_bounded") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        240,
+        200,
+        Color(12, 12, 16),
+        "gpu_sustained_churn_stays_bounded",
+    ) else {
+        return;
+    };
     let mut warm_memory = 0usize;
     for i in 0..2000u32 {
         let size = 40.0 + ((i % 13) as f32) * 9.0;
@@ -751,9 +787,14 @@ impl CustomPaint for BackdropScene {
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_backdrop_is_deterministic_across_frames() {
-    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_backdrop_is_deterministic_across_frames") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        240,
+        200,
+        Color(12, 12, 16),
+        "gpu_backdrop_is_deterministic_across_frames",
+    ) else {
+        return;
+    };
     // Alternate two different scenes: stale pooled texels
     // from the other scene must never leak into the blur.
     let mut expected: Vec<Option<Vec<Color>>> = vec![None, None];
@@ -811,9 +852,14 @@ impl CustomPaint for ManyLayersScene {
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_retained_layer_eviction_never_recycles_live_entries() {
-    let Some(mut gpu) = common::gpu_frame(320, 240, Color(12, 12, 16), "gpu_retained_layer_eviction_never_recycles_live_entries") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        320,
+        240,
+        Color(12, 12, 16),
+        "gpu_retained_layer_eviction_never_recycles_live_entries",
+    ) else {
+        return;
+    };
     let view = Custom::from_paint(ManyLayersScene).build();
     gpu.render(&view).unwrap();
     let mut expected: Option<Vec<Color>> = None;
@@ -913,8 +959,12 @@ fn gpu_coverage_matches_hybrid_and_cpu() {
         // error is an explicit SKIP (or a hard FAIL under
         // KAIRUX_STRICT_GPU=1), never a silent pass. Devices
         // that do appear must then support compute, asserted below.
-        let mut gpu =
-            common::gpu_frame(320, 240, Color(14, 14, 18), "gpu_coverage_matches_hybrid_and_cpu")?;
+        let mut gpu = common::gpu_frame(
+            320,
+            240,
+            Color(14, 14, 18),
+            "gpu_coverage_matches_hybrid_and_cpu",
+        )?;
         gpu.set_vector_raster_mode(mode);
         gpu.render(&view).expect("gpu render");
         Some(gpu)
@@ -946,10 +996,13 @@ fn gpu_coverage_matches_hybrid_and_cpu() {
     assert!(info.vector_dispatches >= 5);
     assert!(info.vector_edges > 0);
     let (mean, max_err, over) = channel_error(gpu.pixels(), cpu.pixels());
-    assert!(mean < 2.0, "gpu coverage vs cpu mean {mean} (max {max_err})");
+    assert!(
+        mean < 2.0,
+        "gpu coverage vs cpu mean {mean} (max {max_err})"
+    );
     assert!(
         over * 100 < (320 * 240 * 3) * 2,
-"gpu coverage vs cpu over8 {over}"
+        "gpu coverage vs cpu over8 {over}"
     );
     let (mean_h, _, _) = channel_error(gpu.pixels(), hybrid.pixels());
     assert!(mean_h < 2.0, "gpu coverage vs hybrid mean {mean_h}");
@@ -987,15 +1040,11 @@ fn auto_backend_transitions_to_cpu_on_unsupported_scene() {
     // resolves to CPU at creation; either way rendering
     // the strict-reject scene must succeed.
     let view = Custom::from_paint(BlendScene).build();
-    let mut frame = match Frame::with_backend_preference(
-        80,
-        60,
-        Color(10, 10, 10),
-        BackendPreference::Auto,
-    ) {
-        Ok(frame) => frame,
-        Err(_) => return,
-    };
+    let mut frame =
+        match Frame::with_backend_preference(80, 60, Color(10, 10, 10), BackendPreference::Auto) {
+            Ok(frame) => frame,
+            Err(_) => return,
+        };
     let was_gpu = frame.gpu_info().available;
     let first_reason = frame.frame_stats().backend_reason;
     let result = frame.render(&view);
@@ -1038,9 +1087,14 @@ fn gpu_same_size_resize_keeps_mirror_after_reused_frame() {
         .child(Text::new("hello world hello world"))
         .child(Text::new("second line of text"))
         .build();
-    let Some(mut gpu) = common::gpu_frame(200, 120, Color(10, 10, 10), "auto_backend_transitions_to_cpu_on_unsupported_scene") else {
-            return;
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        200,
+        120,
+        Color(10, 10, 10),
+        "auto_backend_transitions_to_cpu_on_unsupported_scene",
+    ) else {
+        return;
+    };
     gpu.render(&view).expect("GPU render");
     let rendered = gpu.pixels().to_vec();
     assert!(
@@ -1051,7 +1105,8 @@ fn gpu_same_size_resize_keeps_mirror_after_reused_frame() {
         .expect("same-size physical resize");
     gpu.resize_with_density_f32(200, 120, 1.0)
         .expect("same-size logical resize");
-    gpu.render(&view).expect("GPU render after same-size resize");
+    gpu.render(&view)
+        .expect("GPU render after same-size resize");
     assert_eq!(
         gpu.pixels(),
         rendered.as_slice(),
@@ -1083,9 +1138,7 @@ fn oversized_glyph_is_never_silently_dropped() {
         "oversized glyph must paint via CPU fallback under Auto"
     );
 
-    if let Ok(mut strict) =
-        Frame::with_backend_preference(300, 300, bg, BackendPreference::Gpu)
-    {
+    if let Ok(mut strict) = Frame::with_backend_preference(300, 300, bg, BackendPreference::Gpu) {
         strict.resize_with_density_f32(300, 300, 4.0).unwrap();
         let result = strict.render(&view);
         assert!(
@@ -1121,9 +1174,11 @@ fn transformed_elevation_shadow_is_soft_on_gpu() {
         .build();
     let bgc = Color(241, 244, 240);
 
-    let Some(mut frame) = common::gpu_frame(480, 640, bgc, "transformed_elevation_shadow_is_soft_on_gpu") else {
-            return;
-        };
+    let Some(mut frame) =
+        common::gpu_frame(480, 640, bgc, "transformed_elevation_shadow_is_soft_on_gpu")
+    else {
+        return;
+    };
     frame.render(&view).unwrap();
     let pixels = frame.pixels();
     let width = 480usize;
@@ -1184,8 +1239,14 @@ fn gpu_timestamp_attribution_and_reuse() {
     gpu.render(&view).expect("GPU re-render");
     let second = gpu.frame_stats();
     if second.reused_frame {
-        assert_eq!(second.gpu_execution_duration, None, "reuse attributes no execution");
-        assert_eq!(second.gpu_execution_submission, None, "reuse carries no stale submission");
+        assert_eq!(
+            second.gpu_execution_duration, None,
+            "reuse attributes no execution"
+        );
+        assert_eq!(
+            second.gpu_execution_submission, None,
+            "reuse carries no stale submission"
+        );
         assert_eq!(second.gpu_time_ns, 0, "reuse carries no stale timestamp");
     } else {
         assert_eq!(

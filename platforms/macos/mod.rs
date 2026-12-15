@@ -69,7 +69,9 @@ fn present(view: Id, frame: &Frame, size: Size) -> io::Result<()> {
     // AppKit reserva y posee las filas RGBA. La representación mantiene su búfer vivo.
     let bitmap = unsafe {
         let allocated = send!(objc_getClass(c"NSBitmapImageRep".as_ptr()), c"alloc" => Id);
-        Object::own_init(allocated, send!(allocated,
+        Object::own_init(
+            allocated,
+            send!(allocated,
                 c"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:" => Id,
                 ptr::null_mut() => *mut *mut u8,
                 width as isize => isize,
@@ -100,7 +102,9 @@ fn present(view: Id, frame: &Frame, size: Size) -> io::Result<()> {
     }
     unsafe {
         let allocated = send!(objc_getClass(c"NSImage".as_ptr()), c"alloc" => Id);
-        let image = Object::own_init(allocated, send!(allocated, c"initWithSize:" => Id, size => Size),
+        let image = Object::own_init(
+            allocated,
+            send!(allocated, c"initWithSize:" => Id, size => Size),
             "no se pudo crear la imagen AppKit",
         )?;
         send!(image.0, c"addRepresentation:" => (), bitmap.0 => Id);
@@ -184,7 +188,9 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         }
         send!(app, c"finishLaunching" => ());
         let allocated = send!(objc_getClass(c"NSWindow".as_ptr()), c"alloc" => Id);
-        let window = Object::own_init(allocated, send!(allocated, c"initWithContentRect:styleMask:backing:defer:" => Id,
+        let window = Object::own_init(
+            allocated,
+            send!(allocated, c"initWithContentRect:styleMask:backing:defer:" => Id,
                 rect => Rect, WINDOW_STYLE => usize, BACKING_BUFFERED => usize, NO => Bool,
             ),
             "no se pudo crear la ventana AppKit",
@@ -198,7 +204,9 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
             send!(window.0, c"setTitle:" => (), label => Id);
         }
         let allocated = send!(objc_getClass(c"NSImageView".as_ptr()), c"alloc" => Id);
-        let view = Object::own_init(allocated, send!(allocated, c"initWithFrame:" => Id, rect => Rect),
+        let view = Object::own_init(
+            allocated,
+            send!(allocated, c"initWithFrame:" => Id, rect => Rect),
             "no se pudo crear la vista AppKit",
         )?;
         send!(window.0, c"setContentView:" => (), view.0 => Id);
@@ -220,27 +228,29 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
             (usize::MAX, usize::MAX)
         };
         let repaint = if kind == LEFT_MOUSE_DOWN {
-            runtime.dispatch(Event::PointerDown {
-                button: PointerButton::Primary,
-                pointer: kairux::runtime::PointerId::PRIMARY,
-                device: kairux::runtime::PointerDevice::Mouse,
-                time_us: 0,
-                modifiers: Default::default(),
-                x,
-                y,
-            })?
-            .render_needed
+            runtime
+                .dispatch(Event::PointerDown {
+                    button: PointerButton::Primary,
+                    pointer: kairux::runtime::PointerId::PRIMARY,
+                    device: kairux::runtime::PointerDevice::Mouse,
+                    time_us: 0,
+                    modifiers: Default::default(),
+                    x,
+                    y,
+                })?
+                .render_needed
         } else {
-            runtime.dispatch(Event::PointerUp {
-                button: PointerButton::Primary,
-                pointer: kairux::runtime::PointerId::PRIMARY,
-                device: kairux::runtime::PointerDevice::Mouse,
-                time_us: 0,
-                modifiers: Default::default(),
-                x,
-                y,
-            })?
-            .render_needed
+            runtime
+                .dispatch(Event::PointerUp {
+                    button: PointerButton::Primary,
+                    pointer: kairux::runtime::PointerId::PRIMARY,
+                    device: kairux::runtime::PointerDevice::Mouse,
+                    time_us: 0,
+                    modifiers: Default::default(),
+                    x,
+                    y,
+                })?
+                .render_needed
         };
         if repaint {
             runtime.render()?;

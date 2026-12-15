@@ -199,15 +199,9 @@ impl CircularProgress {
         if ctx.reduced_motion() {
             return self.paint_view(-90.0, 270.0);
         }
-        let anim_key = WidgetKey::new(
-            key.scope().to_string(),
-            format!("{}#circular", key.name()),
-        );
-        let spec = AnimationSpec::repeating(
-            Duration::from_millis(1200),
-            Curve::Linear,
-            Repeat::Loop,
-        );
+        let anim_key = WidgetKey::new(key.scope().to_string(), format!("{}#circular", key.name()));
+        let spec =
+            AnimationSpec::repeating(Duration::from_millis(1200), Curve::Linear, Repeat::Loop);
         let controller = ctx.animation(&anim_key, spec);
         controller.play_if_new();
         let rotation = spec.curve.transform(controller.progress()) * 360.0 - 90.0;

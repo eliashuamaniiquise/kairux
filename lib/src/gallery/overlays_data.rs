@@ -65,10 +65,14 @@ pub(super) fn build(
             state.sort_descending,
         )
     };
-    ctx.bind_button(OPEN_DIALOG_ID, key.clone(), |state: &mut OverlaysDemoState| {
-        state.dialog_open = true;
-        true
-    });
+    ctx.bind_button(
+        OPEN_DIALOG_ID,
+        key.clone(),
+        |state: &mut OverlaysDemoState| {
+            state.dialog_open = true;
+            true
+        },
+    );
     ctx.bind_button(
         DIALOG_BARRIER_ID,
         key.clone(),
@@ -109,18 +113,21 @@ pub(super) fn build(
             false
         }
     });
-    ctx.bind_button(SHOW_TOAST_ID, key.clone(), |state: &mut OverlaysDemoState| {
-        let serial = state.next_toast;
-        state.next_toast += 1;
-        let message = ["Message sent", "Draft saved", "Sync complete"]
-            [(serial % 3) as usize]
-            .to_string();
-        state.toasts.push((serial, message));
-        while state.toasts.len() > 3 {
-            state.toasts.remove(0);
-        }
-        true
-    });
+    ctx.bind_button(
+        SHOW_TOAST_ID,
+        key.clone(),
+        |state: &mut OverlaysDemoState| {
+            let serial = state.next_toast;
+            state.next_toast += 1;
+            let message =
+                ["Message sent", "Draft saved", "Sync complete"][(serial % 3) as usize].to_string();
+            state.toasts.push((serial, message));
+            while state.toasts.len() > 3 {
+                state.toasts.remove(0);
+            }
+            true
+        },
+    );
     ctx.bind_button(
         TOAST_ACTION_ID,
         key.clone(),
@@ -130,29 +137,45 @@ pub(super) fn build(
             true
         },
     );
-    ctx.bind_button(HIDE_TOAST_ID, key.clone(), |state: &mut OverlaysDemoState| {
-        state.toasts.pop();
-        true
-    });
-    ctx.bind_button(EMPTY_ACTION_ID, key.clone(), |state: &mut OverlaysDemoState| {
-        state.last_event = "EmptyState action".to_string();
-        true
-    });
-    ctx.bind_button(ALERT_DISMISS_ID, key.clone(), |state: &mut OverlaysDemoState| {
-        state.last_event = "Alert dismissed".to_string();
-        true
-    });
+    ctx.bind_button(
+        HIDE_TOAST_ID,
+        key.clone(),
+        |state: &mut OverlaysDemoState| {
+            state.toasts.pop();
+            true
+        },
+    );
+    ctx.bind_button(
+        EMPTY_ACTION_ID,
+        key.clone(),
+        |state: &mut OverlaysDemoState| {
+            state.last_event = "EmptyState action".to_string();
+            true
+        },
+    );
+    ctx.bind_button(
+        ALERT_DISMISS_ID,
+        key.clone(),
+        |state: &mut OverlaysDemoState| {
+            state.last_event = "Alert dismissed".to_string();
+            true
+        },
+    );
     for col in 0..3usize {
         let header_id = ButtonId(TABLE_FIRST_HEADER_ID.0 + col as u64);
-        ctx.bind_button(header_id, key.clone(), move |state: &mut OverlaysDemoState| {
-            if state.sort_column == Some(col) {
-                state.sort_descending = !state.sort_descending;
-            } else {
-                state.sort_column = Some(col);
-                state.sort_descending = false;
-            }
-            true
-        });
+        ctx.bind_button(
+            header_id,
+            key.clone(),
+            move |state: &mut OverlaysDemoState| {
+                if state.sort_column == Some(col) {
+                    state.sort_descending = !state.sort_descending;
+                } else {
+                    state.sort_column = Some(col);
+                    state.sort_descending = false;
+                }
+                true
+            },
+        );
     }
 
     let mut order: Vec<usize> = (0..200).collect();

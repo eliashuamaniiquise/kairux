@@ -99,11 +99,7 @@ pub fn expand_ui(input: TokenStream) -> Result<TokenStream, Vec<Diag>> {
     }
 }
 
-fn expand_root(
-    root: &Child,
-    ctx: Option<&TokenStream>,
-    errors: &mut Vec<Diag>,
-) -> TokenStream {
+fn expand_root(root: &Child, ctx: Option<&TokenStream>, errors: &mut Vec<Diag>) -> TokenStream {
     match root {
         Child::Node(node) => expand_node(node, ctx, errors),
         Child::If {
@@ -143,10 +139,7 @@ fn expand_root(
 }
 
 fn empty_block() -> TokenStream {
-    stream(vec![group(
-        Delimiter::Brace,
-        TokenStream::new(),
-    )])
+    stream(vec![group(Delimiter::Brace, TokenStream::new())])
 }
 
 fn single_child_expr(
@@ -250,7 +243,10 @@ fn expand_known(
             ));
         }
         seen.push(&prop.name);
-        if prop.name != "key" && prop.name != "id" && !spec.props.iter().any(|p| p.name == prop.name) {
+        if prop.name != "key"
+            && prop.name != "id"
+            && !spec.props.iter().any(|p| p.name == prop.name)
+        {
             let known: Vec<&str> = spec.props.iter().map(|p| p.name).collect();
             errors.push(diag(
                 format!(
@@ -262,13 +258,23 @@ fn expand_known(
                 prop.name_span,
             ));
         }
-        if node.name == "Button" && matches!(prop.name.as_str(), "id" | "on_click" | "callback")
-            && seen.iter().filter(|&&p| matches!(p, "id" | "on_click" | "callback")).count() > 1
+        if node.name == "Button"
+            && matches!(prop.name.as_str(), "id" | "on_click" | "callback")
+            && seen
+                .iter()
+                .filter(|&&p| matches!(p, "id" | "on_click" | "callback"))
+                .count()
+                > 1
         {
-            errors.push(diag("choose exactly one of id, on_click or callback", prop.name_span));
+            errors.push(diag(
+                "choose exactly one of id, on_click or callback",
+                prop.name_span,
+            ));
         }
-        if ctx.is_none() && (prop.name == "callback"
-            || (prop.name == "on_click" && is_closure_start(&prop.values[0]))) {
+        if ctx.is_none()
+            && (prop.name == "callback"
+                || (prop.name == "on_click" && is_closure_start(&prop.values[0])))
+        {
             errors.push(diag(
                 "closure handlers require ui!(ctx; ...) and a zero-argument callback",
                 prop.value_span,
@@ -284,14 +290,7 @@ fn expand_known(
     };
 
     // Constructor tokens (may consume key/id/width/height props).
-    construct(
-        node,
-        spec,
-        ctx,
-        errors,
-        &mut statements,
-        &builder,
-    );
+    construct(node, spec, ctx, errors, &mut statements, &builder);
     // (construct() emits the `let mut` binding into statements.)
 
     // Ordinary props in source order.
@@ -333,7 +332,11 @@ fn expand_known(
                 }
                 push_stmt(
                     &mut statements,
-                    call_chain(builder.clone(), vec![(pspec.setter, join_commas(&args, prop.value_span))], prop.value_span),
+                    call_chain(
+                        builder.clone(),
+                        vec![(pspec.setter, join_commas(&args, prop.value_span))],
+                        prop.value_span,
+                    ),
                 );
             }
             PropKind::WholePx => {
@@ -346,7 +349,11 @@ fn expand_known(
                 }
                 push_stmt(
                     &mut statements,
-                    call_chain(builder.clone(), vec![(pspec.setter, join_commas(&args, prop.value_span))], prop.value_span),
+                    call_chain(
+                        builder.clone(),
+                        vec![(pspec.setter, join_commas(&args, prop.value_span))],
+                        prop.value_span,
+                    ),
                 );
             }
             PropKind::Plain => {
@@ -358,12 +365,25 @@ fn expand_known(
                     // A track_caller in generated code sees the enclosing
                     // invocation, not distinct properties in that invocation.
                     let span = prop.name_span;
-                    let mut site = Literal::string(&format!("{}:{}:{}", span.file(), span.line(), span.column()));
-                    site.set_span(span);
-                    let args = join_commas(&[ctx_borrow(ctx), TokenTree::Literal(site).into(), prop.values[0].clone()], prop.value_span);
-                    push_stmt(&mut statements, call_chain(
-                        builder.clone(), vec![("callback", args)], prop.value_span,
+                    let mut site = Literal::string(&format!(
+                        "{}:{}:{}",
+                        span.file(),
+                        span.line(),
+                        span.column()
                     ));
+                    site.set_span(span);
+                    let args = join_commas(
+                        &[
+                            ctx_borrow(ctx),
+                            TokenTree::Literal(site).into(),
+                            prop.values[0].clone(),
+                        ],
+                        prop.value_span,
+                    );
+                    push_stmt(
+                        &mut statements,
+                        call_chain(builder.clone(), vec![("callback", args)], prop.value_span),
+                    );
                     continue;
                 }
                 push_stmt(
@@ -394,33 +414,31 @@ fn expand_known(
                 statements.extend(stmt);
             }
         }
-        ChildrenKind::SingleSetter => {
-            match node.children.len() {
-                0 => {}
-                1 => match &node.children[0] {
-                    Child::Node(child_node) => {
-                        let child_expr = expand_node(child_node, ctx, errors);
-                        statements.extend(apply_child(&builder, child_expr, ctx, errors));
-                    }
-                    _ => errors.push(diag(
-                        format!(
-                            "{} accepts a single child; control-flow children are not supported here \
-                             (wrap them in a container such as Column)",
-                            node.name
-                        ),
-                        node.name_span,
-                    )),
-                },
+        ChildrenKind::SingleSetter => match node.children.len() {
+            0 => {}
+            1 => match &node.children[0] {
+                Child::Node(child_node) => {
+                    let child_expr = expand_node(child_node, ctx, errors);
+                    statements.extend(apply_child(&builder, child_expr, ctx, errors));
+                }
                 _ => errors.push(diag(
                     format!(
-                        "{} accepts exactly one child, found {}",
-                        node.name,
-                        node.children.len()
+                        "{} accepts a single child; control-flow children are not supported here \
+                             (wrap them in a container such as Column)",
+                        node.name
                     ),
                     node.name_span,
                 )),
-            }
-        }
+            },
+            _ => errors.push(diag(
+                format!(
+                    "{} accepts exactly one child, found {}",
+                    node.name,
+                    node.children.len()
+                ),
+                node.name_span,
+            )),
+        },
         ChildrenKind::SingleCtor => {
             // Consumed as the constructor argument in construct().
         }
@@ -584,10 +602,7 @@ fn image_dim(node: &Node, name: &str, errors: &mut Vec<Diag>) -> TokenStream {
     }
 }
 
-fn resolve_keyed_identity(
-    node: &Node,
-    errors: &mut Vec<Diag>,
-) -> (TokenStream, TokenStream) {
+fn resolve_keyed_identity(node: &Node, errors: &mut Vec<Diag>) -> (TokenStream, TokenStream) {
     let key_prop = node.prop("key");
     let id_prop = node.prop("id");
     match (node.args.len(), key_prop, id_prop) {
@@ -757,9 +772,7 @@ fn expand_child_stmt(
             body,
             ..
         } => {
-            let mut out: Vec<TokenTree> = vec![
-                ident("for", Span::mixed_site()),
-            ];
+            let mut out: Vec<TokenTree> = vec![ident("for", Span::mixed_site())];
             out.extend(pattern.clone());
             out.push(ident("in", Span::mixed_site()));
             out.extend(iter.clone());
@@ -777,11 +790,7 @@ fn expand_child_stmt(
 /// constructor expression as written, props as setter
 /// calls, children via child/child_ctx, build dispatch by
 /// form. rustc validates the contract the macro cannot know.
-fn expand_generic(
-    node: &Node,
-    ctx: Option<&TokenStream>,
-    errors: &mut Vec<Diag>,
-) -> TokenStream {
+fn expand_generic(node: &Node, ctx: Option<&TokenStream>, errors: &mut Vec<Diag>) -> TokenStream {
     for prop in &node.props {
         if prop.name == "on_click" && is_closure_start(&prop.values[0]) {
             errors.push(diag(
@@ -798,7 +807,12 @@ fn expand_generic(
     // directly (functions returning a builder or a View —
     // `View` itself satisfies both build paths).
     let mut ctor: Vec<TokenTree> = node.path.clone();
-    if node.name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+    if node
+        .name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase())
+    {
         ctor.extend(colon2(node.name_span));
         ctor.push(ident("new", node.name_span));
     }
@@ -806,21 +820,22 @@ fn expand_generic(
         Delimiter::Parenthesis,
         join_commas(&node.args, node.name_span),
     ));
-    statements.extend(
-        [
-            ident("let", Span::mixed_site()),
-            ident("mut", Span::mixed_site()),
-            TokenTree::Ident(builder.clone()),
-            punct('=', Span::mixed_site()),
-        ],
-    );
+    statements.extend([
+        ident("let", Span::mixed_site()),
+        ident("mut", Span::mixed_site()),
+        TokenTree::Ident(builder.clone()),
+        punct('=', Span::mixed_site()),
+    ]);
     statements.extend(ctor);
     statements.push(punct(';', Span::mixed_site()));
 
     for prop in &node.props {
         let stmt = call_chain(
             builder.clone(),
-            vec![(prop.name.as_str(), join_commas(&prop.values, prop.value_span))],
+            vec![(
+                prop.name.as_str(),
+                join_commas(&prop.values, prop.value_span),
+            )],
             prop.value_span,
         );
         statements.extend(stmt);
@@ -835,11 +850,7 @@ fn expand_generic(
 /// `<builder>.<setter>(<args>)` chained assignment statement
 /// (without trailing `;` — caller adds it via push_stmt paths
 /// that need it; here the assignment form is emitted).
-fn call_chain(
-    builder: Ident,
-    calls: Vec<(&str, TokenStream)>,
-    span: Span,
-) -> TokenStream {
+fn call_chain(builder: Ident, calls: Vec<(&str, TokenStream)>, span: Span) -> TokenStream {
     let mut out: Vec<TokenTree> = vec![
         TokenTree::Ident(builder.clone()),
         punct('=', span),
@@ -857,8 +868,10 @@ fn is_closure_start(value: &TokenStream) -> bool {
     let mut trees = value.clone().into_iter();
     match trees.next() {
         Some(TokenTree::Punct(p)) if p.as_char() == '|' => true,
-        Some(TokenTree::Ident(id)) => id.to_string() == "move"
-            && matches!(trees.next(), Some(TokenTree::Punct(p)) if p.as_char() == '|'),
+        Some(TokenTree::Ident(id)) => {
+            id.to_string() == "move"
+                && matches!(trees.next(), Some(TokenTree::Punct(p)) if p.as_char() == '|')
+        }
         _ => false,
     }
 }
@@ -878,25 +891,24 @@ fn is_false_literal(value: &TokenStream) -> bool {
 fn transform_length(value: &TokenStream, span: Span) -> Result<TokenStream, Diag> {
     let trees: Vec<TokenTree> = value.clone().into_iter().collect();
     if trees.len() == 1
-        && let TokenTree::Ident(id) = &trees[0] {
-            match id.to_string().as_str() {
-                "Fill" => {
-                    let mut p =
-                        kairux_path(&["Length"], span);
-                    p.extend(colon2(span));
-                    p.push(ident("Fill", span));
-                    return Ok(stream(p));
-                }
-                "Auto" => {
-                    let mut p =
-                        kairux_path(&["Length"], span);
-                    p.extend(colon2(span));
-                    p.push(ident("Auto", span));
-                    return Ok(stream(p));
-                }
-                _ => {}
+        && let TokenTree::Ident(id) = &trees[0]
+    {
+        match id.to_string().as_str() {
+            "Fill" => {
+                let mut p = kairux_path(&["Length"], span);
+                p.extend(colon2(span));
+                p.push(ident("Fill", span));
+                return Ok(stream(p));
             }
+            "Auto" => {
+                let mut p = kairux_path(&["Length"], span);
+                p.extend(colon2(span));
+                p.push(ident("Auto", span));
+                return Ok(stream(p));
+            }
+            _ => {}
         }
+    }
     if matches!(&trees[0], TokenTree::Punct(p) if p.as_char() == '-') {
         return Err(diag(
             "negative length literals are not allowed in ui! (use a non-negative value)",
@@ -905,21 +917,21 @@ fn transform_length(value: &TokenStream, span: Span) -> Result<TokenStream, Diag
     }
     if trees.len() == 2
         && let TokenTree::Ident(id) = &trees[0]
-            && id.to_string() == "Percent"
-            && let TokenTree::Group(g) = &trees[1]
-            && g.delimiter() == Delimiter::Parenthesis
-        {
-            // Percent(v) in ui! means v percent (0..100);
-            // the engine fraction is 0..1 (ADR-L1).
-            let mut inner: Vec<TokenTree> = g.stream().into_iter().collect();
-            inner.push(punct('/', span));
-            inner.push(literal_f32(100.0, span));
-            let mut out = kairux_path(&["Length"], span);
-            out.extend(colon2(span));
-            out.push(ident("percent", span));
-            out.push(group(Delimiter::Parenthesis, stream(inner)));
-            return Ok(stream(out));
-        }
+        && id.to_string() == "Percent"
+        && let TokenTree::Group(g) = &trees[1]
+        && g.delimiter() == Delimiter::Parenthesis
+    {
+        // Percent(v) in ui! means v percent (0..100);
+        // the engine fraction is 0..1 (ADR-L1).
+        let mut inner: Vec<TokenTree> = g.stream().into_iter().collect();
+        inner.push(punct('/', span));
+        inner.push(literal_f32(100.0, span));
+        let mut out = kairux_path(&["Length"], span);
+        out.extend(colon2(span));
+        out.push(ident("percent", span));
+        out.push(group(Delimiter::Parenthesis, stream(inner)));
+        return Ok(stream(out));
+    }
     Ok(value.clone())
 }
 

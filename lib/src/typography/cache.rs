@@ -1,13 +1,7 @@
 use std::collections::HashMap;
 
 use super::{
-    Glyph,
-    GlyphId,
-    RasterQuality,
-    RasterConfig,
-    SubpixelOffset,
-    HintingMode,
-    HintingConfig,
+    Glyph, GlyphId, HintingConfig, HintingMode, RasterConfig, RasterQuality, SubpixelOffset,
 };
 
 /// Identificador único de una fuente registrada.
@@ -36,22 +30,13 @@ impl HintingKey {
         alignment_threshold: 0,
     };
 
-    pub fn new(
-        config: &HintingConfig,
-        size: f32,
-    ) -> Option<Self> {
-        if !config.is_valid()
-            || !size.is_finite()
-            || size <= 0.0
-            || size > 4096.0
-        {
+    pub fn new(config: &HintingConfig, size: f32) -> Option<Self> {
+        if !config.is_valid() || !size.is_finite() || size <= 0.0 || size > 4096.0 {
             return None;
         }
 
         // Normalizar configuraciones sin efecto.
-        if !config.is_enabled(size)
-            || size >= config.max_size
-        {
+        if !config.is_enabled(size) || size >= config.max_size {
             return Some(Self::NONE);
         }
 
@@ -59,19 +44,13 @@ impl HintingKey {
             mode: config.mode,
             max_size: Self::float_bits(config.max_size),
             strength: Self::float_bits(config.strength),
-            alignment_threshold: Self::float_bits(
-                config.alignment_threshold,
-            ),
+            alignment_threshold: Self::float_bits(config.alignment_threshold),
         })
     }
 
     /// Normaliza -0.0 y 0.0.
     fn float_bits(value: f32) -> u32 {
-        if value == 0.0 {
-            0
-        } else {
-            value.to_bits()
-        }
+        if value == 0.0 { 0 } else { value.to_bits() }
     }
 
     pub const fn mode(&self) -> HintingMode {
@@ -85,25 +64,17 @@ impl HintingKey {
     /// Reconstruye la configuración original.
     pub fn config(&self) -> HintingConfig {
         if self.is_disabled() {
-            return HintingConfig::new(
-                HintingMode::None,
-            );
+            return HintingConfig::new(HintingMode::None);
         }
 
         HintingConfig {
             mode: self.mode,
 
-            max_size: f32::from_bits(
-                self.max_size,
-            ),
+            max_size: f32::from_bits(self.max_size),
 
-            strength: f32::from_bits(
-                self.strength,
-            ),
+            strength: f32::from_bits(self.strength),
 
-            alignment_threshold: f32::from_bits(
-                self.alignment_threshold,
-            ),
+            alignment_threshold: f32::from_bits(self.alignment_threshold),
         }
     }
 }
@@ -132,11 +103,7 @@ impl GlyphKey {
     ///
     /// Utiliza calidad High, fase cero y hinting
     /// desactivado.
-    pub fn new(
-        font_id: FontId,
-        glyph_id: GlyphId,
-        size: f32,
-    ) -> Option<Self> {
+    pub fn new(font_id: FontId, glyph_id: GlyphId, size: f32) -> Option<Self> {
         Self::with_config(
             font_id,
             glyph_id,
@@ -156,17 +123,11 @@ impl GlyphKey {
         subpixel: SubpixelOffset,
         hinting: &HintingConfig,
     ) -> Option<Self> {
-        if !size.is_finite()
-            || size <= 0.0
-            || size > 4096.0
-        {
+        if !size.is_finite() || size <= 0.0 || size > 4096.0 {
             return None;
         }
 
-        let hinting = HintingKey::new(
-            hinting,
-            size,
-        )?;
+        let hinting = HintingKey::new(hinting, size)?;
 
         Some(Self {
             font_id,
@@ -310,18 +271,12 @@ impl GlyphCache {
             (entry.prev, entry.next)
         };
         if prev != EMPTY_SLOT {
-            self.slots[prev as usize]
-                .as_mut()
-                .expect("live slot")
-                .next = next;
+            self.slots[prev as usize].as_mut().expect("live slot").next = next;
         } else {
             self.head = next;
         }
         if next != EMPTY_SLOT {
-            self.slots[next as usize]
-                .as_mut()
-                .expect("live slot")
-                .prev = prev;
+            self.slots[next as usize].as_mut().expect("live slot").prev = prev;
         } else {
             self.tail = prev;
         }
@@ -335,10 +290,7 @@ impl GlyphCache {
             entry.next = head;
         }
         if head != EMPTY_SLOT {
-            self.slots[head as usize]
-                .as_mut()
-                .expect("live slot")
-                .prev = idx;
+            self.slots[head as usize].as_mut().expect("live slot").prev = idx;
         }
         self.head = idx;
         if self.tail == EMPTY_SLOT {
@@ -371,7 +323,13 @@ impl GlyphCache {
             Some(&idx) => {
                 self.hits = self.hits.saturating_add(1);
                 self.touch(idx);
-                Some(self.slots[idx as usize].as_ref().expect("live slot").glyph.clone())
+                Some(
+                    self.slots[idx as usize]
+                        .as_ref()
+                        .expect("live slot")
+                        .glyph
+                        .clone(),
+                )
             }
             None => {
                 self.misses = self.misses.saturating_add(1);
@@ -425,11 +383,7 @@ impl GlyphCache {
     /// (id mismatch / oversize / eviction exhaustion), so
     /// callers can hand the payload to the user without a
     /// clone (KPA-04A).
-    pub fn insert_ref(
-        &mut self,
-        key: GlyphKey,
-        glyph: Glyph,
-    ) -> Result<&Glyph, Glyph> {
+    pub fn insert_ref(&mut self, key: GlyphKey, glyph: Glyph) -> Result<&Glyph, Glyph> {
         if key.glyph_id != glyph.id() {
             return Err(glyph);
         }
@@ -473,7 +427,10 @@ impl GlyphCache {
         self.map.insert(key, idx);
         self.used_bytes += bytes;
         self.push_front(idx);
-        Ok(&self.slots[idx as usize].as_ref().expect("just inserted").glyph)
+        Ok(&self.slots[idx as usize]
+            .as_ref()
+            .expect("just inserted")
+            .glyph)
     }
 
     /// Elimina el glifo utilizado menos recientemente.
@@ -643,15 +600,12 @@ mod tests {
                 ..GlyphMetrics::default()
             },
             vec![255_u8; 100],
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     fn create_key(id: u16) -> GlyphKey {
-        GlyphKey::new(
-            FontId(1),
-            GlyphId(id),
-            16.0,
-        ).unwrap()
+        GlyphKey::new(FontId(1), GlyphId(id), 16.0).unwrap()
     }
 
     fn configured_key(
@@ -667,7 +621,8 @@ mod tests {
             &RasterConfig::new(quality),
             subpixel,
             &HintingConfig::new(hinting),
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     // -------------------------------------------------
@@ -691,9 +646,7 @@ mod tests {
     fn cache_miss() {
         let mut cache = GlyphCache::default();
 
-        assert!(
-            cache.get(&create_key(1)).is_none()
-        );
+        assert!(cache.get(&create_key(1)).is_none());
 
         assert_eq!(cache.stats().misses, 1);
     }
@@ -702,10 +655,7 @@ mod tests {
     fn clear_cache() {
         let mut cache = GlyphCache::default();
 
-        cache.insert(
-            create_key(1),
-            create_glyph(1),
-        );
+        cache.insert(create_key(1), create_glyph(1));
 
         cache.clear();
 
@@ -715,31 +665,22 @@ mod tests {
 
     #[test]
     fn evict_least_recently_used() {
-        let entry_bytes = 100
-            + std::mem::size_of::<CacheEntry>()
-            + std::mem::size_of::<GlyphKey>();
+        let entry_bytes = 100 + std::mem::size_of::<CacheEntry>() + std::mem::size_of::<GlyphKey>();
 
-        let mut cache =
-            GlyphCache::new(entry_bytes * 2);
+        let mut cache = GlyphCache::new(entry_bytes * 2);
 
         let first = create_key(1);
         let second = create_key(2);
         let third = create_key(3);
 
-        assert!(
-            cache.insert(first, create_glyph(1))
-        );
+        assert!(cache.insert(first, create_glyph(1)));
 
-        assert!(
-            cache.insert(second, create_glyph(2))
-        );
+        assert!(cache.insert(second, create_glyph(2)));
 
         // Actualizar el último acceso del primer glifo.
         cache.get(&first);
 
-        assert!(
-            cache.insert(third, create_glyph(3))
-        );
+        assert!(cache.insert(third, create_glyph(3)));
 
         assert!(cache.contains(&first));
         assert!(!cache.contains(&second));
@@ -752,10 +693,7 @@ mod tests {
     fn reject_oversized_glyph() {
         let mut cache = GlyphCache::new(10);
 
-        assert!(!cache.insert(
-            create_key(1),
-            create_glyph(1),
-        ));
+        assert!(!cache.insert(create_key(1), create_glyph(1),));
 
         assert!(cache.is_empty());
     }
@@ -777,10 +715,7 @@ mod tests {
 
         assert_eq!(original, configured);
 
-        assert_eq!(
-            original.quality(),
-            RasterQuality::High,
-        );
+        assert_eq!(original.quality(), RasterQuality::High,);
 
         assert!(original.subpixel().is_zero());
         assert!(original.hinting().is_disabled());
@@ -788,20 +723,8 @@ mod tests {
 
     #[test]
     fn reject_invalid_sizes() {
-        for size in [
-            0.0,
-            -1.0,
-            4097.0,
-            f32::NAN,
-            f32::INFINITY,
-        ] {
-            assert!(
-                GlyphKey::new(
-                    FontId(1),
-                    GlyphId(1),
-                    size,
-                ).is_none()
-            );
+        for size in [0.0, -1.0, 4097.0, f32::NAN, f32::INFINITY] {
+            assert!(GlyphKey::new(FontId(1), GlyphId(1), size,).is_none());
         }
     }
 
@@ -873,13 +796,9 @@ mod tests {
 
     #[test]
     fn hinting_strength_creates_distinct_keys() {
-        let first = HintingConfig::new(
-            HintingMode::Light,
-        ).with_strength(0.25);
+        let first = HintingConfig::new(HintingMode::Light).with_strength(0.25);
 
-        let second = HintingConfig::new(
-            HintingMode::Light,
-        ).with_strength(0.75);
+        let second = HintingConfig::new(HintingMode::Light).with_strength(0.75);
 
         assert_ne!(
             HintingKey::new(&first, 16.0),
@@ -889,13 +808,9 @@ mod tests {
 
     #[test]
     fn disabled_hinting_is_normalized() {
-        let none = HintingConfig::new(
-            HintingMode::None,
-        );
+        let none = HintingConfig::new(HintingMode::None);
 
-        let zero_strength = HintingConfig::new(
-            HintingMode::Strong,
-        ).with_strength(0.0);
+        let zero_strength = HintingConfig::new(HintingMode::Strong).with_strength(0.0);
 
         assert_eq!(
             HintingKey::new(&none, 16.0),
@@ -905,40 +820,26 @@ mod tests {
 
     #[test]
     fn large_font_hinting_is_normalized() {
-        let config = HintingConfig::new(
-            HintingMode::Strong,
-        );
+        let config = HintingConfig::new(HintingMode::Strong);
 
-        assert_eq!(
-            HintingKey::new(&config, 64.0),
-            Some(HintingKey::NONE),
-        );
+        assert_eq!(HintingKey::new(&config, 64.0), Some(HintingKey::NONE),);
     }
 
     #[test]
     fn reject_invalid_hinting() {
-        let config = HintingConfig::new(
-            HintingMode::Light,
-        ).with_strength(f32::NAN);
+        let config = HintingConfig::new(HintingMode::Light).with_strength(f32::NAN);
 
-        assert!(
-            HintingKey::new(&config, 16.0)
-                .is_none()
-        );
+        assert!(HintingKey::new(&config, 16.0).is_none());
     }
 
     #[test]
     fn reconstruct_hinting_configuration() {
-        let original = HintingConfig::new(
-            HintingMode::Strong,
-        )
-        .with_strength(0.8)
-        .with_max_size(32.0)
-        .with_alignment_threshold(0.4);
+        let original = HintingConfig::new(HintingMode::Strong)
+            .with_strength(0.8)
+            .with_max_size(32.0)
+            .with_alignment_threshold(0.4);
 
-        let key =
-            HintingKey::new(&original, 16.0)
-                .unwrap();
+        let key = HintingKey::new(&original, 16.0).unwrap();
 
         assert_eq!(key.config(), original);
     }
@@ -957,27 +858,14 @@ mod tests {
             RasterQuality::High,
             RasterQuality::Ultra,
         ] {
-            let key = configured_key(
-                1,
-                quality,
-                SubpixelOffset::ZERO,
-                HintingMode::None,
-            );
+            let key = configured_key(1, quality, SubpixelOffset::ZERO, HintingMode::None);
 
-            assert!(
-                cache.insert(key, create_glyph(1))
-            );
+            assert!(cache.insert(key, create_glyph(1)));
         }
 
         assert_eq!(cache.len(), 4);
 
-        assert_eq!(
-            cache.variant_count(
-                FontId(1),
-                GlyphId(1),
-            ),
-            4,
-        );
+        assert_eq!(cache.variant_count(FontId(1), GlyphId(1),), 4,);
     }
 
     #[test]
@@ -989,17 +877,11 @@ mod tests {
                 let key = configured_key(
                     1,
                     RasterQuality::High,
-                    SubpixelOffset::new(x, y)
-                        .unwrap(),
+                    SubpixelOffset::new(x, y).unwrap(),
                     HintingMode::None,
                 );
 
-                assert!(
-                    cache.insert(
-                        key,
-                        create_glyph(1),
-                    )
-                );
+                assert!(cache.insert(key, create_glyph(1),));
             }
         }
 
@@ -1010,29 +892,15 @@ mod tests {
     fn remove_all_glyph_variants() {
         let mut cache = GlyphCache::default();
 
-        for quality in [
-            RasterQuality::High,
-            RasterQuality::Ultra,
-        ] {
-            let key = configured_key(
-                1,
-                quality,
-                SubpixelOffset::ZERO,
-                HintingMode::None,
-            );
+        for quality in [RasterQuality::High, RasterQuality::Ultra] {
+            let key = configured_key(1, quality, SubpixelOffset::ZERO, HintingMode::None);
 
             cache.insert(key, create_glyph(1));
         }
 
-        cache.insert(
-            create_key(2),
-            create_glyph(2),
-        );
+        cache.insert(create_key(2), create_glyph(2));
 
-        cache.remove_glyph(
-            FontId(1),
-            GlyphId(1),
-        );
+        cache.remove_glyph(FontId(1), GlyphId(1));
 
         assert_eq!(cache.len(), 1);
 
@@ -1076,24 +944,16 @@ mod tests {
             let key = configured_key(
                 1,
                 RasterQuality::High,
-                SubpixelOffset::new(phase, 0)
-                    .unwrap(),
+                SubpixelOffset::new(phase, 0).unwrap(),
                 HintingMode::None,
             );
 
             cache.insert(key, create_glyph(1));
         }
 
-        let other_font = GlyphKey::new(
-            FontId(2),
-            GlyphId(1),
-            16.0,
-        ).unwrap();
+        let other_font = GlyphKey::new(FontId(2), GlyphId(1), 16.0).unwrap();
 
-        cache.insert(
-            other_font,
-            create_glyph(1),
-        );
+        cache.insert(other_font, create_glyph(1));
 
         cache.remove_font(FontId(1));
 
@@ -1125,10 +985,7 @@ mod tests {
     fn reject_mismatched_glyph_id() {
         let mut cache = GlyphCache::default();
 
-        assert!(!cache.insert(
-            create_key(1),
-            create_glyph(2),
-        ));
+        assert!(!cache.insert(create_key(1), create_glyph(2),));
 
         assert!(cache.is_empty());
     }
@@ -1137,15 +994,9 @@ mod tests {
     fn reduce_cache_memory_limit() {
         let mut cache = GlyphCache::default();
 
-        cache.insert(
-            create_key(1),
-            create_glyph(1),
-        );
+        cache.insert(create_key(1), create_glyph(1));
 
-        cache.insert(
-            create_key(2),
-            create_glyph(2),
-        );
+        cache.insert(create_key(2), create_glyph(2));
 
         cache.set_max_bytes(0);
 
@@ -1171,10 +1022,7 @@ mod tests {
     fn cache_statistics_rates() {
         let mut cache = GlyphCache::default();
 
-        cache.insert(
-            create_key(1),
-            create_glyph(1),
-        );
+        cache.insert(create_key(1), create_glyph(1));
 
         cache.get(&create_key(1));
         cache.get(&create_key(2));
@@ -1191,12 +1039,9 @@ mod tests {
         // KPA-01B indexed LRU: touching `first` makes it MRU,
         // so inserting a third glyph evicts `second` (the LRU
         // tail) — same victim the former tick-scan chose.
-        let bytes = GlyphCache::entry_bytes(
-            &create_glyph(1),
-        );
+        let bytes = GlyphCache::entry_bytes(&create_glyph(1));
 
-        let mut cache =
-            GlyphCache::new(bytes * 2);
+        let mut cache = GlyphCache::new(bytes * 2);
 
         let first = create_key(1);
         let second = create_key(2);

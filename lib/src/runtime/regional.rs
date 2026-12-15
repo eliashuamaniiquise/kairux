@@ -113,7 +113,10 @@ impl<A: Application> Runtime<A> {
     fn ancestors_of(&self, key: &WidgetKey) -> Vec<WidgetKey> {
         let mut chain = Vec::new();
         let mut seen = HashSet::from([key.clone()]);
-        let mut cursor = self.retained_regions.get(key).and_then(|region| region.parent.clone());
+        let mut cursor = self
+            .retained_regions
+            .get(key)
+            .and_then(|region| region.parent.clone());
         while let Some(parent) = cursor {
             if !seen.insert(parent.clone()) {
                 break;
@@ -331,10 +334,7 @@ impl<A: Application> Runtime<A> {
                         self.pending_animation_regions.clear();
                         return RegionalOutcome::Fallback;
                     }
-                    Plan::Targets {
-                        targets,
-                        coalesced,
-                    } => (targets, coalesced),
+                    Plan::Targets { targets, coalesced } => (targets, coalesced),
                 }
             };
             self.invalidated_boundaries += targets.len() as u64;
@@ -512,16 +512,13 @@ impl<A: Application> Runtime<A> {
         // Hover target removed by this region: drop it before registries move.
         let staged_binding_ids = staged_ids;
         if let Some(hovered) = self.hovered_button {
-            let was_owned = self
-                .bindings
-                .iter()
-                .any(|binding| {
-                    binding.id() == hovered
-                        && binding
-                            .owner
-                            .as_ref()
-                            .is_some_and(|owner| removed.contains(owner))
-                });
+            let was_owned = self.bindings.iter().any(|binding| {
+                binding.id() == hovered
+                    && binding
+                        .owner
+                        .as_ref()
+                        .is_some_and(|owner| removed.contains(owner))
+            });
             if was_owned && !staged_binding_ids.contains(&hovered) {
                 self.hovered_button = None;
                 self.hover_since = None;
@@ -548,10 +545,8 @@ impl<A: Application> Runtime<A> {
         store.retain_present(&new_claims, &self.route_retention_suffixes);
         for (scroll_id, delta) in &outcome.scroll_adjustments {
             let current = self.frame.scroll_state(*scroll_id).position;
-            self.frame.set_scroll_position(
-                *scroll_id,
-                (current.0 + delta.0, current.1 + delta.1),
-            );
+            self.frame
+                .set_scroll_position(*scroll_id, (current.0 + delta.0, current.1 + delta.1));
         }
 
         let removed_sites: HashSet<WidgetKey> = removed
@@ -601,20 +596,30 @@ impl<A: Application> Runtime<A> {
         self.tooltip_anchors
             .retain(|(_, owner)| owner.as_ref().is_none_or(|o| !removed.contains(o)));
         self.tooltip_anchors.append(&mut outcome.tooltip_anchors);
+        self.signal_subscriptions.retain(|subscription| {
+            subscription
+                .owner
+                .as_ref()
+                .is_none_or(|o| !removed.contains(o))
+        });
         self.signal_subscriptions
-            .retain(|subscription| subscription.owner.as_ref().is_none_or(|o| !removed.contains(o)));
-        self.signal_subscriptions.append(&mut outcome.signal_subscriptions);
+            .append(&mut outcome.signal_subscriptions);
         self.gesture_bindings
             .retain(|binding| binding.owner.as_ref().is_none_or(|o| !removed.contains(o)));
         self.gesture_bindings.append(&mut outcome.gesture_bindings);
         self.scroll_controllers
             .retain(|_, (_, owner)| owner.as_ref().is_none_or(|o| !removed.contains(o)));
         for (id, inner, owner) in &outcome.scroll_controllers {
-            self.scroll_controllers.insert(*id, (inner.clone(), owner.clone()));
+            self.scroll_controllers
+                .insert(*id, (inner.clone(), owner.clone()));
         }
         self.install_scroll_wake();
-        self.detectors
-            .retain(|_, registration| registration.owner.as_ref().is_none_or(|o| !removed.contains(o)));
+        self.detectors.retain(|_, registration| {
+            registration
+                .owner
+                .as_ref()
+                .is_none_or(|o| !removed.contains(o))
+        });
         for registration in &outcome.detectors {
             self.detectors
                 .insert(registration.key.clone(), registration.clone());
@@ -651,7 +656,8 @@ impl<A: Application> Runtime<A> {
         for owners in self.dependency_owners.values_mut() {
             owners.retain(|owner| owner.as_ref().is_none_or(|key| !removed.contains(key)));
         }
-        self.dependency_owners.retain(|_, owners| !owners.is_empty());
+        self.dependency_owners
+            .retain(|_, owners| !owners.is_empty());
         for (identity, owner) in &outcome.observed_owners {
             self.dependency_owners
                 .entry(*identity)

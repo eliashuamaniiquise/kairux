@@ -1,5 +1,5 @@
-use super::modifiers::{ViewModifiers, box_modifiers};
 use super::Widget;
+use super::modifiers::{ViewModifiers, box_modifiers};
 use crate::{BoxConstraints, Content, View};
 
 /// Box that bounds its child with `BoxConstraints`

@@ -157,7 +157,12 @@ pub struct CompSpec {
     pub props: Vec<PropSpec>,
 }
 
-fn spec(ctor: CtorKind, stateful: bool, children: ChildrenKind, mut props: Vec<PropSpec>) -> CompSpec {
+fn spec(
+    ctor: CtorKind,
+    stateful: bool,
+    children: ChildrenKind,
+    mut props: Vec<PropSpec>,
+) -> CompSpec {
     props.extend(BOX_PROPS.iter().copied());
     CompSpec {
         ctor,
@@ -189,12 +194,16 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
             CtorKind::Zero,
             false,
             ChildrenKind::SingleSetter,
-            vec![len("width"), len("height"), PropSpec {
-                name: "size",
-                setter: "size",
-                kind: PropKind::LengthProp,
-                arity: 2,
-            }],
+            vec![
+                len("width"),
+                len("height"),
+                PropSpec {
+                    name: "size",
+                    setter: "size",
+                    kind: PropKind::LengthProp,
+                    arity: 2,
+                },
+            ],
         ),
         "SizedBox" => spec(
             CtorKind::Zero,
@@ -368,7 +377,13 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
             CtorKind::Keyed,
             true,
             ChildrenKind::None,
-            vec![p("label"), p("initial"), p("enabled"), p("size"), flag("themed")],
+            vec![
+                p("label"),
+                p("initial"),
+                p("enabled"),
+                p("size"),
+                flag("themed"),
+            ],
         ),
         "Switch" => spec(
             CtorKind::Keyed,

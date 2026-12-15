@@ -25,9 +25,7 @@ use super::reactive::{Computed, Signal, SignalSource};
 
 mod component;
 
-pub(crate) use component::{
-    RetainedRegion, dependency_owners_from, regions_from_outcome,
-};
+pub(crate) use component::{RetainedRegion, dependency_owners_from, regions_from_outcome};
 
 /// First local state error. Reject the build and keep the applied root, bindings
 /// and retained keys.
@@ -62,12 +60,7 @@ impl fmt::Display for StateError {
         match self {
             Self::EventCapacity => f.write_str("callback identity capacity exhausted"),
             Self::DuplicateKey(key) => {
-                write!(
-                    f,
-                    "duplicate widget key: {}:{}",
-                    key.scope(),
-                    key.name()
-                )
+                write!(f, "duplicate widget key: {}:{}", key.scope(), key.name())
             }
             Self::TypeMismatch {
                 key,
@@ -82,7 +75,11 @@ impl fmt::Display for StateError {
                 actual
             ),
             Self::DuplicateBinding(id) => {
-                write!(f, "button {} registered by two components or reserved for callbacks", id.0)
+                write!(
+                    f,
+                    "button {} registered by two components or reserved for callbacks",
+                    id.0
+                )
             }
             Self::DuplicateFocusDestination(key) => {
                 write!(
@@ -195,8 +192,10 @@ impl StateStore {
         for key in self.entries.keys() {
             *counts.entry(key.scope()).or_default() += 1;
         }
-        let mut scopes: Vec<(String, usize)> =
-            counts.into_iter().map(|(scope, n)| (scope.to_string(), n)).collect();
+        let mut scopes: Vec<(String, usize)> = counts
+            .into_iter()
+            .map(|(scope, n)| (scope.to_string(), n))
+            .collect();
         scopes.sort_by(|a, b| a.0.cmp(&b.0));
         scopes
     }
@@ -989,10 +988,8 @@ pub struct BuildContext<'store> {
     /// Detector incarnations committed by the previous build (M05.3).
     previous_detectors: std::collections::HashMap<WidgetKey, u64>,
     /// Scroll metrics snapshot installed by the runtime (M05.3).
-    scroll_metrics_snapshot: std::collections::HashMap<
-        crate::ScrollId,
-        super::scroll_view::ScrollMetrics,
-    >,
+    scroll_metrics_snapshot:
+        std::collections::HashMap<crate::ScrollId, super::scroll_view::ScrollMetrics>,
     /// Anchoring adjustments queued by builders (M05.3).
     scroll_adjustments: Vec<(crate::ScrollId, (f32, f32))>,
     callbacks: HashMap<WidgetKey, ButtonId>,
@@ -1034,9 +1031,7 @@ pub struct BuildContext<'store> {
     /// Painted button rects snapshot from the last render
     /// (M07.5): anchored overlays (Select) place against
     /// the field's actual frame rect instead of a guess.
-    painted_rects: std::sync::Arc<
-        std::collections::HashMap<crate::ButtonId, (f32, f32, f32, f32)>,
-    >,
+    painted_rects: std::sync::Arc<std::collections::HashMap<crate::ButtonId, (f32, f32, f32, f32)>>,
     /// New state staged for this pass. Failure drops these entries.
     staged: HashMap<WidgetKey, Box<dyn Any>>,
     present: HashSet<WidgetKey>,
@@ -1562,7 +1557,11 @@ impl<'store> BuildContext<'store> {
             return self.fallback_state(initial());
         }
         if self.store.contains(key) {
-            let entry = self.store.entries.get_mut(key).expect("presence just checked");
+            let entry = self
+                .store
+                .entries
+                .get_mut(key)
+                .expect("presence just checked");
             return match entry.downcast_mut::<S>() {
                 Some(state) => state,
                 None => unreachable!("type just checked"),
@@ -1721,7 +1720,11 @@ impl<'store> BuildContext<'store> {
     /// Runtime arms its delayed reveal only for claimed
     /// anchors, so plain hovers never schedule work.
     pub(crate) fn register_tooltip_anchor(&mut self, id: crate::ButtonId) {
-        if !self.tooltip_anchors.iter().any(|(existing, _)| *existing == id) {
+        if !self
+            .tooltip_anchors
+            .iter()
+            .any(|(existing, _)| *existing == id)
+        {
             let owner = self.current_owner();
             self.tooltip_anchors.push((id, owner));
         }
@@ -1974,12 +1977,13 @@ impl<'store> BuildContext<'store> {
         self.bindings.push(ButtonBinding {
             id,
             owner,
-            handler: ClickHandler::State(key, Box::new(move |raw: &mut dyn Any| {
-                match raw.downcast_mut::<S>() {
+            handler: ClickHandler::State(
+                key,
+                Box::new(move |raw: &mut dyn Any| match raw.downcast_mut::<S>() {
                     Some(state) => handler(state),
                     None => false,
-                }
-            })),
+                }),
+            ),
         });
     }
 
@@ -2234,7 +2238,10 @@ impl<'store> BuildContext<'store> {
         self.observed_owners.push((identity, owner.clone()));
         let wrapped = self.dirty_wrapped(identity, notifier);
         let guard = subscribe(wrapped);
-        self.signal_subscriptions.push(OwnedSubscription { owner, _guard: guard });
+        self.signal_subscriptions.push(OwnedSubscription {
+            owner,
+            _guard: guard,
+        });
     }
 
     /// Task hub for background work (Phase 07E). Spawn from

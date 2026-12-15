@@ -8,9 +8,7 @@ mod common;
 
 use kairux::prelude::*;
 use kairux::runtime::{Event, KeyModifiers, PointerButton, PointerDevice, PointerId};
-use kairux::widgets::{
-    Custom, ScrollController, ScrollView, Transform,
-};
+use kairux::widgets::{Custom, ScrollController, ScrollView, Transform};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -97,7 +95,10 @@ impl Application for BoxApp {
 fn box_runtime(transform: Transform, box_size: (usize, usize)) -> Runtime<BoxApp> {
     Runtime::new(
         config(),
-        BoxApp { transform, box_size },
+        BoxApp {
+            transform,
+            box_size,
+        },
     )
     .unwrap()
 }
@@ -133,13 +134,11 @@ impl Application for OffsetApp {
         Column::new()
             .child(SizedBox::new().height(80))
             .child(
-                Row::new()
-                    .child(SizedBox::new().width(100))
-                    .child(
-                        Transform::new()
-                            .translation(-60.0, -40.0)
-                            .child(SizedBox::new().size(40, 40).background(RED)),
-                    ),
+                Row::new().child(SizedBox::new().width(100)).child(
+                    Transform::new()
+                        .translation(-60.0, -40.0)
+                        .child(SizedBox::new().size(40, 40).background(RED)),
+                ),
             )
             .build()
     }
@@ -171,12 +170,13 @@ fn scale_around_center_grows_painted_area() {
 
 #[test]
 fn mirror_scale_keeps_hit_and_paint_coherent() {
-    let mut rt = box_runtime(
-        Transform::new().scale_xy(-1.0, 1.0),
-        (40, 20),
-    );
+    let mut rt = box_runtime(Transform::new().scale_xy(-1.0, 1.0), (40, 20));
     rt.render().unwrap();
-    assert_eq!(pixel(&rt, 30, 10), RED, "mirrored box still covers its rect");
+    assert_eq!(
+        pixel(&rt, 30, 10),
+        RED,
+        "mirrored box still covers its rect"
+    );
 }
 
 #[test]
@@ -216,7 +216,11 @@ fn nested_transforms_compose() {
     // Inner box center (40,10) rotated about itself, then translated:
     // painted strip around (140,110) vertical: x in [130,150], y in [70,150].
     assert_eq!(pixel(&rt, 140, 140), RED, "nested composed coverage");
-    assert_eq!(pixel(&rt, 105, 105), BG, "layout corner empty after nesting");
+    assert_eq!(
+        pixel(&rt, 105, 105),
+        BG,
+        "layout corner empty after nesting"
+    );
 }
 
 struct ClickApp {
@@ -285,7 +289,11 @@ fn rotated_button_hits_by_inverse_transform() {
     // layout bounding box.
     down(&mut rt, 78, 2, 2_000_000);
     up(&mut rt, 78, 2, 2_050_000);
-    assert_eq!(clicks.load(Ordering::SeqCst), 1, "layout-only corner misses");
+    assert_eq!(
+        clicks.load(Ordering::SeqCst),
+        1,
+        "layout-only corner misses"
+    );
 }
 
 #[test]
@@ -310,7 +318,11 @@ fn transform_change_preserves_component_state() {
     rt.rebuild().unwrap();
     down(&mut rt, 61, 41, 2_000_000);
     up(&mut rt, 61, 41, 2_050_000);
-    assert_eq!(clicks.load(Ordering::SeqCst), 2, "state + hits survive rotation change");
+    assert_eq!(
+        clicks.load(Ordering::SeqCst),
+        2,
+        "state + hits survive rotation change"
+    );
 }
 
 #[test]
@@ -350,7 +362,11 @@ fn singular_transform_never_hits() {
     rt.render().unwrap();
     down(&mut rt, 40, 20, 1_000_000);
     up(&mut rt, 40, 20, 1_050_000);
-    assert_eq!(clicks.load(Ordering::SeqCst), 0, "singular geometry never hits");
+    assert_eq!(
+        clicks.load(Ordering::SeqCst),
+        0,
+        "singular geometry never hits"
+    );
 }
 
 #[test]
@@ -394,7 +410,8 @@ fn scroll_inside_transform_still_scrolls() {
     .unwrap();
     rt.render().unwrap();
     controller.jump_to_xy(0.0, 500.0);
-    rt.tick(std::time::Instant::now() + Duration::from_millis(16)).unwrap();
+    rt.tick(std::time::Instant::now() + Duration::from_millis(16))
+        .unwrap();
     // Drag upward inside the translated viewport (starts x=30).
     down(&mut rt, 150, 300, 1_000_000);
     move_to(&mut rt, 150, 260, 1_050_000);
@@ -421,10 +438,7 @@ fn custom_paint_receives_authoritative_local_bounds() {
         }
         fn paint(&self, canvas: &mut dyn kairux::PaintSink) {
             *self.0.lock().unwrap() = canvas.local_bounds();
-            canvas.draw_rect(
-                canvas.local_bounds(),
-                &kairux::Paint::solid(RED),
-            );
+            canvas.draw_rect(canvas.local_bounds(), &kairux::Paint::solid(RED));
         }
     }
     struct App {
@@ -446,13 +460,7 @@ fn custom_paint_receives_authoritative_local_bounds() {
         }
     }
     let seen = Arc::new(Mutex::new(kairux::Rect::new(0.0, 0.0, 0.0, 0.0)));
-    let mut rt = Runtime::new(
-        config(),
-        App {
-            seen: seen.clone(),
-        },
-    )
-    .unwrap();
+    let mut rt = Runtime::new(config(), App { seen: seen.clone() }).unwrap();
     rt.render().unwrap();
     assert_eq!(
         *seen.lock().unwrap(),
@@ -501,7 +509,11 @@ fn ui_macro_transform_compiles_and_hits() {
     rt.render().unwrap();
     down(&mut rt, 20, 10, 1_000_000);
     up(&mut rt, 20, 10, 1_050_000);
-    assert_eq!(clicks.load(Ordering::SeqCst), 1, "ui! Transform subtree interactive");
+    assert_eq!(
+        clicks.load(Ordering::SeqCst),
+        1,
+        "ui! Transform subtree interactive"
+    );
 }
 
 #[cfg(feature = "vulkan")]
@@ -512,19 +524,13 @@ fn transformed_scene_cpu_gpu_parity() {
         .scale(1.3)
         .child(
             Column::new()
-                .child(
-                    SizedBox::new()
-                        .size(120, 60)
-                        .background(Color(200, 40, 40)),
-                )
+                .child(SizedBox::new().size(120, 60).background(Color(200, 40, 40)))
                 .child(Text::new("parity text")),
         )
         .build();
     let mut cpu = kairux::Frame::new(240, 180, BG).unwrap();
     cpu.render(&view).unwrap();
-    let Some(mut gpu) =
-        common::gpu_frame(240, 180, BG, "transformed_scene_cpu_gpu_parity")
-    else {
+    let Some(mut gpu) = common::gpu_frame(240, 180, BG, "transformed_scene_cpu_gpu_parity") else {
         return;
     };
     gpu.render(&view).expect("GPU transformed render");
@@ -545,7 +551,6 @@ fn transformed_scene_cpu_gpu_parity() {
         sum / n.max(1)
     );
 }
-
 
 #[test]
 fn animated_translation_supports_negative_offsets_without_layout_growth() {
@@ -570,7 +575,11 @@ fn animated_translation_supports_negative_offsets_without_layout_growth() {
     rt.render().unwrap();
     // Layout spot is (100,0)-(140,40); render shift (-60,+10)
     // paints at (40,10)-(80,50) while layout stays put.
-    assert_eq!(pixel(&rt, 60, 30), RED, "negative animated translation paints shifted");
+    assert_eq!(
+        pixel(&rt, 60, 30),
+        RED,
+        "negative animated translation paints shifted"
+    );
     assert_eq!(pixel(&rt, 120, 20), BG, "layout spot not painted");
 }
 
@@ -612,13 +621,7 @@ fn gesture_pan_drives_transform_scale() {
         }
     }
     let seen = Arc::new(Mutex::new(1.0f32));
-    let mut rt = Runtime::new(
-        config(),
-        App {
-            seen: seen.clone(),
-        },
-    )
-    .unwrap();
+    let mut rt = Runtime::new(config(), App { seen: seen.clone() }).unwrap();
     rt.render().unwrap();
     down(&mut rt, 20, 20, 1_000_000);
     move_to(&mut rt, 20, 60, 1_050_000);
@@ -668,7 +671,10 @@ fn cpu_text_respects_rotated_clip_exactly() {
     );
     // Inside the clip some glyph pixels exist.
     assert!(
-        frame.pixels().iter().any(|p| *p == RED || (p.0 > 200 && p.1 < 120)),
+        frame
+            .pixels()
+            .iter()
+            .any(|p| *p == RED || (p.0 > 200 && p.1 < 120)),
         "clipped text still paints inside the region"
     );
 }

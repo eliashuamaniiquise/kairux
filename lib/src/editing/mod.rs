@@ -24,14 +24,12 @@ mod selection;
 mod unicode;
 
 pub use controller::{
-    Clipboard, ClipboardService, EditCommand, EditError, EditEvent, TextEditingController,
-    MAX_PASTE_BYTES,
+    Clipboard, ClipboardService, EditCommand, EditError, EditEvent, MAX_PASTE_BYTES,
+    TextEditingController,
 };
-pub use geometry::{
-    MultilineTextGeometry, TextGeometry, geometry_from_layout, layout_geometry,
-};
+pub use geometry::{MultilineTextGeometry, TextGeometry, geometry_from_layout, layout_geometry};
 pub use selection::TextSelection;
 pub use unicode::{
     clamp_to_boundary, grapheme_boundaries, is_valid_offset, next_grapheme_boundary,
-    prev_grapheme_boundary, scalar_count, utf16_len, utf16_offset_to_utf8, utf8_offset_to_utf16,
+    prev_grapheme_boundary, scalar_count, utf8_offset_to_utf16, utf16_len, utf16_offset_to_utf8,
 };

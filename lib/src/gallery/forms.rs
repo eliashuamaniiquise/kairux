@@ -7,9 +7,9 @@
 use super::{section, wrapped_text};
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    BuildContext, Button, Column, IconGlyph, SearchField, SegmentedControl, Select,
-    SelectOption, SelectState, TextField, TextFieldState, ValidationTiming, WidgetKey,
-    min_length_validator, required_validator,
+    BuildContext, Button, Column, IconGlyph, SearchField, SegmentedControl, Select, SelectOption,
+    SelectState, TextField, TextFieldState, ValidationTiming, WidgetKey, min_length_validator,
+    required_validator,
 };
 use crate::{ButtonId, ScrollId, View};
 
@@ -50,7 +50,11 @@ struct FormDemoState {
     submitted: bool,
 }
 
-pub(super) fn build(app: &super::GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+pub(super) fn build(
+    app: &super::GalleryApp,
+    theme: &MaterialTheme,
+    ctx: &mut BuildContext,
+) -> View {
     let opposite = if app.dark {
         MaterialTheme::light()
     } else {
@@ -78,14 +82,19 @@ pub(super) fn build(app: &super::GalleryApp, theme: &MaterialTheme, ctx: &mut Bu
         let plan = ctx
             .peek_state::<SelectState<String>>(&key("form-plan"))
             .and_then(|state| state.selected().cloned());
-        (submitted, peek_text("form-name"), peek_text("form-email"), plan)
+        (
+            submitted,
+            peek_text("form-name"),
+            peek_text("form-email"),
+            plan,
+        )
     };
-    let name_error = (form_submitted && name_text.trim().is_empty())
-        .then(|| "Name is required".to_string());
+    let name_error =
+        (form_submitted && name_text.trim().is_empty()).then(|| "Name is required".to_string());
     let email_error = (form_submitted && !email_text.contains('@'))
         .then(|| "Enter a valid email address".to_string());
-    let plan_error = (form_submitted && plan_selected.is_none())
-        .then(|| "Choose a plan".to_string());
+    let plan_error =
+        (form_submitted && plan_selected.is_none()).then(|| "Choose a plan".to_string());
     let form_valid = name_error.is_none() && email_error.is_none() && plan_error.is_none();
     ctx.bind_button(
         FORM_SUBMIT_BUTTON,

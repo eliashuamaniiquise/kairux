@@ -14,12 +14,12 @@ use super::{responsive_row, section, wrapped_text};
 use crate::core::{Paint, PaintSink, Point, Rect, Vector};
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
-    AnimatedTranslation, AnimationController, AnimationSpec, BuildContext, Button, Column,
-    Container, Curve, Custom, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack,
-    Checkbox, OverlayView, RoutePreservation, Row, SizedBox, SwitchTransition, SwipeBackHandle,
-    Text, TextField, Tween, VerticalScroll, Widget, WidgetKey, bind_navigator_back,
-    overlay_host_animated, reveal, route_key, sized_box, swipe_back_detector, transition_pair,
+    AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize, AnimatedTranslation,
+    AnimationController, AnimationSpec, BuildContext, Button, Checkbox, Column, Container, Curve,
+    Custom, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView,
+    RoutePreservation, Row, SizedBox, SwipeBackHandle, SwitchTransition, Text, TextField, Tween,
+    VerticalScroll, Widget, WidgetKey, bind_navigator_back, overlay_host_animated, reveal,
+    route_key, sized_box, swipe_back_detector, transition_pair,
 };
 use crate::{ButtonId, Color, CustomPaint, ScrollId, View};
 
@@ -520,7 +520,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .child(
                 Column::new()
                     .spacing(8)
-                    .child(wrapped_text(theme, "Pantalla Root (preserva campo, marca y scroll)"))
+                    .child(wrapped_text(
+                        theme,
+                        "Pantalla Root (preserva campo, marca y scroll)",
+                    ))
                     .child(
                         TextField::new(
                             route_key(entry, &WidgetKey::new(DEMO_KEY, "root-field")),
@@ -537,21 +540,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .label("Recordar marca")
                         .build(ctx),
                     )
-                    .child(
-                        SizedBox::new()
-                            .height(110)
-                            .child(
-                                VerticalScroll::new(ScrollId(97)).child(
-                                    Column::new().spacing(2).children(
-                                        (0..30).map(|i| {
-                                            Text::new(format!("Item {i}"))
-                                                .color(theme.colors.on_surface)
-                                                .build()
-                                        }),
-                                    ),
-                                ),
-                            ),
-                    )
+                    .child(SizedBox::new().height(110).child(
+                        VerticalScroll::new(ScrollId(97)).child(Column::new().spacing(2).children(
+                            (0..30).map(|i| {
+                                Text::new(format!("Item {i}"))
+                                    .color(theme.colors.on_surface)
+                                    .build()
+                            }),
+                        )),
+                    ))
                     .build(),
             )
             .background(theme.colors.primary_container)
@@ -618,11 +615,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .expect("demo state claimed above");
         state
             .nav
-            .switcher(
-                WidgetKey::new(DEMO_KEY, "switcher"),
-                swipe_spec,
-                nav_panel,
-            )
+            .switcher(WidgetKey::new(DEMO_KEY, "switcher"), swipe_spec, nav_panel)
             .build(ctx)
     };
     let switcher = if nav_previous.is_some() || swipe_target.is_some() || previewing {

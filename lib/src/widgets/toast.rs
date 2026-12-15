@@ -12,12 +12,14 @@
 
 use std::time::Duration;
 
+use super::WidgetKey;
 use super::animation::{AnimationSpec, Curve};
 use super::state::{BuildContext, StateStore};
 use super::style::{ComponentStyle, ComponentVariant};
-use super::{Button, Expanded, Icon, IconGlyph, OverlayKind, OverlayView, Row, Surface, Text, Widget};
+use super::{
+    Button, Expanded, Icon, IconGlyph, OverlayKind, OverlayView, Row, Surface, Text, Widget,
+};
 use crate::{ButtonId, View};
-use super::WidgetKey;
 
 /// Transient message bar: inverse colors (surface role on
 /// `on_surface` background, inverted in dark themes), an
@@ -81,14 +83,12 @@ impl Toast {
         if let Some(glyph) = self.icon {
             row = row.child(Icon::new(glyph).size(20.0).color(fg).build());
         }
-        row = row.child(
-            Expanded::new(
-                Text::new(self.message.clone())
-                    .style(theme.typography.body)
-                    .color(fg)
-                    .build(),
-            ),
-        );
+        row = row.child(Expanded::new(
+            Text::new(self.message.clone())
+                .style(theme.typography.body)
+                .color(fg)
+                .build(),
+        ));
         if let Some((label, id)) = &self.action {
             let action_style = ComponentStyle::new().content_color(fg);
             row = row.child(

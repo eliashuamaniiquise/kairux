@@ -77,6 +77,4 @@ pub fn utf16_offset_to_utf8(text: &str, utf16_offset: usize) -> Result<usize, Ed
 /// Extended grapheme cluster segmentation lives in the
 /// typography engine (`typography::unicode`); editing
 /// re-exports it so offsets stay in one canonical place.
-pub use crate::typography::{
-    grapheme_boundaries, next_grapheme_boundary, prev_grapheme_boundary,
-};
+pub use crate::typography::{grapheme_boundaries, next_grapheme_boundary, prev_grapheme_boundary};

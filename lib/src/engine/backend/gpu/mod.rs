@@ -35,8 +35,8 @@ use crate::Color;
 use crate::core::{Paint, Point, Rect, Transform2D};
 use crate::typography::{FontManager, FontManagerError, GammaMode, Glyph, LayoutConfig, TextWrap};
 
-use self::path_mask_cache::{MaskKey, PathMaskCache};
 use self::creation::*;
+use self::path_mask_cache::{MaskKey, PathMaskCache};
 use self::prepared::*;
 use self::texture_cache::{GpuTexture, TextureCache, TextureKey};
 use self::vulkan::commands::CommandResources;
@@ -4302,8 +4302,9 @@ impl GpuBackend {
                             geometry.width.div_ceil(4) * geometry.height * 4,
                         ) =>
                 {
-                    aggregate_edges +=
-                        (geometry.segments.len() * std::mem::size_of::<self::vector::GpuEdge>()) as u64;
+                    aggregate_edges += (geometry.segments.len()
+                        * std::mem::size_of::<self::vector::GpuEdge>())
+                        as u64;
                     aggregate_out += (geometry.width.div_ceil(4) * geometry.height * 4) as u64;
                     self.stats.vector_jobs_gpu += 1;
                     self.stats.vector_edges += geometry.segments.len() as u64;
@@ -7231,14 +7232,8 @@ impl GpuBackend {
             let extent = self::vulkan::swapchain::clamp_extent(
                 (self.physical.0 as u32, self.physical.1 as u32),
                 (caps.current_extent.width, caps.current_extent.height),
-                (
-                    caps.min_image_extent.width,
-                    caps.min_image_extent.height,
-                ),
-                (
-                    caps.max_image_extent.width,
-                    caps.max_image_extent.height,
-                ),
+                (caps.min_image_extent.width, caps.min_image_extent.height),
+                (caps.max_image_extent.width, caps.max_image_extent.height),
             );
             if extent != (self.physical.0 as u32, self.physical.1 as u32)
                 && self.present_offset == (0, 0)

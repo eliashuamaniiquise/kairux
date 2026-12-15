@@ -7,8 +7,8 @@
 //! `docs/modernization/transformation-contract.md`.
 
 use super::{BuildContext, CtxWidget, Widget};
-use crate::core::{Point, Transform2D, TransformOrigin};
 use crate::View;
+use crate::core::{Point, Transform2D, TransformOrigin};
 
 /// A subtree rendered through an affine transform.
 ///
@@ -124,4 +124,3 @@ impl Widget for Transform {
         self.wrap()
     }
 }
-

@@ -110,10 +110,7 @@ unsafe fn gradient_alpha_2stop_avx2(
         let t = _mm256_div_ps(dot, _mm256_set1_ps(len2));
         let tc = _mm256_min_ps(_mm256_max_ps(t, _mm256_setzero_ps()), _mm256_set1_ps(1.0));
         let span = p1 - p0;
-        let local = _mm256_div_ps(
-            _mm256_sub_ps(tc, _mm256_set1_ps(p0)),
-            _mm256_set1_ps(span),
-        );
+        let local = _mm256_div_ps(_mm256_sub_ps(tc, _mm256_set1_ps(p0)), _mm256_set1_ps(span));
         let a0f = f32::from(a0);
         let a1f = f32::from(a1);
         let lerp = _mm256_add_ps(
@@ -122,9 +119,17 @@ unsafe fn gradient_alpha_2stop_avx2(
         );
         let mut alpha = _mm256_cvttps_epi32(_mm256_add_ps(lerp, _mm256_set1_ps(0.5)));
         let ge_last = _mm256_cmp_ps(tc, _mm256_set1_ps(p1), _CMP_GE_OQ);
-        alpha = _mm256_blendv_epi8(alpha, _mm256_set1_epi32(i32::from(a1)), _mm256_castps_si256(ge_last));
+        alpha = _mm256_blendv_epi8(
+            alpha,
+            _mm256_set1_epi32(i32::from(a1)),
+            _mm256_castps_si256(ge_last),
+        );
         let le_first = _mm256_cmp_ps(tc, _mm256_set1_ps(p0), _CMP_LE_OQ);
-        alpha = _mm256_blendv_epi8(alpha, _mm256_set1_epi32(i32::from(a0)), _mm256_castps_si256(le_first));
+        alpha = _mm256_blendv_epi8(
+            alpha,
+            _mm256_set1_epi32(i32::from(a0)),
+            _mm256_castps_si256(le_first),
+        );
         _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, alpha);
     }
 }
@@ -247,7 +252,9 @@ impl MaskEntry {
                     // Surface columns whose device x lands inside
                     // the mask rect: [mask_x-origin_x, +mask_w).
                     let lo = (*mask_x - origin_x).max(0) as usize;
-                    let hi = (*mask_x - origin_x + *mask_w as i64).min(width as i64).max(0) as usize;
+                    let hi = (*mask_x - origin_x + *mask_w as i64)
+                        .min(width as i64)
+                        .max(0) as usize;
                     if lo > 0 {
                         row[..lo.min(width)].fill(crate::core::Premultiplied::TRANSPARENT);
                     }
@@ -326,8 +333,7 @@ impl MaskEntry {
                         for (x, pixel) in row.iter_mut().enumerate() {
                             let logical_x = logical_xs[x];
                             let t = if len2_ok {
-                                ((logical_x - from.x) * axis_x
-                                    + (logical_y - from.y) * axis_y)
+                                ((logical_x - from.x) * axis_x + (logical_y - from.y) * axis_y)
                                     / len2
                             } else {
                                 0.0

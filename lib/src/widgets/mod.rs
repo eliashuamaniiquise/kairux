@@ -28,9 +28,7 @@
 //!     .child(Button::new("Incrementar").id(INCREMENT))
 //!     .build()
 //! ```
-use crate::{
-    Color, Content, HorizontalAlignment, TextStyle, VerticalAlignment, View,
-};
+use crate::{Color, Content, HorizontalAlignment, TextStyle, VerticalAlignment, View};
 pub use crate::{button, column, row, row_or_column, vertical_scroll};
 
 /// Un constructor declarativo que se traduce a un `View`.
@@ -147,26 +145,24 @@ pub use inspector::{
     RuntimeSnapshot, ScopeCount,
 };
 mod animation;
-mod checkbox;
 mod appbar;
 mod avatar;
 mod badge;
 mod button;
 mod card;
 mod center;
+mod checkbox;
 mod chip;
-mod constrained;
 mod column;
+mod constrained;
 mod container;
 mod counter;
 mod custom;
 mod data_table;
-mod feedback;
-mod skeleton;
 mod dialog;
-mod toast;
 mod divider;
 mod expandable;
+mod feedback;
 mod flex;
 mod focusable;
 mod gallery;
@@ -185,126 +181,123 @@ mod responsive;
 mod safe_area;
 mod scroll;
 mod semantics;
+mod sized_box;
+mod skeleton;
+mod slider;
 mod stack;
+mod state;
+mod style;
+mod switch;
+mod toast;
 mod tooltip;
 mod virtual_list;
 mod wrap;
-mod slider;
-mod switch;
-mod sized_box;
-mod state;
-mod style;
 pub(crate) use style::logical_px;
 mod text;
 mod textfield;
 
 pub use align::Align;
 pub use animation::{
-    AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize, AnimatedSwitcher,
-    AnimatedTranslation, AnimStatus, AnimationController, AnimationSpec, Curve, Interpolate,
+    AnimStatus, AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
+    AnimatedSwitcher, AnimatedTranslation, AnimationController, AnimationSpec, Curve, Interpolate,
     Repeat, SwitchTransition, Transition, Tween, transition_pair,
 };
 pub use appbar::AppBar;
-pub use checkbox::Checkbox;
 pub use avatar::Avatar;
 pub use badge::Badge;
-pub use chip::{Chip, SelectableChip};
 pub use button::Button;
+pub use card::Card;
 pub use center::{Center, center};
+pub use checkbox::Checkbox;
+pub use chip::{Chip, SelectableChip};
 pub use column::{Column, Row};
+pub use constrained::ConstrainedBox;
 pub use container::Container;
 pub use counter::{CounterState, CounterWidget};
-pub use dialog::{Dialog, DialogAction};
-pub use toast::Toast;
-pub use data_table::{DataColumn, DataTable, DataTableState, SortDirection};
-pub use feedback::{Alert, AlertSeverity, EmptyState};
-pub use skeleton::Skeleton;
 pub use custom::Custom;
-pub use constrained::ConstrainedBox;
+pub use data_table::{DataColumn, DataTable, DataTableState, SortDirection};
+pub use dialog::{Dialog, DialogAction};
 pub use divider::Divider;
 pub use expandable::ExpandableTile;
+pub use feedback::{Alert, AlertSeverity, EmptyState};
+pub use flex::{Expanded, Flexible, FlexibleFit, Spacer};
+pub use focusable::Focusable;
 pub use gallery::{GALLERY_COUNTER_IDS, GALLERY_TILE_ID, component_gallery};
+pub use key::WidgetKey;
+pub use layout_builder::LayoutBuilder;
 pub use list_tile::ListTile;
 pub use navigation::{
     NavKind, NavTransition, Navigator, RoutePreservation, SWIPE_COMMIT_MIN_PROGRESS,
-    SWIPE_COMMIT_PROGRESS, SWIPE_COMMIT_VELOCITY, SwipeBackHandle, bind_navigator_back,
-    route_key, swipe_back_detector,
+    SWIPE_COMMIT_PROGRESS, SWIPE_COMMIT_VELOCITY, SwipeBackHandle, bind_navigator_back, route_key,
+    swipe_back_detector,
 };
 pub use overlay::{
     OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, overlay_host,
     overlay_host_animated,
 };
+pub use padding::Padding;
 pub use progress::{CircularProgress, LinearProgressIndicator};
 pub use radio::{RadioGroup, RadioState};
 pub use reactive::{Computed, Signal, SignalSource, Subscription};
 pub use responsive::{
-    Breakpoints, Orientation, SizeClass, ViewportInfo, WindowInsets, pick,
-    pick as pick_size_class,
+    Breakpoints, Orientation, SizeClass, ViewportInfo, WindowInsets, pick, pick as pick_size_class,
 };
-pub use slider::{Slider, SliderState};
-pub use switch::Switch;
-pub use flex::{Expanded, Flexible, FlexibleFit, Spacer};
-pub use layout_builder::LayoutBuilder;
 pub use safe_area::SafeArea;
-pub use stack::{Positioned, Stack};
-pub use wrap::Wrap;
-pub use focusable::Focusable;
-pub use card::Card;
-pub use key::WidgetKey;
-pub use padding::Padding;
 pub use scroll::VerticalScroll;
+pub use skeleton::Skeleton;
+pub use slider::{Slider, SliderState};
+pub use stack::{Positioned, Stack};
+pub use switch::Switch;
+pub use toast::Toast;
+pub use wrap::Wrap;
 mod scroll_bar;
 mod scroll_view;
 mod search_field;
 mod segmented;
 mod select;
 mod transform;
+pub(crate) use gesture_detector::GestureCallbackKind;
+pub use gesture_detector::{GestureDetector, GestureEvent};
 pub use scroll_bar::ScrollBar;
-pub use transform::Transform;
-pub use scroll_view::{
-    ScrollActivityState, ScrollController, ScrollMetrics, ScrollView,
-};
-pub(crate) use semantics::{SemanticsActionCall, semantics_id};
+pub use scroll_view::{ScrollActivityState, ScrollController, ScrollMetrics, ScrollView};
+pub(crate) use scroll_view::{ScrollCommand, ScrollControllerInner};
 pub use semantics::{
     AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
     SemanticsNode, SemanticsValue,
 };
-pub use tooltip::{TOOLTIP_DELAY, Tooltip};
-pub use virtual_list::{
-    StateRetention, VirtualList, VirtualListState, VirtualWindow, visible_range,
-};
+pub(crate) use semantics::{SemanticsActionCall, semantics_id};
 pub use sized_box::SizedBox;
-pub use state::{
-    BuildContext, DiagnosticsInfo, PointerPhase, PointerSample, StatefulWidget, StateError,
-    StateStore, TextSnapshot,
-};
-pub use gesture_detector::{GestureDetector, GestureEvent};
-pub use style::{
-    ButtonParts, ButtonTemplate, CardTemplate, CheckboxTemplate, ComponentStyle,
-    ComponentVariant, ControlState, DANGER_BACKGROUND, DANGER_CONTENT, DefaultButtonTemplate,
-    DefaultCardTemplate, DefaultListTileTemplate, DefaultTextFieldTemplate, DefaultToggleTemplate,
-    ListTileParts, ListTileTemplate, ResolvedStyle, StackedButtonTemplate, SwitchTemplate,
-    TextFieldParts, TextFieldTemplate, ToggleParts, resolve_control_style, state_style,
-    token_style, variant_style,
-};
 pub(crate) use state::{
     BackBinding, BuildOutcome, ButtonBinding, DetectorRegistration, GestureBinding, KeyBinding,
     OwnedSubscription, PointerBinding, RegisteredOverlay, RetainedRegion, TextBinding,
-    ValueBinding,
-    dependency_owners_from, regions_from_outcome,
+    ValueBinding, dependency_owners_from, regions_from_outcome,
 };
-pub(crate) use gesture_detector::GestureCallbackKind;
-pub(crate) use scroll_view::{ScrollCommand, ScrollControllerInner};
+pub use state::{
+    BuildContext, DiagnosticsInfo, PointerPhase, PointerSample, StateError, StateStore,
+    StatefulWidget, TextSnapshot,
+};
+pub use style::{
+    ButtonParts, ButtonTemplate, CardTemplate, CheckboxTemplate, ComponentStyle, ComponentVariant,
+    ControlState, DANGER_BACKGROUND, DANGER_CONTENT, DefaultButtonTemplate, DefaultCardTemplate,
+    DefaultListTileTemplate, DefaultTextFieldTemplate, DefaultToggleTemplate, ListTileParts,
+    ListTileTemplate, ResolvedStyle, StackedButtonTemplate, SwitchTemplate, TextFieldParts,
+    TextFieldTemplate, ToggleParts, resolve_control_style, state_style, token_style, variant_style,
+};
 pub use text::Text;
+pub use tooltip::{TOOLTIP_DELAY, Tooltip};
+pub use transform::Transform;
+pub use virtual_list::{
+    StateRetention, VirtualList, VirtualListState, VirtualWindow, visible_range,
+};
 mod icon;
 mod image;
 mod surface;
 pub use icon::{Icon, IconButton, IconGlyph};
-pub use surface::{Surface, SurfaceTone};
 pub use image::{Image, RgbImage};
 pub use search_field::SearchField;
 pub use segmented::{SegmentedControl, SegmentedOption, SegmentedState};
 pub use select::{Select, SelectOption, SelectState};
+pub use surface::{Surface, SurfaceTone};
 pub use textfield::{
     FormValidator, TextField, TextFieldState, ValidationTiming, max_length_validator,
     min_length_validator, required_validator, sanitize, sanitize_for_mode, sanitize_multiline,

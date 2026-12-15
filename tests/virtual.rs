@@ -190,10 +190,7 @@ fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
 
 fn counter_of(runtime: &Runtime<PersistApp>, index: usize) -> Option<u32> {
     runtime
-        .widget_state::<CounterState>(&WidgetKey::new(
-            "v-rows",
-            format!("item-{index}"),
-        ))
+        .widget_state::<CounterState>(&WidgetKey::new("v-rows", format!("item-{index}")))
         .map(|s| s.count())
 }
 
@@ -212,12 +209,19 @@ fn row_state_persists_off_viewport_by_stable_key() {
     let retained0 = runtime
         .widget_state::<VirtualListState>(&WidgetKey::new("v", "persist"))
         .map(|s| s.retained_count());
-    assert!(retained0.unwrap_or(0) >= 1, "la fila visitada queda retenida");
+    assert!(
+        retained0.unwrap_or(0) >= 1,
+        "la fila visitada queda retenida"
+    );
 
     // Desplazar lejos: la fila 0 sale del viewport…
     scroll_to(&mut runtime, 20_000);
     // …pero su estado sigue retenido (no liberado por la GC).
-    assert_eq!(counter_of(&runtime, 0), Some(2), "persiste fuera del viewport");
+    assert_eq!(
+        counter_of(&runtime, 0),
+        Some(2),
+        "persiste fuera del viewport"
+    );
 
     // Volver arriba: el contador sigue en 2.
     scroll_to(&mut runtime, -20_000);
@@ -243,11 +247,7 @@ fn gallery_lists_screen_builds_with_retained_rows() {
     let config: AppConfig = "width = 640\nheight = 1000\ntheme = light\nfont = roboto"
         .parse()
         .unwrap();
-    let runtime = Runtime::new(
-        config,
-        GalleryApp::with_screen(GalleryScreen::Lists),
-    )
-    .unwrap();
+    let runtime = Runtime::new(config, GalleryApp::with_screen(GalleryScreen::Lists)).unwrap();
     // La lista de persistencia retiene las filas contador visitadas.
     let retained = runtime
         .widget_state::<VirtualListState>(&WidgetKey::new("gallery-lists", "persist"))
@@ -308,10 +308,7 @@ fn retained_count(runtime: &Runtime<RetentionApp>) -> usize {
 
 fn ret_counter(runtime: &Runtime<RetentionApp>, index: usize) -> Option<u32> {
     runtime
-        .widget_state::<CounterState>(&WidgetKey::new(
-            "ret-rows",
-            format!("item-{index}"),
-        ))
+        .widget_state::<CounterState>(&WidgetKey::new("ret-rows", format!("item-{index}")))
         .map(|s| s.count())
 }
 
@@ -337,7 +334,11 @@ fn retention_visible_only_frees_offscreen_rows() {
         "VisibleOnly: al salir de la ventana se libera"
     );
     scroll_to(&mut runtime, -4000);
-    assert_eq!(ret_counter(&runtime, 0), Some(0), "al volver se reinicializa");
+    assert_eq!(
+        ret_counter(&runtime, 0),
+        Some(0),
+        "al volver se reinicializa"
+    );
 }
 
 #[test]
@@ -390,7 +391,11 @@ fn retention_bounded_zero_still_protects_current_window() {
     runtime.render().unwrap();
     assert_eq!(ret_counter(&runtime, 0), Some(1), "visible: protegida");
     scroll_to(&mut runtime, 4000);
-    assert_eq!(ret_counter(&runtime, 0), None, "Bounded(0): fuera se libera");
+    assert_eq!(
+        ret_counter(&runtime, 0),
+        None,
+        "Bounded(0): fuera se libera"
+    );
 }
 
 struct ShrinkApp {
@@ -428,11 +433,7 @@ impl Application for ShrinkApp {
 
 #[test]
 fn shrinking_item_count_clamps_window_without_blank_screen() {
-    let mut runtime = Runtime::new(
-        config(),
-        ShrinkApp { count: 100_000 },
-    )
-    .unwrap();
+    let mut runtime = Runtime::new(config(), ShrinkApp { count: 100_000 }).unwrap();
     // Ir cerca del final y reducir a 10: la ventana debe
     // corresponder al offset válido (últimas páginas), no vacía.
     scroll_to(&mut runtime, 3_999_000);
@@ -446,7 +447,11 @@ fn shrinking_item_count_clamps_window_without_blank_screen() {
         "la ventana incluye el final visible: {:?}",
         state.last_window()
     );
-    assert!(state.last_offset() <= 200, "offset clampeado: {}", state.last_offset());
+    assert!(
+        state.last_offset() <= 200,
+        "offset clampeado: {}",
+        state.last_offset()
+    );
 }
 
 struct CaptureApp {
@@ -492,10 +497,7 @@ impl Application for CaptureApp {
 
 fn capture_slider(runtime: &Runtime<CaptureApp>, id: u32) -> Option<f32> {
     runtime
-        .widget_state::<SliderState>(&WidgetKey::new(
-            "cap-rows",
-            format!("item-{id}"),
-        ))
+        .widget_state::<SliderState>(&WidgetKey::new("cap-rows", format!("item-{id}")))
         .map(|s| s.value())
 }
 
@@ -503,7 +505,9 @@ fn capture_slider(runtime: &Runtime<CaptureApp>, id: u32) -> Option<f32> {
 fn capture_is_not_transferred_when_row_identity_changes() {
     let mut runtime = Runtime::new(
         config(),
-        CaptureApp { order: vec![10, 20] },
+        CaptureApp {
+            order: vec![10, 20],
+        },
     )
     .unwrap();
     // Down sobre el slider de la fila 0 (dato 10, botón 800) y arrastre.
@@ -514,7 +518,8 @@ fn capture_is_not_transferred_when_row_identity_changes() {
             pointer: kairux::runtime::PointerId::PRIMARY,
             device: kairux::runtime::PointerDevice::Mouse,
             time_us: 0,
-            modifiers: Default::default(),            x,
+            modifiers: Default::default(),
+            x,
             y,
         })
         .unwrap();
@@ -525,7 +530,8 @@ fn capture_is_not_transferred_when_row_identity_changes() {
             pointer: kairux::runtime::PointerId::PRIMARY,
             device: kairux::runtime::PointerDevice::Mouse,
             time_us: 0,
-            modifiers: Default::default(),            x: rect.0 + rect.2 - 1,
+            modifiers: Default::default(),
+            x: rect.0 + rect.2 - 1,
             y,
         })
         .unwrap();
@@ -548,11 +554,16 @@ fn capture_is_not_transferred_when_row_identity_changes() {
             pointer: kairux::runtime::PointerId::PRIMARY,
             device: kairux::runtime::PointerDevice::Mouse,
             time_us: 0,
-            modifiers: Default::default(),            x: rect.0,
+            modifiers: Default::default(),
+            x: rect.0,
             y,
         })
         .unwrap();
-    assert_eq!(capture_slider(&runtime, 20), Some(20.0), "sin transferencia");
+    assert_eq!(
+        capture_slider(&runtime, 20),
+        Some(20.0),
+        "sin transferencia"
+    );
     assert_eq!(capture_slider(&runtime, 10), Some(dragged));
     runtime
         .dispatch(Event::PointerUp {
@@ -560,7 +571,8 @@ fn capture_is_not_transferred_when_row_identity_changes() {
             pointer: kairux::runtime::PointerId::PRIMARY,
             device: kairux::runtime::PointerDevice::Mouse,
             time_us: 0,
-            modifiers: Default::default(),            x: rect.0,
+            modifiers: Default::default(),
+            x: rect.0,
             y,
         })
         .unwrap();
@@ -571,7 +583,9 @@ fn capture_is_not_transferred_when_row_identity_changes() {
 fn pause_during_capture_releases_without_transfer() {
     let mut runtime = Runtime::new(
         config(),
-        CaptureApp { order: vec![10, 20] },
+        CaptureApp {
+            order: vec![10, 20],
+        },
     )
     .unwrap();
     let (x, y) = find_point(&mut runtime, ButtonId(801));
@@ -581,7 +595,8 @@ fn pause_during_capture_releases_without_transfer() {
             pointer: kairux::runtime::PointerId::PRIMARY,
             device: kairux::runtime::PointerDevice::Mouse,
             time_us: 0,
-            modifiers: Default::default(),            x,
+            modifiers: Default::default(),
+            x,
             y,
         })
         .unwrap();
@@ -594,7 +609,8 @@ fn pause_during_capture_releases_without_transfer() {
             pointer: kairux::runtime::PointerId::PRIMARY,
             device: kairux::runtime::PointerDevice::Mouse,
             time_us: 0,
-            modifiers: Default::default(),            x: 0,
+            modifiers: Default::default(),
+            x: 0,
             y,
         })
         .unwrap();

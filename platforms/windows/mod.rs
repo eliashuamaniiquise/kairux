@@ -218,11 +218,11 @@ const MAX_CLIPBOARD_UNITS: usize = 262_144;
 fn key_modifiers_snapshot() -> KeyModifiers {
     let down = |vk: i32| unsafe { GetKeyState(vk) } < 0;
     modifiers_from_states(
-        down(0x10), // VK_SHIFT
-        down(0x11), // VK_CONTROL
-        down(0x12), // VK_MENU
+        down(0x10),               // VK_SHIFT
+        down(0x11),               // VK_CONTROL
+        down(0x12),               // VK_MENU
         down(0x5b) || down(0x5c), // VK_LWIN / VK_RWIN
-        down(0xa5), // VK_RMENU: AltGr on international layouts
+        down(0xa5),               // VK_RMENU: AltGr on international layouts
     )
 }
 
@@ -314,7 +314,10 @@ impl Clipboard for WinClipboard {
             }
             let capacity = (GlobalSize(handle) / 2).min(MAX_CLIPBOARD_UNITS);
             let slice = std::slice::from_raw_parts(locked, capacity);
-            let end = slice.iter().position(|&unit| unit == 0).unwrap_or(slice.len());
+            let end = slice
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(slice.len());
             let text = String::from_utf16_lossy(&slice[..end]);
             GlobalUnlock(handle);
             CloseClipboard();

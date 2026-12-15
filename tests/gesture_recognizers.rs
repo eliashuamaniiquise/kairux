@@ -107,7 +107,9 @@ impl Application for DetectorApp {
                 .on_double_tap(double)
                 .on_long_press(long),
         );
-        Column::new().child(detector.child(zone()).build(ctx)).build()
+        Column::new()
+            .child(detector.child(zone()).build(ctx))
+            .build()
     }
 }
 
@@ -134,14 +136,18 @@ fn double_tap_defers_single_tap_then_fires_once() {
     let (x, y) = center(&rt, "Zone");
     down(&mut rt, 1, x, y, 1_000_000);
     up(&mut rt, 1, x, y, 1_100_000);
-    assert!(log.lock().unwrap().is_empty(), "single tap deferred: {log:?}");
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "single tap deferred: {log:?}"
+    );
     down(&mut rt, 1, x, y, 1_200_000);
     up(&mut rt, 1, x, y, 1_250_000);
     assert_eq!(*log.lock().unwrap(), vec!["double".to_string()]);
     // A third tap starts a fresh cycle and expires into a single tap.
     down(&mut rt, 1, x, y, 1_300_000);
     up(&mut rt, 1, x, y, 1_350_000);
-    rt.tick(Instant::now() + Duration::from_millis(400)).unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(400))
+        .unwrap();
     assert_eq!(
         *log.lock().unwrap(),
         vec!["double".to_string(), "tap".to_string()]
@@ -157,9 +163,14 @@ fn deferred_single_tap_expires_via_tick_deadline() {
     assert!(log.lock().unwrap().is_empty());
     let wait = rt.frame_wait(Instant::now()).expect("deadline advertised");
     assert!(wait <= Duration::from_millis(300), "wait {wait:?}");
-    rt.tick(Instant::now() + Duration::from_millis(400)).unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(400))
+        .unwrap();
     assert_eq!(*log.lock().unwrap(), vec!["tap".to_string()]);
-    assert_eq!(rt.frame_wait(Instant::now()), None, "idle again after expiry");
+    assert_eq!(
+        rt.frame_wait(Instant::now()),
+        None,
+        "idle again after expiry"
+    );
 }
 
 #[test]
@@ -182,23 +193,21 @@ fn tap_without_double_tap_has_no_latency() {
             let log = self.log.clone();
             GestureDetector::new()
                 .key(WidgetKey::new("rec", "tap-only"))
-                .on_tap(move |_event: &GestureEvent| {
-                    log.lock().unwrap().push("tap".into())
-                })
+                .on_tap(move |_event: &GestureEvent| log.lock().unwrap().push("tap".into()))
                 .child(zone())
                 .build(ctx)
         }
     }
     let log: Log = Arc::new(Mutex::new(Vec::new()));
-    let mut rt = Runtime::new(
-        config(),
-        TapOnlyApp { log: log.clone() },
-    )
-    .unwrap();
+    let mut rt = Runtime::new(config(), TapOnlyApp { log: log.clone() }).unwrap();
     let (x, y) = center(&rt, "Zone");
     down(&mut rt, 1, x, y, 1_000_000);
     up(&mut rt, 1, x, y, 1_100_000);
-    assert_eq!(*log.lock().unwrap(), vec!["tap".to_string()], "fires on release");
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["tap".to_string()],
+        "fires on release"
+    );
 }
 
 #[test]
@@ -209,8 +218,13 @@ fn second_tap_outside_tolerance_releases_deferred_single() {
     up(&mut rt, 1, x, y, 1_100_000);
     down(&mut rt, 1, x + 100, y, 1_200_000);
     up(&mut rt, 1, x + 100, y, 1_250_000);
-    assert_eq!(*log.lock().unwrap(), vec!["tap".to_string()], "first tap released");
-    rt.tick(Instant::now() + Duration::from_millis(400)).unwrap();
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["tap".to_string()],
+        "first tap released"
+    );
+    rt.tick(Instant::now() + Duration::from_millis(400))
+        .unwrap();
     assert_eq!(
         *log.lock().unwrap(),
         vec!["tap".to_string(), "tap".to_string()],
@@ -223,10 +237,15 @@ fn long_press_fires_at_deadline_and_suppresses_tap() {
     let (mut rt, log) = app(identity);
     let (x, y) = center(&rt, "Zone");
     down(&mut rt, 1, x, y, 1_000_000);
-    rt.tick(Instant::now() + Duration::from_millis(600)).unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(600))
+        .unwrap();
     assert_eq!(*log.lock().unwrap(), vec!["long".to_string()]);
     up(&mut rt, 1, x, y, 1_700_000);
-    assert_eq!(*log.lock().unwrap(), vec!["long".to_string()], "no tap after long press");
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["long".to_string()],
+        "no tap after long press"
+    );
 }
 
 #[test]
@@ -235,9 +254,13 @@ fn long_press_is_cancelled_by_movement_beyond_slop() {
     let (x, y) = center(&rt, "Zone");
     down(&mut rt, 1, x, y, 1_000_000);
     move_to(&mut rt, 1, x + 60, y, 1_050_000);
-    rt.tick(Instant::now() + Duration::from_millis(600)).unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(600))
+        .unwrap();
     up(&mut rt, 1, x + 60, y, 1_100_000);
-    assert!(log.lock().unwrap().is_empty(), "rejected long press and tap stay silent");
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "rejected long press and tap stay silent"
+    );
 }
 
 type PanLog = Arc<Mutex<Vec<(String, (f32, f32), (f32, f32), (f32, f32))>>>;
@@ -299,9 +322,9 @@ fn pan_reports_start_update_end_with_velocity() {
     // Least-squares over (0,0),(50ms,+30/+40),(150ms,+90/+40):
     // x slope is 600 px/s for the collinear x samples.
     assert!(
-        (550.0..=650.0).contains(&events[1].3 .0),
+        (550.0..=650.0).contains(&events[1].3.0),
         "velocity x estimate: {}",
-        events[1].3 .0
+        events[1].3.0
     );
     assert_eq!(events[2].0, "end");
 }
@@ -454,11 +477,7 @@ fn ui_macro_gesture_detector_compiles_and_fires() {
         }
     }
     let log: Log = Arc::new(Mutex::new(Vec::new()));
-    let mut rt = Runtime::new(
-        config(),
-        UiApp { log: log.clone() },
-    )
-    .unwrap();
+    let mut rt = Runtime::new(config(), UiApp { log: log.clone() }).unwrap();
     let (x, y) = center(&rt, "Zone");
     down(&mut rt, 1, x, y, 1_000_000);
     up(&mut rt, 1, x, y, 1_050_000);
@@ -532,7 +551,11 @@ fn regional_detector_rebuilds_and_unregisters_with_its_boundary() {
     down(&mut rt, 1, x, y, 1_000_000);
     up(&mut rt, 1, x, y, 1_050_000);
     assert_eq!(taps.load(Ordering::SeqCst), 1);
-    assert_eq!(rt.root_build_executions(), roots, "tap rebuilt regionally only");
+    assert_eq!(
+        rt.root_build_executions(),
+        roots,
+        "tap rebuilt regionally only"
+    );
     assert_eq!(execs.load(Ordering::SeqCst), 2);
     rt.render().unwrap();
     center(&rt, "Zone 1");
@@ -542,12 +565,20 @@ fn regional_detector_rebuilds_and_unregisters_with_its_boundary() {
     rt.render().unwrap();
     down(&mut rt, 1, x, y, 1_100_000);
     up(&mut rt, 1, x, y, 1_150_000);
-    assert_eq!(taps.load(Ordering::SeqCst), 1, "removed detector stays silent");
+    assert_eq!(
+        taps.load(Ordering::SeqCst),
+        1,
+        "removed detector stays silent"
+    );
 
     show.set(true);
     rt.flush().unwrap();
     let (x, y) = center(&rt, "Zone 0");
     down(&mut rt, 1, x, y, 1_200_000);
     up(&mut rt, 1, x, y, 1_250_000);
-    assert_eq!(taps.load(Ordering::SeqCst), 2, "reinserted detector fires again");
+    assert_eq!(
+        taps.load(Ordering::SeqCst),
+        2,
+        "reinserted detector fires again"
+    );
 }

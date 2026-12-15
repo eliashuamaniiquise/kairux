@@ -1,10 +1,10 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, PointerPhase, PointerSample, StatefulWidget};
+use super::style::DANGER_BACKGROUND;
 use super::style::{
     ComponentStyle, ControlState, DefaultTextFieldTemplate, ResolvedStyle, TextFieldParts,
     TextFieldTemplate, state_style,
 };
-use super::style::DANGER_BACKGROUND;
 use super::{Icon, IconGlyph, Text, Widget, WidgetKey};
 use crate::editing::{EditCommand, EditEvent, TextEditingController};
 use crate::{ButtonId, Color, Content, FontFamily, TextStyle, View};
@@ -586,19 +586,18 @@ impl TextField {
             state.touched = true;
         }
         state.was_focused = focused;
-        let (text, selection, cursor_offset, scroll_x, scroll_y, touched, validation_requested) =
-            {
-                let controller = &state.controller;
-                (
-                    controller.text().to_string(),
-                    (controller.selection().start(), controller.selection().end()),
-                    controller.cursor(),
-                    state.scroll_x,
-                    state.scroll_y,
-                    state.touched,
-                    state.validation_requested,
-                )
-            };
+        let (text, selection, cursor_offset, scroll_x, scroll_y, touched, validation_requested) = {
+            let controller = &state.controller;
+            (
+                controller.text().to_string(),
+                (controller.selection().start(), controller.selection().end()),
+                controller.cursor(),
+                state.scroll_x,
+                state.scroll_y,
+                state.touched,
+                state.validation_requested,
+            )
+        };
         ctx.register_focus(&key, self.enabled, Some(self.button_id));
         ctx.set_cursor(
             self.button_id,
@@ -613,9 +612,9 @@ impl TextField {
             ctx.register_value_action(value_key, move |state: &mut TextFieldState, call| {
                 use crate::widgets::{SemanticsActionCall, SemanticsValue};
                 match call {
-                    SemanticsActionCall::SetValue(SemanticsValue::Text(text)) => {
-                        state.controller.set_text(sanitize_for_mode(&text, multiline))
-                    }
+                    SemanticsActionCall::SetValue(SemanticsValue::Text(text)) => state
+                        .controller
+                        .set_text(sanitize_for_mode(&text, multiline)),
                     _ => false,
                 }
             });
@@ -626,7 +625,10 @@ impl TextField {
         // pixel; direct color/style setters are the
         // explicit layer on top of the themed layers.
         let styled = self.themed || self.theme_override.is_some() || !self.control_style.is_empty();
-        let theme = self.theme_override.clone().unwrap_or_else(|| ctx.theme().clone());
+        let theme = self
+            .theme_override
+            .clone()
+            .unwrap_or_else(|| ctx.theme().clone());
         // Label and supporting text sit on the page around
         // the field, so they resolve from the context theme
         // even when the field box itself is overridden.
@@ -642,7 +644,9 @@ impl TextField {
                 .background(theme.colors.elevated)
                 .content_color(theme.colors.on_surface)
                 .typography(theme.typography.body)
-                .padding(crate::widgets::logical_px(theme.tokens.component.input_padding))
+                .padding(crate::widgets::logical_px(
+                    theme.tokens.component.input_padding,
+                ))
                 .radius(crate::widgets::logical_px(theme.tokens.shape.small))
         } else {
             ComponentStyle::new()
@@ -782,7 +786,10 @@ impl TextField {
             selection_color,
             cursor_color,
             color: if self.enabled {
-                resolved.foreground_color().map(|c| c.rgb()).unwrap_or(self.text_color)
+                resolved
+                    .foreground_color()
+                    .map(|c| c.rgb())
+                    .unwrap_or(self.text_color)
             } else if styled {
                 theme.colors.on_surface_variant
             } else {
@@ -1036,7 +1043,10 @@ fn pointer_edit(
         PointerPhase::Cancel => {
             state.drag_anchor = None;
             if let Some((anchor, focus)) = state.drag_restore.take() {
-                changed |= state.controller.set_selection(anchor, focus).unwrap_or(false);
+                changed |= state
+                    .controller
+                    .set_selection(anchor, focus)
+                    .unwrap_or(false);
             }
         }
         // Hover transitions do not move cursor/selection.
@@ -1105,10 +1115,9 @@ fn apply_edit_event(
             (state.controller.insert_text(&cleaned), "inserted text")
         }
         EditEvent::Command(command) => match command {
-            EditCommand::Backspace => (
-                !readonly && state.controller.delete_backward(),
-                "backspace",
-            ),
+            EditCommand::Backspace => {
+                (!readonly && state.controller.delete_backward(), "backspace")
+            }
             // Multiline: a real line break. Single-line: the
             // command is a submit attempt (handled by the
             // caller through `validation_requested`; here it
@@ -1169,7 +1178,10 @@ fn apply_edit_event(
                     let focus = state.controller.cursor();
                     let target = state.controller.line_start_of(focus);
                     let anchor = state.controller.selection().anchor();
-                    state.controller.set_selection(anchor, target).unwrap_or(false)
+                    state
+                        .controller
+                        .set_selection(anchor, target)
+                        .unwrap_or(false)
                 } else {
                     state.controller.extend_selection_start()
                 };
@@ -1188,7 +1200,10 @@ fn apply_edit_event(
                     let focus = state.controller.cursor();
                     let target = state.controller.line_end_of(focus);
                     let anchor = state.controller.selection().anchor();
-                    state.controller.set_selection(anchor, target).unwrap_or(false)
+                    state
+                        .controller
+                        .set_selection(anchor, target)
+                        .unwrap_or(false)
                 } else {
                     state.controller.extend_selection_end()
                 };
@@ -1321,7 +1336,10 @@ mod tests {
     #[test]
     fn sync_mode_single_line_rewrites_text_and_keeps_selection() {
         let mut state = TextFieldState::new_enabled("ab\ncd".to_string(), true, false);
-        state.controller_mut().set_selection(1, 4).expect("selection");
+        state
+            .controller_mut()
+            .set_selection(1, 4)
+            .expect("selection");
         state.sync_mode(false);
         assert_eq!(state.controller().text(), "ab cd");
         // Character indexes preserved: anchor after 'a',

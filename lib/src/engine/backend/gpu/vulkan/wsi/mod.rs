@@ -56,7 +56,10 @@ pub(crate) fn query_caps(
             &lib.get_physical_device_surface_capabilities,
             "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
         )?;
-        check(get_caps(ctx.physical, surface, &mut caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?;
+        check(
+            get_caps(ctx.physical, surface, &mut caps),
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+        )?;
         Ok(caps)
     }
 }

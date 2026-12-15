@@ -4,8 +4,8 @@
 //! detector markers the compositor turns into hit areas.
 
 use super::{BuildContext, CtxWidget, Widget, WidgetKey};
-use crate::runtime::{PointerDevice, PointerId};
 use crate::View;
+use crate::runtime::{PointerDevice, PointerId};
 use std::time::Duration;
 
 /// Typed data delivered to gesture callbacks (M05.2).
@@ -239,10 +239,7 @@ impl GestureDetector {
         self
     }
 
-    pub fn on_rotation_end(
-        mut self,
-        callback: impl FnMut(&GestureEvent) + Send + 'static,
-    ) -> Self {
+    pub fn on_rotation_end(mut self, callback: impl FnMut(&GestureEvent) + Send + 'static) -> Self {
         self.on_rotation_end = Some(Box::new(callback));
         self
     }
@@ -284,8 +281,16 @@ impl GestureDetector {
         take_handler!(on_scale_start, GestureCallbackKind::ScaleStart, scale);
         take_handler!(on_scale_update, GestureCallbackKind::ScaleUpdate, scale);
         take_handler!(on_scale_end, GestureCallbackKind::ScaleEnd, scale);
-        take_handler!(on_rotation_start, GestureCallbackKind::RotationStart, rotation);
-        take_handler!(on_rotation_update, GestureCallbackKind::RotationUpdate, rotation);
+        take_handler!(
+            on_rotation_start,
+            GestureCallbackKind::RotationStart,
+            rotation
+        );
+        take_handler!(
+            on_rotation_update,
+            GestureCallbackKind::RotationUpdate,
+            rotation
+        );
         take_handler!(on_rotation_end, GestureCallbackKind::RotationEnd, rotation);
         take_handler!(on_cancel, GestureCallbackKind::Cancel, cancel);
         if handlers.is_empty() {

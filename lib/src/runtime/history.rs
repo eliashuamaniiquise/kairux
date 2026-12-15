@@ -165,8 +165,8 @@ impl FrameHistory {
             }
             (acc / (self.samples.len() - 1) as u128) as u64
         };
-        let mean_ns = (sorted.iter().map(|v| *v as u128).sum::<u128>()
-            / sorted.len() as u128) as u64;
+        let mean_ns =
+            (sorted.iter().map(|v| *v as u128).sum::<u128>() / sorted.len() as u128) as u64;
         let gpu_missing = self
             .samples
             .iter()
@@ -472,18 +472,26 @@ mod export_tests {
         // redacted to a generic label or absent, never the
         // raw GPU device name.
         assert!(
-            json.contains("\"device\":\"gpu-device\"")
-                || json.contains("\"device\":\"none\""),
+            json.contains("\"device\":\"gpu-device\"") || json.contains("\"device\":\"none\""),
             "device identity redacted in export: {json}"
         );
-        assert!(!json.contains("device_name"), "no device_name key in export");
+        assert!(
+            !json.contains("device_name"),
+            "no device_name key in export"
+        );
         // Scenario policy (M09.3): unsafe labels are replaced
         // by a digest token, never echoed raw; safe labels
         // pass through escaped.
-        assert!(json.contains("\"scenario\":\"redacted-"), "unsafe scenario redacted: {json}");
+        assert!(
+            json.contains("\"scenario\":\"redacted-"),
+            "unsafe scenario redacted: {json}"
+        );
         assert!(!json.contains("quoted"), "raw scenario text must not leak");
         let safe = runtime.export_profile_json("lab-1 ok");
-        assert!(safe.contains("\"scenario\":\"lab-1 ok\""), "safe label preserved: {safe}");
+        assert!(
+            safe.contains("\"scenario\":\"lab-1 ok\""),
+            "safe label preserved: {safe}"
+        );
         assert!(json.contains("\"samples\":[{"));
         let csv = runtime.export_profile_csv();
         assert!(csv.starts_with("frame_id,total_ns,"));
@@ -735,8 +743,14 @@ mod reconcile_tests {
         let new = SafeArea::new(col(&["a", "b"])).build();
         let mut stats = ReconStats::default();
         reconcile(&old, &new, &mut stats);
-        assert_eq!(stats.replaced, 1, "SafeArea subtree must be visited: {stats:?}");
-        assert_eq!(stats.visited, 2, "SafeArea child pair must be reconciled: {stats:?}");
+        assert_eq!(
+            stats.replaced, 1,
+            "SafeArea subtree must be visited: {stats:?}"
+        );
+        assert_eq!(
+            stats.visited, 2,
+            "SafeArea child pair must be reconciled: {stats:?}"
+        );
         assert_eq!(count_nodes(&new), 4, "SafeArea child nodes must count");
     }
 

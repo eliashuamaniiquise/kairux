@@ -484,7 +484,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         "{}/{} ({})",
                         d.animation_registry_total,
                         d.animation_registry_active,
-                        if d.scheduler_animation_active { "active" } else { "idle" }
+                        if d.scheduler_animation_active {
+                            "active"
+                        } else {
+                            "idle"
+                        }
                     ),
                 ))
                 .child(row(
@@ -506,11 +510,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 ))
                 .child(row(
                     "History mean / GPU samples missing",
-                    format!(
-                        "{} / {}",
-                        fmt_ms(d.history_mean_ms),
-                        d.history_gpu_missing
-                    ),
+                    format!("{} / {}", fmt_ms(d.history_mean_ms), d.history_gpu_missing),
                 ))
                 .child(row(
                     "GPU memory (held / peak)",

@@ -78,14 +78,10 @@ impl Application for TableApp {
                 true
             });
         }
-        ctx.bind_button(
-            FILTER_BUTTON,
-            sort_key.clone(),
-            |state: &mut SortState| {
-                state.filtered = true;
-                true
-            },
-        );
+        ctx.bind_button(FILTER_BUTTON, sort_key.clone(), |state: &mut SortState| {
+            state.filtered = true;
+            true
+        });
 
         let mut ordered: Vec<&(String, String, i64)> = self
             .rows

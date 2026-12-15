@@ -34,7 +34,11 @@ fn node<A: Application>(rt: &Runtime<A>, label: &str) -> SemanticsNode {
 fn node_prefix<A: Application>(rt: &Runtime<A>, prefix: &str) -> SemanticsNode {
     rt.semantics_tree()
         .iter()
-        .find(|n| n.label.as_deref().is_some_and(|label| label.starts_with(prefix)))
+        .find(|n| {
+            n.label
+                .as_deref()
+                .is_some_and(|label| label.starts_with(prefix))
+        })
         .unwrap_or_else(|| panic!("missing node with prefix {prefix}"))
         .clone()
 }
@@ -61,7 +65,8 @@ fn idle_runtime_reports_no_frame_wait_until_work_arrives() {
         "no permanent polling when idle"
     );
     let signal = Signal::new(kairux::AsyncValue::<u32>::Idle);
-    rt.tasks().spawn_into(&signal, |_token| Ok::<_, String>(1u32));
+    rt.tasks()
+        .spawn_into(&signal, |_token| Ok::<_, String>(1u32));
     let deadline = Instant::now() + Duration::from_secs(5);
     while rt.tasks().pending_count() == 0 {
         assert!(Instant::now() < deadline, "worker must publish");
@@ -348,10 +353,9 @@ impl Application for LoopbackApp {
 
     fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
         let region = ctx.retained("echo", |ctx| {
-            let result = ctx.signal::<kairux::AsyncValue<String>>(
-                &ctx.local_key("result"),
-                || kairux::AsyncValue::Idle,
-            );
+            let result = ctx.signal::<kairux::AsyncValue<String>>(&ctx.local_key("result"), || {
+                kairux::AsyncValue::Idle
+            });
             let tasks = ctx.tasks();
             let client = ctx.service::<EchoClient>().expect("service provided");
             let state = ctx.observe(&result);
@@ -396,7 +400,11 @@ fn loopback_service_round_trip_publishes_regionally() {
         std::thread::yield_now();
         rt.flush().unwrap();
     }
-    assert_eq!(rt.root_build_executions(), 1, "completion rebuilt regionally");
+    assert_eq!(
+        rt.root_build_executions(),
+        1,
+        "completion rebuilt regionally"
+    );
 }
 
 struct CycleApp {

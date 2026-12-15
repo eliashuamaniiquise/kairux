@@ -11,8 +11,8 @@ mod common;
 
 use kairux::widgets::{Custom, Widget};
 use kairux::{
-    BackendPreference, Brush, Color, CustomPaint, Frame, Paint, PaintSink, PaintStyle, Point,
-    Rect, Vector,
+    BackendPreference, Brush, Color, CustomPaint, Frame, Paint, PaintSink, PaintStyle, Point, Rect,
+    Vector,
 };
 
 const BG: Color = Color(244, 244, 248);
@@ -106,7 +106,11 @@ fn differing(a: &Frame, b: &Frame) -> (usize, u8) {
     for (pa, pb) in a.pixels().iter().zip(b.pixels().iter()) {
         if pa != pb {
             count += 1;
-            for d in [pa.0.abs_diff(pb.0), pa.1.abs_diff(pb.1), pa.2.abs_diff(pb.2)] {
+            for d in [
+                pa.0.abs_diff(pb.0),
+                pa.1.abs_diff(pb.1),
+                pa.2.abs_diff(pb.2),
+            ] {
                 max_delta = max_delta.max(d);
             }
         }
@@ -149,7 +153,13 @@ fn baked_translation_equals_translated_canvas() {
     let mut a = Frame::with_backend_preference(480, 800, BG, BackendPreference::Cpu).unwrap();
     a.render(&Custom::from_paint(Baked).build()).unwrap();
     // B: same rect under an integral canvas translation.
-    let b = render_scene(RectScene { tx: 37.0, ..Default::default() }, 1.0);
+    let b = render_scene(
+        RectScene {
+            tx: 37.0,
+            ..Default::default()
+        },
+        1.0,
+    );
     assert_eq!(differing(&a, &b), (0, 0), "A (identity) == B (translated)");
 }
 
@@ -197,7 +207,11 @@ fn negative_and_nested_translations_are_exact() {
         },
         1.0,
     );
-    assert_eq!(differing(&nested, &straight), (0, 0), "nested integral exact");
+    assert_eq!(
+        differing(&nested, &straight),
+        (0, 0),
+        "nested integral exact"
+    );
 }
 
 #[test]
@@ -250,7 +264,13 @@ fn gradient_and_radii_translations_are_exact() {
 
 #[test]
 fn fractional_density_translation_is_exact_in_logical_space() {
-    let b = render_scene(RectScene { tx: 37.0, ..Default::default() }, 1.25);
+    let b = render_scene(
+        RectScene {
+            tx: 37.0,
+            ..Default::default()
+        },
+        1.25,
+    );
     struct Baked;
     impl CustomPaint for Baked {
         fn measure(&self) -> (usize, usize) {
@@ -264,8 +284,7 @@ fn fractional_density_translation_is_exact_in_logical_space() {
             );
         }
     }
-    let mut a =
-        Frame::with_backend_preference(480, 800, BG, BackendPreference::Cpu).unwrap();
+    let mut a = Frame::with_backend_preference(480, 800, BG, BackendPreference::Cpu).unwrap();
     a.resize_with_density_f32(480, 800, 1.25).unwrap();
     a.render(&Custom::from_paint(Baked).build()).unwrap();
     assert_eq!(differing(&a, &b), (0, 0));
@@ -273,8 +292,20 @@ fn fractional_density_translation_is_exact_in_logical_space() {
 
 #[test]
 fn fractional_translation_keeps_general_path_geometry() {
-    let a = render_scene(RectScene { tx: 37.0, ..Default::default() }, 1.0);
-    let frac = render_scene(RectScene { tx: 37.5, ..Default::default() }, 1.0);
+    let a = render_scene(
+        RectScene {
+            tx: 37.0,
+            ..Default::default()
+        },
+        1.0,
+    );
+    let frac = render_scene(
+        RectScene {
+            tx: 37.5,
+            ..Default::default()
+        },
+        1.0,
+    );
     // Geometry must land half a pixel right of A (no rounding to
     // the fast path), with essentially the same coverage.
     let shift = centroid_x(&frac) - centroid_x(&a);
@@ -335,8 +366,7 @@ fn scaled_and_opaque_fallbacks_preserve_geometry() {
             );
         }
     }
-    let mut scaled =
-        Frame::with_backend_preference(480, 800, BG, BackendPreference::Cpu).unwrap();
+    let mut scaled = Frame::with_backend_preference(480, 800, BG, BackendPreference::Cpu).unwrap();
     scaled.render(&Custom::from_paint(Scaled).build()).unwrap();
     let base = render_scene(RectScene::default(), 1.0);
     let (cs, cb) = (coverage(&scaled), coverage(&base));

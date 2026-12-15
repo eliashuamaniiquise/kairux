@@ -35,10 +35,7 @@ impl fmt::Display for EditError {
             Self::NotCharBoundary { offset } => {
                 write!(f, "el offset {offset} no es una frontera UTF-8")
             }
-            Self::InvalidUtf16Offset {
-                offset,
-                len_utf16,
-            } => write!(
+            Self::InvalidUtf16Offset { offset, len_utf16 } => write!(
                 f,
                 "offset UTF-16 {offset} fuera de rango (longitud {len_utf16})"
             ),
@@ -134,7 +131,10 @@ pub enum EditEvent {
         before_utf16: usize,
         after_utf16: usize,
     },
-    ImeDeleteSurroundingCodePoints { before: usize, after: usize },
+    ImeDeleteSurroundingCodePoints {
+        before: usize,
+        after: usize,
+    },
 }
 
 /// Editor de texto por valores escalares Unicode.
@@ -209,9 +209,7 @@ impl TextEditingController {
 
     /// Texto actualmente en composición.
     pub fn composing_text(&self) -> Option<&str> {
-        self.composing
-            .as_ref()
-            .map(|r| &self.text[r.start..r.end])
+        self.composing.as_ref().map(|r| &self.text[r.start..r.end])
     }
 
     fn validate(&self, offset: usize) -> Result<(), EditError> {
@@ -434,7 +432,9 @@ impl TextEditingController {
     pub fn extend_selection_left(&mut self) -> bool {
         let focus = self.selection.focus();
         match prev_boundary(&self.text, focus) {
-            Some(prev) => self.set_selection(self.selection.anchor(), prev).unwrap_or(false),
+            Some(prev) => self
+                .set_selection(self.selection.anchor(), prev)
+                .unwrap_or(false),
             None => false,
         }
     }
@@ -446,7 +446,8 @@ impl TextEditingController {
             return false;
         }
         let next = next_boundary(&self.text, focus);
-        self.set_selection(self.selection.anchor(), next).unwrap_or(false)
+        self.set_selection(self.selection.anchor(), next)
+            .unwrap_or(false)
     }
 
     /// Extiende la selección hasta el inicio del buffer
@@ -541,7 +542,11 @@ impl TextEditingController {
     ) -> Result<bool, EditError> {
         let start = super::unicode::utf16_offset_to_utf8(&self.text, start_utf16)?;
         let end = super::unicode::utf16_offset_to_utf8(&self.text, end_utf16)?;
-        let (start, end) = if start <= end { (start, end) } else { (end, start) };
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
         let next = if start == end { None } else { Some(start..end) };
         let changed = self.composing != next;
         self.composing = next;
@@ -584,7 +589,8 @@ impl TextEditingController {
         if start == sel_start && end == sel_end {
             return false;
         }
-        let mut new = String::with_capacity(self.text.len() - (sel_start - start) - (end - sel_end));
+        let mut new =
+            String::with_capacity(self.text.len() - (sel_start - start) - (end - sel_end));
         new.push_str(&self.text[..start]);
         new.push_str(&self.text[sel_start..sel_end]);
         new.push_str(&self.text[end..]);
@@ -596,11 +602,7 @@ impl TextEditingController {
 
     /// Borra alrededor de la selección por code points (escalares),
     /// excluyendo la selección misma (semántica Android).
-    pub fn delete_surrounding_text_in_code_points(
-        &mut self,
-        before: usize,
-        after: usize,
-    ) -> bool {
+    pub fn delete_surrounding_text_in_code_points(&mut self, before: usize, after: usize) -> bool {
         let sel_start = self.selection.start();
         let sel_end = self.selection.end();
         let mut start = sel_start;
@@ -612,13 +614,16 @@ impl TextEditingController {
         }
         let mut end = sel_end;
         for _ in 0..after {
-            if end >= self.text.len() { break; }
+            if end >= self.text.len() {
+                break;
+            }
             end = next_scalar_boundary(&self.text, end);
         }
         if start == sel_start && end == sel_end {
             return false;
         }
-        let mut new = String::with_capacity(self.text.len() - (sel_start - start) - (end - sel_end));
+        let mut new =
+            String::with_capacity(self.text.len() - (sel_start - start) - (end - sel_end));
         new.push_str(&self.text[..start]);
         new.push_str(&self.text[sel_start..sel_end]);
         new.push_str(&self.text[end..]);
@@ -630,8 +635,10 @@ impl TextEditingController {
 
     /// Selección en unidades UTF-16.
     pub fn selection_utf16(&self) -> (usize, usize) {
-        let a = super::unicode::utf8_offset_to_utf16(&self.text, self.selection.anchor()).unwrap_or(0);
-        let f = super::unicode::utf8_offset_to_utf16(&self.text, self.selection.focus()).unwrap_or(0);
+        let a =
+            super::unicode::utf8_offset_to_utf16(&self.text, self.selection.anchor()).unwrap_or(0);
+        let f =
+            super::unicode::utf8_offset_to_utf16(&self.text, self.selection.focus()).unwrap_or(0);
         (a, f)
     }
 
@@ -677,7 +684,12 @@ fn next_boundary(text: &str, offset: usize) -> usize {
     super::unicode::next_grapheme_boundary(text, offset)
 }
 
-fn cursor_from_android_position(start: usize, new_end: usize, new_cursor_position: i32, text: &str) -> usize {
+fn cursor_from_android_position(
+    start: usize,
+    new_end: usize,
+    new_cursor_position: i32,
+    text: &str,
+) -> usize {
     // Android: if > 0, relative to the end of the text - 1 (1 => just after inserted text).
     // if <= 0, relative to the start of the text (0 => start, -1 => one UTF-16 unit before start).
     if new_cursor_position > 0 {
@@ -693,7 +705,9 @@ fn back_utf16_units(text: &str, from: usize, units: usize) -> usize {
     let mut pos = from.min(text.len());
     let mut remaining = units;
     while remaining > 0 {
-        let Some(prev) = prev_scalar_boundary(text, pos) else { break };
+        let Some(prev) = prev_scalar_boundary(text, pos) else {
+            break;
+        };
         let ch = text[prev..pos].chars().next().unwrap();
         let w = ch.len_utf16();
         if w > remaining {
@@ -710,7 +724,9 @@ fn forward_utf16_units(text: &str, from: usize, units: usize) -> usize {
     let mut pos = from.min(text.len());
     let mut remaining = units;
     while remaining > 0 {
-        if pos >= text.len() { break; }
+        if pos >= text.len() {
+            break;
+        }
         let next = next_scalar_boundary(text, pos);
         let ch = text[pos..next].chars().next().unwrap();
         let w = ch.len_utf16();
@@ -804,7 +820,6 @@ fn advance_utf16_units(text: &str, from: usize, units: usize) -> usize {
     forward_utf16_units(text, from, units)
 }
 
-
 fn prev_scalar_boundary(text: &str, offset: usize) -> Option<usize> {
     if offset == 0 {
         return None;
@@ -823,4 +838,3 @@ fn next_scalar_boundary(text: &str, offset: usize) -> usize {
         None => text.len(),
     }
 }
-

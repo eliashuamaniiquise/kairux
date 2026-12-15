@@ -74,7 +74,10 @@ impl Skeleton {
             let t = spec.curve.transform(controller.progress());
             (90.0 + 165.0 * t.clamp(0.0, 1.0)).round() as u8
         };
-        let mut block = SizedBox::new().height(self.height).rounded(self.radius).background(color);
+        let mut block = SizedBox::new()
+            .height(self.height)
+            .rounded(self.radius)
+            .background(color);
         if let Some(width) = self.width {
             block = block.width(width);
         }

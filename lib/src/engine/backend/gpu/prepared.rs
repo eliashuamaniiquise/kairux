@@ -6,11 +6,11 @@
 //! descriptor sets, gradient attribute packing and the
 //! unsupported-operation classifier shared with strict mode.
 
+use super::vulkan::ffi::*;
 use crate::Color;
 use crate::core::{ColorA, Paint, Premultiplied, Rect, Transform2D};
 use crate::engine::commands::DrawCommand;
 use crate::engine::surface::Clip;
-use super::vulkan::ffi::*;
 
 /// First unsupported operation in a scene, or None when
 /// the GPU backend can execute it all. Single source of
@@ -132,8 +132,9 @@ pub(crate) fn scene_unsupported_op_budget(
                     Some("BeginLayer")
                 } else {
                     let axis = effective_axis(&axis_stack);
-                    let (_, _, w, h) =
-                        super::composition::layer_bounds(*bounds, *options, axis, density, physical);
+                    let (_, _, w, h) = super::composition::layer_bounds(
+                        *bounds, *options, axis, density, physical,
+                    );
                     if (w as u64) * (h as u64) > super::composition::MAX_LAYER_PIXELS as u64 {
                         Some("BeginLayer")
                     } else {
@@ -405,7 +406,10 @@ pub(super) fn pack_vertical(top: Color, bottom: Color, opacity: u8) -> GradAttrs
 /// Returns None when the stop count exceeds the shader's
 /// fixed 8 (never truncated silently: the caller counts it
 /// as unsupported and strict mode rejects the scene).
-pub(super) fn pack_gradient(paint: &Paint, transform: crate::core::Transform2D) -> Option<GradAttrs> {
+pub(super) fn pack_gradient(
+    paint: &Paint,
+    transform: crate::core::Transform2D,
+) -> Option<GradAttrs> {
     use crate::core::Brush;
     // Blend mode is a record-time routing decision (rect
     // fast path requires SourceOver; advanced blends go
@@ -567,4 +571,3 @@ pub(super) fn color_to_f32(color: Color) -> [f32; 4] {
         1.0,
     ]
 }
-

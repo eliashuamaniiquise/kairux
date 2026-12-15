@@ -10,6 +10,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
+use common::{assert_golden, golden_path, write_frame_ppm};
 use kairux::app::Application;
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
@@ -17,10 +18,9 @@ use kairux::widgets::{
     BuildContext, Button, Column, Custom, Dialog, DialogAction, Text, WidgetKey, overlay_host,
 };
 use kairux::{
-    BackendPreference, Brush, Color, CustomPaint, FontFamily, Frame, Paint, PaintSink, Path,
-    Point, Rect, Vector, View, Widget,
+    BackendPreference, Brush, Color, CustomPaint, FontFamily, Frame, Paint, PaintSink, Path, Point,
+    Rect, Vector, View, Widget,
 };
-use common::{assert_golden, golden_path, write_frame_ppm};
 
 struct VectorScene;
 impl CustomPaint for VectorScene {
@@ -142,9 +142,7 @@ impl Application for OverlayGoldenApp {
         let viewport = ctx.viewport();
         let key = WidgetKey::new("golden-overlay", "state");
         let dialog_open = ctx
-            .state::<OverlayGoldenState>(&key, || OverlayGoldenState {
-                dialog_open: true,
-            })
+            .state::<OverlayGoldenState>(&key, || OverlayGoldenState { dialog_open: true })
             .dialog_open;
         let base = Column::new()
             .spacing(4)
@@ -152,16 +150,18 @@ impl Application for OverlayGoldenApp {
             .child(Button::new("Open").id(kairux::ButtonId(1)))
             .build();
         let views = if dialog_open {
-            vec![Dialog::new()
-                .title("Golden dialog")
-                .content(
-                    Text::new("Overlay body text.")
-                        .color(theme.colors.on_surface)
-                        .build(),
-                )
-                .actions(vec![DialogAction::new("OK", kairux::ButtonId(2))])
-                .themed_with(theme)
-                .overlay(ctx)]
+            vec![
+                Dialog::new()
+                    .title("Golden dialog")
+                    .content(
+                        Text::new("Overlay body text.")
+                            .color(theme.colors.on_surface)
+                            .build(),
+                    )
+                    .actions(vec![DialogAction::new("OK", kairux::ButtonId(2))])
+                    .themed_with(theme)
+                    .overlay(ctx),
+            ]
         } else {
             Vec::new()
         };

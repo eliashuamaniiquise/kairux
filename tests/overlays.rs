@@ -7,8 +7,9 @@ use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, Runtime};
 use kairux::widgets::{
-    AccessibilityRole, Alert, AlertSeverity, BuildContext, Button, CircularProgress, Column, ComponentVariant,
-    Dialog, DialogAction, IconGlyph, Skeleton, Text, Toast, WidgetKey, overlay_host,
+    AccessibilityRole, Alert, AlertSeverity, BuildContext, Button, CircularProgress, Column,
+    ComponentVariant, Dialog, DialogAction, IconGlyph, Skeleton, Text, Toast, WidgetKey,
+    overlay_host,
 };
 use kairux::{ButtonId, Color, Frame, SemanticsAction, View};
 
@@ -122,8 +123,7 @@ impl Application for OverlayApp {
                     )
                     .actions(vec![
                         DialogAction::new("Cancel", CANCEL_ID),
-                        DialogAction::new("Delete", DELETE_ID)
-                            .variant(ComponentVariant::Danger),
+                        DialogAction::new("Delete", DELETE_ID).variant(ComponentVariant::Danger),
                     ])
                     .themed_with(theme)
                     .overlay(ctx),
@@ -215,7 +215,10 @@ fn dialog_repositions_on_resize_and_actions_still_hit() {
         .find(|node| node.role == AccessibilityRole::Dialog)
         .expect("dialog node")
         .bounds;
-    assert!(portrait.2 <= 480.0, "panel fits portrait width: {portrait:?}");
+    assert!(
+        portrait.2 <= 480.0,
+        "panel fits portrait width: {portrait:?}"
+    );
 
     // Rotate to a short landscape viewport with the dialog open.
     rt.dispatch(Event::Resize {
@@ -232,7 +235,10 @@ fn dialog_repositions_on_resize_and_actions_still_hit() {
         .expect("dialog node after resize")
         .bounds;
     assert!(
-        landscape.0 >= 0.0 && landscape.1 >= 0.0 && landscape.0 + landscape.2 <= 840.0 && landscape.1 + landscape.3 <= 360.0,
+        landscape.0 >= 0.0
+            && landscape.1 >= 0.0
+            && landscape.0 + landscape.2 <= 840.0
+            && landscape.1 + landscape.3 <= 360.0,
         "panel repositioned inside landscape viewport: {landscape:?}"
     );
     // Hit areas are fresh: the action still activates at
@@ -302,14 +308,12 @@ impl Application for AnimApp {
             *state = !*state;
             true
         });
-        let mut column = Column::new()
-            .spacing(8)
-            .child(
-                Button::new("Toggle animations")
-                    .id(ButtonId(90))
-                    .variant_with_theme(theme, ComponentVariant::Secondary)
-                    .build_with_context(ctx),
-            );
+        let mut column = Column::new().spacing(8).child(
+            Button::new("Toggle animations")
+                .id(ButtonId(90))
+                .variant_with_theme(theme, ComponentVariant::Secondary)
+                .build_with_context(ctx),
+        );
         if shown {
             column = column
                 .child(
@@ -420,18 +424,17 @@ impl Application for ScaleApp {
             .child(Button::new("Open scale").id(SCALE_OPEN_ID))
             .build();
         let views = if open {
-            vec![OverlayView::new(
-                OverlayKind::Dialog,
-                SizedBox::new()
-                    .size(200, 100)
-                    .background(SCALE_RED)
-                    .build(),
-            )
-            .animated(
-                WidgetKey::new("overlay-scale", "anim"),
-                AnimationSpec::new(std::time::Duration::from_millis(1000), Curve::Linear),
-                SwitchTransition::Scale,
-            )]
+            vec![
+                OverlayView::new(
+                    OverlayKind::Dialog,
+                    SizedBox::new().size(200, 100).background(SCALE_RED).build(),
+                )
+                .animated(
+                    WidgetKey::new("overlay-scale", "anim"),
+                    AnimationSpec::new(std::time::Duration::from_millis(1000), Curve::Linear),
+                    SwitchTransition::Scale,
+                ),
+            ]
         } else {
             Vec::new()
         };
@@ -470,22 +473,36 @@ fn overlay_scale_transition_scales_about_center_with_fade() {
     // Mid-transition (~40%): scaled about the panel center
     // (factor ~0.91), so layout x=145 is painted away while
     // the center still shows the fading red.
-    runtime.tick(Instant::now() + Duration::from_millis(400)).unwrap();
+    runtime
+        .tick(Instant::now() + Duration::from_millis(400))
+        .unwrap();
     runtime.render().unwrap();
     let corner = scale_pixel(&runtime, 470, 790);
     let edge = scale_pixel(&runtime, 145, 400);
     let center = scale_pixel(&runtime, 240, 400);
     assert_eq!(edge, corner, "scaled-away edge shows only the barrier");
-    assert!(center.0 > corner.0 + 20, "center fades in over the barrier: {center:?} vs {corner:?}");
+    assert!(
+        center.0 > corner.0 + 20,
+        "center fades in over the barrier: {center:?} vs {corner:?}"
+    );
 
     // Completed: full panel at layout bounds, pure red.
-    runtime.tick(Instant::now() + Duration::from_millis(2_000)).unwrap();
+    runtime
+        .tick(Instant::now() + Duration::from_millis(2_000))
+        .unwrap();
     runtime.render().unwrap();
-    assert_eq!(scale_pixel(&runtime, 145, 400), SCALE_RED, "completed panel reaches layout edge");
+    assert_eq!(
+        scale_pixel(&runtime, 145, 400),
+        SCALE_RED,
+        "completed panel reaches layout edge"
+    );
     assert_eq!(scale_pixel(&runtime, 240, 400), SCALE_RED);
 
     // Reduced motion: the transition lands immediately.
-    assert!(runtime.frame_wait(Instant::now()).is_none(), "claims released at rest");
+    assert!(
+        runtime.frame_wait(Instant::now()).is_none(),
+        "claims released at rest"
+    );
 }
 
 #[test]
@@ -508,7 +525,9 @@ fn overlay_scale_respects_reduced_motion() {
     let (x, y, w, h) = open.bounds;
     assert!(runtime.pointer_down((x + w / 2.0) as usize, (y + h / 2.0) as usize));
     runtime.pointer_up((x + w / 2.0) as usize, (y + h / 2.0) as usize);
-    runtime.tick(Instant::now() + Duration::from_millis(16)).unwrap();
+    runtime
+        .tick(Instant::now() + Duration::from_millis(16))
+        .unwrap();
     runtime.render().unwrap();
     assert_eq!(
         scale_pixel(&runtime, 145, 400),

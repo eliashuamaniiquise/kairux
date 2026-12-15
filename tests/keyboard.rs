@@ -111,9 +111,17 @@ fn typing_stream_moves_deletes_and_replaces_selection() {
     command(&mut runtime, EditCommand::MoveLeft);
     command(&mut runtime, EditCommand::MoveLeft);
     command(&mut runtime, EditCommand::Backspace);
-    assert_eq!(text_of(&runtime, "a"), "Holáé", "borra un escalar (la 'a'), no un byte");
+    assert_eq!(
+        text_of(&runtime, "a"),
+        "Holáé",
+        "borra un escalar (la 'a'), no un byte"
+    );
     command(&mut runtime, EditCommand::Delete);
-    assert_eq!(text_of(&runtime, "a"), "Holé", "Delete borra el escalar siguiente (á)");
+    assert_eq!(
+        text_of(&runtime, "a"),
+        "Holé",
+        "Delete borra el escalar siguiente (á)"
+    );
 
     // Shift+→ ×2 y escribir sustituye la selección.
     command(&mut runtime, EditCommand::MoveStart);
@@ -141,7 +149,10 @@ fn shift_home_end_extend_and_delete() {
         .widget_state::<TextFieldState>(&key("a"))
         .map(|s| s.controller().selected_text().to_string())
         .unwrap_or_default();
-    assert_eq!(selected, "Canción", "Shift+Home desde el final selecciona todo");
+    assert_eq!(
+        selected, "Canción",
+        "Shift+Home desde el final selecciona todo"
+    );
     command(&mut runtime, EditCommand::Backspace);
     assert_eq!(text_of(&runtime, "a"), "");
 
@@ -149,7 +160,11 @@ fn shift_home_end_extend_and_delete() {
     command(&mut runtime, EditCommand::MoveStart);
     command(&mut runtime, EditCommand::ExtendSelectionEnd);
     command(&mut runtime, EditCommand::Delete);
-    assert_eq!(text_of(&runtime, "a"), "", "Shift+End + Delete vacía el campo");
+    assert_eq!(
+        text_of(&runtime, "a"),
+        "",
+        "Shift+End + Delete vacía el campo"
+    );
 }
 
 #[test]
@@ -163,14 +178,22 @@ fn tab_skips_disabled_and_stops_at_last_escape_clears() {
     command(&mut runtime, EditCommand::MoveEnd);
     type_text(&mut runtime, "!");
     assert_eq!(text_of(&runtime, "b"), "B!");
-    assert_eq!(text_of(&runtime, "a"), "", "la escritura va solo al destino enfocado");
+    assert_eq!(
+        text_of(&runtime, "a"),
+        "",
+        "la escritura va solo al destino enfocado"
+    );
 
     // Siguiente: salta el deshabilitado y llega al de solo lectura.
     runtime.dispatch(Event::FocusNext).unwrap();
     runtime.render().unwrap();
     assert_eq!(runtime.focused_widget(), Some(&key("ro")));
     type_text(&mut runtime, "x");
-    assert_eq!(text_of(&runtime, "ro"), "Solo", "solo lectura rechaza la inserción");
+    assert_eq!(
+        text_of(&runtime, "ro"),
+        "Solo",
+        "solo lectura rechaza la inserción"
+    );
     command(&mut runtime, EditCommand::MoveStart);
 
     // Último destino: sin circular (política 8.7.1 conservada).
@@ -187,9 +210,7 @@ fn tab_skips_disabled_and_stops_at_last_escape_clears() {
     runtime.dispatch(Event::FocusCleared).unwrap();
     runtime.render().unwrap();
     assert_eq!(runtime.focused_widget(), None);
-    let outcome = runtime
-        .dispatch(Event::TextInput("z".to_string()))
-        .unwrap();
+    let outcome = runtime.dispatch(Event::TextInput("z".to_string())).unwrap();
     assert_eq!(outcome, kairux::runtime::EventOutcome::default());
     assert_eq!(text_of(&runtime, "b"), "B!");
 }
@@ -213,9 +234,7 @@ fn keyboard_input_requires_window_focus_and_active_runtime() {
 
     // Suspendido: sin edición; el foco lógico se conserva.
     runtime.pause().unwrap();
-    runtime
-        .dispatch(Event::TextInput("b".to_string()))
-        .unwrap();
+    runtime.dispatch(Event::TextInput("b".to_string())).unwrap();
     assert_eq!(text_of(&runtime, "a"), "a");
     assert_eq!(runtime.focused_widget(), Some(&key("a")));
     runtime.resume().unwrap();

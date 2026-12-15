@@ -105,11 +105,7 @@ impl<'a> Cursor<'a> {
         let Some(name) = self.trees.get(at).and_then(ident_str) else {
             return false;
         };
-        is_snake(&name)
-            && self
-                .trees
-                .get(at + 1)
-                .is_some_and(is_single_colon)
+        is_snake(&name) && self.trees.get(at + 1).is_some_and(is_single_colon)
     }
 
     /// Component-node start: a path (ident ('::' ident)*)
@@ -186,8 +182,8 @@ fn parse_component(cur: &mut Cursor) -> PResult<Node> {
         .bump()
         .ok_or_else(|| err("expected a component name", cur.end_span()))?;
     let mut path = vec![first.clone()];
-    let mut name = ident_str(first)
-        .ok_or_else(|| err("expected a component name", span_of(first)))?;
+    let mut name =
+        ident_str(first).ok_or_else(|| err("expected a component name", span_of(first)))?;
     loop {
         let is_colon_colon = is_punct(cur.peek_at(0).unwrap_or(&dummy()), ':')
             && cur.peek_at(1).is_some_and(|t| is_punct(t, ':'));
@@ -451,7 +447,10 @@ fn collect_until_block(cur: &mut Cursor) -> PResult<(Vec<TokenTree>, TokenStream
     }
     Err(err(
         "expected a `{ ... }` block",
-        cur.trees.last().map(span_of).unwrap_or_else(Span::call_site),
+        cur.trees
+            .last()
+            .map(span_of)
+            .unwrap_or_else(Span::call_site),
     ))
 }
 
@@ -513,7 +512,7 @@ fn parse_for(cur: &mut Cursor) -> PResult<Child> {
                 return Err(err(
                     "expected `in` in for loop",
                     cur.trees.last().map(span_of).unwrap_or(span),
-                ))
+                ));
             }
             Some(tt) if ident_str(tt).as_deref() == Some("in") => {
                 cur.bump();

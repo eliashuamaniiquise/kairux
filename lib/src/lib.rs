@@ -7,19 +7,16 @@ extern crate self as kairux;
 pub mod app;
 pub mod core;
 pub mod engine;
-pub mod runtime;
 pub mod live_layout;
-
+pub mod runtime;
 
 mod state;
 
-
-pub mod material;
-pub mod typography;
 pub mod editing;
 pub mod gallery;
+pub mod material;
+pub mod typography;
 pub mod widgets;
-
 
 #[cfg(target_os = "linux")]
 #[path = "../../platforms/linux/mod.rs"]
@@ -42,26 +39,24 @@ pub(crate) mod windows_input;
 
 pub use app::launch as run_app;
 pub use app::{App, AppError};
-/// The `ui!` declarative syntax compiler (Phase M02,
-/// std-only proc-macro in `kairux-macros`). Also available
-/// through the prelude.
-pub use kairux_macros::ui;
-pub use core::{
-    BlendMode, BoxConstraints, Bounds, Brush, ButtonId, Color, ColorA, CrossAxisAlignment,
-    CustomPaint, EdgePadding,
-    FillRule, GradientStop, HorizontalAlignment, ImageFilter, Insets, LayerOptions, Length,
-    MainAxisAlignment, OpacityMask, OverflowPolicy, Paint, PaintSink, PaintStyle,
-    Path, Point, Premultiplied, Rect, ScrollDirection, ScrollId, ScrollPhysics, Size, StrokeCap,
-    StrokeJoin, Transform2D, TransformOrigin, Vector,
-    VerticalAlignment, View, button, column, horizontal_scroll, row, row_or_column,
-    scroll_view, transform_view, vertical_scroll,
-};
 pub(crate) use core::{Axis, Content, Flow};
+pub use core::{
+    BlendMode, Bounds, BoxConstraints, Brush, ButtonId, Color, ColorA, CrossAxisAlignment,
+    CustomPaint, EdgePadding, FillRule, GradientStop, HorizontalAlignment, ImageFilter, Insets,
+    LayerOptions, Length, MainAxisAlignment, OpacityMask, OverflowPolicy, Paint, PaintSink,
+    PaintStyle, Path, Point, Premultiplied, Rect, ScrollDirection, ScrollId, ScrollPhysics, Size,
+    StrokeCap, StrokeJoin, Transform2D, TransformOrigin, Vector, VerticalAlignment, View, button,
+    column, horizontal_scroll, row, row_or_column, scroll_view, transform_view, vertical_scroll,
+};
 pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{
     BackendPreference, Frame, FrameStats, GpuInfo, LayoutDebugConfig, NativeSurface, OverflowAxis,
     OverflowReport, PresentMode, VectorRasterMode,
 };
+/// The `ui!` declarative syntax compiler (Phase M02,
+/// std-only proc-macro in `kairux-macros`). Also available
+/// through the prelude.
+pub use kairux_macros::ui;
 pub use material::MaterialTheme;
 /// The design-system theme type. Today this is
 /// `MaterialTheme` (the only implemented system); the
@@ -72,48 +67,37 @@ pub use runtime::{
     AppConfig, Application, AsyncValue, CancellationToken, CursorKind, KeyChord, KeyCode,
     KeyModifiers, PointerDevice, Runtime, ServiceRegistry, TaskHandle, TaskHub,
 };
-pub use widgets::{
-    Align, AnimStatus, Icon, IconButton, IconGlyph, Surface, SurfaceTone, AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
-    AnimatedSwitcher, AnimatedTranslation, AnimationController, AnimationSpec, AppBar, Avatar,
-    Badge, Breakpoints, BuildContext, Button, ButtonParts, ButtonTemplate,
-    Card, CardTemplate, Center, Checkbox, CheckboxTemplate, Chip, Column, ComponentStyle,
-    ComponentVariant,
-    Computed, ConstrainedBox, Container, ControlState, CounterState, CounterWidget, CtxWidget,
-    Curve,
-    DANGER_BACKGROUND,
-    DANGER_CONTENT, DefaultButtonTemplate, DefaultCardTemplate, DefaultListTileTemplate,
-    DefaultTextFieldTemplate, DefaultToggleTemplate, Divider, ExpandableTile, Expanded, Flexible,
-    FlexibleFit,
-    Alert, AlertSeverity, CircularProgress, DataColumn, DataTable, DataTableState, EmptyState,
-    LinearProgressIndicator, ListTile, Skeleton, ListTileParts, ListTileTemplate, LayoutBuilder, NavKind,
-    NavTransition,
-    Navigator, Orientation, Positioned,
-    AccessibilityRole, OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, Padding,
-    Repeat, SafeArea, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId, SemanticsNode,
-    SemanticsValue, Stack, Tooltip,
-    RadioGroup, RadioState, ResolvedStyle, Row, SelectableChip, Signal, SignalSource, SizeClass,
-    SizedBox, Slider, SliderState, Spacer,
-    StackedButtonTemplate, StateRetention, StatefulWidget, StateError, Subscription, Switch,
-    SwitchTemplate, SwitchTransition,
-    Dialog, DialogAction, SearchField, SegmentedControl, SegmentedOption, SegmentedState,
-    Select, SelectOption, SortDirection, Toast,
-    SelectState, Text, TextField, TextFieldParts,
-    TextFieldState, TextFieldTemplate,
-    FormValidator, ValidationTiming, max_length_validator, min_length_validator,
-    required_validator, sanitize, sanitize_for_mode, sanitize_multiline,
-    DiagnosticsInfo, InspectorConstraints, InspectorNode, InspectorSnapshot, InspectorTransform,
-    RegionCount, RuntimeSnapshot, ScopeCount,
-    StateStore,
-    ToggleParts,
-    VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget, WidgetKey, Wrap,
-    Tween, Interpolate, WindowInsets, component_gallery, overlay_host, overlay_host_animated,
-    pick, pick_size_class, resolve_control_style, state_style, token_style, transition_pair,
-    variant_style,
-};
-pub use widgets::Transition;
 pub use state::State;
 pub use typography::{
     FontFamily, FontStyle, FontWeight, FontWidth, TextAlign, TextStyle, TextWrap,
+};
+pub use widgets::Transition;
+pub use widgets::{
+    AccessibilityRole, Alert, AlertSeverity, Align, AnimStatus, AnimatedContainer, AnimatedOpacity,
+    AnimatedPadding, AnimatedSize, AnimatedSwitcher, AnimatedTranslation, AnimationController,
+    AnimationSpec, AppBar, Avatar, Badge, Breakpoints, BuildContext, Button, ButtonParts,
+    ButtonTemplate, Card, CardTemplate, Center, Checkbox, CheckboxTemplate, Chip, CircularProgress,
+    Column, ComponentStyle, ComponentVariant, Computed, ConstrainedBox, Container, ControlState,
+    CounterState, CounterWidget, CtxWidget, Curve, DANGER_BACKGROUND, DANGER_CONTENT, DataColumn,
+    DataTable, DataTableState, DefaultButtonTemplate, DefaultCardTemplate, DefaultListTileTemplate,
+    DefaultTextFieldTemplate, DefaultToggleTemplate, DiagnosticsInfo, Dialog, DialogAction,
+    Divider, EmptyState, ExpandableTile, Expanded, Flexible, FlexibleFit, FormValidator, Icon,
+    IconButton, IconGlyph, InspectorConstraints, InspectorNode, InspectorSnapshot,
+    InspectorTransform, Interpolate, LayoutBuilder, LinearProgressIndicator, ListTile,
+    ListTileParts, ListTileTemplate, NavKind, NavTransition, Navigator, Orientation, OverlayEntry,
+    OverlayId, OverlayKind, OverlayStack, OverlayView, Padding, Positioned, RadioGroup, RadioState,
+    RegionCount, Repeat, ResolvedStyle, Row, RuntimeSnapshot, SafeArea, ScopeCount, SearchField,
+    SegmentedControl, SegmentedOption, SegmentedState, Select, SelectOption, SelectState,
+    SelectableChip, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId, SemanticsNode,
+    SemanticsValue, Signal, SignalSource, SizeClass, SizedBox, Skeleton, Slider, SliderState,
+    SortDirection, Spacer, Stack, StackedButtonTemplate, StateError, StateRetention, StateStore,
+    StatefulWidget, Subscription, Surface, SurfaceTone, Switch, SwitchTemplate, SwitchTransition,
+    Text, TextField, TextFieldParts, TextFieldState, TextFieldTemplate, Toast, ToggleParts,
+    Tooltip, Tween, ValidationTiming, VerticalScroll, ViewportInfo, VirtualList, VirtualListState,
+    Widget, WidgetKey, WindowInsets, Wrap, component_gallery, max_length_validator,
+    min_length_validator, overlay_host, overlay_host_animated, pick, pick_size_class,
+    required_validator, resolve_control_style, sanitize, sanitize_for_mode, sanitize_multiline,
+    state_style, token_style, transition_pair, variant_style,
 };
 
 /// Curated application surface (Phase M01, §3): everything
@@ -121,27 +105,27 @@ pub use typography::{
 /// Advanced/extensibility APIs stay in their `kairux::*`
 /// modules; diagnostics stay in [`debug`].
 pub mod prelude {
+    pub use crate::BackendPreference;
+    pub use crate::Theme;
     pub use crate::app::{App, AppError};
     pub use crate::core::{BoxConstraints, EdgePadding, Insets, Length, OverflowPolicy};
     pub use crate::material::{MaterialApp, MaterialTheme, Scaffold};
-    pub use crate::Theme;
     pub use crate::runtime::{
         AppConfig, Application, CursorKind, KeyChord, KeyCode, KeyModifiers, PointerDevice,
         PointerId, Runtime,
     };
-    pub use crate::BackendPreference;
-    pub use crate::ui;
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
+    pub use crate::ui;
     pub use crate::widgets::{
-        Align, Breakpoints, BuildContext, Button, Card, Center, Column, Computed, Container,
-        GestureDetector, GestureEvent, ScrollBar, ScrollController, ScrollMetrics, ScrollView,
-        ConstrainedBox, CtxWidget, Expanded, Flexible, LayoutBuilder, Orientation, Padding,
-        Positioned, Row, SafeArea, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription,
+        Align, Breakpoints, BuildContext, Button, Card, Center, Column, Computed, ConstrainedBox,
+        Container, CtxWidget, Expanded, Flexible, GestureDetector, GestureEvent, LayoutBuilder,
+        Orientation, Padding, Positioned, Row, SafeArea, ScrollBar, ScrollController,
+        ScrollMetrics, ScrollView, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription,
         Text, Transform, VerticalScroll, ViewportInfo, Widget, WindowInsets, Wrap,
     };
     pub use crate::{
-        ButtonId, Color, ColorA, ScrollDirection, ScrollId, ScrollPhysics, SizeClass, TransformOrigin, View,
-        WidgetKey,
+        ButtonId, Color, ColorA, ScrollDirection, ScrollId, ScrollPhysics, SizeClass,
+        TransformOrigin, View, WidgetKey,
     };
 }
 
@@ -150,9 +134,9 @@ pub mod prelude {
 /// re-exports — implementations stay in `widgets`/`core`.
 pub mod ui {
     pub use crate::widgets::{
-        Align, Button, Card, Center, Column, Container, ConstrainedBox, CtxWidget, Expanded,
-        Flexible, LayoutBuilder, Padding, Positioned, Row, SafeArea, SizedBox, Spacer, Stack,
-        Text, Transform, VerticalScroll, Widget, Wrap,
+        Align, Button, Card, Center, Column, ConstrainedBox, Container, CtxWidget, Expanded,
+        Flexible, LayoutBuilder, Padding, Positioned, Row, SafeArea, SizedBox, Spacer, Stack, Text,
+        Transform, VerticalScroll, Widget, Wrap,
     };
     pub use crate::{ButtonId, Color, ColorA, ScrollId, View, WidgetKey};
 }
@@ -174,17 +158,17 @@ pub mod layout {
 /// system, Material; `Theme` is its alias. Generic theme
 /// traits and additional systems are M07 work.
 pub mod theme {
+    pub use crate::Theme;
     pub use crate::material::{
         ColorScheme, ComponentTokens, DesignTokens, ElevationTokens, MaterialApp, MaterialTheme,
         MotionTokens, OpacityTokens, Scaffold, ShapeTokens, SpacingScale, Typography,
     };
-    pub use crate::Theme;
 }
 
 /// Reactive state and build context (Phase M01 facade).
 pub mod reactive {
     pub use crate::widgets::{
-        BuildContext, Computed, CtxWidget, Signal, SignalSource, StatefulWidget, StateStore,
+        BuildContext, Computed, CtxWidget, Signal, SignalSource, StateStore, StatefulWidget,
         Subscription, Widget, WidgetKey,
     };
 }
@@ -251,9 +235,5 @@ pub fn text(value: impl Into<String>, color: Color) -> View {
 /// Una escala de cero equivale a uno. El tamaño físico se aplica
 /// una sola vez en el layout, según la densidad del frame.
 pub fn text_scaled(value: impl Into<String>, color: Color, scale: usize) -> View {
-    typography(
-        value,
-        TextStyle::new(14.0 * scale.max(1) as f32),
-        color,
-    )
+    typography(value, TextStyle::new(14.0 * scale.max(1) as f32), color)
 }

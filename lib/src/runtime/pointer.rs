@@ -51,7 +51,10 @@ impl<A: Application> Runtime<A> {
     /// the old and Enter on the new control. A rebuild runs
     /// only on an actual target change — steady movement
     /// inside one control never invalidates.
-    pub(super) fn set_hover_target(&mut self, target: Option<ButtonId>) -> io::Result<EventOutcome> {
+    pub(super) fn set_hover_target(
+        &mut self,
+        target: Option<ButtonId>,
+    ) -> io::Result<EventOutcome> {
         if target == self.hovered_button {
             return Ok(EventOutcome::default());
         }
@@ -130,9 +133,7 @@ impl<A: Application> Runtime<A> {
     /// and rebuild semantics to a pointer click.
     fn activate_button(&mut self, id: ButtonId) -> io::Result<EventOutcome> {
         let (changed, routed_to_app) = self.invoke_click(id);
-        if routed_to_app
-            && let Some(command) = self.application.take_focus_command()
-        {
+        if routed_to_app && let Some(command) = self.application.take_focus_command() {
             match self.execute_focus_command(command) {
                 Ok(true) => {
                     let rebuilt = self.rebuild_after_click();
@@ -322,8 +323,7 @@ impl<A: Application> Runtime<A> {
                 && !chord.modifiers.meta
                 && !chord.modifiers.alt_gr
                 && let Some(action) = clipboard_action
-                && let Some(clipboard) =
-                    self.services.get::<crate::editing::ClipboardService>()
+                && let Some(clipboard) = self.services.get::<crate::editing::ClipboardService>()
             {
                 return match action {
                     ClipboardAction::Copy => {
@@ -441,7 +441,10 @@ impl<A: Application> Runtime<A> {
                     return false;
                 };
                 if self.store.managed_event(button_id)
-                    && !self.bindings.iter().any(|binding| binding.id() == button_id)
+                    && !self
+                        .bindings
+                        .iter()
+                        .any(|binding| binding.id() == button_id)
                 {
                     return false;
                 }
@@ -558,7 +561,10 @@ impl<A: Application> Runtime<A> {
 
     /// Routes edits to the focused text destination in an active runtime with
     /// window focus. Missing targets or bindings produce the default outcome.
-    pub(super) fn dispatch_edit(&mut self, event: crate::editing::EditEvent) -> io::Result<EventOutcome> {
+    pub(super) fn dispatch_edit(
+        &mut self,
+        event: crate::editing::EditEvent,
+    ) -> io::Result<EventOutcome> {
         if !self.focus.window_focused() {
             return Ok(EventOutcome::default());
         }
@@ -890,8 +896,7 @@ impl<A: Application> Runtime<A> {
         if self.sequences.len() >= gesture::MAX_ACTIVE_CONTACTS {
             return (false, false);
         }
-        let is_primary =
-            !self.sequences.values().any(|sequence| sequence.is_primary);
+        let is_primary = !self.sequences.values().any(|sequence| sequence.is_primary);
         let pressed_button = self.frame.button_at(x, y);
         let has_binding = pressed_button.is_some_and(|id| {
             self.pointer_bindings
@@ -945,7 +950,10 @@ impl<A: Application> Runtime<A> {
                 )));
             }
             if kinds.pan {
-                participants.push(Box::new(gesture::PanRecognizer::new(key.clone(), incarnation)));
+                participants.push(Box::new(gesture::PanRecognizer::new(
+                    key.clone(),
+                    incarnation,
+                )));
             }
             if kinds.drag {
                 participants.push(Box::new(gesture::DetectorDragRecognizer::new(
@@ -993,13 +1001,8 @@ impl<A: Application> Runtime<A> {
         );
         // Collective formation (ADR-017): a second pending contact
         // sharing a scale/rotation detector rejects both arenas.
-        if !is_primary
-            && let Some((other, detector_key)) = self.find_collective_partner(pointer)
-        {
-            let positions = [
-                self.sequences[&other].last,
-                self.sequences[&pointer].last,
-            ];
+        if !is_primary && let Some((other, detector_key)) = self.find_collective_partner(pointer) {
+            let positions = [self.sequences[&other].last, self.sequences[&pointer].last];
             let (span, angle) = gesture::span_and_angle(
                 (positions[0].0 as f64, positions[0].1 as f64),
                 (positions[1].0 as f64, positions[1].1 as f64),
@@ -1185,18 +1188,19 @@ impl<A: Application> Runtime<A> {
                         kind @ (gesture::RecognizerKind::VerticalScroll
                         | gesture::RecognizerKind::HorizontalScroll) => {
                             if first {
-                                Action::ScrollFirst(if kind == gesture::RecognizerKind::HorizontalScroll {
-                                    crate::core::ScrollDirection::Horizontal
-                                } else {
-                                    crate::core::ScrollDirection::Vertical
-                                })
+                                Action::ScrollFirst(
+                                    if kind == gesture::RecognizerKind::HorizontalScroll {
+                                        crate::core::ScrollDirection::Horizontal
+                                    } else {
+                                        crate::core::ScrollDirection::Vertical
+                                    },
+                                )
                             } else {
                                 Action::ScrollDelta((dx, dy))
                             }
                         }
                         gesture::RecognizerKind::AxisDrag => Action::Drag,
-                        gesture::RecognizerKind::DetectorDrag
-                        | gesture::RecognizerKind::Pan => {
+                        gesture::RecognizerKind::DetectorDrag | gesture::RecognizerKind::Pan => {
                             match sequence.arena.detector_at(index) {
                                 Some(detector) => Action::DetectorFire {
                                     detector,
@@ -1248,8 +1252,12 @@ impl<A: Application> Runtime<A> {
                 // Finger-follow sign: dragging up (dy < 0) increases
                 // the offset, exactly like the pre-arena Android
                 // translator's negated delta.
-                let (changed, rebuilt, first_moved) =
-                    self.apply_scroll_at(start.0, start.1, dx.saturating_neg() as f32, dy.saturating_neg() as f32);
+                let (changed, rebuilt, first_moved) = self.apply_scroll_at(
+                    start.0,
+                    start.1,
+                    dx.saturating_neg() as f32,
+                    dy.saturating_neg() as f32,
+                );
                 if let Some(target) = first_moved
                     && let Some(sequence) = self.sequences.get_mut(&pointer)
                     && sequence.scroll_target.is_none()
@@ -1288,16 +1296,19 @@ impl<A: Application> Runtime<A> {
                     1,
                 );
                 let callback_kind = match (kind, first) {
-                    (gesture::RecognizerKind::DetectorDrag, true) => {
-                        GestureCallbackKind::DragStart
-                    }
+                    (gesture::RecognizerKind::DetectorDrag, true) => GestureCallbackKind::DragStart,
                     (gesture::RecognizerKind::DetectorDrag, false) => {
                         GestureCallbackKind::DragUpdate
                     }
                     (_, true) => GestureCallbackKind::PanStart,
                     (_, false) => GestureCallbackKind::PanUpdate,
                 };
-                self.fire_gesture_callback_incarnation(&detector, incarnation, callback_kind, &event);
+                self.fire_gesture_callback_incarnation(
+                    &detector,
+                    incarnation,
+                    callback_kind,
+                    &event,
+                );
                 let (render, rebuilt) = self.after_gesture_callbacks();
                 (render, rebuilt)
             }
@@ -1317,9 +1328,7 @@ impl<A: Application> Runtime<A> {
                     }
                 }
                 // A failed second tap releases the deferred single tap.
-                if is_primary
-                    && self.fire_deferred_single_tap_if_matches(&detectors)
-                {
+                if is_primary && self.fire_deferred_single_tap_if_matches(&detectors) {
                     let (callback_render, tap_rebuilt) = self.after_gesture_callbacks();
                     return (render || callback_render, rebuilt || tap_rebuilt);
                 }
@@ -1452,8 +1461,7 @@ impl<A: Application> Runtime<A> {
         }
         match sequence.arena.winner_kind() {
             Some(
-                gesture::RecognizerKind::VerticalScroll
-                | gesture::RecognizerKind::HorizontalScroll,
+                gesture::RecognizerKind::VerticalScroll | gesture::RecognizerKind::HorizontalScroll,
             ) => {
                 self.capture_session = None;
                 let was_pressed = self.frame.pressed_button().is_some();
@@ -1472,10 +1480,7 @@ impl<A: Application> Runtime<A> {
                 (was_pressed, false)
             }
             Some(gesture::RecognizerKind::AxisDrag) => self.pointer_up_captured(x, y),
-            Some(
-                kind @ (gesture::RecognizerKind::DetectorDrag
-                | gesture::RecognizerKind::Pan),
-            ) => {
+            Some(kind @ (gesture::RecognizerKind::DetectorDrag | gesture::RecognizerKind::Pan)) => {
                 let winner = sequence.arena.winner().expect("winner kind implies index");
                 let detector = sequence.arena.detector_at(winner);
                 self.capture_session = None;
@@ -1608,9 +1613,7 @@ impl<A: Application> Runtime<A> {
         let mut rebuilt = false;
         if let Some(id) = clicked {
             let (widget_changed, routed_to_app) = self.invoke_click(id);
-            if routed_to_app
-                && let Some(command) = self.application.take_focus_command()
-            {
+            if routed_to_app && let Some(command) = self.application.take_focus_command() {
                 match self.execute_focus_command(command) {
                     Ok(changed) if changed => {
                         rebuilt = self.rebuild_after_click();
@@ -1645,8 +1648,7 @@ impl<A: Application> Runtime<A> {
         let cancel_fire = if sequence.is_primary {
             match sequence.arena.winner_kind() {
                 Some(
-                    kind @ (gesture::RecognizerKind::DetectorDrag
-                    | gesture::RecognizerKind::Pan),
+                    kind @ (gesture::RecognizerKind::DetectorDrag | gesture::RecognizerKind::Pan),
                 ) => sequence
                     .arena
                     .winner()
@@ -1684,7 +1686,12 @@ impl<A: Application> Runtime<A> {
                 0.0,
                 1,
             );
-            self.fire_gesture_callback_incarnation(&detector, cancel_incarnation, GestureCallbackKind::Cancel, &event);
+            self.fire_gesture_callback_incarnation(
+                &detector,
+                cancel_incarnation,
+                GestureCallbackKind::Cancel,
+                &event,
+            );
         }
         if self
             .collective
@@ -1744,11 +1751,15 @@ impl<A: Application> Runtime<A> {
         // Drag/wheel application previously never published, leaving
         // observer labels and snapshot-driven bars stale until an
         // unrelated rebuild.
-        let chain_before: ScrollChainSnapshot =
-            self.frame.scroll_areas_at_full(x, y).iter().map(|area| {
+        let chain_before: ScrollChainSnapshot = self
+            .frame
+            .scroll_areas_at_full(x, y)
+            .iter()
+            .map(|area| {
                 let state = self.frame.scroll_state(area.id);
                 (area.id, state.position, state.overscroll)
-            }).collect();
+            })
+            .collect();
         let applied = self.frame.scroll_by_at(x, y, dx, dy);
         for (id, position_before, overscroll_before) in chain_before {
             let state = self.frame.scroll_state(id);
@@ -1843,9 +1854,7 @@ impl<A: Application> Runtime<A> {
             && raw_us < last_raw
             && last_raw.saturating_sub(raw_us) > (1u64 << 31) * 1_000
         {
-            self.host_wrap_epoch_us = self
-                .host_wrap_epoch_us
-                .saturating_add((1u64 << 32) * 1_000);
+            self.host_wrap_epoch_us = self.host_wrap_epoch_us.saturating_add((1u64 << 32) * 1_000);
         }
         let unwrapped = self.host_wrap_epoch_us.saturating_add(raw_us);
         self.host_last_raw_us = Some(raw_us);
@@ -1955,7 +1964,12 @@ impl<A: Application> Runtime<A> {
             return false;
         }
         let pending = self.pending_double_tap.take().expect("checked above");
-        self.fire_gesture_callback_incarnation(&pending.detector, pending.incarnation, GestureCallbackKind::Tap, &pending.event)
+        self.fire_gesture_callback_incarnation(
+            &pending.detector,
+            pending.incarnation,
+            GestureCallbackKind::Tap,
+            &pending.event,
+        )
     }
 
     /// Detector-tap release resolution (ADR-015): immediate single
@@ -1995,23 +2009,31 @@ impl<A: Application> Runtime<A> {
         if registration.kinds.double_tap {
             let slop = self.touch_slop_logical_px.max(0.0) * 2.0;
             let matched = self.pending_double_tap.as_ref().is_some_and(|pending| {
-                pending.detector == *detector
-                    && host_now <= pending.expires_us
-                    && {
-                        let dx = position.0 as f32 - pending.position.0 as f32;
-                        let dy = position.1 as f32 - pending.position.1 as f32;
-                        dx * dx + dy * dy <= slop * slop
-                    }
+                pending.detector == *detector && host_now <= pending.expires_us && {
+                    let dx = position.0 as f32 - pending.position.0 as f32;
+                    let dy = position.1 as f32 - pending.position.1 as f32;
+                    dx * dx + dy * dy <= slop * slop
+                }
             });
             if matched {
                 self.pending_double_tap = None;
-                self.fire_gesture_callback_incarnation(detector, incarnation, GestureCallbackKind::DoubleTap, &event);
+                self.fire_gesture_callback_incarnation(
+                    detector,
+                    incarnation,
+                    GestureCallbackKind::DoubleTap,
+                    &event,
+                );
                 let (render, rebuilt) = self.after_gesture_callbacks();
                 return (true || render, rebuilt);
             }
             if let Some(old) = self.pending_double_tap.take() {
                 let old_event = old.event.clone();
-                self.fire_gesture_callback_incarnation(detector, incarnation, GestureCallbackKind::Tap, &old_event);
+                self.fire_gesture_callback_incarnation(
+                    detector,
+                    incarnation,
+                    GestureCallbackKind::Tap,
+                    &old_event,
+                );
             }
             self.pending_double_tap = Some(gesture::PendingDoubleTap {
                 detector: detector.clone(),
@@ -2024,7 +2046,12 @@ impl<A: Application> Runtime<A> {
             return (true || render, rebuilt);
         }
         if registration.kinds.tap {
-            self.fire_gesture_callback_incarnation(detector, incarnation, GestureCallbackKind::Tap, &event);
+            self.fire_gesture_callback_incarnation(
+                detector,
+                incarnation,
+                GestureCallbackKind::Tap,
+                &event,
+            );
         }
         let (render, rebuilt) = self.after_gesture_callbacks();
         (true || render, rebuilt)
@@ -2061,11 +2088,12 @@ impl<A: Application> Runtime<A> {
             self.sequences[&contacts[0]].last,
             self.sequences[&contacts[1]].last,
         );
-        let (span, angle) = gesture::span_and_angle(
-            (a.0 as f64, a.1 as f64),
-            (b.0 as f64, b.1 as f64),
+        let (span, angle) =
+            gesture::span_and_angle((a.0 as f64, a.1 as f64), (b.0 as f64, b.1 as f64));
+        let focal = (
+            (a.0 as f64 + b.0 as f64) / 2.0,
+            (a.1 as f64 + b.1 as f64) / 2.0,
         );
-        let focal = ((a.0 as f64 + b.0 as f64) / 2.0, (a.1 as f64 + b.1 as f64) / 2.0);
         let registration = self.detectors.get(&detector).cloned();
         let Some(registration) = registration else {
             self.collective = None;
@@ -2141,17 +2169,37 @@ impl<A: Application> Runtime<A> {
         };
         if just_started {
             if registration.kinds.scale {
-                self.fire_gesture_callback_incarnation(&detector, collective_incarnation, GestureCallbackKind::ScaleStart, &event);
+                self.fire_gesture_callback_incarnation(
+                    &detector,
+                    collective_incarnation,
+                    GestureCallbackKind::ScaleStart,
+                    &event,
+                );
             }
             if registration.kinds.rotation {
-                self.fire_gesture_callback_incarnation(&detector, collective_incarnation, GestureCallbackKind::RotationStart, &event);
+                self.fire_gesture_callback_incarnation(
+                    &detector,
+                    collective_incarnation,
+                    GestureCallbackKind::RotationStart,
+                    &event,
+                );
             }
         } else {
             if registration.kinds.scale {
-                self.fire_gesture_callback_incarnation(&detector, collective_incarnation, GestureCallbackKind::ScaleUpdate, &event);
+                self.fire_gesture_callback_incarnation(
+                    &detector,
+                    collective_incarnation,
+                    GestureCallbackKind::ScaleUpdate,
+                    &event,
+                );
             }
             if registration.kinds.rotation {
-                self.fire_gesture_callback_incarnation(&detector, collective_incarnation, GestureCallbackKind::RotationUpdate, &event);
+                self.fire_gesture_callback_incarnation(
+                    &detector,
+                    collective_incarnation,
+                    GestureCallbackKind::RotationUpdate,
+                    &event,
+                );
             }
         }
         self.after_gesture_callbacks()
@@ -2187,10 +2235,8 @@ impl<A: Application> Runtime<A> {
             .get(&collective.contacts[1])
             .map(|sequence| sequence.last)
             .unwrap_or((x, y));
-        let (span, _angle) = gesture::span_and_angle(
-            (a.0 as f64, a.1 as f64),
-            (b.0 as f64, b.1 as f64),
-        );
+        let (span, _angle) =
+            gesture::span_and_angle((a.0 as f64, a.1 as f64), (b.0 as f64, b.1 as f64));
         let scale = if collective.initial_span > 0.0 {
             (span / collective.initial_span) as f32
         } else {
@@ -2204,7 +2250,10 @@ impl<A: Application> Runtime<A> {
                 .map(|sequence| sequence.device)
                 .unwrap_or(PointerDevice::Unknown),
             position: (x as f32, y as f32),
-            start_position: (collective.start_focal.0 as f32, collective.start_focal.1 as f32),
+            start_position: (
+                collective.start_focal.0 as f32,
+                collective.start_focal.1 as f32,
+            ),
             delta: (0.0, 0.0),
             total_displacement: (
                 collective.last_focal.0 as f32 - collective.start_focal.0 as f32,
@@ -2218,13 +2267,28 @@ impl<A: Application> Runtime<A> {
             contact_count: 2,
         };
         if cancelled {
-            self.fire_gesture_callback_incarnation(&detector, collective.incarnation, GestureCallbackKind::Cancel, &event);
+            self.fire_gesture_callback_incarnation(
+                &detector,
+                collective.incarnation,
+                GestureCallbackKind::Cancel,
+                &event,
+            );
         } else {
             if registration.kinds.scale {
-                self.fire_gesture_callback_incarnation(&detector, collective.incarnation, GestureCallbackKind::ScaleEnd, &event);
+                self.fire_gesture_callback_incarnation(
+                    &detector,
+                    collective.incarnation,
+                    GestureCallbackKind::ScaleEnd,
+                    &event,
+                );
             }
             if registration.kinds.rotation {
-                self.fire_gesture_callback_incarnation(&detector, collective.incarnation, GestureCallbackKind::RotationEnd, &event);
+                self.fire_gesture_callback_incarnation(
+                    &detector,
+                    collective.incarnation,
+                    GestureCallbackKind::RotationEnd,
+                    &event,
+                );
             }
         }
         self.after_gesture_callbacks()
@@ -2246,12 +2310,9 @@ impl<A: Application> Runtime<A> {
             }
             for key in &new_sequence.detectors {
                 if other.detectors.contains(key)
-                    && self
-                        .detectors
-                        .get(key)
-                        .is_some_and(|registration| {
-                            registration.kinds.scale || registration.kinds.rotation
-                        })
+                    && self.detectors.get(key).is_some_and(|registration| {
+                        registration.kinds.scale || registration.kinds.rotation
+                    })
                 {
                     return Some((*other_id, key.clone()));
                 }
@@ -2310,12 +2371,16 @@ impl<A: Application> Runtime<A> {
                 if (dx.unsigned_abs() as f32) > slop || (dy.unsigned_abs() as f32) > slop {
                     continue;
                 }
-                let pending = sequence.detectors.iter().find(|key| {
-                    sequence
-                        .arena
-                        .pending_long_press(key)
-                        .is_some_and(|deadline| host_now >= deadline)
-                }).cloned();
+                let pending = sequence
+                    .detectors
+                    .iter()
+                    .find(|key| {
+                        sequence
+                            .arena
+                            .pending_long_press(key)
+                            .is_some_and(|deadline| host_now >= deadline)
+                    })
+                    .cloned();
                 let Some(detector) = pending else {
                     continue;
                 };
@@ -2344,17 +2409,7 @@ impl<A: Application> Runtime<A> {
                 incarnation
             };
             let event = self.make_gesture_event(
-                pointer_id,
-                device,
-                start,
-                last,
-                last,
-                velocity,
-                host_now,
-                1.0,
-                0.0,
-                0.0,
-                1,
+                pointer_id, device, start, last, last, velocity, host_now, 1.0, 0.0, 0.0, 1,
             );
             self.fire_gesture_callback_incarnation(
                 &detector,

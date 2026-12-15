@@ -170,21 +170,16 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
             Some(controlled) => controlled.clone(),
             None => state_selected,
         };
-        let shown_index = shown.as_ref().and_then(|value| {
-            options
-                .iter()
-                .position(|option| option.value == *value)
-        });
+        let shown_index = shown
+            .as_ref()
+            .and_then(|value| options.iter().position(|option| option.value == *value));
 
-        let any_enabled = master_enabled
-            && options.iter().any(|option| option.enabled);
+        let any_enabled = master_enabled && options.iter().any(|option| option.enabled);
         let focus_id = shown_index
             .filter(|index| options[*index].enabled)
             .or_else(|| options.iter().position(|option| option.enabled))
             .map(|index| ButtonId(self.first_button_id.0 + index as u64));
-        if any_enabled
-            && let Some(id) = focus_id
-        {
+        if any_enabled && let Some(id) = focus_id {
             ctx.register_focus(&key, true, Some(id));
         }
 
@@ -201,14 +196,18 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
                 }
                 let option_id = ButtonId(self.first_button_id.0 + index as u64);
                 let value = option.value.clone();
-                ctx.bind_button(option_id, key.clone(), move |state: &mut SegmentedState<V>| {
-                    if state.selected.as_ref() == Some(&value) {
-                        false
-                    } else {
-                        state.selected = Some(value.clone());
-                        true
-                    }
-                });
+                ctx.bind_button(
+                    option_id,
+                    key.clone(),
+                    move |state: &mut SegmentedState<V>| {
+                        if state.selected.as_ref() == Some(&value) {
+                            false
+                        } else {
+                            state.selected = Some(value.clone());
+                            true
+                        }
+                    },
+                );
             }
             if options.iter().any(|option| option.enabled) {
                 let flags: Vec<bool> = options.iter().map(|o| o.enabled).collect();
@@ -266,7 +265,11 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
         let mut desc = crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::List)
             .enabled(master_enabled)
             .widget_key(key.clone());
-        if let Some(label) = self.semantics_label.clone().or_else(|| self.label_text.clone()) {
+        if let Some(label) = self
+            .semantics_label
+            .clone()
+            .or_else(|| self.label_text.clone())
+        {
             desc = desc.label(label);
         }
         if let Some(error) = &self.error_value {

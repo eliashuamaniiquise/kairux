@@ -154,10 +154,14 @@ impl Font {
     /// failure.
     pub(crate) fn read_range(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
         match &self.data {
-            Data::Owned(bytes) => bytes.get(offset..offset.checked_add(len)?).map(<[u8]>::to_vec),
+            Data::Owned(bytes) => bytes
+                .get(offset..offset.checked_add(len)?)
+                .map(<[u8]>::to_vec),
             Data::Lazy { path, loaded, .. } => {
                 if let Some(bytes) = loaded.get() {
-                    return bytes.get(offset..offset.checked_add(len)?).map(<[u8]>::to_vec);
+                    return bytes
+                        .get(offset..offset.checked_add(len)?)
+                        .map(<[u8]>::to_vec);
                 }
                 // H-03: validate against the *opened* file
                 // before allocating — the declared table
@@ -207,7 +211,6 @@ impl Font {
         self.size_bytes() == 0
     }
 }
-
 
 #[cfg(test)]
 mod read_range_tests {

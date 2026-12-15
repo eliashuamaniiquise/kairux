@@ -81,15 +81,10 @@ impl<'list> Compositor<'list> {
     /// Fills a rounded rect (layout space): optimized fill when
     /// untransformed, transformed path otherwise (gradient
     /// endpoints mapped into device space, as Canvas does).
-    fn push_fill(
-        &mut self,
-        rect: RoundedRect,
-        top: Color,
-        bottom: Color,
-        to_device: Transform2D,
-    ) {
+    fn push_fill(&mut self, rect: RoundedRect, top: Color, bottom: Color, to_device: Transform2D) {
         if to_device.is_identity() {
-            self.list.push(DrawCommand::FillRoundedRect { rect, top, bottom });
+            self.list
+                .push(DrawCommand::FillRoundedRect { rect, top, bottom });
             return;
         }
         // KPA-II.4B: pure integral translation takes the same
@@ -231,9 +226,7 @@ impl<'list> Compositor<'list> {
         // accumulation paints nothing and registers nothing.
         let to_device = match &layout.view.content {
             Content::Transform {
-                transform,
-                origin,
-                ..
+                transform, origin, ..
             } => {
                 let local = if transform.is_finite() {
                     *transform
@@ -587,8 +580,10 @@ impl<'list> Compositor<'list> {
                         content_extent: (child.width, child.height),
                     });
                     let effective = state.effective();
-                    let child_x = content_x + *offset_x as i128 - effective.0.max(-1.0e9).round() as i128;
-                    let child_y = content_y + *offset_y as i128 - effective.1.max(-1.0e9).round() as i128;
+                    let child_x =
+                        content_x + *offset_x as i128 - effective.0.max(-1.0e9).round() as i128;
+                    let child_y =
+                        content_y + *offset_y as i128 - effective.1.max(-1.0e9).round() as i128;
                     // The child rect is the full content extent at
                     // its translated origin; intersecting with the
                     // viewport width instead would wrongly cull
@@ -673,7 +668,11 @@ impl<'list> Compositor<'list> {
                 let eff_x = if *multiline {
                     0.0
                 } else {
-                    let text_w = layout.text_positions.last().map(|&(_, x, _)| x).unwrap_or(0.0);
+                    let text_w = layout
+                        .text_positions
+                        .last()
+                        .map(|&(_, x, _)| x)
+                        .unwrap_or(0.0);
                     let max_scroll = (text_w - inner_w).max(0.0);
                     let mut eff = (*scroll_x as f32).clamp(0.0, max_scroll);
                     if let Some(cursor_offset) = cursor {
@@ -827,11 +826,7 @@ impl<'list> Compositor<'list> {
                     },
                     align: crate::typography::TextAlign::Start,
                     max_width: if *multiline {
-                        Some(
-                            layout
-                                .measured_width
-                                .saturating_sub(inset) as f32,
-                        )
+                        Some(layout.measured_width.saturating_sub(inset) as f32)
                     } else {
                         None
                     },
@@ -873,8 +868,14 @@ impl<'list> Compositor<'list> {
                     canvas.set_local_bounds(Rect::new(
                         0.0,
                         0.0,
-                        layout.width.saturating_sub(layout.view.padding.saturating_mul(2)) as f32,
-                        layout.height.saturating_sub(layout.view.padding.saturating_mul(2)) as f32,
+                        layout
+                            .width
+                            .saturating_sub(layout.view.padding.saturating_mul(2))
+                            as f32,
+                        layout
+                            .height
+                            .saturating_sub(layout.view.padding.saturating_mul(2))
+                            as f32,
                     ));
                     paint.paint(&mut canvas);
                 }
@@ -1035,8 +1036,7 @@ impl<'list> Compositor<'list> {
         path: &[usize],
     ) {
         use crate::widgets::inspector::{
-            InspectorConstraints, InspectorTransform, RawInspectorNode,
-            presented_aabb,
+            InspectorConstraints, InspectorTransform, RawInspectorNode, presented_aabb,
         };
         let Some(capture) = self.inspector.as_deref_mut() else {
             return;
@@ -1058,9 +1058,7 @@ impl<'list> Compositor<'list> {
                 None,
             ),
             Content::Transform {
-                transform,
-                origin,
-                ..
+                transform, origin, ..
             } => {
                 let (origin_kind, origin_xy) = match origin {
                     crate::core::TransformOrigin::TopLeft => (0u8, (0.0, 0.0)),
@@ -1091,9 +1089,7 @@ impl<'list> Compositor<'list> {
                 ("Typography", None, None, Some(value.chars().count()))
             }
             Content::Reveal(..) => ("Reveal", None, None, None),
-            Content::TextField(c) => {
-                ("TextField", None, None, Some(c.text.chars().count()))
-            }
+            Content::TextField(c) => ("TextField", None, None, Some(c.text.chars().count())),
             Content::Custom(..) => ("Custom", None, None, None),
             Content::SafeArea { .. } => ("SafeArea", None, None, None),
         };
@@ -1102,16 +1098,19 @@ impl<'list> Compositor<'list> {
                 Some(desc.role),
                 desc.label.as_ref().map(|label| label.chars().count()),
                 desc.value.as_ref().and_then(|value| match value {
-                    crate::widgets::SemanticsValue::Text(text) => {
-                        Some(text.chars().count())
-                    }
+                    crate::widgets::SemanticsValue::Text(text) => Some(text.chars().count()),
                     _ => None,
                 }),
                 desc.widget_key.clone(),
             ),
             None => (None, None, None, None),
         };
-        let logical = (x as f32, y as f32, layout.width as f32, layout.height as f32);
+        let logical = (
+            x as f32,
+            y as f32,
+            layout.width as f32,
+            layout.height as f32,
+        );
         let suppressed = view.overflow_policy == crate::OverflowPolicy::Allow;
         let overflow = if suppressed {
             [0, 0, 0, 0]

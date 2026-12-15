@@ -189,7 +189,11 @@ impl<T> Signal<T> {
     /// Applied and staged claims share a lease. The cell alone must
     /// never keep an unmounted component's runtime or hub alive.
     pub(crate) fn install_notifier(&self, notifier: Listener) -> Listener {
-        let mut slot = self.inner.notifier.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self
+            .inner
+            .notifier
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(active) = slot.as_ref().and_then(std::sync::Weak::upgrade) {
             return active;
         }

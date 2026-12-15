@@ -13,6 +13,7 @@ mod rasterizer;
 mod shaping;
 mod style;
 mod unicode;
+#[rustfmt::skip] // generated tables (Unicode 15.0.0): keep generator output stable
 mod unicode_tables;
 mod subpixel;
 

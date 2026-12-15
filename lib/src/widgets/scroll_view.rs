@@ -66,14 +66,29 @@ impl ScrollMetrics {
 
 /// One queued programmatic command (bounded queue, ADR-020).
 pub(crate) enum ScrollCommand {
-    JumpTo { x: f32, y: f32 },
-    JumpPrimary { offset: f32 },
-    ScrollBy { x: f32, y: f32 },
-    AnimateTo { x: f32, y: f32, duration: Duration },
+    JumpTo {
+        x: f32,
+        y: f32,
+    },
+    JumpPrimary {
+        offset: f32,
+    },
+    ScrollBy {
+        x: f32,
+        y: f32,
+    },
+    AnimateTo {
+        x: f32,
+        y: f32,
+        duration: Duration,
+    },
     Stop,
     ScrollToStart,
     ScrollToEnd,
-    EnsureVisible { offset: (f32, f32), extent: (f32, f32) },
+    EnsureVisible {
+        offset: (f32, f32),
+        extent: (f32, f32),
+    },
 }
 
 pub(crate) const MAX_QUEUED_COMMANDS: usize = 64;
@@ -109,12 +124,18 @@ impl ScrollControllerInner {
 
     pub(crate) fn publish(&self, metrics: ScrollMetrics) {
         let observers = {
-            let mut last = self.last_published.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last = self
+                .last_published
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if *last == Some(metrics) {
                 return;
             }
             *last = Some(metrics);
-            self.observers.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            self.observers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
         };
         for observer in &observers {
             observer(metrics);
@@ -169,7 +190,8 @@ impl ScrollController {
 
     /// Animated scroll to an offset over `duration` (ease-out cubic).
     pub fn animate_to_xy(&self, x: f32, y: f32, duration: Duration) {
-        self.inner.enqueue(ScrollCommand::AnimateTo { x, y, duration });
+        self.inner
+            .enqueue(ScrollCommand::AnimateTo { x, y, duration });
     }
 
     /// Cancels the current ballistic/spring/programmatic activity.
@@ -188,7 +210,8 @@ impl ScrollController {
     /// Minimally scrolls so the content range
     /// `[offset, offset + extent]` becomes visible (per axis).
     pub fn ensure_visible(&self, offset: (f32, f32), extent: (f32, f32)) {
-        self.inner.enqueue(ScrollCommand::EnsureVisible { offset, extent });
+        self.inner
+            .enqueue(ScrollCommand::EnsureVisible { offset, extent });
     }
 
     /// Registers a metrics observer; fires only on actual changes.
@@ -270,4 +293,3 @@ impl Widget for ScrollView {
         ScrollView::build(self, ctx)
     }
 }
-

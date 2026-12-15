@@ -3,8 +3,8 @@
 
 use kairux::app::{AppConfig, Application};
 use kairux::editing::{
-    EditError, TextEditingController, clamp_to_boundary, is_valid_offset,
-    scalar_count, utf16_len, utf16_offset_to_utf8, utf8_offset_to_utf16,
+    EditError, TextEditingController, clamp_to_boundary, is_valid_offset, scalar_count,
+    utf8_offset_to_utf16, utf16_len, utf16_offset_to_utf8,
 };
 use kairux::gallery::{GalleryApp, GalleryScreen};
 use kairux::material::MaterialTheme;
@@ -55,9 +55,17 @@ fn accents_multibyte_and_scalars_vs_graphemes() {
     assert_eq!(scalar_count(combining), 2, "2 scalars");
     let mut c = TextEditingController::with_text(combining);
     assert!(c.move_left());
-    assert_eq!(c.cursor(), 0, "cursor moves by grapheme cluster, not scalar");
+    assert_eq!(
+        c.cursor(),
+        0,
+        "cursor moves by grapheme cluster, not scalar"
+    );
     assert!(!c.delete_backward(), "nothing before the cluster to delete");
-    assert_eq!(c.text(), combining, "cluster is never split by ordinary editing");
+    assert_eq!(
+        c.text(),
+        combining,
+        "cluster is never split by ordinary editing"
+    );
     assert_invariants(&c);
 }
 
@@ -199,7 +207,10 @@ fn utf16_conversions_and_surrogate_split() {
         Err(EditError::InvalidOffset { offset: 50 })
     );
     // Ida y vuelta en todas las fronteras.
-    for (byte, _) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+    for (byte, _) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
         let u16pos = utf8_offset_to_utf16(text, byte).unwrap();
         assert_eq!(utf16_offset_to_utf8(text, u16pos).unwrap(), byte);
     }
@@ -214,7 +225,9 @@ fn deterministic_operation_sequence_keeps_invariants() {
     let mut c = TextEditingController::with_text("inicio");
     let mut state: u64 = 0x853c49e6748fea9b;
     let mut next = move || {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (state >> 33) as usize
     };
     for _ in 0..600 {
@@ -254,7 +267,10 @@ fn deterministic_operation_sequence_keeps_invariants() {
         assert_invariants(&c);
         // Toda conversión de fronteras debe ser ida y vuelta.
         let cursor_u16 = utf8_offset_to_utf16(c.text(), c.cursor()).unwrap();
-        assert_eq!(utf16_offset_to_utf8(c.text(), cursor_u16).unwrap(), c.cursor());
+        assert_eq!(
+            utf16_offset_to_utf8(c.text(), cursor_u16).unwrap(),
+            c.cursor()
+        );
     }
 }
 
@@ -361,8 +377,8 @@ fn delete_surrounding_utf16_and_codepoints() {
 fn selection_utf16_roundtrip() {
     let mut c = TextEditingController::with_text("aé😀");
     c.set_selection_utf16(0, 2).unwrap(); // a + é
-    let (s,e) = c.selection_utf16();
-    assert_eq!((s,e), (0,2));
+    let (s, e) = c.selection_utf16();
+    assert_eq!((s, e), (0, 2));
     assert_eq!(c.selected_text(), "aé");
     assert_invariants(&c);
 }
@@ -406,12 +422,16 @@ impl Application for EditorsApp {
                 })
                 .text()
                 .to_string();
-            ctx.bind_button(ButtonId(base), key.clone(), |c: &mut TextEditingController| {
-                c.insert_text("!")
-            });
-            ctx.bind_button(ButtonId(base + 1), key.clone(), |c: &mut TextEditingController| {
-                c.delete_backward()
-            });
+            ctx.bind_button(
+                ButtonId(base),
+                key.clone(),
+                |c: &mut TextEditingController| c.insert_text("!"),
+            );
+            ctx.bind_button(
+                ButtonId(base + 1),
+                key.clone(),
+                |c: &mut TextEditingController| c.delete_backward(),
+            );
             column = column.child(
                 kairux::widgets::Column::new()
                     .spacing(4)
@@ -511,7 +531,11 @@ fn removing_editor_frees_state_and_focus_is_not_transferred() {
     )
     .unwrap();
     // Enfocar la zona y comprobar que pedir foco del editor b funciona.
-    assert!(runtime.request_focus(&WidgetKey::new("focus", "ed")).unwrap());
+    assert!(
+        runtime
+            .request_focus(&WidgetKey::new("focus", "ed"))
+            .unwrap()
+    );
     runtime.flush().unwrap();
 
     // Ocultar el editor b: su estado se libera al reconstruir.
@@ -524,10 +548,7 @@ fn removing_editor_frees_state_and_focus_is_not_transferred() {
     runtime.flush().unwrap();
     assert_eq!(editor_text(&runtime, "b"), None);
     // El foco lógico (en "ed", que sigue presente) no se transfiere.
-    assert_eq!(
-        runtime.focused_widget().map(|k| k.name()),
-        Some("ed")
-    );
+    assert_eq!(runtime.focused_widget().map(|k| k.name()), Some("ed"));
 
     // Reinsertar b: contenido fresco desde su inicial.
     runtime
@@ -588,7 +609,10 @@ fn gallery_editors_are_real_and_independent() {
         .widget_state::<TextEditingController>(&key_a)
         .map(|c| c.text().to_string())
         .unwrap_or_default();
-    assert!(text_a.contains('á'), "el editor A recibió el acento: {text_a}");
+    assert!(
+        text_a.contains('á'),
+        "el editor A recibió el acento: {text_a}"
+    );
     let text_b = runtime
         .widget_state::<TextEditingController>(&WidgetKey::new("editors", "b"))
         .map(|c| c.text().to_string())
@@ -688,7 +712,8 @@ fn multiline_geometry_cursor_hit_and_selection() {
     let g0 = layout_geometry(&fonts, &family, "abc", &style).unwrap();
     let g1 = layout_geometry(&fonts, &family, "de", &style).unwrap();
     let line_height = g0.height().max(1.0);
-    let geo = MultilineTextGeometry::new(vec![g0.clone(), g1.clone()], vec![0, 4], line_height, 200.0);
+    let geo =
+        MultilineTextGeometry::new(vec![g0.clone(), g1.clone()], vec![0, 4], line_height, 200.0);
     assert_eq!(geo.line_count(), 2);
     assert_eq!(geo.line_of(0), 0);
     assert_eq!(geo.line_of(4), 1);
@@ -761,9 +786,8 @@ fn grapheme_segmentation_matches_unicode_15_conformance_fixture() {
                 continue;
             } else {
                 let cp = u32::from_str_radix(token, 16).expect("hex code point");
-                let ch = char::from_u32(cp).unwrap_or_else(|| {
-                    panic!("fixture code point {cp:X} is not a valid scalar")
-                });
+                let ch = char::from_u32(cp)
+                    .unwrap_or_else(|| panic!("fixture code point {cp:X} is not a valid scalar"));
                 text.push(ch);
             }
         }
@@ -774,7 +798,10 @@ fn grapheme_segmentation_matches_unicode_15_conformance_fixture() {
         );
         cases += 1;
     }
-    assert!(cases > 500, "fixture should contain the full 15.0 suite, got {cases}");
+    assert!(
+        cases > 500,
+        "fixture should contain the full 15.0 suite, got {cases}"
+    );
 }
 
 #[test]
@@ -789,10 +816,14 @@ fn multiline_geometry_round_trips_offsets() {
     let config = kairux::typography::LayoutConfig::new().wrap(kairux::typography::TextWrap::None);
     for text in ["ab\ncd\n\nef", "one\r\ntwo\nthree"] {
         let managed = fonts
-            .layout(&kairux::typography::FontFamily::Roboto, text, &style, &config)
+            .layout(
+                &kairux::typography::FontFamily::Roboto,
+                text,
+                &style,
+                &config,
+            )
             .unwrap();
-        let geo =
-            kairux::editing::MultilineTextGeometry::from_layout_result(&managed.layout, text);
+        let geo = kairux::editing::MultilineTextGeometry::from_layout_result(&managed.layout, text);
         assert!(geo.line_count() >= 3, "lines for {text:?}");
         // Every grapheme boundary round-trips cursor -> offset
         // (intra-cluster offsets like mid-CRLF have no distinct
@@ -804,6 +835,10 @@ fn multiline_geometry_round_trips_offsets() {
         }
         // Selection across lines yields one rect per touched line.
         let rects = geo.selection_rects(0, text.len());
-        assert_eq!(rects.len(), geo.line_count(), "full selection spans all lines");
+        assert_eq!(
+            rects.len(),
+            geo.line_count(),
+            "full selection spans all lines"
+        );
     }
 }

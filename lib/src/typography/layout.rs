@@ -3,8 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::{
-    FontId, FontParseError, FontParser, GlyphId, Kerning, ParsedFont, SubpixelPosition,
-    TextStyle,
+    FontId, FontParseError, FontParser, GlyphId, Kerning, ParsedFont, SubpixelPosition, TextStyle,
 };
 
 /// Alineación horizontal del texto.
@@ -306,10 +305,7 @@ impl FontLookup<'_> {
     /// resolution cache, then ordered lazy probing
     /// (pre-parsed slice, then coverage-gated chain).
     /// Unmapped characters end at the primary `.notdef`.
-    fn resolve_char(
-        &mut self,
-        character: char,
-    ) -> Result<(FontId, GlyphId), LayoutError> {
+    fn resolve_char(&mut self, character: char) -> Result<(FontId, GlyphId), LayoutError> {
         match self.primary.glyph_id(character) {
             Ok(Some(gid)) => return Ok((self.primary_id, gid)),
             Ok(None) => {}
@@ -332,10 +328,7 @@ impl FontLookup<'_> {
         self.resolve_probe(character)
     }
 
-    fn resolve_probe(
-        &mut self,
-        character: char,
-    ) -> Result<(FontId, GlyphId), LayoutError> {
+    fn resolve_probe(&mut self, character: char) -> Result<(FontId, GlyphId), LayoutError> {
         for &(fid, parser) in self.pre_parsed {
             if let Ok(Some(gid)) = parser.glyph_id(character) {
                 (self.store_resolution)(character, Some(fid));
@@ -544,13 +537,7 @@ impl TextLayout {
                     first_baseline,
                 )?;
                 paragraph.clear();
-                Self::finish_line(
-                    &mut current,
-                    &mut result,
-                    config,
-                    max_width,
-                    first_baseline,
-                )?;
+                Self::finish_line(&mut current, &mut result, config, max_width, first_baseline)?;
                 continue;
             }
             let mut buf = [('\0', 0usize); 16];
@@ -597,12 +584,12 @@ impl TextLayout {
             )?;
             for &(ch, byte_index) in &buf[1..n] {
                 let mapped = if ch == '\t' { ' ' } else { ch };
-                let same_font = lookup
-                    .parser_for(cluster_font)
-                    .and_then(|parser| match parser.glyph_id(mapped) {
+                let same_font = lookup.parser_for(cluster_font).and_then(|parser| {
+                    match parser.glyph_id(mapped) {
                         Ok(Some(gid)) => Some(gid),
                         _ => None,
-                    });
+                    }
+                });
                 let (fid, gid) = match same_font {
                     Some(gid) => (cluster_font, gid),
                     None => lookup.resolve_char(mapped)?,
@@ -619,8 +606,6 @@ impl TextLayout {
                 )?;
             }
         }
-
-
 
         Self::apply_ligatures(lookup, &mut paragraph, scale)?;
         Self::compose_paragraph(
@@ -974,8 +959,19 @@ impl TextLayout {
     fn is_closing_punctuation(character: char) -> bool {
         matches!(
             character,
-            '.' | ',' | ';' | ':' | '!' | '?' | '%' | ')' | ']' | '}' | '\u{00BB}'
-                | '\u{201D}' | '\u{2019}' | '\u{00B7}'
+            '.' | ','
+                | ';'
+                | ':'
+                | '!'
+                | '?'
+                | '%'
+                | ')'
+                | ']'
+                | '}'
+                | '\u{00BB}'
+                | '\u{201D}'
+                | '\u{2019}'
+                | '\u{00B7}'
         )
     }
 
@@ -1310,7 +1306,11 @@ mod tests {
         )
         .unwrap();
         let glyphs: Vec<_> = result.lines.iter().flat_map(|l| &l.glyphs).collect();
-        assert_eq!(glyphs.len(), 1, "fi must collapse to one ligature glyph: {glyphs:?}");
+        assert_eq!(
+            glyphs.len(),
+            1,
+            "fi must collapse to one ligature glyph: {glyphs:?}"
+        );
         assert_ne!(glyphs[0].id, f_id);
         assert_eq!(glyphs[0].character, 'f');
         assert_eq!(glyphs[0].byte_index, 0);
@@ -1323,21 +1323,18 @@ mod tests {
         let font = roboto();
         let parser = FontParser::parse(&font).unwrap();
         let style = TextStyle::new(20.0);
-        let hyphen_width = TextLayout::layout(
-            &parser,
-            "well-",
-            &style,
-            &LayoutConfig::default(),
-        )
-        .unwrap()
-        .width;
+        let hyphen_width = TextLayout::layout(&parser, "well-", &style, &LayoutConfig::default())
+            .unwrap()
+            .width;
         let config = LayoutConfig::new()
             .max_width(hyphen_width + 0.5)
             .wrap(TextWrap::Word);
-        let result =
-            TextLayout::layout(&parser, "well-known fact", &style, &config).unwrap();
+        let result = TextLayout::layout(&parser, "well-known fact", &style, &config).unwrap();
         let first_line: String = result.lines[0].glyphs.iter().map(|g| g.character).collect();
-        assert_eq!(first_line, "well-", "first line must end at the hyphen break");
+        assert_eq!(
+            first_line, "well-",
+            "first line must end at the hyphen break"
+        );
     }
 
     #[test]
@@ -1347,14 +1344,9 @@ mod tests {
         let font = roboto();
         let parser = FontParser::parse(&font).unwrap();
         let style = TextStyle::new(20.0);
-        let hello_width = TextLayout::layout(
-            &parser,
-            "hello",
-            &style,
-            &LayoutConfig::default(),
-        )
-        .unwrap()
-        .width;
+        let hello_width = TextLayout::layout(&parser, "hello", &style, &LayoutConfig::default())
+            .unwrap()
+            .width;
         let config = LayoutConfig::new()
             .max_width(hello_width)
             .wrap(TextWrap::Word);

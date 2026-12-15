@@ -76,11 +76,12 @@ pub(super) fn serve_decision(
     if target == atoms.targets {
         // ICCCM: a None property on TARGETS is answered in a
         // property of type TARGETS itself.
-        let property = if property == 0 { atoms.targets } else { property };
-        return ServeAction::Targets(
-            property,
-            vec![atoms.targets, atoms.utf8_string, XA_STRING],
-        );
+        let property = if property == 0 {
+            atoms.targets
+        } else {
+            property
+        };
+        return ServeAction::Targets(property, vec![atoms.targets, atoms.utf8_string, XA_STRING]);
     }
     if property == 0 {
         return ServeAction::Refuse;
@@ -154,7 +155,10 @@ impl X11Clipboard {
     }
 
     pub(super) fn take_pending(&self) -> Option<XEvent> {
-        self.pending.lock().ok().and_then(|mut queue| queue.pop_front())
+        self.pending
+            .lock()
+            .ok()
+            .and_then(|mut queue| queue.pop_front())
     }
 
     fn stash(&self, event: XEvent) {
@@ -315,8 +319,7 @@ impl X11Clipboard {
                     let bytes = if prop_return.is_null() {
                         Vec::new()
                     } else {
-                        let slice =
-                            std::slice::from_raw_parts(prop_return, nitems as usize);
+                        let slice = std::slice::from_raw_parts(prop_return, nitems as usize);
                         let copied = slice.to_vec();
                         XFree(prop_return.cast());
                         copied

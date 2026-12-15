@@ -107,7 +107,9 @@ impl Card {
                 let token_layer = ComponentStyle::new()
                     .background(theme.colors.elevated)
                     .radius(crate::widgets::logical_px(theme.tokens.shape.large))
-                    .padding(crate::widgets::logical_px(theme.tokens.component.card_padding))
+                    .padding(crate::widgets::logical_px(
+                        theme.tokens.component.card_padding,
+                    ))
                     .elevation(theme.tokens.elevation.card);
                 // Card token layer between defaults and the
                 // component style; state/explicit on top

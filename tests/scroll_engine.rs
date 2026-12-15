@@ -6,8 +6,7 @@
 use kairux::prelude::*;
 use kairux::runtime::{Event, PointerButton, PointerDevice, PointerId};
 use kairux::widgets::{
-    ScrollBar, ScrollController, ScrollView, VerticalScroll, VirtualList,
-    VirtualListState,
+    ScrollBar, ScrollController, ScrollView, VerticalScroll, VirtualList, VirtualListState,
 };
 use std::sync::{
     Arc, Mutex,
@@ -73,7 +72,11 @@ fn wheel(rt: &mut Runtime<impl Application>, x: usize, y: usize, dy: isize, dx: 
 fn tall_rows(count: usize) -> View {
     let mut column = Column::new();
     for i in 0..count {
-        column = column.child(SizedBox::new().height(40).child(Text::new(format!("row {i}"))));
+        column = column.child(
+            SizedBox::new()
+                .height(40)
+                .child(Text::new(format!("row {i}"))),
+        );
     }
     column.build()
 }
@@ -145,10 +148,7 @@ fn vertical_drag_scrolls_and_fling_settles_to_idle() {
         }
     }
     let settled = rt.scroll_metrics(ScrollId(1)).unwrap();
-    assert_eq!(
-        settled.activity,
-        kairux::widgets::ScrollActivityState::Idle
-    );
+    assert_eq!(settled.activity, kairux::widgets::ScrollActivityState::Idle);
     assert!(
         settled.offset.1 > after_drag.offset.1 + 20.0,
         "ballistic travelled further: {} -> {}",
@@ -283,7 +283,10 @@ fn controller_commands_metrics_and_observer_dedupe() {
     controller.jump_to_xy(0.0, 500.0);
     rt.tick(Instant::now() + Duration::from_millis(40)).unwrap();
     let after_repeat = seen.lock().unwrap().len();
-    assert_eq!(after_repeat, 1, "identical metrics are not republished: {seen:?}");
+    assert_eq!(
+        after_repeat, 1,
+        "identical metrics are not republished: {seen:?}"
+    );
 
     controller.scroll_by_xy(0.0, 100.0);
     rt.tick(Instant::now() + Duration::from_millis(60)).unwrap();
@@ -305,8 +308,14 @@ fn controller_commands_metrics_and_observer_dedupe() {
             break;
         }
     }
-    assert!(positions.len() > 2, "animation takes multiple frames: {positions:?}");
-    assert!(positions.windows(2).all(|w| w[0] >= w[1]), "monotone ease-out: {positions:?}");
+    assert!(
+        positions.len() > 2,
+        "animation takes multiple frames: {positions:?}"
+    );
+    assert!(
+        positions.windows(2).all(|w| w[0] >= w[1]),
+        "monotone ease-out: {positions:?}"
+    );
     assert_eq!(positions.last(), Some(&0.0));
 
     // stop freezes a fresh animation in place.
@@ -318,7 +327,10 @@ fn controller_commands_metrics_and_observer_dedupe() {
     let frozen = rt.scroll_metrics(ScrollId(1)).unwrap().offset.1;
     rt.tick(now + Duration::from_millis(500)).unwrap();
     assert_eq!(rt.scroll_metrics(ScrollId(1)).unwrap().offset.1, frozen);
-    assert!(frozen > 0.0 && frozen < 900.0, "stopped mid-flight: {frozen}");
+    assert!(
+        frozen > 0.0 && frozen < 900.0,
+        "stopped mid-flight: {frozen}"
+    );
 
     // ensure_visible: range [900, 1000] in a 640 viewport from 0.
     controller.jump_to_xy(0.0, 0.0);
@@ -395,13 +407,11 @@ impl Application for CrossNestedApp {
             .child(
                 Column::new()
                     .child(
-                        SizedBox::new()
-                            .size(480, 150)
-                            .child(
-                                ScrollView::new(ScrollId(2))
-                                    .direction(kairux::core::ScrollDirection::Horizontal)
-                                    .child(wide_row(30)),
-                            ),
+                        SizedBox::new().size(480, 150).child(
+                            ScrollView::new(ScrollId(2))
+                                .direction(kairux::core::ScrollDirection::Horizontal)
+                                .child(wide_row(30)),
+                        ),
                     )
                     .child(tall_rows(60)),
             )
@@ -441,18 +451,15 @@ impl Application for VirtualApp {
     fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
         let calls = self.calls.clone();
         let inserted = self.inserted.load(Ordering::SeqCst);
-        let mut list = VirtualList::new(
-            WidgetKey::new("virt", "list"),
-            ScrollId(7),
-        )
-        .item_count(100_000)
-        .item_height(40)
-        .height(400)
-        .overscan(2)
-        .item_builder(move |index, _ctx| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Text::new(format!("item {index}")).build()
-        });
+        let mut list = VirtualList::new(WidgetKey::new("virt", "list"), ScrollId(7))
+            .item_count(100_000)
+            .item_height(40)
+            .height(400)
+            .overscan(2)
+            .item_builder(move |index, _ctx| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Text::new(format!("item {index}")).build()
+            });
         if inserted > 0 {
             list = list.inserted_above(inserted);
         }
@@ -473,7 +480,10 @@ fn virtual_list_constructs_only_the_window_at_any_offset() {
     )
     .unwrap();
     let initial = calls.load(Ordering::SeqCst);
-    assert!(initial > 0 && initial <= 16, "initial window only: {initial}");
+    assert!(
+        initial > 0 && initial <= 16,
+        "initial window only: {initial}"
+    );
     wheel(&mut rt, 20, 200, 2_000_000, 0);
     rt.flush().unwrap();
     let after_jump = calls.load(Ordering::SeqCst);
@@ -485,13 +495,21 @@ fn virtual_list_constructs_only_the_window_at_any_offset() {
     let state = rt
         .widget_state::<VirtualListState>(&WidgetKey::new("virt", "list"))
         .unwrap();
-    assert!(state.last_window().0 > 40_000, "window near jump: {:?}", state.last_window());
+    assert!(
+        state.last_window().0 > 40_000,
+        "window near jump: {:?}",
+        state.last_window()
+    );
     wheel(&mut rt, 20, 200, 100_000_000, 0);
     rt.flush().unwrap();
     let state = rt
         .widget_state::<VirtualListState>(&WidgetKey::new("virt", "list"))
         .unwrap();
-    assert_eq!(state.last_window().1, 100_000, "last item reachable at the end");
+    assert_eq!(
+        state.last_window().1,
+        100_000,
+        "last item reachable at the end"
+    );
 
     // Anchoring: five items inserted above the window shift offset.
     wheel(&mut rt, 20, 200, -3_998_000, 0);
@@ -505,7 +523,11 @@ fn virtual_list_constructs_only_the_window_at_any_offset() {
     let after = rt
         .widget_state::<VirtualListState>(&WidgetKey::new("virt", "list"))
         .unwrap();
-    assert_eq!(after.last_offset(), before.last_offset() + 200, "offset anchored");
+    assert_eq!(
+        after.last_offset(),
+        before.last_offset() + 200,
+        "offset anchored"
+    );
     assert_eq!(after.last_window().0, before.last_window().0 + 5);
 }
 
@@ -592,14 +614,12 @@ fn scrollbar_thumb_drag_drives_the_controller() {
         fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
             Row::new()
                 .child(
-                    SizedBox::new()
-                        .size(200, 640)
-                        .child(
-                            ScrollView::new(ScrollId(1))
-                                .controller(self.controller.clone())
-                                .child(tall_rows(60))
-                                .build(ctx),
-                        ),
+                    SizedBox::new().size(200, 640).child(
+                        ScrollView::new(ScrollId(1))
+                            .controller(self.controller.clone())
+                            .child(tall_rows(60))
+                            .build(ctx),
+                    ),
                 )
                 .child(
                     ScrollBar::new(ScrollId(1))

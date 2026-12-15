@@ -391,19 +391,40 @@ fn reuse_frame_propagates_lifetime_fields_without_execution() {
     let first = runtime.frame().frame_stats();
     runtime.render().unwrap();
     let reused = runtime.frame().frame_stats();
-    assert!(reused.reused_frame, "identical frame must reuse: {reused:?}");
-    assert_eq!(reused.gpu_execution_duration, None, "no execution to attribute");
+    assert!(
+        reused.reused_frame,
+        "identical frame must reuse: {reused:?}"
+    );
+    assert_eq!(
+        reused.gpu_execution_duration, None,
+        "no execution to attribute"
+    );
     assert_eq!(reused.gpu_time_ns, 0, "no stale GPU timestamp on reuse");
     assert_eq!(reused.raster_duration, std::time::Duration::ZERO);
     assert_eq!(reused.commands_executed, 0);
-    assert_eq!(reused.draw_commands, first.draw_commands, "draw count carried");
+    assert_eq!(
+        reused.draw_commands, first.draw_commands,
+        "draw count carried"
+    );
     assert_eq!(reused.retained_commands, first.retained_commands);
-    assert_eq!(reused.surfaces_allocated, first.surfaces_allocated, "lifetime carried");
-    assert_eq!(reused.gpu_memory_bytes, first.gpu_memory_bytes, "gauge carried");
-    assert_eq!(reused.intermediate_bytes, first.intermediate_bytes, "gauge carried");
+    assert_eq!(
+        reused.surfaces_allocated, first.surfaces_allocated,
+        "lifetime carried"
+    );
+    assert_eq!(
+        reused.gpu_memory_bytes, first.gpu_memory_bytes,
+        "gauge carried"
+    );
+    assert_eq!(
+        reused.intermediate_bytes, first.intermediate_bytes,
+        "gauge carried"
+    );
     assert_eq!(
         reused.peak_intermediate_bytes, reused.intermediate_bytes,
         "peak of a reuse frame is its live gauge, not a phantom peak"
     );
-    assert_eq!(reused.gpu_submissions, first.gpu_submissions, "lifetime carried");
+    assert_eq!(
+        reused.gpu_submissions, first.gpu_submissions,
+        "lifetime carried"
+    );
 }

@@ -80,11 +80,7 @@ impl Surface {
         self
     }
 
-    pub fn child_ctx(
-        mut self,
-        ctx: &mut BuildContext,
-        child: impl crate::CtxWidget,
-    ) -> Self {
+    pub fn child_ctx(mut self, ctx: &mut BuildContext, child: impl crate::CtxWidget) -> Self {
         self.child = Some(child.build_with_context(ctx));
         self
     }
@@ -158,9 +154,7 @@ impl Surface {
         }
         let radius = match (self.radius, theme) {
             (Some(r), _) => r,
-            (None, Some(theme)) => {
-                crate::widgets::logical_px(theme.tokens.shape.medium)
-            }
+            (None, Some(theme)) => crate::widgets::logical_px(theme.tokens.shape.medium),
             (None, None) => 0,
         };
         if radius > 0 {
@@ -178,7 +172,7 @@ impl Surface {
             // through the shared modifier path.
             let mut modifiers = self.modifiers;
             modifiers.apply_style(&crate::widgets::ResolvedStyle::resolve(&[
-                self.control_style,
+                self.control_style
             ]));
             view = modifiers.apply(view);
         } else {

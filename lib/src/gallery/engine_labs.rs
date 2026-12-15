@@ -84,20 +84,26 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     ];
     for (index, _) in LABS.iter().enumerate() {
         let lab = index as u32;
-        ctx.bind_button(ButtonId(2100 + index as u64), key.clone(), move |s: &mut LabsState| {
-            s.lab = lab;
-            true
-        });
+        ctx.bind_button(
+            ButtonId(2100 + index as u64),
+            key.clone(),
+            move |s: &mut LabsState| {
+                s.lab = lab;
+                true
+            },
+        );
     }
     let mut selector = Column::new().spacing(4);
     for chunk in LABS.chunks(4) {
         let mut r = Row::new().spacing(6);
         for label in chunk.iter() {
             let index = LABS.iter().position(|l| l == label).unwrap_or(0);
-            let suffix = if state.lab as usize == index { " ●" } else { "" };
-            r = r.child(
-                Button::new(format!("{label}{suffix}")).id(ButtonId(2100 + index as u64)),
-            );
+            let suffix = if state.lab as usize == index {
+                " ●"
+            } else {
+                ""
+            };
+            r = r.child(Button::new(format!("{label}{suffix}")).id(ButtonId(2100 + index as u64)));
         }
         selector = selector.child(r.build());
     }
@@ -154,17 +160,40 @@ fn overview_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
             ),
         ),
         ("Damage pixels", d.damage_pixels.to_string()),
-        ("Partial raster this frame", if d.partial_raster { "yes".into() } else { "no".into() }),
-        ("Scroll-blit applied", if d.scroll_blit { "yes".into() } else { "no".into() }),
+        (
+            "Partial raster this frame",
+            if d.partial_raster {
+                "yes".into()
+            } else {
+                "no".into()
+            },
+        ),
+        (
+            "Scroll-blit applied",
+            if d.scroll_blit {
+                "yes".into()
+            } else {
+                "no".into()
+            },
+        ),
         (
             "Commands scanned/executed/skipped",
-            format!("{}/{}/{}", d.commands_scanned, d.commands_executed, d.commands_skipped),
+            format!(
+                "{}/{}/{}",
+                d.commands_scanned, d.commands_executed, d.commands_skipped
+            ),
         ),
         ("Draw commands", d.draw_commands.to_string()),
-        ("DisplayList retained", format!("{} B", d.display_list_bytes)),
+        (
+            "DisplayList retained",
+            format!("{} B", d.display_list_bytes),
+        ),
         (
             "Root / regional builds (session)",
-            format!("{} / {}", d.root_build_executions, d.regional_build_executions),
+            format!(
+                "{} / {}",
+                d.root_build_executions, d.regional_build_executions
+            ),
         ),
         (
             "History median / p95 / p99 (ms)",
@@ -309,7 +338,14 @@ fn scroll_lab(
     let d = ctx.diagnostics();
     let mut col = Column::new().spacing(4);
     for (label, value) in [
-        ("Scroll-blit applied", if d.scroll_blit { "yes".into() } else { "no".into() }),
+        (
+            "Scroll-blit applied",
+            if d.scroll_blit {
+                "yes".into()
+            } else {
+                "no".into()
+            },
+        ),
         ("Executed plan", d.executed_plan.clone()),
         ("Fallback reason", d.fallback_reason.clone()),
         (
@@ -449,16 +485,24 @@ fn graphics_lab(
     ];
     for (index, _) in KINDS.iter().enumerate() {
         let prim = index as u32;
-        ctx.bind_button(ButtonId(2300 + index as u64), key.clone(), move |s: &mut LabsState| {
-            s.prim = prim;
-            true
-        });
+        ctx.bind_button(
+            ButtonId(2300 + index as u64),
+            key.clone(),
+            move |s: &mut LabsState| {
+                s.prim = prim;
+                true
+            },
+        );
     }
     for (index, count) in [100usize, 1000, 10000].into_iter().enumerate() {
-        ctx.bind_button(ButtonId(2310 + index as u64), key.clone(), move |s: &mut LabsState| {
-            s.prim_count = count;
-            true
-        });
+        ctx.bind_button(
+            ButtonId(2310 + index as u64),
+            key.clone(),
+            move |s: &mut LabsState| {
+                s.prim_count = count;
+                true
+            },
+        );
     }
     let d = ctx.diagnostics();
     let mut kind_row = Row::new().spacing(6);
@@ -504,7 +548,14 @@ fn vulkan_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let d = ctx.diagnostics();
     let mut col = Column::new().spacing(4);
     for (label, value) in [
-        ("Vulkan available", if d.gpu_available { "yes".into() } else { "no".into() }),
+        (
+            "Vulkan available",
+            if d.gpu_available {
+                "yes".into()
+            } else {
+                "no".into()
+            },
+        ),
         ("Device", d.gpu_device_name.clone()),
         ("Device type", d.gpu_device_type.clone()),
         ("API", d.gpu_api_version.clone()),
@@ -529,7 +580,10 @@ fn vulkan_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
         ("Submissions (session)", d.gpu_submissions.to_string()),
         ("Draw calls (last)", d.gpu_draw_calls.to_string()),
         ("GPU memory (logical)", format!("{} B", d.gpu_memory_bytes)),
-        ("Intermediate surfaces (last)", format!("{} B", d.intermediate_bytes)),
+        (
+            "Intermediate surfaces (last)",
+            format!("{} B", d.intermediate_bytes),
+        ),
         ("Textures", d.gpu_textures.to_string()),
         (
             "Atlas glyphs/pages",
@@ -587,10 +641,7 @@ fn runtime_lab(
     let mut col = Column::new().spacing(4);
     for (label, value) in [
         ("Root counter (app state)", state.root_counter.to_string()),
-        (
-            "Root builds (session)",
-            d.root_build_executions.to_string(),
-        ),
+        ("Root builds (session)", d.root_build_executions.to_string()),
         (
             "Regional builds (session)",
             d.regional_build_executions.to_string(),
@@ -708,7 +759,11 @@ fn layout_lab(
         .child(
             Expanded::new(
                 crate::widgets::Container::new()
-                    .child(Text::new("Fill (expanded)").color(theme.colors.on_surface).build())
+                    .child(
+                        Text::new("Fill (expanded)")
+                            .color(theme.colors.on_surface)
+                            .build(),
+                    )
                     .background(theme.colors.tertiary_container)
                     .height(36)
                     .build(),
@@ -849,15 +904,15 @@ fn memory_lab(
         Some(snap) => {
             for (label, value) in [
                 ("State entries", snap.state_entries.to_string()),
-                ("GC reclaimed (session)", snap.gc_reclaimed_total.to_string()),
+                (
+                    "GC reclaimed (session)",
+                    snap.gc_reclaimed_total.to_string(),
+                ),
                 (
                     "Root-claimed entries",
                     snap.root_claimed_entries.to_string(),
                 ),
-                (
-                    "Retained regions",
-                    snap.retained_regions.len().to_string(),
-                ),
+                ("Retained regions", snap.retained_regions.len().to_string()),
                 (
                     "Retained-region claims",
                     snap.retained_regions
@@ -868,7 +923,10 @@ fn memory_lab(
                 ),
                 (
                     "Subscriptions total/regional",
-                    format!("{}/{}", snap.subscriptions_total, snap.subscriptions_regional),
+                    format!(
+                        "{}/{}",
+                        snap.subscriptions_total, snap.subscriptions_regional
+                    ),
                 ),
                 (
                     "Animations total/active",
@@ -890,10 +948,7 @@ fn memory_lab(
                     "Retained commands (estimated)",
                     format!("{} B", snap.retained_commands_bytes_estimate),
                 ),
-                (
-                    "GPU logical memory",
-                    format!("{} B", snap.gpu_memory_bytes),
-                ),
+                ("GPU logical memory", format!("{} B", snap.gpu_memory_bytes)),
                 (
                     "View structural size (size_of)",
                     format!(

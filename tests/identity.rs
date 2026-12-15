@@ -9,9 +9,7 @@ use std::time::Duration;
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, PointerButton, Runtime};
-use kairux::widgets::{
-    BuildContext, CounterState, CounterWidget, StatefulWidget, Text, WidgetKey,
-};
+use kairux::widgets::{BuildContext, CounterState, CounterWidget, StatefulWidget, Text, WidgetKey};
 use kairux::{Button, ButtonId, Column, Row, StateError, TextStyle, Transition, View};
 
 const WIDTH: usize = 420;
@@ -90,16 +88,14 @@ impl Application for Demo {
     }
 
     fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
-        let mut column = Column::new()
-            .spacing(4)
-            .child(
-                Row::new()
-                    .spacing(4)
-                    .child(Button::new("Reorder").id(BTN_REORDER))
-                    .child(Button::new("Add").id(BTN_ADD))
-                    .child(Button::new("Remove").id(BTN_REMOVE))
-                    .child(Button::new("Label").id(BTN_LABEL)),
-            );
+        let mut column = Column::new().spacing(4).child(
+            Row::new()
+                .spacing(4)
+                .child(Button::new("Reorder").id(BTN_REORDER))
+                .child(Button::new("Add").id(BTN_ADD))
+                .child(Button::new("Remove").id(BTN_REMOVE))
+                .child(Button::new("Label").id(BTN_LABEL)),
+        );
         for (widget_key, button_id) in &self.entries {
             let label = if self.alt_label && widget_key.name() == "a" {
                 "Points"
@@ -145,7 +141,10 @@ fn key_equality_is_by_scope_and_name_not_memory() {
     assert_ne!(WidgetKey::root("a"), key("s", "a"));
     let mut set = HashSet::new();
     set.insert(key("s", "a"));
-    assert!(set.contains(&key("s", "a")), "hashed lookup uses real equality");
+    assert!(
+        set.contains(&key("s", "a")),
+        "hashed lookup uses real equality"
+    );
     assert_eq!(key("s", "a").scope(), "s");
     assert_eq!(key("s", "a").name(), "a");
     assert_eq!(WidgetKey::root("a").scope(), "");
@@ -188,7 +187,11 @@ fn removal_frees_state_and_reinsertion_reinitializes() {
     click(&mut runtime, ButtonId(13));
     click(&mut runtime, BTN_REMOVE);
 
-    assert_eq!(count(&runtime, &key("demo", "c")), None, "removal releases state");
+    assert_eq!(
+        count(&runtime, &key("demo", "c")),
+        None,
+        "removal releases state"
+    );
     assert_eq!(runtime.local_state_len(), 2);
 
     click(&mut runtime, BTN_ADD);
@@ -280,13 +283,9 @@ impl Application for DupeApp {
 
     fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
         let mut column = Column::new().child(Button::new("Duplicate").id(BTN_REORDER));
-        column = column.child(
-            CounterWidget::new(key("dupe", "k"), ButtonId(11)).build(ctx),
-        );
+        column = column.child(CounterWidget::new(key("dupe", "k"), ButtonId(11)).build(ctx));
         if self.dupe {
-            column = column.child(
-                CounterWidget::new(key("dupe", "k"), ButtonId(12)).build(ctx),
-            );
+            column = column.child(CounterWidget::new(key("dupe", "k"), ButtonId(12)).build(ctx));
         }
         column.build()
     }
@@ -318,10 +317,14 @@ fn duplicate_key_is_rejected_without_losing_state_or_root() {
     );
     assert_eq!(runtime.local_state_len(), 1);
     assert_eq!(
-        runtime.root() as *const View, root_before,
+        runtime.root() as *const View,
+        root_before,
         "previous root survives"
     );
-    assert!(runtime.rebuild().is_err(), "duplicate claim still rejects rebuild");
+    assert!(
+        runtime.rebuild().is_err(),
+        "duplicate claim still rejects rebuild"
+    );
 }
 
 struct TypeApp {
@@ -357,7 +360,9 @@ impl Application for TypeApp {
 fn type_mismatch_is_rejected_and_previous_state_survives() {
     let mut runtime = Runtime::new(config(), TypeApp { as_counter: false }).unwrap();
     assert_eq!(
-        runtime.widget_state::<String>(&key("t", "x")).map(String::as_str),
+        runtime
+            .widget_state::<String>(&key("t", "x"))
+            .map(String::as_str),
         Some("hello")
     );
     click(&mut runtime, BTN_REORDER);
@@ -366,7 +371,9 @@ fn type_mismatch_is_rejected_and_previous_state_survives() {
         other => panic!("expected TypeMismatch, got {other:?}"),
     }
     assert_eq!(
-        runtime.widget_state::<String>(&key("t", "x")).map(String::as_str),
+        runtime
+            .widget_state::<String>(&key("t", "x"))
+            .map(String::as_str),
         Some("hello"),
         "previous state remains available under its original type"
     );
@@ -377,14 +384,20 @@ struct BadBindApp;
 
 impl Application for BadBindApp {
     fn build(&self, _theme: &MaterialTheme) -> View {
-        Column::new().child(Button::new("X").id(ButtonId(11))).build()
+        Column::new()
+            .child(Button::new("X").id(ButtonId(11)))
+            .build()
     }
 
     fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
-        ctx.bind_button(ButtonId(11), key("bad", "k"), |_state: &mut CounterState| {
-            true
-        });
-        Column::new().child(Button::new("X").id(ButtonId(11))).build()
+        ctx.bind_button(
+            ButtonId(11),
+            key("bad", "k"),
+            |_state: &mut CounterState| true,
+        );
+        Column::new()
+            .child(Button::new("X").id(ButtonId(11)))
+            .build()
     }
 }
 
@@ -416,9 +429,7 @@ impl Application for DuplicateBindingApp {
 
 #[test]
 fn two_widgets_binding_the_same_button_is_rejected_at_startup() {
-    let error = Runtime::new(config(), DuplicateBindingApp)
-        .err()
-        .unwrap();
+    let error = Runtime::new(config(), DuplicateBindingApp).err().unwrap();
     assert!(
         error.to_string().contains("registered by two components"),
         "error: {error}"
@@ -535,7 +546,10 @@ fn handler_without_change_does_not_rebuild() {
         })
         .unwrap();
     assert!(!up.rebuilt, "second click: no change or rebuild");
-    assert_eq!(runtime.pending_invalidation(), kairux::runtime::Invalidation::None);
+    assert_eq!(
+        runtime.pending_invalidation(),
+        kairux::runtime::Invalidation::None
+    );
 }
 
 struct DropState {
@@ -554,13 +568,17 @@ struct DropApp {
 
 impl Application for DropApp {
     fn build(&self, _theme: &MaterialTheme) -> View {
-        Column::new().child(Button::new("X").id(ButtonId(11))).build()
+        Column::new()
+            .child(Button::new("X").id(ButtonId(11)))
+            .build()
     }
 
     fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
         let dropped = self.dropped.clone();
         let _ = ctx.state::<DropState>(&key("drop", "d"), || DropState { dropped });
-        Column::new().child(Button::new("X").id(ButtonId(11))).build()
+        Column::new()
+            .child(Button::new("X").id(ButtonId(11)))
+            .build()
     }
 }
 
@@ -704,7 +722,9 @@ struct FailWithDropApp {
 
 impl Application for FailWithDropApp {
     fn build(&self, _theme: &MaterialTheme) -> View {
-        Column::new().child(Button::new("X").id(ButtonId(11))).build()
+        Column::new()
+            .child(Button::new("X").id(ButtonId(11)))
+            .build()
     }
 
     fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
@@ -713,7 +733,9 @@ impl Application for FailWithDropApp {
         let _ = ctx.state::<DropFlagState>(&key("fd", "tmp"), || DropFlagState {
             dropped: Rc::new(Cell::new(false)),
         });
-        Column::new().child(Button::new("X").id(ButtonId(11))).build()
+        Column::new()
+            .child(Button::new("X").id(ButtonId(11)))
+            .build()
     }
 }
 
@@ -727,10 +749,7 @@ fn failed_build_drops_staged_state_immediately() {
         },
     );
     assert!(result.is_err(), "duplicate initial claims must fail");
-    assert!(
-        dropped.get(),
-        "failed builds immediately drop staged state"
-    );
+    assert!(dropped.get(), "failed builds immediately drop staged state");
 }
 
 #[test]
@@ -780,7 +799,8 @@ fn binding_takes_precedence_over_manual_on_click_with_same_id() {
     click(&mut runtime, ButtonId(11));
     assert_eq!(count(&runtime, &key("both", "c")), Some(1));
     assert_eq!(
-        runtime.application().manual_clicks, 0,
+        runtime.application().manual_clicks,
+        0,
         "registered bindings take precedence over application clicks"
     );
 }

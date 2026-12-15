@@ -4,8 +4,8 @@ use super::style::{
     ResolvedStyle, state_style,
 };
 use super::{Button, Widget};
-use crate::material::MaterialTheme;
 use crate::BuildContext;
+use crate::material::MaterialTheme;
 use crate::{ButtonId, View};
 
 /// Reusable list row: optional `leading`, a `title`/`subtitle`
@@ -130,8 +130,7 @@ impl ListTile {
         // control-styled tile resolves from the context
         // theme (subtree override or application root).
         if self.theme.is_none()
-            && (!self.control_style.is_empty()
-                || self.state != ControlState::default())
+            && (!self.control_style.is_empty() || self.state != ControlState::default())
         {
             self.theme = Some(ctx.theme().clone());
         }

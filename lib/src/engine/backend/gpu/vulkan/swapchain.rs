@@ -512,10 +512,7 @@ mod tests {
         // Android reports current=ROTATE_90 with identity offered:
         // identity wins so the compositor does not rotate frames.
         assert_eq!(
-            select_pre_transform(
-                VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR | ROTATE_90,
-                ROTATE_90
-            ),
+            select_pre_transform(VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR | ROTATE_90, ROTATE_90),
             VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
         );
         assert_eq!(select_pre_transform(ROTATE_90, ROTATE_90), ROTATE_90);

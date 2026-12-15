@@ -87,8 +87,7 @@ impl CustomPaint for RectScene {
 }
 
 fn render(view: &kairux::View) -> Frame {
-    let mut frame =
-        Frame::with_backend_preference(480, 800, BG, BackendPreference::Cpu).unwrap();
+    let mut frame = Frame::with_backend_preference(480, 800, BG, BackendPreference::Cpu).unwrap();
     frame.render(view).unwrap();
     frame
 }
@@ -112,7 +111,11 @@ fn coverage(frame: &Frame) -> usize {
 
 fn expected_rect(scene: &LineScene) -> Rect {
     let half = scene.width / 2.0;
-    let extend = if scene.cap == StrokeCap::Square { half } else { 0.0 };
+    let extend = if scene.cap == StrokeCap::Square {
+        half
+    } else {
+        0.0
+    };
     if scene.from.y == scene.to.y {
         Rect::new(
             scene.from.x.min(scene.to.x) - extend,
@@ -328,11 +331,7 @@ impl CustomPaint for CircleScene {
                     &Paint::solid(Color(40, 110, 220)),
                 );
             } else {
-                canvas.draw_circle(
-                    Point::new(x, y),
-                    20.0,
-                    &Paint::solid(Color(40, 110, 220)),
-                );
+                canvas.draw_circle(Point::new(x, y), 20.0, &Paint::solid(Color(40, 110, 220)));
             }
         }
     }

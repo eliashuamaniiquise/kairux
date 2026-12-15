@@ -395,12 +395,11 @@ impl<'a> Layout<'a> {
                 // positions (paint parity); whole pixels
                 // for the field's own line-count bounds.
                 let raw_line_step = managed.layout.line_height / density;
-                let line_height_logical =
-                    if raw_line_step.is_finite() && raw_line_step > 0.0 {
-                        raw_line_step
-                    } else {
-                        1.0
-                    };
+                let line_height_logical = if raw_line_step.is_finite() && raw_line_step > 0.0 {
+                    raw_line_step
+                } else {
+                    1.0
+                };
                 text_line_height = line_height_logical.ceil().max(1.0) as usize;
                 text_height = managed.layout.logical_height().ceil().max(0.0) as usize;
                 if *multiline {
@@ -408,11 +407,7 @@ impl<'a> Layout<'a> {
                     // step; sizing the box to whole measured
                     // lines keeps the last visual line from
                     // clipping at the box edge.
-                    let lines_px = managed
-                        .layout
-                        .lines
-                        .len()
-                        .saturating_mul(text_line_height);
+                    let lines_px = managed.layout.lines.len().saturating_mul(text_line_height);
                     text_height = text_height.max(lines_px.max(1));
                 }
                 if *multiline {
@@ -512,7 +507,9 @@ impl<'a> Layout<'a> {
                 // unbounded; wrap(None) keeps the historical
                 // natural width even then (overflow is for
                 // the inspector to report, LAY-03/04).
-                if *wrap != TextWrap::None && let Some(inner) = inner {
+                if *wrap != TextWrap::None
+                    && let Some(inner) = inner
+                {
                     config = config.max_width(inner as f32);
                 }
                 let managed = fonts.layout(family, value, style, &config)?;
@@ -706,12 +703,14 @@ impl<'a> Layout<'a> {
                 children.push((0, 0, child));
                 (width, height)
             }
-            Content::Scroll { direction, child, .. } => {
+            Content::Scroll {
+                direction, child, ..
+            } => {
                 match direction {
                     crate::core::ScrollDirection::Vertical => {
                         let cap = view.content_max_width.unwrap_or(usize::MAX);
-                        let width_bound = available_width
-                            .map(|avail| avail.saturating_sub(inset).min(cap));
+                        let width_bound =
+                            available_width.map(|avail| avail.saturating_sub(inset).min(cap));
                         // Scrollable axis is unbounded for the
                         // child: its natural height defines the
                         // scrollable extent.
@@ -1121,8 +1120,7 @@ impl<'a> Layout<'a> {
                     // 0 and centered content could not scroll).
                     child.arrange_root(content_width, child.height);
                     if self.view.content_max_width.is_some() {
-                        *offset_x =
-                            inner_width.saturating_sub(child.width.min(content_width)) / 2;
+                        *offset_x = inner_width.saturating_sub(child.width.min(content_width)) / 2;
                     }
                 }
                 crate::core::ScrollDirection::Horizontal => {
@@ -1176,10 +1174,7 @@ impl<'a> Layout<'a> {
             let inset = self.view.padding.saturating_mul(2);
             *x = 0;
             *y = 0;
-            child.arrange_root(
-                width.saturating_sub(inset),
-                height.saturating_sub(inset),
-            );
+            child.arrange_root(width.saturating_sub(inset), height.saturating_sub(inset));
             return;
         }
         if matches!(self.view.content, Content::SafeArea { .. }) {

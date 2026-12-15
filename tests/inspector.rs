@@ -6,13 +6,13 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use kairux::app::Application;
 use common::config;
+use kairux::app::Application;
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::widgets::{
-    BuildContext, Button, Column, ConstrainedBox, Dialog, LayoutBuilder, SizedBox, Text,
-    TextField, Transform, WidgetKey,
+    BuildContext, Button, Column, ConstrainedBox, Dialog, LayoutBuilder, SizedBox, Text, TextField,
+    Transform, WidgetKey,
 };
 use kairux::{BoxConstraints, ButtonId, Color, View};
 
@@ -72,12 +72,11 @@ impl Application for InspApp {
         if extra {
             column = column.child(Text::new("ExtraNode").color(theme.colors.on_surface));
         }
-        column.child(
-            ctx.retained("insp-region", |_ctx| {
+        column
+            .child(ctx.retained("insp-region", |_ctx| {
                 Text::new("InsideRetained").color(Color(20, 20, 20)).build()
-            }),
-        )
-        .build()
+            }))
+            .build()
     }
 }
 
@@ -90,7 +89,10 @@ fn click_node(runtime: &mut Runtime<InspApp>, button_id: ButtonId) {
         .clone();
     let (x, y, w, h) = node.bounds;
     let (cx, cy) = ((x + w / 2.0) as usize, (y + h / 2.0) as usize);
-    assert!(common::pointer_down(runtime, cx, cy, 1_000_000), "press hits {button_id:?}");
+    assert!(
+        common::pointer_down(runtime, cx, cy, 1_000_000),
+        "press hits {button_id:?}"
+    );
     common::pointer_up(runtime, cx, cy, 1_000_001);
 }
 
@@ -100,7 +102,10 @@ fn inspect_runtime(app: InspApp, w: usize, h: usize) -> Runtime<InspApp> {
     runtime.set_inspector_enabled(true);
     // Force a recomposed frame (identical frames reuse):
     // flip the conditional node and click through a rebuild.
-    extra.store(!extra.load(std::sync::atomic::Ordering::SeqCst), std::sync::atomic::Ordering::SeqCst);
+    extra.store(
+        !extra.load(std::sync::atomic::Ordering::SeqCst),
+        std::sync::atomic::Ordering::SeqCst,
+    );
     click_node(&mut runtime, ButtonId(910));
     runtime.render().unwrap();
     runtime
@@ -117,9 +122,15 @@ fn snapshot_hierarchy_identity_and_constraints() {
         .expect("snapshot captured when enabled");
     assert!(snapshot.nodes.len() > 5);
     let root = &snapshot.nodes[0];
-    assert!(root.path.is_empty() && root.parent.is_none(), "root first (pre-order)");
+    assert!(
+        root.path.is_empty() && root.parent.is_none(),
+        "root first (pre-order)"
+    );
     for node in &snapshot.nodes[1..] {
-        assert!(node.parent.is_some(), "non-root nodes have parents: {node:?}");
+        assert!(
+            node.parent.is_some(),
+            "non-root nodes have parents: {node:?}"
+        );
     }
     // Parent ordinals resolve to prefix paths.
     for node in &snapshot.nodes {
@@ -154,8 +165,15 @@ fn snapshot_hierarchy_identity_and_constraints() {
         .iter()
         .find(|n| Some(n.id) == wide.parent)
         .expect("constrained parent");
-    assert_eq!(parent.logical_bounds.2, 50.0, "parent allocated by its constraint");
-    assert!(parent.overflow[2] >= 140, "right overflow on parent: {:?}", parent.overflow);
+    assert_eq!(
+        parent.logical_bounds.2, 50.0,
+        "parent allocated by its constraint"
+    );
+    assert!(
+        parent.overflow[2] >= 140,
+        "right overflow on parent: {:?}",
+        parent.overflow
+    );
     // Retained boundary ownership by local index.
     let retained = snapshot
         .nodes
@@ -176,8 +194,14 @@ fn snapshot_redacts_text_and_never_exposes_keys() {
     let snapshot = runtime.inspector_snapshot().expect("snapshot");
     let rendered = format!("{snapshot:?}");
     assert!(!rendered.contains(SECRET), "field secret must never appear");
-    assert!(!rendered.contains("secret-field"), "raw widget key scope/name must not appear");
-    assert!(!rendered.contains("hunter2"), "no secret substring anywhere");
+    assert!(
+        !rendered.contains("secret-field"),
+        "raw widget key scope/name must not appear"
+    );
+    assert!(
+        !rendered.contains("hunter2"),
+        "no secret substring anywhere"
+    );
     let field = snapshot
         .nodes
         .iter()
@@ -193,7 +217,10 @@ fn snapshot_truncation_and_lifecycle() {
         show_extra: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
     };
     let mut runtime = Runtime::new(config(480, 800), app).unwrap();
-    assert!(runtime.inspector_snapshot().is_none(), "disabled by default");
+    assert!(
+        runtime.inspector_snapshot().is_none(),
+        "disabled by default"
+    );
     runtime.render().unwrap();
     assert!(runtime.inspector_snapshot().is_none(), "still disabled");
 
@@ -207,7 +234,10 @@ fn snapshot_truncation_and_lifecycle() {
 
     runtime.set_inspector_enabled(false);
     runtime.render().unwrap();
-    assert!(runtime.inspector_snapshot().is_none(), "disable clears the snapshot");
+    assert!(
+        runtime.inspector_snapshot().is_none(),
+        "disable clears the snapshot"
+    );
 }
 
 #[test]
@@ -254,15 +284,17 @@ fn snapshot_transform_focus_and_overlay_joins() {
                         .child(TextField::new(key("dialog-field"), ButtonId(924)).build(ctx))
                         .build()
                 });
-                vec![Dialog::new()
-                    .title("Inspector dialog")
-                    .content_ctx(ctx, dialog_content)
-                    .actions(vec![kairux::widgets::DialogAction::new(
-                        "DialogBtn",
-                        ButtonId(922),
-                    )])
-                    .themed_with(theme)
-                    .overlay(ctx)]
+                vec![
+                    Dialog::new()
+                        .title("Inspector dialog")
+                        .content_ctx(ctx, dialog_content)
+                        .actions(vec![kairux::widgets::DialogAction::new(
+                            "DialogBtn",
+                            ButtonId(922),
+                        )])
+                        .themed_with(theme)
+                        .overlay(ctx),
+                ]
             } else {
                 Vec::new()
             };
@@ -311,7 +343,11 @@ fn snapshot_transform_focus_and_overlay_joins() {
         .iter()
         .find(|n| n.kind == "TextField" && !n.focused)
         .expect("dialog text field node");
-    assert_eq!(dialog_field.overlay_depth, Some(1), "overlay destination depth");
+    assert_eq!(
+        dialog_field.overlay_depth,
+        Some(1),
+        "overlay destination depth"
+    );
 
     let scaled = snapshot
         .nodes
@@ -351,7 +387,11 @@ fn snapshot_density_and_disabled_non_interference() {
         .unwrap();
     runtime.render().unwrap();
     let snapshot = runtime.inspector_snapshot().expect("snapshot");
-    assert!(snapshot.density >= 2.0, "density applied: {}", snapshot.density);
+    assert!(
+        snapshot.density >= 2.0,
+        "density applied: {}",
+        snapshot.density
+    );
     let node = snapshot
         .nodes
         .iter()

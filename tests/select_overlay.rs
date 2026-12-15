@@ -8,8 +8,8 @@ use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, Runtime};
 use kairux::widgets::{
-    AccessibilityRole, BuildContext, Button, Column, ComponentVariant, Dialog, DialogAction, Select, SelectState,
-    SizedBox, Text, TextField, WidgetKey, overlay_host,
+    AccessibilityRole, BuildContext, Button, Column, ComponentVariant, Dialog, DialogAction,
+    Select, SelectState, SizedBox, Text, TextField, WidgetKey, overlay_host,
 };
 use kairux::{ButtonId, ScrollId, SemanticsAction, View};
 
@@ -200,38 +200,27 @@ impl Application for DialogApp {
             s.dialog_open = true;
             true
         });
-        ctx.bind_button(
-            DIALOG_BARRIER_ID,
-            key.clone(),
-            |s: &mut DialogAppState| {
-                if s.dialog_open {
-                    s.dialog_open = false;
-                    true
-                } else {
-                    false
-                }
-            },
-        );
-        ctx.bind_button(
-            DIALOG_CANCEL_ID,
-            key.clone(),
-            |s: &mut DialogAppState| {
+        ctx.bind_button(DIALOG_BARRIER_ID, key.clone(), |s: &mut DialogAppState| {
+            if s.dialog_open {
                 s.dialog_open = false;
                 true
-            },
-        );
+            } else {
+                false
+            }
+        });
+        ctx.bind_button(DIALOG_CANCEL_ID, key.clone(), |s: &mut DialogAppState| {
+            s.dialog_open = false;
+            true
+        });
 
         let base = Column::new()
             .spacing(8)
             .child(
-                TextField::new(
-                    WidgetKey::new("select-dialog-test", "field"),
-                    ButtonId(73),
-                )
-                .initial("base")
-                .semantics_label("BaseField")
-                .themed()
-                .build(ctx),
+                TextField::new(WidgetKey::new("select-dialog-test", "field"), ButtonId(73))
+                    .initial("base")
+                    .semantics_label("BaseField")
+                    .themed()
+                    .build(ctx),
             )
             .child(
                 Button::new("Open dialog")
@@ -248,8 +237,7 @@ impl Application for DialogApp {
                     .title("Pick one")
                     .content_ctx(
                         ctx,
-                        select_app(WidgetKey::new("select-dialog-test", "dsel"))
-                            .themed_with(theme),
+                        select_app(WidgetKey::new("select-dialog-test", "dsel")).themed_with(theme),
                     )
                     .actions(vec![DialogAction::new("Cancel", DIALOG_CANCEL_ID)])
                     .themed_with(theme)
@@ -326,10 +314,11 @@ fn select_inside_dialog_orders_barriers_and_restores_focus() {
 
     // Close the dialog: focus returns to the base field.
     assert!(activate(&mut rt, "Cancel"));
-    assert!(!rt
-        .semantics_tree()
-        .iter()
-        .any(|node| node.role == AccessibilityRole::Dialog));
+    assert!(
+        !rt.semantics_tree()
+            .iter()
+            .any(|node| node.role == AccessibilityRole::Dialog)
+    );
     assert_eq!(
         rt.focused_widget(),
         Some(&field_key),

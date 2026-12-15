@@ -8,11 +8,11 @@
 use kairux::prelude::*;
 use kairux::runtime::{Event, KeyModifiers, PointerButton, PointerDevice, PointerId};
 use kairux::widgets::{
-    GestureDetector, ScrollController, ScrollView, Slider, SliderState, TextField,
-    TextFieldState, Tooltip, VerticalScroll, VirtualList, VirtualListState,
+    GestureDetector, ScrollController, ScrollView, Slider, SliderState, TextField, TextFieldState,
+    Tooltip, VerticalScroll, VirtualList, VirtualListState,
 };
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 fn config() -> AppConfig {
@@ -94,7 +94,11 @@ fn find_button(rt: &mut Runtime<impl Application>, id: ButtonId) -> (usize, usiz
 fn tall_rows(count: usize) -> View {
     let mut column = Column::new();
     for i in 0..count {
-        column = column.child(SizedBox::new().height(40).child(Text::new(format!("row {i}"))));
+        column = column.child(
+            SizedBox::new()
+                .height(40)
+                .child(Text::new(format!("row {i}"))),
+        );
     }
     column.build()
 }
@@ -289,8 +293,7 @@ fn wheel_interrupts_ballistic_fling() {
         kairux::widgets::ScrollActivityState::Idle,
         "wheel input interrupts the fling instead of fighting it"
     );
-    rt.tick(Instant::now() + Duration::from_millis(16))
-        .unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(16)).unwrap();
     assert_eq!(
         rt.scroll_metrics(ScrollId(1)).unwrap().offset.1,
         after_wheel.offset.1,
@@ -305,10 +308,7 @@ fn large_elapsed_tick_settles_fling_to_idle() {
     let now = Instant::now();
     rt.tick(now + Duration::from_secs(60)).unwrap();
     let settled = rt.scroll_metrics(ScrollId(1)).unwrap();
-    assert_eq!(
-        settled.activity,
-        kairux::widgets::ScrollActivityState::Idle
-    );
+    assert_eq!(settled.activity, kairux::widgets::ScrollActivityState::Idle);
     assert!(settled.offset.1 > 0.0 && settled.offset.1 <= settled.max_offset.1);
     assert_eq!(rt.frame_wait(now + Duration::from_secs(60)), None);
 }
@@ -390,14 +390,10 @@ fn reduced_motion_turns_programmatic_animation_into_jump() {
     .unwrap();
     rt.set_reduced_motion(true);
     controller.animate_to_xy(0.0, 900.0, Duration::from_millis(300));
-    rt.tick(Instant::now() + Duration::from_millis(16))
-        .unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(16)).unwrap();
     let metrics = rt.scroll_metrics(ScrollId(1)).unwrap();
     assert_eq!(metrics.offset.1, 900.0, "reduced motion jumps immediately");
-    assert_eq!(
-        metrics.activity,
-        kairux::widgets::ScrollActivityState::Idle
-    );
+    assert_eq!(metrics.activity, kairux::widgets::ScrollActivityState::Idle);
 }
 
 // ---------------------------------------------------------------- nested fling transfer
@@ -416,14 +412,12 @@ impl Application for NestedFlingApp {
             .child(
                 Column::new()
                     .child(
-                        SizedBox::new()
-                            .size(480, 200)
-                            .child_ctx(
-                                ctx,
-                                ScrollView::new(ScrollId(2))
-                                    .controller(self.inner.clone())
-                                    .child(tall_rows(30)),
-                            ),
+                        SizedBox::new().size(480, 200).child_ctx(
+                            ctx,
+                            ScrollView::new(ScrollId(2))
+                                .controller(self.inner.clone())
+                                .child(tall_rows(30)),
+                        ),
                     )
                     .child(tall_rows(60)),
             )
@@ -443,8 +437,7 @@ fn fling_residual_transfers_to_outer_once_and_settles() {
     .unwrap();
     // Inner range: 30*40 - 200 = 1000. Park 50px from its end.
     inner.jump_to_xy(0.0, 950.0);
-    rt.tick(Instant::now() + Duration::from_millis(16))
-        .unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(16)).unwrap();
     assert_eq!(rt.scroll_metrics(ScrollId(2)).unwrap().offset.1, 950.0);
     down(&mut rt, 240, 150, 1_000_000);
     move_to(&mut rt, 240, 110, 1_016_000);
@@ -535,16 +528,14 @@ fn stale_controller_commands_never_drive_a_replacement_container() {
     present.store(true, Ordering::SeqCst);
     second.store(true, Ordering::SeqCst);
     rt.rebuild().unwrap();
-    rt.tick(Instant::now() + Duration::from_millis(16))
-        .unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(16)).unwrap();
     assert_eq!(
         rt.scroll_metrics(ScrollId(1)).unwrap().offset.1,
         0.0,
         "stale controller queue is never drained into the replacement"
     );
     second_controller.jump_to_xy(0.0, 300.0);
-    rt.tick(Instant::now() + Duration::from_millis(32))
-        .unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(32)).unwrap();
     assert_eq!(rt.scroll_metrics(ScrollId(1)).unwrap().offset.1, 300.0);
 }
 
@@ -568,8 +559,7 @@ fn command_issued_before_attachment_applies_once_mounted_before_drain() {
     // registers, so the queued command applies at the next drain.
     present.store(true, Ordering::SeqCst);
     rt.rebuild().unwrap();
-    rt.tick(Instant::now() + Duration::from_millis(16))
-        .unwrap();
+    rt.tick(Instant::now() + Duration::from_millis(16)).unwrap();
     assert_eq!(rt.scroll_metrics(ScrollId(1)).unwrap().offset.1, 400.0);
 }
 
@@ -600,12 +590,23 @@ impl Application for DetectorApp {
             .on_double_tap(move |_| {
                 doubles.fetch_add(1, Ordering::SeqCst);
             })
-            .child(SizedBox::new().size(200, 100).child(Text::new("Tap target")))
+            .child(
+                SizedBox::new()
+                    .size(200, 100)
+                    .child(Text::new("Tap target")),
+            )
             .build(ctx)
     }
 }
 
-fn detector_rt(show: bool) -> (Runtime<DetectorApp>, Arc<AtomicBool>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+fn detector_rt(
+    show: bool,
+) -> (
+    Runtime<DetectorApp>,
+    Arc<AtomicBool>,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+) {
     let show = Arc::new(AtomicBool::new(show));
     let taps = Arc::new(AtomicUsize::new(0));
     let doubles = Arc::new(AtomicUsize::new(0));
@@ -643,7 +644,11 @@ fn detector_removal_mid_gesture_and_reinsertion_never_transfer() {
     up(&mut rt, x, y, 2_040_000);
     rt.tick(Instant::now() + Duration::from_millis(900))
         .unwrap();
-    assert_eq!(taps.load(Ordering::SeqCst), 1, "replacement fires its own tap");
+    assert_eq!(
+        taps.load(Ordering::SeqCst),
+        1,
+        "replacement fires its own tap"
+    );
 }
 
 #[test]
@@ -811,7 +816,8 @@ fn virtual_construction_is_window_bounded_at_any_collection_size() {
             .unwrap()
             .clone();
         assert_eq!(
-            state.last_window().1, count,
+            state.last_window().1,
+            count,
             "count={count}: final item window reachable"
         );
     }
@@ -838,9 +844,7 @@ fn anchoring_removed_above_shifts_offset_down() {
         .clone();
     removed.store(4, Ordering::SeqCst);
     rt.rebuild().unwrap();
-    let after = rt
-        .widget_state::<VirtualListState>(&key("virt"))
-        .unwrap();
+    let after = rt.widget_state::<VirtualListState>(&key("virt")).unwrap();
     assert_eq!(after.last_offset(), before.last_offset() - 160);
     assert_eq!(after.last_window().0, before.last_window().0 - 4);
 }

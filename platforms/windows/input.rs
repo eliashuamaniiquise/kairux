@@ -96,19 +96,10 @@ pub(crate) fn classify(vk: u32, modifiers: KeyModifiers) -> KeyAction {
     // Modifier and lock keys carry no action of their own;
     // the next press snapshots them.
     match vk {
-        VK_SHIFT
-        | VK_CONTROL
-        | VK_MENU
-        | VK_CAPITAL
-        | VK_LWIN
-        | VK_RWIN
-        | VK_LSHIFT
-        | VK_RSHIFT
-        | VK_LCONTROL
-        | VK_RCONTROL
-        | VK_LMENU
-        | VK_RMENU
-        | VK_INSERT => return KeyAction::None,
+        VK_SHIFT | VK_CONTROL | VK_MENU | VK_CAPITAL | VK_LWIN | VK_RWIN | VK_LSHIFT
+        | VK_RSHIFT | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU | VK_INSERT => {
+            return KeyAction::None;
+        }
         _ => {}
     }
     // Windows-key combinations are OS shortcuts.
@@ -258,7 +249,10 @@ mod tests {
 
     #[test]
     fn control_and_navigation_keys_are_typed() {
-        assert_eq!(classify(VK_BACK, plain()), KeyAction::Control(KeyCode::Backspace));
+        assert_eq!(
+            classify(VK_BACK, plain()),
+            KeyAction::Control(KeyCode::Backspace)
+        );
         assert_eq!(classify(VK_TAB, plain()), KeyAction::Control(KeyCode::Tab));
         assert_eq!(
             classify(
@@ -270,13 +264,31 @@ mod tests {
             ),
             KeyAction::Control(KeyCode::Tab)
         );
-        assert_eq!(classify(VK_RETURN, plain()), KeyAction::Control(KeyCode::Enter));
-        assert_eq!(classify(VK_ESCAPE, plain()), KeyAction::Control(KeyCode::Escape));
-        assert_eq!(classify(VK_DELETE, plain()), KeyAction::Control(KeyCode::Delete));
-        assert_eq!(classify(VK_LEFT, plain()), KeyAction::Control(KeyCode::ArrowLeft));
-        assert_eq!(classify(VK_PRIOR, plain()), KeyAction::Control(KeyCode::PageUp));
+        assert_eq!(
+            classify(VK_RETURN, plain()),
+            KeyAction::Control(KeyCode::Enter)
+        );
+        assert_eq!(
+            classify(VK_ESCAPE, plain()),
+            KeyAction::Control(KeyCode::Escape)
+        );
+        assert_eq!(
+            classify(VK_DELETE, plain()),
+            KeyAction::Control(KeyCode::Delete)
+        );
+        assert_eq!(
+            classify(VK_LEFT, plain()),
+            KeyAction::Control(KeyCode::ArrowLeft)
+        );
+        assert_eq!(
+            classify(VK_PRIOR, plain()),
+            KeyAction::Control(KeyCode::PageUp)
+        );
         assert_eq!(classify(VK_F1, plain()), KeyAction::Control(KeyCode::F(1)));
-        assert_eq!(classify(VK_F12, plain()), KeyAction::Control(KeyCode::F(12)));
+        assert_eq!(
+            classify(VK_F12, plain()),
+            KeyAction::Control(KeyCode::F(12))
+        );
         assert_eq!(classify(VK_LSHIFT, plain()), KeyAction::None);
         assert_eq!(classify(VK_INSERT, plain()), KeyAction::None);
     }
@@ -359,8 +371,14 @@ mod tests {
     fn clipboard_truncation_never_splits_surrogate_pairs() {
         // "a" + emoji (2 units) + "b" with room for 2:
         // the emoji does not fit whole, so it is dropped.
-        assert_eq!(truncate_utf16_units("a\u{1f600}b", 2), vec![u16::from(b'a')]);
-        assert_eq!(truncate_utf16_units("a\u{1f600}b", 3), vec![u16::from(b'a'), 0xD83D, 0xDE00]);
+        assert_eq!(
+            truncate_utf16_units("a\u{1f600}b", 2),
+            vec![u16::from(b'a')]
+        );
+        assert_eq!(
+            truncate_utf16_units("a\u{1f600}b", 3),
+            vec![u16::from(b'a'), 0xD83D, 0xDE00]
+        );
         assert_eq!(truncate_utf16_units("abc", 0), Vec::<u16>::new());
     }
 

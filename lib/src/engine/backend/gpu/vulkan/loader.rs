@@ -258,21 +258,15 @@ pub(crate) type PFN_vkCreateGraphicsPipelines = unsafe extern "system" fn(
     *const c_void,
     *mut VkPipeline,
 ) -> VkResult;
-pub(crate) type PFN_vkCreateComputePipelines =
-    unsafe extern "system" fn(
-        VkDevice,
-        VkPipeline,
-        u32,
-        *const VkComputePipelineCreateInfo,
-        *const c_void,
-        *mut VkPipeline,
-    ) -> VkResult;
-pub(crate) type PFN_vkCmdDispatch = unsafe extern "system" fn(
-    VkCommandBuffer,
+pub(crate) type PFN_vkCreateComputePipelines = unsafe extern "system" fn(
+    VkDevice,
+    VkPipeline,
     u32,
-    u32,
-    u32,
-);
+    *const VkComputePipelineCreateInfo,
+    *const c_void,
+    *mut VkPipeline,
+) -> VkResult;
+pub(crate) type PFN_vkCmdDispatch = unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32);
 pub(crate) type PFN_vkDestroyPipeline =
     unsafe extern "system" fn(VkDevice, VkPipeline, *const c_void);
 pub(crate) type PFN_vkCreateCommandPool = unsafe extern "system" fn(
@@ -310,14 +304,8 @@ pub(crate) type PFN_vkCmdSetScissor =
     unsafe extern "system" fn(VkCommandBuffer, u32, u32, *const VkRect2D);
 pub(crate) type PFN_vkCmdSetStencilReference =
     unsafe extern "system" fn(VkCommandBuffer, VkFlags, u32);
-pub(crate) type PFN_vkCmdPushConstants = unsafe extern "system" fn(
-    VkCommandBuffer,
-    VkPipelineLayout,
-    VkFlags,
-    u32,
-    u32,
-    *const c_void,
-);
+pub(crate) type PFN_vkCmdPushConstants =
+    unsafe extern "system" fn(VkCommandBuffer, VkPipelineLayout, VkFlags, u32, u32, *const c_void);
 pub(crate) type PFN_vkCmdDrawIndexed =
     unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32, i32, u32);
 pub(crate) type PFN_vkCmdCopyBuffer =
@@ -723,7 +711,7 @@ impl VulkanLib {
                 cmd_draw_indexed: None,
                 cmd_copy_image_to_buffer: None,
                 cmd_copy_image: None,
-            cmd_clear_color_image: None,
+                cmd_clear_color_image: None,
                 cmd_copy_buffer: None,
                 cmd_copy_buffer_to_image: None,
                 create_fence: None,
@@ -948,10 +936,8 @@ impl VulkanLib {
                 dev!("vkDestroyPipelineLayout", PFN_vkDestroyPipelineLayout);
             self.create_graphics_pipelines =
                 dev!("vkCreateGraphicsPipelines", PFN_vkCreateGraphicsPipelines);
-            self.create_compute_pipelines = dev!(
-                "vkCreateComputePipelines",
-                PFN_vkCreateComputePipelines
-            );
+            self.create_compute_pipelines =
+                dev!("vkCreateComputePipelines", PFN_vkCreateComputePipelines);
             self.cmd_dispatch = dev!("vkCmdDispatch", PFN_vkCmdDispatch);
             self.destroy_pipeline = dev!("vkDestroyPipeline", PFN_vkDestroyPipeline);
             self.create_command_pool = dev!("vkCreateCommandPool", PFN_vkCreateCommandPool);
@@ -981,8 +967,7 @@ impl VulkanLib {
             self.cmd_copy_buffer_to_image =
                 dev!("vkCmdCopyBufferToImage", PFN_vkCmdCopyBufferToImage);
             self.cmd_copy_image = dev!("vkCmdCopyImage", PFN_vkCmdCopyImage);
-            self.cmd_clear_color_image =
-                dev!("vkCmdClearColorImage", PFN_vkCmdClearColorImage);
+            self.cmd_clear_color_image = dev!("vkCmdClearColorImage", PFN_vkCmdClearColorImage);
             self.create_fence = dev!("vkCreateFence", PFN_vkCreateFence);
             self.destroy_fence = dev!("vkDestroyFence", PFN_vkDestroyFence);
             self.wait_for_fences = dev!("vkWaitForFences", PFN_vkWaitForFences);

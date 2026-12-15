@@ -292,7 +292,11 @@ impl PaintSink for Canvas<'_> {
             && from != to
         {
             let half = paint.stroke_width / 2.0;
-            let extend = if paint.cap == StrokeCap::Square { half } else { 0.0 };
+            let extend = if paint.cap == StrokeCap::Square {
+                half
+            } else {
+                0.0
+            };
             let rect = if from.y == to.y {
                 Rect::new(
                     from.x.min(to.x) - extend,

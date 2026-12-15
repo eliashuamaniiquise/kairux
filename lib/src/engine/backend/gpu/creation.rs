@@ -243,4 +243,3 @@ pub(super) fn make_frame_slot(ctx: &VulkanContext) -> GpuResult<FrameSlot> {
         submission: 0,
     })
 }
-

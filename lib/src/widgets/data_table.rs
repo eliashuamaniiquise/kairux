@@ -30,8 +30,7 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, StatefulWidget};
 use super::style::{ComponentVariant, ControlState};
 use super::{
-    Button, Column, EmptyState, Icon, IconGlyph, Row, Surface, Text, VirtualList, Widget,
-    WidgetKey,
+    Button, Column, EmptyState, Icon, IconGlyph, Row, Surface, Text, VirtualList, Widget, WidgetKey,
 };
 use crate::TextAlign;
 use crate::{ButtonId, ScrollId, View};
@@ -279,9 +278,7 @@ impl DataTable {
 
         let ids: Arc<Vec<String>> = match &self.row_ids {
             Some(ids) => ids.clone(),
-            None => Arc::new(
-                (0..self.rows.len()).map(|i| i.to_string()).collect(),
-            ),
+            None => Arc::new((0..self.rows.len()).map(|i| i.to_string()).collect()),
         };
         let state_selected_id = {
             let state = ctx.state::<DataTableState>(&key, || DataTableState {
@@ -392,10 +389,7 @@ impl DataTable {
             // The inner list claims its own derived key: the
             // table key belongs to DataTableState, and two
             // claims on one key in a pass are a build error.
-            let list_key = WidgetKey::new(
-                key.scope().to_string(),
-                format!("{}#list", key.name()),
-            );
+            let list_key = WidgetKey::new(key.scope().to_string(), format!("{}#list", key.name()));
             let mut list = VirtualList::new(list_key, self.scroll_id)
                 .item_count(rows.len())
                 .item_height(row_height)
@@ -426,18 +420,14 @@ impl DataTable {
                             let row_id = ButtonId(first.0 + index as u64);
                             let row_id_value = ids_for_bind[index].clone();
                             let bind_key = table_key.clone();
-                            ctx.bind_button(
-                                row_id,
-                                bind_key,
-                                move |state: &mut DataTableState| {
-                                    if state.selected_id.as_ref() == Some(&row_id_value) {
-                                        false
-                                    } else {
-                                        state.selected_id = Some(row_id_value.clone());
-                                        true
-                                    }
-                                },
-                            );
+                            ctx.bind_button(row_id, bind_key, move |state: &mut DataTableState| {
+                                if state.selected_id.as_ref() == Some(&row_id_value) {
+                                    false
+                                } else {
+                                    state.selected_id = Some(row_id_value.clone());
+                                    true
+                                }
+                            });
                             let state = ControlState {
                                 enabled,
                                 selected: shown_selected == Some(index),
@@ -471,7 +461,10 @@ impl DataTable {
         let table = column.build();
         let table = if h_scroll {
             let id = self.h_scroll_id.expect("scroll mode implies an id");
-            let inner = super::SizedBox::new().width(total_width).child(table).build();
+            let inner = super::SizedBox::new()
+                .width(total_width)
+                .child(table)
+                .build();
             crate::horizontal_scroll(id, inner)
         } else {
             table

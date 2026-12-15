@@ -18,10 +18,10 @@ mod keyboard_scroll;
 mod lifecycle;
 mod pointer;
 mod regional;
-mod scroll;
 mod scheduler;
-mod viewport;
+mod scroll;
 mod services;
+mod viewport;
 
 pub use async_task::{AsyncValue, CancellationToken, TaskHandle, TaskHub};
 pub use event::{
@@ -44,10 +44,9 @@ use std::{
 
 use crate::typography::FontManagerError;
 use crate::widgets::{
-    BackBinding, BuildContext, BuildOutcome, ButtonBinding, DetectorRegistration,
-    DiagnosticsInfo, GestureBinding, GestureCallbackKind, GestureEvent, KeyBinding,
-    OwnedSubscription, PointerBinding, PointerPhase, PointerSample, RetainedRegion,
-    ScrollControllerInner, StateError,
+    BackBinding, BuildContext, BuildOutcome, ButtonBinding, DetectorRegistration, DiagnosticsInfo,
+    GestureBinding, GestureCallbackKind, GestureEvent, KeyBinding, OwnedSubscription,
+    PointerBinding, PointerPhase, PointerSample, RetainedRegion, ScrollControllerInner, StateError,
     StateStore, ValueBinding, VirtualWindow, WidgetKey, dependency_owners_from,
     regions_from_outcome, visible_range,
 };
@@ -157,8 +156,12 @@ impl AppConfig {
     pub fn with_dimensions(mut self, width: usize, height: usize) -> Self {
         let valid = width > 0
             && height > 0
-            && width.checked_mul(self.scale).is_some_and(|v| v <= i16::MAX as usize)
-            && height.checked_mul(self.scale).is_some_and(|v| v <= i16::MAX as usize);
+            && width
+                .checked_mul(self.scale)
+                .is_some_and(|v| v <= i16::MAX as usize)
+            && height
+                .checked_mul(self.scale)
+                .is_some_and(|v| v <= i16::MAX as usize);
         if valid {
             self.width = width;
             self.height = height;
@@ -391,9 +394,7 @@ pub struct Runtime<A: Application> {
     /// Live dirty-identity set (RT-22 stage 1): signal and
     /// computed identities changed since the last rebuild
     /// snapshot; taken (emptied) at each rebuild start.
-    dirty_signals: std::sync::Arc<
-        std::sync::Mutex<std::collections::HashSet<usize>>,
-    >,
+    dirty_signals: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<usize>>>,
     /// Signal/computed identities observed by the last
     /// applied build (RT-22 stage 1 bookkeeping).
     last_observed: Vec<usize>,
@@ -429,7 +430,8 @@ pub struct Runtime<A: Application> {
     /// Child-index path of each retained boundary in the applied tree.
     retained_paths: std::collections::HashMap<WidgetKey, Vec<usize>>,
     /// Cell identity -> owners that observed it at last application.
-    dependency_owners: std::collections::HashMap<usize, std::collections::HashSet<Option<WidgetKey>>>,
+    dependency_owners:
+        std::collections::HashMap<usize, std::collections::HashSet<Option<WidgetKey>>>,
     /// Direct claims made outside any retained boundary at last root build.
     root_claimed: std::collections::HashSet<WidgetKey>,
     /// Whether the applied tree contains any LayoutBuilder.
@@ -629,9 +631,7 @@ struct BuildShared {
     scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
     /// Painted button rects snapshot for this build
     /// (keyboard-opened Select anchoring, M07.5).
-    painted_rects: std::sync::Arc<
-        std::collections::HashMap<crate::ButtonId, (f32, f32, f32, f32)>,
-    >,
+    painted_rects: std::sync::Arc<std::collections::HashMap<crate::ButtonId, (f32, f32, f32, f32)>>,
     /// Focused widget key snapshot for this build.
     focused: Option<WidgetKey>,
     /// Last inspector snapshot for build contexts (M09.2).
@@ -1261,8 +1261,7 @@ impl<A: Application> Runtime<A> {
 
     fn refresh_runtime_snapshot(&mut self) {
         if self.runtime_inspection_enabled {
-            self.last_runtime_snapshot =
-                Some(std::sync::Arc::new(self.build_runtime_snapshot()));
+            self.last_runtime_snapshot = Some(std::sync::Arc::new(self.build_runtime_snapshot()));
         } else {
             self.last_runtime_snapshot = None;
         }
@@ -1271,7 +1270,8 @@ impl<A: Application> Runtime<A> {
     fn build_runtime_snapshot(&self) -> crate::widgets::RuntimeSnapshot {
         use crate::widgets::{RegionCount, RuntimeSnapshot, ScopeCount};
         let raw_scopes = self.store.scope_entry_counts();
-        let scopes_truncated = raw_scopes.len() > crate::widgets::inspector::RUNTIME_SNAPSHOT_SCOPE_CAP;
+        let scopes_truncated =
+            raw_scopes.len() > crate::widgets::inspector::RUNTIME_SNAPSHOT_SCOPE_CAP;
         let scopes: Vec<ScopeCount> = raw_scopes
             .iter()
             .take(crate::widgets::inspector::RUNTIME_SNAPSHOT_SCOPE_CAP)
@@ -1381,8 +1381,7 @@ impl<A: Application> Runtime<A> {
             return None;
         }
         let raw = self.frame.inspector_raw()?.clone();
-        let mut retained_keys: Vec<WidgetKey> =
-            self.retained_regions.keys().cloned().collect();
+        let mut retained_keys: Vec<WidgetKey> = self.retained_regions.keys().cloned().collect();
         retained_keys.sort_by(|a, b| {
             a.scope()
                 .cmp(b.scope())
@@ -1422,8 +1421,7 @@ impl<A: Application> Runtime<A> {
         let Some(raw) = self.frame.inspector_raw().cloned() else {
             return;
         };
-        let mut retained_keys: Vec<WidgetKey> =
-            self.retained_regions.keys().cloned().collect();
+        let mut retained_keys: Vec<WidgetKey> = self.retained_regions.keys().cloned().collect();
         retained_keys.sort_by(|a, b| {
             a.scope()
                 .cmp(b.scope())
@@ -1699,7 +1697,7 @@ impl<A: Application> Runtime<A> {
                     inspector_snapshot: self.last_inspector_snapshot.clone(),
                     overflow_reports: self.frame.overflow_reports().to_vec(),
                     runtime_snapshot: self.last_runtime_snapshot.clone(),
-                }
+                },
             );
             self.last_build_duration = build_started.elapsed();
             self.root_build_executions += 1;
@@ -1748,8 +1746,7 @@ impl<A: Application> Runtime<A> {
             let mut builder_continue = false;
             if outcome.layout_builders.is_empty() {
                 if !staged_constraints.is_empty() {
-                    staged_constraints =
-                        std::sync::Arc::new(std::collections::HashMap::new());
+                    staged_constraints = std::sync::Arc::new(std::collections::HashMap::new());
                 }
                 staged_unconverged_warned = false;
             } else {
@@ -1759,8 +1756,7 @@ impl<A: Application> Runtime<A> {
                         if measured != *staged_constraints {
                             if builder_corrections < 2 {
                                 builder_corrections += 1;
-                                staged_constraints =
-                                    std::sync::Arc::new(measured);
+                                staged_constraints = std::sync::Arc::new(measured);
                                 builder_continue = true;
                             } else if !staged_unconverged_warned {
                                 staged_unconverged_warned = true;
@@ -1840,10 +1836,8 @@ impl<A: Application> Runtime<A> {
         store.commit_events(outcome.events);
         for (scroll_id, delta) in &outcome.scroll_adjustments {
             let current = self.frame.scroll_state(*scroll_id).position;
-            self.frame.set_scroll_position(
-                *scroll_id,
-                (current.0 + delta.0, current.1 + delta.1),
-            );
+            self.frame
+                .set_scroll_position(*scroll_id, (current.0 + delta.0, current.1 + delta.1));
         }
         self.retained_regions = retained_regions;
         self.retained_paths = retained_paths;

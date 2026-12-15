@@ -8,8 +8,8 @@ use kairux::gallery::{GalleryApp, GalleryScreen};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, KeyChord, KeyCode, KeyModifiers, Runtime};
 use kairux::widgets::{
-    BuildContext, Column, SearchField, SegmentedControl, SegmentedState, Select,
-    SelectState, TextField, TextFieldState, ValidationTiming, WidgetKey, min_length_validator,
+    BuildContext, Column, SearchField, SegmentedControl, SegmentedState, Select, SelectState,
+    TextField, TextFieldState, ValidationTiming, WidgetKey, min_length_validator,
 };
 use kairux::{ButtonId, ScrollId, SemanticsAction, View};
 
@@ -64,14 +64,20 @@ impl Application for FormsApp {
                     .build(ctx),
             )
             .child(
-                Select::new(key("sel"), ButtonId(5), ButtonId(6), ButtonId(9), ScrollId(9))
-                    .label_text("Choice")
-                    .semantics_label("Choice")
-                    .placeholder("Pick")
-                    .option("alpha".to_string(), "Alpha")
-                    .option("beta".to_string(), "Beta")
-                    .themed_with(theme)
-                    .build(ctx),
+                Select::new(
+                    key("sel"),
+                    ButtonId(5),
+                    ButtonId(6),
+                    ButtonId(9),
+                    ScrollId(9),
+                )
+                .label_text("Choice")
+                .semantics_label("Choice")
+                .placeholder("Pick")
+                .option("alpha".to_string(), "Alpha")
+                .option("beta".to_string(), "Beta")
+                .themed_with(theme)
+                .build(ctx),
             )
             .child(
                 SegmentedControl::new(key("seg"), ButtonId(10))
@@ -191,9 +197,17 @@ fn multiline_typing_navigation_and_home_end() {
     press(&mut rt, KeyCode::ArrowDown);
     assert_eq!(cursor_of(&rt, "multi"), 5);
     press(&mut rt, KeyCode::Home);
-    assert_eq!(cursor_of(&rt, "multi"), 3, "home goes to the logical line start");
+    assert_eq!(
+        cursor_of(&rt, "multi"),
+        3,
+        "home goes to the logical line start"
+    );
     press(&mut rt, KeyCode::End);
-    assert_eq!(cursor_of(&rt, "multi"), 5, "end goes to the logical line end");
+    assert_eq!(
+        cursor_of(&rt, "multi"),
+        5,
+        "end goes to the logical line end"
+    );
 
     type_text(&mut rt, "X");
     assert_eq!(text_of(&rt, "multi"), "ab\ncdX");
@@ -202,10 +216,16 @@ fn multiline_typing_navigation_and_home_end() {
     assert_eq!(cursor_of(&rt, "multi"), 7);
 
     press(&mut rt, KeyCode::Backspace);
-    assert_eq!(text_of(&rt, "multi"), "ab\ncdX", "backspace removes the break");
+    assert_eq!(
+        text_of(&rt, "multi"),
+        "ab\ncdX",
+        "backspace removes the break"
+    );
 
     ctrl_a(&mut rt);
-    let state = rt.widget_state::<TextFieldState>(&key("multi")).expect("state");
+    let state = rt
+        .widget_state::<TextFieldState>(&key("multi"))
+        .expect("state");
     assert_eq!(state.controller().selection().start(), 0);
     assert_eq!(state.controller().selection().end(), 6);
 }
@@ -224,7 +244,9 @@ fn single_line_sanitizes_text_input_and_ignores_newline_command() {
     // Enter in single-line edits nothing but raises the
     // submit-attempt flag.
     press(&mut rt, KeyCode::Enter);
-    let state = rt.widget_state::<TextFieldState>(&key("single")).expect("state");
+    let state = rt
+        .widget_state::<TextFieldState>(&key("single"))
+        .expect("state");
     assert!(state.validation_requested());
     assert_eq!(text_of(&rt, "single"), "abcx y z w");
 }
@@ -304,7 +326,9 @@ fn select_opens_picks_and_dismisses() {
     assert_eq!(field.expanded, Some(false));
 
     assert!(activate(&mut rt, "Choice"));
-    let state = rt.widget_state::<SelectState<String>>(&key("sel")).expect("select state");
+    let state = rt
+        .widget_state::<SelectState<String>>(&key("sel"))
+        .expect("select state");
     assert!(state.is_open());
     assert_eq!(node_by_key(&rt, "sel").expanded, Some(true));
     assert!(node_by_label(&rt, "Alpha").enabled);
@@ -317,9 +341,7 @@ fn select_opens_picks_and_dismisses() {
     let beta = rt
         .semantics_tree()
         .iter()
-        .find(|node| {
-            node.label.as_deref() == Some("Beta") && node.button_id == Some(ButtonId(7))
-        })
+        .find(|node| node.label.as_deref() == Some("Beta") && node.button_id == Some(ButtonId(7)))
         .expect("beta button node")
         .clone();
     let (bx, by, bw, bh) = beta.bounds;
@@ -328,7 +350,9 @@ fn select_opens_picks_and_dismisses() {
     rt.pointer_up(cx, cy);
     rt.flush().unwrap();
     rt.render().unwrap();
-    let state = rt.widget_state::<SelectState<String>>(&key("sel")).expect("select state");
+    let state = rt
+        .widget_state::<SelectState<String>>(&key("sel"))
+        .expect("select state");
     assert_eq!(state.selected().map(String::as_str), Some("beta"));
     assert!(!state.is_open());
     assert_eq!(
@@ -339,7 +363,9 @@ fn select_opens_picks_and_dismisses() {
     // Reopen and dismiss with Escape.
     assert!(activate(&mut rt, "Choice"));
     press(&mut rt, KeyCode::Escape);
-    let state = rt.widget_state::<SelectState<String>>(&key("sel")).expect("select state");
+    let state = rt
+        .widget_state::<SelectState<String>>(&key("sel"))
+        .expect("select state");
     assert!(!state.is_open(), "escape closes the panel");
 
     // Reopen and dismiss with the barrier (pointer outside
@@ -353,7 +379,9 @@ fn select_opens_picks_and_dismisses() {
     rt.pointer_down(px, py);
     rt.pointer_up(px, py);
     rt.flush().unwrap();
-    let state = rt.widget_state::<SelectState<String>>(&key("sel")).expect("select state");
+    let state = rt
+        .widget_state::<SelectState<String>>(&key("sel"))
+        .expect("select state");
     assert!(!state.is_open(), "barrier press dismisses");
     assert_eq!(state.selected().map(String::as_str), Some("beta"));
 }
@@ -364,14 +392,20 @@ fn select_keyboard_open_move_and_confirm() {
     rt.request_focus(&key("sel")).unwrap();
     rt.flush().unwrap();
     press(&mut rt, KeyCode::ArrowDown);
-    let state = rt.widget_state::<SelectState<String>>(&key("sel")).expect("select state");
+    let state = rt
+        .widget_state::<SelectState<String>>(&key("sel"))
+        .expect("select state");
     assert!(state.is_open());
     assert_eq!(state.highlighted(), Some(0));
     press(&mut rt, KeyCode::ArrowDown);
-    let state = rt.widget_state::<SelectState<String>>(&key("sel")).expect("select state");
+    let state = rt
+        .widget_state::<SelectState<String>>(&key("sel"))
+        .expect("select state");
     assert_eq!(state.highlighted(), Some(1));
     press(&mut rt, KeyCode::Enter);
-    let state = rt.widget_state::<SelectState<String>>(&key("sel")).expect("select state");
+    let state = rt
+        .widget_state::<SelectState<String>>(&key("sel"))
+        .expect("select state");
     assert_eq!(state.selected().map(String::as_str), Some("beta"));
     assert!(!state.is_open());
 }
@@ -400,7 +434,11 @@ fn segmented_click_and_arrow_selection() {
     let state = rt
         .widget_state::<SegmentedState<&str>>(&key("seg"))
         .expect("segmented state");
-    assert_eq!(state.selected().copied(), Some("month"), "clamped at the end");
+    assert_eq!(
+        state.selected().copied(),
+        Some("month"),
+        "clamped at the end"
+    );
     press(&mut rt, KeyCode::ArrowLeft);
     let state = rt
         .widget_state::<SegmentedState<&str>>(&key("seg"))
@@ -410,18 +448,15 @@ fn segmented_click_and_arrow_selection() {
 
 #[test]
 fn gallery_forms_screen_renders_and_validates_on_submit() {
-    let tall: AppConfig =
-        "width = 480\nheight = 2800\ntheme = light\nfont = roboto\nbackend = cpu"
-            .parse()
-            .unwrap();
+    let tall: AppConfig = "width = 480\nheight = 2800\ntheme = light\nfont = roboto\nbackend = cpu"
+        .parse()
+        .unwrap();
     let mut rt = Runtime::new(tall, GalleryApp::with_screen(GalleryScreen::Forms)).unwrap();
     assert!(activate(&mut rt, "Submit form"));
     let by_key = |name: &str| {
         rt.semantics_tree()
             .iter()
-            .find(|node| {
-                node.widget_key.as_ref() == Some(&WidgetKey::new("gallery-forms", name))
-            })
+            .find(|node| node.widget_key.as_ref() == Some(&WidgetKey::new("gallery-forms", name)))
             .cloned()
     };
     let name = by_key("form-name").expect("name field node");
@@ -466,10 +501,7 @@ fn multiline_wraps_at_device_density_without_clipping() {
     let (x0, y0, w, h) = node.bounds;
     let scale = 2.75f32;
     let (px0, py0) = ((x0 * scale) as usize, (y0 * scale) as usize);
-    let (px1, py1) = (
-        ((x0 + w) * scale) as usize,
-        ((y0 + h) * scale) as usize,
-    );
+    let (px1, py1) = (((x0 + w) * scale) as usize, ((y0 + h) * scale) as usize);
     let pixels = rt.pixels();
     let dark_row = |y: usize| -> bool {
         (px0..px1.min(pw)).any(|x| {

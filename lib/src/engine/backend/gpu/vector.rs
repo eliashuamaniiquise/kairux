@@ -743,12 +743,7 @@ mod tests {
         // REN-08: many individually-valid jobs must not sum past
         // the aggregate caps; overflow is rejection, not wrap.
         assert!(aggregate_fits(0, 0, 1024, 1024));
-        assert!(aggregate_fits(
-            MAX_AGGREGATE_EDGE_BYTES - 16,
-            0,
-            16,
-            16
-        ));
+        assert!(aggregate_fits(MAX_AGGREGATE_EDGE_BYTES - 16, 0, 16, 16));
         assert!(!aggregate_fits(MAX_AGGREGATE_EDGE_BYTES, 0, 16, 16));
         assert!(!aggregate_fits(0, MAX_AGGREGATE_OUT_BYTES, 16, 16));
         assert!(!aggregate_fits(u64::MAX, 0, 16, 16));

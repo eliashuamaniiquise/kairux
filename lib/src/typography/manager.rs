@@ -1,7 +1,7 @@
-use std::path::PathBuf;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{
@@ -298,10 +298,7 @@ impl FontManager {
     /// `parsed_font`, so discovery pays only file I/O. A
     /// malformed face registered this way errors at use time
     /// (fallback resolution skips it; see layout paths).
-    pub(crate) fn register_unvalidated(
-        &mut self,
-        font: Font,
-    ) -> Result<FontId, FontManagerError> {
+    pub(crate) fn register_unvalidated(&mut self, font: Font) -> Result<FontId, FontManagerError> {
         // Uniform per-font budget (M06.9D: MAX_FONT_BYTES,
         // the same ceiling discovery applies): oversized
         // faces are rejected here so no registration path
@@ -501,8 +498,7 @@ impl FontManager {
         // Filesystem sizes bound registration memory: skip
         // oversized faces (full CJK TTCs are .ttc and already
         // excluded by the .ttf filter above).
-        const MAX_DISCOVERED_BYTES: u64 =
-            crate::typography::font::MAX_FONT_BYTES as u64;
+        const MAX_DISCOVERED_BYTES: u64 = crate::typography::font::MAX_FONT_BYTES as u64;
         // KPA-09A/KPA-04B: registration is path-only (no
         // reads, no parsing). The cap counts registered
         // paths; with coverage-gated lazy resolution the
@@ -526,11 +522,7 @@ impl FontManager {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let font = Font::from_path(
-                FontFamily::custom(stem),
-                path,
-                metadata.len() as usize,
-            );
+            let font = Font::from_path(FontFamily::custom(stem), path, metadata.len() as usize);
             if let Ok(id) = self.register_unvalidated(font) {
                 let _ = self.register_fallback(id);
                 registered += 1;
@@ -817,8 +809,7 @@ impl FontManager {
         let fallbacks_hash = self.fallbacks_hash();
         let mut covers = |candidate: FontId, ch: char| self.coverage_contains(candidate, ch);
         let mut parse = |candidate: FontId| self.parsed_font(candidate).ok();
-        let mut cached_resolution =
-            |ch: char| self.cached_resolution(font_id, fallbacks_hash, ch);
+        let mut cached_resolution = |ch: char| self.cached_resolution(font_id, fallbacks_hash, ch);
         let mut store_resolution = |ch: char, choice: Option<FontId>| {
             self.store_resolution(font_id, fallbacks_hash, ch, choice);
         };
@@ -875,11 +866,7 @@ impl FontManager {
     /// via selective reads and cached; extraction failure
     /// answers conservatively `true` (probe via parse).
     fn coverage_contains(&self, font_id: FontId, character: char) -> bool {
-        let cached = self
-            .coverage_cache
-            .borrow()
-            .get(&font_id)
-            .cloned();
+        let cached = self.coverage_cache.borrow().get(&font_id).cloned();
         let ranges = match cached {
             Some(ranges) => ranges,
             None => {
@@ -936,7 +923,8 @@ impl FontManager {
         if slot.1.len() >= 8192 {
             slot.1.clear();
         }
-        slot.1.insert((character as u32, primary, fallbacks_hash), choice);
+        slot.1
+            .insert((character as u32, primary, fallbacks_hash), choice);
     }
 
     /// Estadísticas del caché.
@@ -1085,7 +1073,12 @@ mod tests {
             return;
         }
         let managed = manager
-            .layout(&FontFamily::Roboto, "OK \u{2713}", &style, &LayoutConfig::default())
+            .layout(
+                &FontFamily::Roboto,
+                "OK \u{2713}",
+                &style,
+                &LayoutConfig::default(),
+            )
             .unwrap();
         let check = managed
             .layout
@@ -1094,8 +1087,14 @@ mod tests {
             .flat_map(|line| &line.glyphs)
             .find(|glyph| glyph.character == '\u{2713}')
             .expect("check mark glyph must be laid out");
-        assert_ne!(check.id.0, 0, "fallback must supply a real glyph, not .notdef");
-        assert_ne!(check.font_id, primary, "glyph must come from a fallback font");
+        assert_ne!(
+            check.id.0, 0,
+            "fallback must supply a real glyph, not .notdef"
+        );
+        assert_ne!(
+            check.font_id, primary,
+            "glyph must come from a fallback font"
+        );
         assert_ne!(check.font_id, FontId(0));
     }
 
@@ -1369,5 +1368,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         assert_eq!(files.len(), 1, "cycle must terminate with the one font");
     }
-
 }

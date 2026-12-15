@@ -5,8 +5,8 @@
 //! restrictions, stale-node refusal, custom-paint
 //! semantics, the hover tooltip, and reduced motion.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use kairux::app::{AppConfig, Application};
@@ -14,9 +14,9 @@ use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, PointerDevice, Runtime};
 use kairux::widgets::{
     AccessibilityRole, AnimatedContainer, AnimationSpec, BuildContext, Button, Checkbox, Column,
-    Container, Curve, Custom, Focusable, ListTile, RgbImage, SemanticsAction,
-    SemanticsActions, SemanticsDesc, SemanticsValue, Slider, SliderState, Switch, Text, TextField,
-    Tooltip, Widget, WidgetKey,
+    Container, Curve, Custom, Focusable, ListTile, RgbImage, SemanticsAction, SemanticsActions,
+    SemanticsDesc, SemanticsValue, Slider, SliderState, Switch, Text, TextField, Tooltip, Widget,
+    WidgetKey,
 };
 use kairux::{ButtonId, Color, CustomPaint, Paint, PaintSink, Point, Rect, View};
 
@@ -634,9 +634,7 @@ fn reduced_motion_specs_and_runtime_finish() {
     runtime.tick(base + Duration::from_millis(16)).unwrap();
     runtime.render().unwrap();
     assert!(
-        runtime
-            .frame()
-            .pixels().contains(&Color(210, 110, 60)),
+        runtime.frame().pixels().contains(&Color(210, 110, 60)),
         "final color reached instantly under reduced motion"
     );
 }

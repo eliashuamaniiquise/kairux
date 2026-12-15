@@ -307,11 +307,7 @@ pub(crate) fn gaussian_blur_scratch(
     gaussian_blur_scalar_aos(surface, sigma, &mut scratch.aos);
 }
 
-fn gaussian_blur_scalar_aos(
-    surface: &mut RgbaSurface,
-    sigma: f32,
-    tmp: &mut Vec<[f32; 4]>,
-) {
+fn gaussian_blur_scalar_aos(surface: &mut RgbaSurface, sigma: f32, tmp: &mut Vec<[f32; 4]>) {
     let (width, height) = surface.pixel_dimensions();
     if width == 0 || height == 0 {
         return;
@@ -592,7 +588,15 @@ unsafe fn blur_alpha_avx2(
     unsafe {
         ensure_len_f32(tmp, (width + 2 * radius) * height);
         pad_h(values, tmp, width, height, radius);
-        hconv_padded_avx2::<true>(tmp, values, width + 2 * radius, width, height, &kernel, radius);
+        hconv_padded_avx2::<true>(
+            tmp,
+            values,
+            width + 2 * radius,
+            width,
+            height,
+            &kernel,
+            radius,
+        );
         ensure_len_f32(tmp, width * (height + 2 * radius));
         pad_v(values, tmp, width, height, radius);
         vconv_padded_avx2::<true>(tmp, values, width, height, &kernel, radius);
@@ -608,134 +612,129 @@ unsafe fn gaussian_blur_planar_avx2(
 ) {
     use std::arch::x86_64::*;
     unsafe {
-    let (width, height) = surface.pixel_dimensions();
-    if width == 0 || height == 0 {
-        return;
-    }
-    let kernel = gaussian_kernel(sigma);
-    let radius = kernel.len() - 1;
-    if radius == 0 {
-        return;
-    }
-    let plane = width * height;
-    ensure_len_f32(&mut scratch.planes_a, plane * 4);
-    ensure_len_f32(&mut scratch.planes_b, plane * 4);
-    deinterleave_planes(surface.pixels(), &mut scratch.planes_a, plane);
-    // Horizontal pass per channel over edge-replicated
-    // padded planes (separate left/right taps: GROUPED=false
-    // matches the scalar surface reference order).
-    let pw = width + 2 * radius;
-    ensure_len_f32(&mut scratch.planes_pad, 4 * pw * height);
-    for (src_c, pad_c) in scratch
-        .planes_a
-        .chunks(plane)
-        .zip(scratch.planes_pad.chunks_mut(pw * height))
-    {
-        pad_h(src_c, pad_c, width, height, radius);
-    }
-    for (pad_c, dst_c) in scratch
-        .planes_pad
-        .chunks(pw * height)
-        .zip(scratch.planes_b.chunks_mut(plane))
-    {
-        hconv_padded_avx2::<false>(pad_c, dst_c, pw, width, height, &kernel, radius);
-    }
-    // Vertical pass: pad all four planes, then convolute with
-    // scalar finalize (identical rounding via clamp255 and
-    // the Premultiplied::new alpha clamp, vectorized in the
-    // tap loop and the pack).
-    let ph = height + 2 * radius;
-    let plane_p = width * ph;
-    ensure_len_f32(&mut scratch.planes_pad, 4 * plane_p);
-    for (src_c, pad_c) in scratch
-        .planes_b
-        .chunks(plane)
-        .zip(scratch.planes_pad.chunks_mut(plane_p))
-    {
-        pad_v(src_c, pad_c, width, height, radius);
-    }
-    let (b_rgb, b_alpha) = scratch.planes_pad.split_at_mut(plane_p * 3);
-    let (b_rg, b_b) = b_rgb.split_at_mut(plane_p * 2);
-    let (b_r, b_g) = b_rg.split_at_mut(plane_p);
-    let planes: [&[f32]; 4] = [b_r, b_g, b_b, b_alpha];
-    let clamp255 = |v: f32| v.round().clamp(0.0, 255.0) as u8;
-    let pixels = surface.pixels_mut();
-    for y in 0..height {
-        let prow = (y + radius) * width;
-        let row = y * width;
-        let mut x = 0usize;
-        while x + 8 <= width {
-            let mut accs = [_mm256_setzero_ps(); 4];
-            for c in 0..4 {
-                accs[c] = _mm256_mul_ps(
-                    _mm256_loadu_ps(planes[c].as_ptr().add(prow + x)),
-                    _mm256_set1_ps(kernel[0]),
-                );
-            }
-            for (i, &weight) in kernel.iter().enumerate().skip(1) {
-                let wl = _mm256_set1_ps(weight);
+        let (width, height) = surface.pixel_dimensions();
+        if width == 0 || height == 0 {
+            return;
+        }
+        let kernel = gaussian_kernel(sigma);
+        let radius = kernel.len() - 1;
+        if radius == 0 {
+            return;
+        }
+        let plane = width * height;
+        ensure_len_f32(&mut scratch.planes_a, plane * 4);
+        ensure_len_f32(&mut scratch.planes_b, plane * 4);
+        deinterleave_planes(surface.pixels(), &mut scratch.planes_a, plane);
+        // Horizontal pass per channel over edge-replicated
+        // padded planes (separate left/right taps: GROUPED=false
+        // matches the scalar surface reference order).
+        let pw = width + 2 * radius;
+        ensure_len_f32(&mut scratch.planes_pad, 4 * pw * height);
+        for (src_c, pad_c) in scratch
+            .planes_a
+            .chunks(plane)
+            .zip(scratch.planes_pad.chunks_mut(pw * height))
+        {
+            pad_h(src_c, pad_c, width, height, radius);
+        }
+        for (pad_c, dst_c) in scratch
+            .planes_pad
+            .chunks(pw * height)
+            .zip(scratch.planes_b.chunks_mut(plane))
+        {
+            hconv_padded_avx2::<false>(pad_c, dst_c, pw, width, height, &kernel, radius);
+        }
+        // Vertical pass: pad all four planes, then convolute with
+        // scalar finalize (identical rounding via clamp255 and
+        // the Premultiplied::new alpha clamp, vectorized in the
+        // tap loop and the pack).
+        let ph = height + 2 * radius;
+        let plane_p = width * ph;
+        ensure_len_f32(&mut scratch.planes_pad, 4 * plane_p);
+        for (src_c, pad_c) in scratch
+            .planes_b
+            .chunks(plane)
+            .zip(scratch.planes_pad.chunks_mut(plane_p))
+        {
+            pad_v(src_c, pad_c, width, height, radius);
+        }
+        let (b_rgb, b_alpha) = scratch.planes_pad.split_at_mut(plane_p * 3);
+        let (b_rg, b_b) = b_rgb.split_at_mut(plane_p * 2);
+        let (b_r, b_g) = b_rg.split_at_mut(plane_p);
+        let planes: [&[f32]; 4] = [b_r, b_g, b_b, b_alpha];
+        let clamp255 = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+        let pixels = surface.pixels_mut();
+        for y in 0..height {
+            let prow = (y + radius) * width;
+            let row = y * width;
+            let mut x = 0usize;
+            while x + 8 <= width {
+                let mut accs = [_mm256_setzero_ps(); 4];
                 for c in 0..4 {
-                    let up = _mm256_loadu_ps(planes[c].as_ptr().add(prow + x - i * width));
-                    let down = _mm256_loadu_ps(planes[c].as_ptr().add(prow + x + i * width));
-                    accs[c] = _mm256_add_ps(
-                        accs[c],
-                        _mm256_mul_ps(wl, _mm256_add_ps(up, down)),
+                    accs[c] = _mm256_mul_ps(
+                        _mm256_loadu_ps(planes[c].as_ptr().add(prow + x)),
+                        _mm256_set1_ps(kernel[0]),
                     );
                 }
-            }
-            // Round half-away (acc >= 0: positive weights over
-            // u8-sourced values) via +0.5 and truncation, clamp
-            // rgb to alpha in the i32 domain (mirrors
-            // `Premultiplied::new`), saturating-pack to RGBA
-            // bytes and interleave into pixel order with one
-            // per-lane shuffle. Bit-identical to the scalar
-            // finalize (verified by the equivalence tests).
-            let half = _mm256_set1_ps(0.5);
-            let mut ir = [_mm256_setzero_si256(); 4];
-            for c in 0..4 {
-                ir[c] = _mm256_cvttps_epi32(_mm256_add_ps(accs[c], half));
-            }
-            ir[0] = _mm256_min_epi32(ir[0], ir[3]);
-            ir[1] = _mm256_min_epi32(ir[1], ir[3]);
-            ir[2] = _mm256_min_epi32(ir[2], ir[3]);
-            let packed_x = _mm256_packus_epi32(ir[0], ir[1]);
-            let packed_y = _mm256_packus_epi32(ir[2], ir[3]);
-            let channels = _mm256_packus_epi16(packed_x, packed_y);
-            let interleave = _mm256_setr_epi8(
-                0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
-                0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
-            );
-            let px = _mm256_shuffle_epi8(channels, interleave);
-            _mm256_storeu_si256(
-                pixels.as_mut_ptr().add(row + x) as *mut __m256i,
-                px,
-            );
-            x += 8;
-        }
-        while x < width {
-            let idx = prow + x;
-            let mut acc = [
-                planes[0][idx] * kernel[0],
-                planes[1][idx] * kernel[0],
-                planes[2][idx] * kernel[0],
-                planes[3][idx] * kernel[0],
-            ];
-            for (i, &weight) in kernel.iter().enumerate().skip(1) {
-                let up = idx - i * width;
-                let down = idx + i * width;
-                for c in 0..4 {
-                    acc[c] += (planes[c][up] + planes[c][down]) * weight;
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let wl = _mm256_set1_ps(weight);
+                    for c in 0..4 {
+                        let up = _mm256_loadu_ps(planes[c].as_ptr().add(prow + x - i * width));
+                        let down = _mm256_loadu_ps(planes[c].as_ptr().add(prow + x + i * width));
+                        accs[c] =
+                            _mm256_add_ps(accs[c], _mm256_mul_ps(wl, _mm256_add_ps(up, down)));
+                    }
                 }
+                // Round half-away (acc >= 0: positive weights over
+                // u8-sourced values) via +0.5 and truncation, clamp
+                // rgb to alpha in the i32 domain (mirrors
+                // `Premultiplied::new`), saturating-pack to RGBA
+                // bytes and interleave into pixel order with one
+                // per-lane shuffle. Bit-identical to the scalar
+                // finalize (verified by the equivalence tests).
+                let half = _mm256_set1_ps(0.5);
+                let mut ir = [_mm256_setzero_si256(); 4];
+                for c in 0..4 {
+                    ir[c] = _mm256_cvttps_epi32(_mm256_add_ps(accs[c], half));
+                }
+                ir[0] = _mm256_min_epi32(ir[0], ir[3]);
+                ir[1] = _mm256_min_epi32(ir[1], ir[3]);
+                ir[2] = _mm256_min_epi32(ir[2], ir[3]);
+                let packed_x = _mm256_packus_epi32(ir[0], ir[1]);
+                let packed_y = _mm256_packus_epi32(ir[2], ir[3]);
+                let channels = _mm256_packus_epi16(packed_x, packed_y);
+                let interleave = _mm256_setr_epi8(
+                    0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15, 0, 4, 8, 12, 1, 5, 9, 13,
+                    2, 6, 10, 14, 3, 7, 11, 15,
+                );
+                let px = _mm256_shuffle_epi8(channels, interleave);
+                _mm256_storeu_si256(pixels.as_mut_ptr().add(row + x) as *mut __m256i, px);
+                x += 8;
             }
-            pixels[row + x] = Premultiplied::new(
-                clamp255(acc[0]),
-                clamp255(acc[1]),
-                clamp255(acc[2]),
-                clamp255(acc[3]),
-            );
-            x += 1;
+            while x < width {
+                let idx = prow + x;
+                let mut acc = [
+                    planes[0][idx] * kernel[0],
+                    planes[1][idx] * kernel[0],
+                    planes[2][idx] * kernel[0],
+                    planes[3][idx] * kernel[0],
+                ];
+                for (i, &weight) in kernel.iter().enumerate().skip(1) {
+                    let up = idx - i * width;
+                    let down = idx + i * width;
+                    for c in 0..4 {
+                        acc[c] += (planes[c][up] + planes[c][down]) * weight;
+                    }
+                }
+                pixels[row + x] = Premultiplied::new(
+                    clamp255(acc[0]),
+                    clamp255(acc[1]),
+                    clamp255(acc[2]),
+                    clamp255(acc[3]),
+                );
+                x += 1;
+            }
         }
-    }
     }
 }
 
@@ -782,10 +781,7 @@ unsafe fn hconv_padded_neon<const GROUPED: bool>(
             let mut x = 0usize;
             while x + 4 <= width {
                 let cx = prow + x + radius;
-                let mut acc = vmulq_f32(
-                    vld1q_f32(src.as_ptr().add(cx)),
-                    vdupq_n_f32(kernel[0]),
-                );
+                let mut acc = vmulq_f32(vld1q_f32(src.as_ptr().add(cx)), vdupq_n_f32(kernel[0]));
                 for (i, &weight) in kernel.iter().enumerate().skip(1) {
                     let wl = vdupq_n_f32(weight);
                     let l = vld1q_f32(src.as_ptr().add(cx - i));
@@ -839,10 +835,7 @@ unsafe fn vconv_padded_neon<const GROUPED: bool>(
             let mut x = 0usize;
             while x + 4 <= width {
                 let cx = prow + x;
-                let mut acc = vmulq_f32(
-                    vld1q_f32(src.as_ptr().add(cx)),
-                    vdupq_n_f32(kernel[0]),
-                );
+                let mut acc = vmulq_f32(vld1q_f32(src.as_ptr().add(cx)), vdupq_n_f32(kernel[0]));
                 for (i, &weight) in kernel.iter().enumerate().skip(1) {
                     let wl = vdupq_n_f32(weight);
                     let up = vld1q_f32(src.as_ptr().add(cx - i * width));
@@ -898,7 +891,15 @@ unsafe fn blur_alpha_neon(
     unsafe {
         ensure_len_f32(tmp, (width + 2 * radius) * height);
         pad_h(values, tmp, width, height, radius);
-        hconv_padded_neon::<true>(tmp, values, width + 2 * radius, width, height, &kernel, radius);
+        hconv_padded_neon::<true>(
+            tmp,
+            values,
+            width + 2 * radius,
+            width,
+            height,
+            &kernel,
+            radius,
+        );
         ensure_len_f32(tmp, width * (height + 2 * radius));
         pad_v(values, tmp, width, height, radius);
         vconv_padded_neon::<true>(tmp, values, width, height, &kernel, radius);
@@ -1163,7 +1164,14 @@ mod tests {
         // On AVX2 machines this compares SIMD vs scalar output
         // byte-for-byte; elsewhere it compares the scalar path
         // against itself (still a regression pin).
-        for (w, h) in [(1usize, 1usize), (3, 2), (7, 5), (16, 16), (31, 17), (64, 48)] {
+        for (w, h) in [
+            (1usize, 1usize),
+            (3, 2),
+            (7, 5),
+            (16, 16),
+            (31, 17),
+            (64, 48),
+        ] {
             for sigma in [0.5f32, 1.5, 3.0, 10.0] {
                 let mut via_dispatch = noisy(w, h, 0xC0FFEE);
                 let mut via_scalar = noisy(w, h, 0xC0FFEE);
@@ -1252,30 +1260,30 @@ mod tests {
         // SAFETY: NEON is baseline on aarch64; pure register
         // arithmetic on local stack arrays.
         unsafe {
-        let half = vdupq_n_f32(0.5);
-        let max255 = vdupq_n_u32(255);
-        for chunk in values.chunks(4) {
-            let mut accs = [vdupq_n_f32(0.0); 4];
-            let mut expected = [0u32; 4];
-            let mut lanes = [0.0f32; 4];
-            for (i, &v) in chunk.iter().enumerate() {
-                expected[i] = v.round().clamp(0.0, 255.0) as u32;
-                lanes[i] = v;
+            let half = vdupq_n_f32(0.5);
+            let max255 = vdupq_n_u32(255);
+            for chunk in values.chunks(4) {
+                let mut accs = [vdupq_n_f32(0.0); 4];
+                let mut expected = [0u32; 4];
+                let mut lanes = [0.0f32; 4];
+                for (i, &v) in chunk.iter().enumerate() {
+                    expected[i] = v.round().clamp(0.0, 255.0) as u32;
+                    lanes[i] = v;
+                }
+                accs[0] = vld1q_f32(lanes.as_ptr());
+                // Same value in every channel: alpha-min is identity.
+                accs[1] = accs[0];
+                accs[2] = accs[0];
+                accs[3] = accs[0];
+                // SAFETY: NEON is baseline on aarch64; pure
+                // register arithmetic in the helper.
+                let ir = unsafe { neon_round_clamp(accs, half, max255) };
+                let mut got = [0u32; 4];
+                vst1q_u32(got.as_mut_ptr(), ir[0]);
+                for i in 0..chunk.len() {
+                    assert_eq!(got[i], expected[i], "value {} lane {}", chunk[i], i);
+                }
             }
-            accs[0] = vld1q_f32(lanes.as_ptr());
-            // Same value in every channel: alpha-min is identity.
-            accs[1] = accs[0];
-            accs[2] = accs[0];
-            accs[3] = accs[0];
-            // SAFETY: NEON is baseline on aarch64; pure
-            // register arithmetic in the helper.
-            let ir = unsafe { neon_round_clamp(accs, half, max255) };
-            let mut got = [0u32; 4];
-            vst1q_u32(got.as_mut_ptr(), ir[0]);
-            for i in 0..chunk.len() {
-                assert_eq!(got[i], expected[i], "value {} lane {}", chunk[i], i);
-            }
-        }
         }
     }
 
@@ -1286,5 +1294,3 @@ mod tests {
         assert!(values.iter().all(|v| (v - 0.5).abs() < 1e-5));
     }
 }
-
-

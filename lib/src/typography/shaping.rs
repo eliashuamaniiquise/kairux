@@ -181,7 +181,6 @@ fn coverage_glyphs(coverage: &Reader<'_>) -> Option<Vec<GlyphId>> {
     }
 }
 
-
 #[cfg(test)]
 mod coverage_tests {
     use super::*;
@@ -210,7 +209,10 @@ mod coverage_tests {
             Some(vec![0, 1, 2, 5, 6, 10])
         );
         // Adjacent (touching but not overlapping) is valid.
-        assert_eq!(glyphs_of(&[(0, 2, 0), (3, 4, 3)]), Some(vec![0, 1, 2, 3, 4]));
+        assert_eq!(
+            glyphs_of(&[(0, 2, 0), (3, 4, 3)]),
+            Some(vec![0, 1, 2, 3, 4])
+        );
         // Empty coverage is valid.
         assert_eq!(glyphs_of(&[]), Some(Vec::new()));
     }

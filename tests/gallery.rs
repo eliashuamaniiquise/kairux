@@ -344,11 +344,7 @@ fn animation_screen_advances_and_rests() {
     assert!(!runtime.application().is_animating());
     runtime.render().unwrap();
     let theme = MaterialTheme::light();
-    assert!(
-        runtime
-            .frame()
-            .pixels().contains(&theme.colors.primary)
-    );
+    assert!(runtime.frame().pixels().contains(&theme.colors.primary));
 }
 
 #[test]
@@ -435,7 +431,8 @@ fn layers_opacity_slider_drag_changes_value() {
             pointer: kairux::runtime::PointerId::PRIMARY,
             device: kairux::runtime::PointerDevice::Mouse,
             time_us: 0,
-            modifiers: Default::default(),            x,
+            modifiers: Default::default(),
+            x,
             y,
         })
         .unwrap();
@@ -446,7 +443,8 @@ fn layers_opacity_slider_drag_changes_value() {
             pointer: kairux::runtime::PointerId::PRIMARY,
             device: kairux::runtime::PointerDevice::Mouse,
             time_us: 0,
-            modifiers: Default::default(),            x: x.saturating_sub(150),
+            modifiers: Default::default(),
+            x: x.saturating_sub(150),
             y,
         })
         .unwrap();
@@ -457,7 +455,8 @@ fn layers_opacity_slider_drag_changes_value() {
             pointer: kairux::runtime::PointerId::PRIMARY,
             device: kairux::runtime::PointerDevice::Mouse,
             time_us: 0,
-            modifiers: Default::default(),            x: x.saturating_sub(150),
+            modifiers: Default::default(),
+            x: x.saturating_sub(150),
             y,
         })
         .unwrap();

@@ -439,7 +439,7 @@ mod tests {
             fb_load: VK_NULL_HANDLE,
             fb_text: VK_NULL_HANDLE,
             rp_clear: VK_NULL_HANDLE,
-        final_layout: 0,
+            final_layout: 0,
             rp_load: VK_NULL_HANDLE,
             rp_text: VK_NULL_HANDLE,
             width: 4,

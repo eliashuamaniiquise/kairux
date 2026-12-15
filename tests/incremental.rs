@@ -319,9 +319,11 @@ fn gpu_offscreen_reuse_previous() {
             .child(Text::new("hello retained world").build())
             .build()
     };
-    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_offscreen_reuse_previous") else {
-            return;
-        };
+    let Some(mut gpu) =
+        common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_offscreen_reuse_previous")
+    else {
+        return;
+    };
     gpu.render(&view).unwrap();
     let first = gpu.pixels().to_vec();
     gpu.render(&view).unwrap();

@@ -340,7 +340,12 @@ fn dispatch_cancel_and_inactive_events() {
 
     // Sin interacción activa no hay nada que repintar ni reconstruir.
     assert_eq!(
-        runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }).unwrap(),
+        runtime
+            .dispatch(Event::PointerCancel {
+                pointer: kairux::runtime::PointerId::PRIMARY,
+                time_us: 0
+            })
+            .unwrap(),
         EventOutcome::new(false, false)
     );
     assert_eq!(
@@ -355,7 +360,12 @@ fn dispatch_cancel_and_inactive_events() {
 
     runtime.dispatch(primary_down(20, 35)).unwrap();
     assert_eq!(
-        runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }).unwrap(),
+        runtime
+            .dispatch(Event::PointerCancel {
+                pointer: kairux::runtime::PointerId::PRIMARY,
+                time_us: 0
+            })
+            .unwrap(),
         EventOutcome::new(true, false)
     );
     assert_eq!(runtime.pressed_button(), None);
@@ -891,9 +901,17 @@ fn resize_while_suspended_rebuilds_once_on_resume() {
     );
 
     runtime.resume().unwrap();
-    assert_eq!(runtime.application().builds.get(), 1, "resume alone builds nothing");
+    assert_eq!(
+        runtime.application().builds.get(),
+        1,
+        "resume alone builds nothing"
+    );
     runtime.flush().unwrap();
-    assert_eq!(runtime.application().builds.get(), 2, "exactly one rebuild on resume");
+    assert_eq!(
+        runtime.application().builds.get(),
+        2,
+        "exactly one rebuild on resume"
+    );
     assert_eq!(runtime.pending_invalidation(), Invalidation::None);
     assert_eq!(runtime.dimensions(), (320, 180));
 }
@@ -1335,11 +1353,7 @@ fn failing_second_pass_leaves_applied_root() {
             Column::new().build()
         }
 
-        fn build_with_context(
-            &self,
-            _theme: &MaterialTheme,
-            ctx: &mut BuildContext,
-        ) -> View {
+        fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
             self.retained_seen
                 .lock()
                 .unwrap()
@@ -1353,11 +1367,7 @@ fn failing_second_pass_leaves_applied_root() {
             if build_no == 1 {
                 // Initial applied build: a focus destination
                 // the test focuses, plus an ordinary label.
-                ctx.register_focus(
-                    &WidgetKey::new("rt17", "victim"),
-                    true,
-                    None,
-                );
+                ctx.register_focus(&WidgetKey::new("rt17", "victim"), true, None);
                 Text::new("root-v1").build()
             } else if build_no == 2 {
                 // First pass of the manual rebuild: the victim
@@ -1390,7 +1400,10 @@ fn failing_second_pass_leaves_applied_root() {
     let victim = WidgetKey::new("rt17", "victim");
     assert!(runtime.request_focus(&victim).unwrap());
     let result = runtime.rebuild();
-    assert!(result.is_err(), "second pass must fail the rebuild: {result:?}");
+    assert!(
+        result.is_err(),
+        "second pass must fail the rebuild: {result:?}"
+    );
     runtime.render().unwrap();
     let labels: Vec<String> = runtime
         .semantics_tree()
@@ -1417,8 +1430,8 @@ fn failing_second_pass_leaves_applied_root() {
 /// coalesce into exactly one root rebuild.
 #[test]
 fn pointer_down_coalesces_to_one_rebuild() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CoalesceApp {
         builds: Arc<AtomicUsize>,
@@ -1429,11 +1442,7 @@ fn pointer_down_coalesces_to_one_rebuild() {
             Column::new().build()
         }
 
-        fn build_with_context(
-            &self,
-            _theme: &MaterialTheme,
-            ctx: &mut BuildContext,
-        ) -> View {
+        fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
             self.builds.fetch_add(1, Ordering::SeqCst);
             let pointer_key = WidgetKey::new("rt10", "pointer-state");
             ctx.state::<u32>(&pointer_key, || 0);
@@ -1445,11 +1454,7 @@ fn pointer_down_coalesces_to_one_rebuild() {
                     true
                 },
             );
-            ctx.register_focus(
-                &WidgetKey::new("rt10", "dest"),
-                true,
-                Some(ButtonId(7)),
-            );
+            ctx.register_focus(&WidgetKey::new("rt10", "dest"), true, Some(ButtonId(7)));
             Column::new()
                 .child(Button::new("target").id(ButtonId(7)))
                 .build()
@@ -1508,11 +1513,7 @@ fn dirty_capture_from_observe() {
             Column::new().build()
         }
 
-        fn build_with_context(
-            &self,
-            _theme: &MaterialTheme,
-            ctx: &mut BuildContext,
-        ) -> View {
+        fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
             self.dirty_seen
                 .lock()
                 .unwrap()

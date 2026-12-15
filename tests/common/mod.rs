@@ -19,11 +19,9 @@
 
 use std::time::{Duration, Instant};
 
-use kairux::app::{AppConfig, Application};
-use kairux::runtime::{
-    Event, KeyChord, PointerButton, PointerDevice, PointerId, Runtime,
-};
 use kairux::BackendPreference;
+use kairux::app::{AppConfig, Application};
+use kairux::runtime::{Event, KeyChord, PointerButton, PointerDevice, PointerId, Runtime};
 use kairux::{ButtonId, Color, Frame, SemanticsAction};
 
 /// CPU-default runtime config for the given logical size.
@@ -114,7 +112,12 @@ fn pointer_event(down: bool, x: usize, y: usize, t_us: u64) -> Event {
     }
 }
 
-pub fn pointer_down<A: Application>(runtime: &mut Runtime<A>, x: usize, y: usize, t_us: u64) -> bool {
+pub fn pointer_down<A: Application>(
+    runtime: &mut Runtime<A>,
+    x: usize,
+    y: usize,
+    t_us: u64,
+) -> bool {
     runtime
         .dispatch(pointer_event(true, x, y, t_us))
         .expect("pointer down");
@@ -146,7 +149,9 @@ pub fn pointer_move<A: Application>(runtime: &mut Runtime<A>, x: usize, y: usize
 
 /// Dispatches one typed key chord (no implicit render).
 pub fn press_key<A: Application>(runtime: &mut Runtime<A>, chord: KeyChord) {
-    runtime.dispatch(Event::Key { chord }).expect("key dispatch");
+    runtime
+        .dispatch(Event::Key { chord })
+        .expect("key dispatch");
 }
 
 /// Dispatches confirmed text (no implicit render).
@@ -309,7 +314,11 @@ pub fn parse_ppm(bytes: &[u8]) -> Result<PpmImage, String> {
     let text = |token: &[u8]| {
         std::str::from_utf8(token)
             .map_err(|_| "non-UTF8 PPM header token".to_string())
-            .and_then(|value| value.parse::<usize>().map_err(|_| "bad PPM number".to_string()))
+            .and_then(|value| {
+                value
+                    .parse::<usize>()
+                    .map_err(|_| "bad PPM number".to_string())
+            })
     };
     let width = text(tokens[1])?;
     let height = text(tokens[2])?;

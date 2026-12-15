@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 #[path = "common/mod.rs"]
 mod common;
 
-use kairux::app::Application;
 use common::config;
+use kairux::app::Application;
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Runtime, TaskHub};
 use kairux::widgets::{
@@ -36,9 +36,7 @@ impl Application for CountApp {
             .lock()
             .unwrap()
             .push(ctx.runtime_snapshot().is_some());
-        ctx.set_runtime_inspection_enabled(
-            self.inspect_on.load(Ordering::SeqCst),
-        );
+        ctx.set_runtime_inspection_enabled(self.inspect_on.load(Ordering::SeqCst));
         for signal in &self.signals {
             let _ = ctx.observe(signal);
         }
@@ -102,19 +100,39 @@ fn runtime_snapshot_counts_scopes_regions_and_subscriptions() {
     let (mut runtime, drop_half, _inspect, _seen) = count_app();
     runtime.render().unwrap();
     let snap = runtime.runtime_snapshot();
-    assert!(snap.state_entries >= 160, "100 + 50 + region claims: {}", snap.state_entries);
+    assert!(
+        snap.state_entries >= 160,
+        "100 + 50 + region claims: {}",
+        snap.state_entries
+    );
     let counts: Vec<usize> = snap.scopes.iter().map(|s| s.entries).collect();
     assert!(counts.contains(&100), "bench-a scope counted: {counts:?}");
     assert!(counts.contains(&50), "bench-b scope counted: {counts:?}");
-    assert!(counts.contains(&10), "bench-region scope counted: {counts:?}");
-    assert!(snap.root_claimed_entries >= 150, "root claims: {}", snap.root_claimed_entries);
     assert!(
-        snap.retained_regions.iter().any(|region| region.claimed >= 10),
+        counts.contains(&10),
+        "bench-region scope counted: {counts:?}"
+    );
+    assert!(
+        snap.root_claimed_entries >= 150,
+        "root claims: {}",
+        snap.root_claimed_entries
+    );
+    assert!(
+        snap.retained_regions
+            .iter()
+            .any(|region| region.claimed >= 10),
         "retained region claims visible: {:?}",
         snap.retained_regions
     );
-    assert!(snap.subscriptions_total >= 5, "3 root + region observations: {}", snap.subscriptions_total);
-    assert!(snap.subscriptions_regional >= 1, "regional subscriptions counted");
+    assert!(
+        snap.subscriptions_total >= 5,
+        "3 root + region observations: {}",
+        snap.subscriptions_total
+    );
+    assert!(
+        snap.subscriptions_regional >= 1,
+        "regional subscriptions counted"
+    );
 
     // Reclamation: drop bench-b claims; GC counter moves.
     let before = snap.gc_reclaimed_total;
@@ -123,7 +141,10 @@ fn runtime_snapshot_counts_scopes_regions_and_subscriptions() {
     runtime.invalidate();
     runtime.flush().unwrap();
     let after = runtime.runtime_snapshot();
-    assert!(after.state_entries < entries_before, "entries dropped after unclaim");
+    assert!(
+        after.state_entries < entries_before,
+        "entries dropped after unclaim"
+    );
     assert!(after.gc_reclaimed_total > before, "GC reclamation counted");
     assert!(
         after.scopes.iter().all(|scope| scope.entries != 50),
@@ -142,7 +163,10 @@ fn runtime_snapshot_privacy_and_lifecycle() {
     let rendered = format!("{snap:?}");
     assert!(!rendered.contains("bench-a"), "scope strings never exposed");
     assert!(!rendered.contains("bench-b"), "scope strings never exposed");
-    assert!(!rendered.contains("count-region"), "region keys never exposed");
+    assert!(
+        !rendered.contains("count-region"),
+        "region keys never exposed"
+    );
 
     // Build cache: off -> None; claim on -> next build still
     // None (converted at commit), following build sees it.
@@ -154,8 +178,16 @@ fn runtime_snapshot_privacy_and_lifecycle() {
     runtime.invalidate();
     runtime.flush().unwrap();
     let seen = cache_seen.lock().unwrap().clone();
-    assert_eq!(seen.first(), Some(&false), "cache empty while disabled: {seen:?}");
-    assert_eq!(seen.last(), Some(&true), "cache populated after claim commits: {seen:?}");
+    assert_eq!(
+        seen.first(),
+        Some(&false),
+        "cache empty while disabled: {seen:?}"
+    );
+    assert_eq!(
+        seen.last(),
+        Some(&true),
+        "cache populated after claim commits: {seen:?}"
+    );
 
     // Conversion is read-only: pixels unchanged by taking one.
     let before = runtime.frame().pixels().to_vec();
@@ -212,7 +244,11 @@ fn task_hub_counts_are_observable_without_consuming() {
         }
     }
     let snap = runtime.runtime_snapshot();
-    assert!(snap.tasks_submitted >= 3, "submitted counted: {}", snap.tasks_submitted);
+    assert!(
+        snap.tasks_submitted >= 3,
+        "submitted counted: {}",
+        snap.tasks_submitted
+    );
     assert_eq!(snap.tasks_delivered, 3, "all three delivered after ticks");
     assert_eq!(snap.tasks_pending_delivery, 0, "delivery queue drained");
     assert_eq!(snap.tasks_running, 0, "workers idle after completion");
@@ -304,5 +340,9 @@ fn preserved_route_entries_observe_bound_and_reclaim() {
     // Bound 1: only the most recent offstage entry retains.
     assert_eq!(runtime.runtime_snapshot().preserved_route_entries, 1);
     click_button(&mut runtime, ButtonId(13));
-    assert_eq!(runtime.runtime_snapshot().preserved_route_entries, 0, "reclaimed at root");
+    assert_eq!(
+        runtime.runtime_snapshot().preserved_route_entries,
+        0,
+        "reclaimed at root"
+    );
 }

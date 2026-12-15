@@ -66,9 +66,9 @@ impl Default for DisplayList {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Color;
     use crate::engine::commands::DrawCommand;
     use crate::engine::surface::Clip;
-    use crate::Color;
 
     #[test]
     fn empty_list_has_no_commands() {
@@ -84,7 +84,10 @@ mod tests {
         list.push(DrawCommand::Clear(Color(1, 2, 3)));
         list.push(DrawCommand::PopClip);
         assert_eq!(list.len(), 2);
-        assert!(matches!(list.commands()[0], DrawCommand::Clear(Color(1, 2, 3))));
+        assert!(matches!(
+            list.commands()[0],
+            DrawCommand::Clear(Color(1, 2, 3))
+        ));
         assert!(matches!(list.commands()[1], DrawCommand::PopClip));
         let used = list.estimated_bytes();
         assert!(used > 0);

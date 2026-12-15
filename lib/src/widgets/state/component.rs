@@ -454,7 +454,7 @@ fn collect(
         | Content::Box { child, .. }
         | Content::Reveal(_, child)
         | Content::SafeArea { child, .. } => collect(child, mounted, enabled, legacy)?,
-        | Content::Transform { child, .. } => collect(child, mounted, enabled, legacy)?,
+        Content::Transform { child, .. } => collect(child, mounted, enabled, legacy)?,
         _ => {}
     }
     Ok(())

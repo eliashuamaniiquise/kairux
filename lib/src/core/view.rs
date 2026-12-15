@@ -71,7 +71,10 @@ impl WidgetKey {
     /// Length-prefix the parent scope to preserve the ordinary two-string
     /// contract even for names containing separators or Unicode.
     pub fn child(&self, name: impl Into<String>) -> Self {
-        Self::new(format!("@{}:{}{}", self.scope.len(), self.scope, self.name), name)
+        Self::new(
+            format!("@{}:{}{}", self.scope.len(), self.scope, self.name),
+            name,
+        )
     }
 
     pub fn scope(&self) -> &str {
@@ -639,198 +642,198 @@ impl View {
     /// (colors, radius, elevation, layer options, button,
     /// pressed overlay, backdrop) are deliberately
     /// excluded: changing them reuses the cached measure.
-/// Hashes one view's own layout-affecting fields (everything
-/// `layout_hash` mixed before recursing into children) and
-/// returns whether the node itself is Custom paint. Shared
-/// by the streaming `layout_hash` and the bottom-up
-/// `fill_subtree_layout_hashes` so both cover identical inputs.
-fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
-    use std::hash::{Hash, Hasher};
-    fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
-        value.hash(hasher);
-    }
-    fn disc<T>(value: &T) -> u64 {
-        let mut h = FxHasher::new();
-        std::mem::discriminant(value).hash(&mut h);
-        h.finish()
-    }
-    fn family_hash(family: &FontFamily) -> u64 {
-        let mut h = FxHasher::new();
-        match family {
-            FontFamily::Roboto => 0u8.hash(&mut h),
-            FontFamily::Custom(name) => {
-                1u8.hash(&mut h);
-                name.as_ref().hash(&mut h);
+    /// Hashes one view's own layout-affecting fields (everything
+    /// `layout_hash` mixed before recursing into children) and
+    /// returns whether the node itself is Custom paint. Shared
+    /// by the streaming `layout_hash` and the bottom-up
+    /// `fill_subtree_layout_hashes` so both cover identical inputs.
+    fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
+        use std::hash::{Hash, Hasher};
+        fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
+            value.hash(hasher);
+        }
+        fn disc<T>(value: &T) -> u64 {
+            let mut h = FxHasher::new();
+            std::mem::discriminant(value).hash(&mut h);
+            h.finish()
+        }
+        fn family_hash(family: &FontFamily) -> u64 {
+            let mut h = FxHasher::new();
+            match family {
+                FontFamily::Roboto => 0u8.hash(&mut h),
+                FontFamily::Custom(name) => {
+                    1u8.hash(&mut h);
+                    name.as_ref().hash(&mut h);
+                }
+            }
+            h.finish()
+        }
+        fn style_hash(style: &crate::typography::TextStyle) -> u64 {
+            let mut h = FxHasher::new();
+            style.size.to_bits().hash(&mut h);
+            style.weight.value().hash(&mut h);
+            disc(&style.style).hash(&mut h);
+            disc(&style.width).hash(&mut h);
+            style.letter_spacing.to_bits().hash(&mut h);
+            style.line_height.map(|v| v.to_bits()).hash(&mut h);
+            h.finish()
+        }
+        fn length_mix<H: Hasher>(hasher: &mut H, value: &Option<super::Length>) {
+            use super::Length;
+            match value {
+                None => 0u8.hash(hasher),
+                Some(Length::Auto) => 1u8.hash(hasher),
+                Some(Length::Fixed(v)) => {
+                    2u8.hash(hasher);
+                    v.to_bits().hash(hasher);
+                }
+                Some(Length::Fill) => 3u8.hash(hasher),
+                Some(Length::Percent(v)) => {
+                    4u8.hash(hasher);
+                    v.to_bits().hash(hasher);
+                }
             }
         }
-        h.finish()
-    }
-    fn style_hash(style: &crate::typography::TextStyle) -> u64 {
-        let mut h = FxHasher::new();
-        style.size.to_bits().hash(&mut h);
-        style.weight.value().hash(&mut h);
-        disc(&style.style).hash(&mut h);
-        disc(&style.width).hash(&mut h);
-        style.letter_spacing.to_bits().hash(&mut h);
-        style.line_height.map(|v| v.to_bits()).hash(&mut h);
-        h.finish()
-    }
-    fn length_mix<H: Hasher>(hasher: &mut H, value: &Option<super::Length>) {
-        use super::Length;
-        match value {
-            None => 0u8.hash(hasher),
-            Some(Length::Auto) => 1u8.hash(hasher),
-            Some(Length::Fixed(v)) => {
-                2u8.hash(hasher);
-                v.to_bits().hash(hasher);
+        mix(hasher, view.padding);
+        mix(hasher, view.gap);
+        mix(hasher, view.flex);
+        mix(hasher, view.stretch);
+        mix(hasher, disc(&view.main_alignment));
+        mix(hasher, disc(&view.cross_alignment));
+        mix(hasher, view.content_max_width);
+        length_mix(hasher, &view.width_length);
+        length_mix(hasher, &view.height_length);
+        length_mix(hasher, &view.min_width_length);
+        length_mix(hasher, &view.max_width_length);
+        length_mix(hasher, &view.min_height_length);
+        length_mix(hasher, &view.max_height_length);
+        match &view.content {
+            Content::Image(_, w, h, opacity) => {
+                mix(hasher, 1u8);
+                mix(hasher, *w);
+                mix(hasher, *h);
+                // Opacity changes paint only, but the layout
+                // cache skeleton is shared with paint-keyed
+                // reuse: excluding it made opacity-only changes
+                // invisible (REN-01).
+                mix(hasher, *opacity);
+                false
             }
-            Some(Length::Fill) => 3u8.hash(hasher),
-            Some(Length::Percent(v)) => {
-                4u8.hash(hasher);
-                v.to_bits().hash(hasher);
+            Content::Stack(flow, children) => {
+                mix(hasher, 2u8);
+                match flow {
+                    Flow::Fixed(Axis::Horizontal) => mix(hasher, 0u8),
+                    Flow::Fixed(Axis::Vertical) => mix(hasher, 1u8),
+                    Flow::RowOrColumn => mix(hasher, 2u8),
+                    Flow::Overlay => mix(hasher, 3u8),
+                    Flow::Wrap => mix(hasher, 4u8),
+                }
+                mix(hasher, children.len());
+                false
             }
-        }
-    }
-    mix(hasher, view.padding);
-    mix(hasher, view.gap);
-    mix(hasher, view.flex);
-    mix(hasher, view.stretch);
-    mix(hasher, disc(&view.main_alignment));
-    mix(hasher, disc(&view.cross_alignment));
-    mix(hasher, view.content_max_width);
-    length_mix(hasher, &view.width_length);
-    length_mix(hasher, &view.height_length);
-    length_mix(hasher, &view.min_width_length);
-    length_mix(hasher, &view.max_width_length);
-    length_mix(hasher, &view.min_height_length);
-    length_mix(hasher, &view.max_height_length);
-    match &view.content {
-        Content::Image(_, w, h, opacity) => {
-            mix(hasher, 1u8);
-            mix(hasher, *w);
-            mix(hasher, *h);
-            // Opacity changes paint only, but the layout
-            // cache skeleton is shared with paint-keyed
-            // reuse: excluding it made opacity-only changes
-            // invisible (REN-01).
-            mix(hasher, *opacity);
-            false
-        }
-        Content::Stack(flow, children) => {
-            mix(hasher, 2u8);
-            match flow {
-                Flow::Fixed(Axis::Horizontal) => mix(hasher, 0u8),
-                Flow::Fixed(Axis::Vertical) => mix(hasher, 1u8),
-                Flow::RowOrColumn => mix(hasher, 2u8),
-                Flow::Overlay => mix(hasher, 3u8),
-                Flow::Wrap => mix(hasher, 4u8),
+            Content::Scroll { .. } => {
+                mix(hasher, 3u8);
+                false
             }
-            mix(hasher, children.len());
-            false
-        }
-        Content::Scroll { .. } => {
-            mix(hasher, 3u8);
-            false
-        }
-        Content::Box {
-            width,
-            height,
-            min_width,
-            max_width,
-            min_height,
-            max_height,
-            ..
-        } => {
-            mix(hasher, 4u8);
-            mix(hasher, *width);
-            mix(hasher, *height);
-            mix(hasher, *min_width);
-            mix(hasher, *max_width);
-            mix(hasher, *min_height);
-            mix(hasher, *max_height);
-            false
-        }
-        Content::Typography {
-            value,
-            style,
-            family,
-            wrap,
-            align,
-            ..
-        } => {
-            mix(hasher, 5u8);
-            mix(hasher, value.as_str());
-            mix(hasher, style_hash(style));
-            mix(hasher, family_hash(family));
-            mix(hasher, disc(wrap));
-            mix(hasher, disc(align));
-            false
-        }
-        Content::TextField(c) => {
-            let TextFieldContent {
-                text,
-                placeholder,
+            Content::Box {
+                width,
+                height,
+                min_width,
+                max_width,
+                min_height,
+                max_height,
+                ..
+            } => {
+                mix(hasher, 4u8);
+                mix(hasher, *width);
+                mix(hasher, *height);
+                mix(hasher, *min_width);
+                mix(hasher, *max_width);
+                mix(hasher, *min_height);
+                mix(hasher, *max_height);
+                false
+            }
+            Content::Typography {
+                value,
                 style,
                 family,
-                multiline,
-                min_lines,
-                max_lines,
+                wrap,
+                align,
                 ..
-            } = &**c;
-            mix(hasher, 6u8);
-            let shown: &str = if text.is_empty() {
-                placeholder.as_deref().unwrap_or("")
-            } else {
-                text
-            };
-            mix(hasher, shown);
-            mix(hasher, style_hash(style));
-            mix(hasher, family_hash(family));
-            // Measure-affecting mode only: selection, cursor
-            // and scroll offsets are paint-only and excluded
-            // so typing reuses the cached measurement.
-            mix(hasher, *multiline);
-            mix(hasher, *min_lines);
-            mix(hasher, *max_lines);
-            false
-        }
-        Content::Reveal(progress, _) => {
-            mix(hasher, 7u8);
-            mix(hasher, *progress);
-            false
-        }
-        Content::Transform { .. } => {
-            // Render-only: excluded from the layout identity
-            // so transform-only changes reuse cached
-            // measurements (M06.2 section 5).
-            mix(hasher, 10u8);
-            false
-        }
-        Content::Custom(_) => {
-            mix(hasher, 8u8);
-            true
-        }
-        Content::SafeArea {
-            left,
-            top,
-            right,
-            bottom,
-            minimum,
-            ..
-        } => {
-            mix(hasher, 9u8);
-            mix(hasher, *left);
-            mix(hasher, *top);
-            mix(hasher, *right);
-            mix(hasher, *bottom);
-            mix(hasher, minimum.left);
-            mix(hasher, minimum.top);
-            mix(hasher, minimum.right);
-            mix(hasher, minimum.bottom);
-            false
+            } => {
+                mix(hasher, 5u8);
+                mix(hasher, value.as_str());
+                mix(hasher, style_hash(style));
+                mix(hasher, family_hash(family));
+                mix(hasher, disc(wrap));
+                mix(hasher, disc(align));
+                false
+            }
+            Content::TextField(c) => {
+                let TextFieldContent {
+                    text,
+                    placeholder,
+                    style,
+                    family,
+                    multiline,
+                    min_lines,
+                    max_lines,
+                    ..
+                } = &**c;
+                mix(hasher, 6u8);
+                let shown: &str = if text.is_empty() {
+                    placeholder.as_deref().unwrap_or("")
+                } else {
+                    text
+                };
+                mix(hasher, shown);
+                mix(hasher, style_hash(style));
+                mix(hasher, family_hash(family));
+                // Measure-affecting mode only: selection, cursor
+                // and scroll offsets are paint-only and excluded
+                // so typing reuses the cached measurement.
+                mix(hasher, *multiline);
+                mix(hasher, *min_lines);
+                mix(hasher, *max_lines);
+                false
+            }
+            Content::Reveal(progress, _) => {
+                mix(hasher, 7u8);
+                mix(hasher, *progress);
+                false
+            }
+            Content::Transform { .. } => {
+                // Render-only: excluded from the layout identity
+                // so transform-only changes reuse cached
+                // measurements (M06.2 section 5).
+                mix(hasher, 10u8);
+                false
+            }
+            Content::Custom(_) => {
+                mix(hasher, 8u8);
+                true
+            }
+            Content::SafeArea {
+                left,
+                top,
+                right,
+                bottom,
+                minimum,
+                ..
+            } => {
+                mix(hasher, 9u8);
+                mix(hasher, *left);
+                mix(hasher, *top);
+                mix(hasher, *right);
+                mix(hasher, *bottom);
+                mix(hasher, minimum.left);
+                mix(hasher, minimum.top);
+                mix(hasher, minimum.right);
+                mix(hasher, minimum.bottom);
+                false
+            }
         }
     }
-}
 
     pub(crate) fn layout_hash(&self) -> (u64, bool) {
         use std::hash::Hasher;
@@ -951,7 +954,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.find_live_region(name),
-            | Content::Transform { child, .. } => child.find_live_region(name),
+            Content::Transform { child, .. } => child.find_live_region(name),
             _ => None,
         }
     }
@@ -969,7 +972,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.collect_retained_markers(out),
-            | Content::Transform { child, .. } => child.collect_retained_markers(out),
+            Content::Transform { child, .. } => child.collect_retained_markers(out),
             _ => {}
         }
     }
@@ -991,9 +994,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             duplicates: &mut Vec<WidgetKey>,
         ) {
             for key in &view.retained_boundaries {
-                if map.insert(key.clone(), path.clone()).is_some()
-                    && !duplicates.contains(key)
-                {
+                if map.insert(key.clone(), path.clone()).is_some() && !duplicates.contains(key) {
                     duplicates.push(key.clone());
                 }
             }
@@ -1035,7 +1036,11 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. }
-            | Content::Transform { child, .. } if *head == 0 => child.node_at(tail),
+            | Content::Transform { child, .. }
+                if *head == 0 =>
+            {
+                child.node_at(tail)
+            }
             _ => None,
         }
     }
@@ -1053,7 +1058,11 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. }
-            | Content::Transform { child, .. } if *head == 0 => child.node_at_mut(tail),
+            | Content::Transform { child, .. }
+                if *head == 0 =>
+            {
+                child.node_at_mut(tail)
+            }
             _ => None,
         }
     }
@@ -1072,7 +1081,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.collect_gesture_detectors(out),
-            | Content::Transform { child, .. } => child.collect_gesture_detectors(out),
+            Content::Transform { child, .. } => child.collect_gesture_detectors(out),
             _ => {}
         }
     }
@@ -1090,7 +1099,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.contains_live_region(name),
-            | Content::Transform { child, .. } => child.contains_live_region(name),
+            Content::Transform { child, .. } => child.contains_live_region(name),
             _ => false,
         }
     }
@@ -1108,7 +1117,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.replace_live_text(before, after),
-            | Content::Transform { child, .. } => child.replace_live_text(before, after),
+            Content::Transform { child, .. } => child.replace_live_text(before, after),
             _ => false,
         }
     }
@@ -1124,7 +1133,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             | Content::Box { child, .. }
             | Content::Reveal(_, child)
             | Content::SafeArea { child, .. } => child.count_live_text(text),
-            | Content::Transform { child, .. } => child.count_live_text(text),
+            Content::Transform { child, .. } => child.count_live_text(text),
             _ => 0,
         }
     }
@@ -1176,9 +1185,11 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
     /// Does this view contain a virtual region with this ID?
     pub fn contains_virtual_scroll(&self, id: ScrollId) -> bool {
         match &self.content {
-            Content::Scroll { id: scroll_id, child, .. } => {
-                (self.virtualized && *scroll_id == id) || child.contains_virtual_scroll(id)
-            }
+            Content::Scroll {
+                id: scroll_id,
+                child,
+                ..
+            } => (self.virtualized && *scroll_id == id) || child.contains_virtual_scroll(id),
             Content::Stack(_, children) => children
                 .iter()
                 .any(|child| child.contains_virtual_scroll(id)),
@@ -1363,9 +1374,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             height: pack_len(None),
             min_width: pack_len((constraints.min_width > 0).then_some(constraints.min_width)),
             max_width: pack_len(constraints.max_width),
-            min_height: pack_len(
-                (constraints.min_height > 0).then_some(constraints.min_height),
-            ),
+            min_height: pack_len((constraints.min_height > 0).then_some(constraints.min_height)),
             max_height: pack_len(constraints.max_height),
             halign: HorizontalAlignment::Start,
             valign: VerticalAlignment::Start,
@@ -1508,7 +1517,12 @@ pub fn transform_view(transform: Transform2D, origin: TransformOrigin, child: Vi
 /// Clips the child to a vertically scrollable viewport. Assign height with `flex`
 /// inside a column. At the root it fills the buffer.
 pub fn vertical_scroll(id: ScrollId, child: View) -> View {
-    scroll_view(id, ScrollDirection::Vertical, ScrollPhysics::Clamping, child)
+    scroll_view(
+        id,
+        ScrollDirection::Vertical,
+        ScrollPhysics::Clamping,
+        child,
+    )
 }
 
 /// Clips the child to a horizontally scrollable viewport.
@@ -1672,7 +1686,9 @@ impl View {
                 mix(&mut hasher, opacity);
             }
             Content::Stack(_, _) => mix(&mut hasher, 2u8),
-            Content::Scroll { direction, physics, .. } => {
+            Content::Scroll {
+                direction, physics, ..
+            } => {
                 mix(&mut hasher, 3u8);
                 mix(&mut hasher, std::mem::discriminant(direction));
                 mix(&mut hasher, std::mem::discriminant(physics));
@@ -1737,7 +1753,9 @@ impl View {
             Content::Reveal(..) => mix(&mut hasher, 7u8),
             Content::Custom(_) => mix(&mut hasher, 8u8),
             Content::SafeArea { .. } => mix(&mut hasher, 9u8),
-            Content::Transform { transform, origin, .. } => {
+            Content::Transform {
+                transform, origin, ..
+            } => {
                 mix(&mut hasher, 10u8);
                 mix(&mut hasher, transform.a.to_bits());
                 mix(&mut hasher, transform.b.to_bits());
@@ -1773,190 +1791,190 @@ impl View {
             }
         }
         let mut has_custom = false;
-            color(hasher, view.background);
-            color(hasher, view.gradient_end);
-            color(hasher, view.outline);
-            mix(hasher, view.elevation);
-            mix(hasher, view.radius);
-            mix(hasher, view.button.map(|b| b.0));
-            match &view.pressed_overlay {
-                None => 0u8.hash(hasher),
-                Some((c, coverage)) => {
-                    1u8.hash(hasher);
-                    color(hasher, Some(*c));
-                    mix(hasher, *coverage);
-                }
+        color(hasher, view.background);
+        color(hasher, view.gradient_end);
+        color(hasher, view.outline);
+        mix(hasher, view.elevation);
+        mix(hasher, view.radius);
+        mix(hasher, view.button.map(|b| b.0));
+        match &view.pressed_overlay {
+            None => 0u8.hash(hasher),
+            Some((c, coverage)) => {
+                1u8.hash(hasher);
+                color(hasher, Some(*c));
+                mix(hasher, *coverage);
             }
-            match &view.layer_options {
-                None => 0u8.hash(hasher),
-                Some(options) => {
-                    1u8.hash(hasher);
-                    mix(hasher, options.opacity);
-                    mix(hasher, std::mem::discriminant(&options.blend_mode));
-                    match &options.filter {
-                        None => 0u8.hash(hasher),
-                        Some(ImageFilter::GaussianBlur { sigma }) => {
-                            1u8.hash(hasher);
-                            mix(hasher, sigma.to_bits());
-                        }
-                        Some(ImageFilter::DropShadow {
-                            color,
-                            offset,
-                            blur_sigma,
-                            spread,
-                        }) => {
-                            2u8.hash(hasher);
-                            mix(hasher, (color.r, color.g, color.b, color.a));
-                            mix(hasher, offset.x.to_bits());
-                            mix(hasher, offset.y.to_bits());
-                            mix(hasher, blur_sigma.to_bits());
-                            mix(hasher, spread.to_bits());
-                        }
+        }
+        match &view.layer_options {
+            None => 0u8.hash(hasher),
+            Some(options) => {
+                1u8.hash(hasher);
+                mix(hasher, options.opacity);
+                mix(hasher, std::mem::discriminant(&options.blend_mode));
+                match &options.filter {
+                    None => 0u8.hash(hasher),
+                    Some(ImageFilter::GaussianBlur { sigma }) => {
+                        1u8.hash(hasher);
+                        mix(hasher, sigma.to_bits());
+                    }
+                    Some(ImageFilter::DropShadow {
+                        color,
+                        offset,
+                        blur_sigma,
+                        spread,
+                    }) => {
+                        2u8.hash(hasher);
+                        mix(hasher, (color.r, color.g, color.b, color.a));
+                        mix(hasher, offset.x.to_bits());
+                        mix(hasher, offset.y.to_bits());
+                        mix(hasher, blur_sigma.to_bits());
+                        mix(hasher, spread.to_bits());
                     }
                 }
             }
-            match view.backdrop_blur {
-                None => 0u8.hash(hasher),
-                Some(sigma) => {
-                    1u8.hash(hasher);
-                    mix(hasher, sigma.to_bits());
-                }
+        }
+        match view.backdrop_blur {
+            None => 0u8.hash(hasher),
+            Some(sigma) => {
+                1u8.hash(hasher);
+                mix(hasher, sigma.to_bits());
             }
-            mix(hasher, std::mem::discriminant(&view.overflow_policy));
-            // Structural bindings (M06.3 audit, M06.4 §5): none of
-            // these change pixels or layout, but ReusePrevious
-            // skips composition and would retain the previous
-            // registrations — so any binding change must bust the
-            // paint key and recompose (see ADR-R2).
-            mix(hasher, view.callback_button.map(|b| b.0));
-            for key in &view.gesture_detectors {
-                mix(hasher, 31u8);
-                mix(hasher, key.scope());
-                mix(hasher, key.name());
+        }
+        mix(hasher, std::mem::discriminant(&view.overflow_policy));
+        // Structural bindings (M06.3 audit, M06.4 §5): none of
+        // these change pixels or layout, but ReusePrevious
+        // skips composition and would retain the previous
+        // registrations — so any binding change must bust the
+        // paint key and recompose (see ADR-R2).
+        mix(hasher, view.callback_button.map(|b| b.0));
+        for key in &view.gesture_detectors {
+            mix(hasher, 31u8);
+            mix(hasher, key.scope());
+            mix(hasher, key.name());
+        }
+        if let Some(key) = &view.layout_builder_key {
+            mix(hasher, 32u8);
+            mix(hasher, key.scope());
+            mix(hasher, key.name());
+        }
+        for key in &view.retained_boundaries {
+            mix(hasher, 33u8);
+            mix(hasher, key.scope());
+            mix(hasher, key.name());
+        }
+        mix(hasher, &view.live_region);
+        match &view.semantics {
+            None => {
+                0u8.hash(hasher);
             }
-            if let Some(key) = &view.layout_builder_key {
-                mix(hasher, 32u8);
-                mix(hasher, key.scope());
-                mix(hasher, key.name());
-            }
-            for key in &view.retained_boundaries {
-                mix(hasher, 33u8);
-                mix(hasher, key.scope());
-                mix(hasher, key.name());
-            }
-            mix(hasher, &view.live_region);
-            match &view.semantics {
-                None => {
-                    0u8.hash(hasher);
-                }
-                Some(desc) => {
-                    1u8.hash(hasher);
-                    mix(hasher, desc.role);
-                    mix(hasher, &desc.label);
-                    mix(hasher, &desc.description);
-                    match &desc.value {
-                        None => 0u8.hash(hasher),
-                        Some(crate::core::SemanticsValue::Text(text)) => {
-                            1u8.hash(hasher);
-                            mix(hasher, text);
-                        }
-                        Some(crate::core::SemanticsValue::Number(n)) => {
-                            2u8.hash(hasher);
-                            mix(hasher, n.to_bits());
-                        }
-                        Some(crate::core::SemanticsValue::Bool(b)) => {
-                            3u8.hash(hasher);
-                            mix(hasher, b);
-                        }
+            Some(desc) => {
+                1u8.hash(hasher);
+                mix(hasher, desc.role);
+                mix(hasher, &desc.label);
+                mix(hasher, &desc.description);
+                match &desc.value {
+                    None => 0u8.hash(hasher),
+                    Some(crate::core::SemanticsValue::Text(text)) => {
+                        1u8.hash(hasher);
+                        mix(hasher, text);
                     }
-                    mix(hasher, desc.enabled);
-                    mix(hasher, desc.checked);
-                    mix(hasher, desc.selected);
-                    mix(hasher, desc.expanded);
-                    mix(hasher, desc.actions.0);
-                    match &desc.widget_key {
-                        None => 0u8.hash(hasher),
-                        Some(key) => {
-                            1u8.hash(hasher);
-                            mix(hasher, key.scope());
-                            mix(hasher, key.name());
-                        }
+                    Some(crate::core::SemanticsValue::Number(n)) => {
+                        2u8.hash(hasher);
+                        mix(hasher, n.to_bits());
+                    }
+                    Some(crate::core::SemanticsValue::Bool(b)) => {
+                        3u8.hash(hasher);
+                        mix(hasher, b);
                     }
                 }
-            }
-            match &view.content {
-                Content::Image(image, w, h, opacity) => {
-                    mix(hasher, 1u8);
-                    mix(hasher, image.pixels.as_ptr() as usize);
-                    mix(hasher, image.pixels.len());
-                    mix(hasher, *w);
-                    mix(hasher, *h);
-                    mix(hasher, *opacity);
-                }
-                Content::Stack(flow, children) => {
-                    mix(hasher, 2u8);
-                    match flow {
-                        Flow::Fixed(Axis::Horizontal) => mix(hasher, 0u8),
-                        Flow::Fixed(Axis::Vertical) => mix(hasher, 1u8),
-                        Flow::RowOrColumn => mix(hasher, 2u8),
-                        Flow::Overlay => mix(hasher, 3u8),
-                        Flow::Wrap => mix(hasher, 4u8),
+                mix(hasher, desc.enabled);
+                mix(hasher, desc.checked);
+                mix(hasher, desc.selected);
+                mix(hasher, desc.expanded);
+                mix(hasher, desc.actions.0);
+                match &desc.widget_key {
+                    None => 0u8.hash(hasher),
+                    Some(key) => {
+                        1u8.hash(hasher);
+                        mix(hasher, key.scope());
+                        mix(hasher, key.name());
                     }
-                    let _ = children;
-                }
-                Content::Scroll { .. } | Content::Reveal(_, _) => {
-                    mix(hasher, 3u8);
-                }
-                Content::SafeArea { .. } => {
-                    mix(hasher, 3u8);
-                }
-                Content::Transform {
-                    transform,
-                    origin,
-                    child: _,
-                } => {
-                    mix(hasher, 10u8);
-                    mix(hasher, transform.a.to_bits());
-                    mix(hasher, transform.b.to_bits());
-                    mix(hasher, transform.c.to_bits());
-                    mix(hasher, transform.d.to_bits());
-                    mix(hasher, transform.e.to_bits());
-                    mix(hasher, transform.f.to_bits());
-                    mix(hasher, origin.hash_bits());
-                }
-                Content::Box { .. } => {
-                    mix(hasher, 4u8);
-                }
-                Content::Typography { color: c, .. } => {
-                    mix(hasher, 5u8);
-                    color(hasher, Some(*c));
-                }
-                Content::TextField(c) => {
-                    let TextFieldContent {
-                        color: c,
-                        selection,
-                        cursor,
-                        scroll_x,
-                        placeholder_color,
-                        selection_color,
-                        cursor_color,
-                        ..
-                    } = &**c;
-                    mix(hasher, 6u8);
-                    color(hasher, Some(*c));
-                    mix(hasher, *selection);
-                    mix(hasher, *cursor);
-                    mix(hasher, *scroll_x);
-                    color(hasher, Some(*placeholder_color));
-                    color(hasher, Some(*selection_color));
-                    color(hasher, Some(*cursor_color));
-                }
-                Content::Custom(_) => {
-                    mix(hasher, 8u8);
-                    has_custom = true;
                 }
             }
-            has_custom
+        }
+        match &view.content {
+            Content::Image(image, w, h, opacity) => {
+                mix(hasher, 1u8);
+                mix(hasher, image.pixels.as_ptr() as usize);
+                mix(hasher, image.pixels.len());
+                mix(hasher, *w);
+                mix(hasher, *h);
+                mix(hasher, *opacity);
+            }
+            Content::Stack(flow, children) => {
+                mix(hasher, 2u8);
+                match flow {
+                    Flow::Fixed(Axis::Horizontal) => mix(hasher, 0u8),
+                    Flow::Fixed(Axis::Vertical) => mix(hasher, 1u8),
+                    Flow::RowOrColumn => mix(hasher, 2u8),
+                    Flow::Overlay => mix(hasher, 3u8),
+                    Flow::Wrap => mix(hasher, 4u8),
+                }
+                let _ = children;
+            }
+            Content::Scroll { .. } | Content::Reveal(_, _) => {
+                mix(hasher, 3u8);
+            }
+            Content::SafeArea { .. } => {
+                mix(hasher, 3u8);
+            }
+            Content::Transform {
+                transform,
+                origin,
+                child: _,
+            } => {
+                mix(hasher, 10u8);
+                mix(hasher, transform.a.to_bits());
+                mix(hasher, transform.b.to_bits());
+                mix(hasher, transform.c.to_bits());
+                mix(hasher, transform.d.to_bits());
+                mix(hasher, transform.e.to_bits());
+                mix(hasher, transform.f.to_bits());
+                mix(hasher, origin.hash_bits());
+            }
+            Content::Box { .. } => {
+                mix(hasher, 4u8);
+            }
+            Content::Typography { color: c, .. } => {
+                mix(hasher, 5u8);
+                color(hasher, Some(*c));
+            }
+            Content::TextField(c) => {
+                let TextFieldContent {
+                    color: c,
+                    selection,
+                    cursor,
+                    scroll_x,
+                    placeholder_color,
+                    selection_color,
+                    cursor_color,
+                    ..
+                } = &**c;
+                mix(hasher, 6u8);
+                color(hasher, Some(*c));
+                mix(hasher, *selection);
+                mix(hasher, *cursor);
+                mix(hasher, *scroll_x);
+                color(hasher, Some(*placeholder_color));
+                color(hasher, Some(*selection_color));
+                color(hasher, Some(*cursor_color));
+            }
+            Content::Custom(_) => {
+                mix(hasher, 8u8);
+                has_custom = true;
+            }
+        }
+        has_custom
     }
 
     /// Unified frame fingerprint (KPA-II.1): one pre-order
@@ -2038,7 +2056,10 @@ mod subtree_hash_tests {
         let c = tree("c");
         assert_ne!(root_hash(&a), root_hash(&c));
         let (a_children, c_children) = (child_hashes(&a), child_hashes(&c));
-        assert_eq!(a_children[0], c_children[0], "unchanged sibling keeps its hash");
+        assert_eq!(
+            a_children[0], c_children[0],
+            "unchanged sibling keeps its hash"
+        );
         assert_ne!(a_children[1], c_children[1], "changed subtree rehashes");
     }
 
@@ -2078,8 +2099,8 @@ mod subtree_hash_tests {
 #[cfg(test)]
 mod fingerprint_tests {
     use super::*;
-    use crate::widgets::{Column, Custom, Text};
     use crate::Color;
+    use crate::widgets::{Column, Custom, Text};
 
     struct Stub;
     impl crate::CustomPaint for Stub {
@@ -2108,10 +2129,7 @@ mod fingerprint_tests {
         );
         assert_eq!(
             wide3().fingerprints(),
-            (
-                (12366523607150176618, false),
-                (15141033982745059032, false)
-            )
+            ((12366523607150176618, false), (15141033982745059032, false))
         );
         let nested = Column::new()
             .child(Text::new("a").build())
@@ -2120,10 +2138,7 @@ mod fingerprint_tests {
             .build();
         assert_eq!(
             nested.fingerprints(),
-            (
-                (15475363369356375891, true),
-                (6816507189136015148, true)
-            )
+            ((15475363369356375891, true), (6816507189136015148, true))
         );
         // The layout-only walk stays consistent with the fused
         // layout output for subtree callers.

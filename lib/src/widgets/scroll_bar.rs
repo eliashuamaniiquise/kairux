@@ -76,7 +76,9 @@ impl ScrollBar {
         let max_offset = metrics.max_offset_component();
         if track_len == 0 || content_primary == 0 || max_offset <= 0.0 {
             return match self.direction {
-                ScrollDirection::Vertical => SizedBox::new().size(THUMB_THICKNESS, track_len).build(),
+                ScrollDirection::Vertical => {
+                    SizedBox::new().size(THUMB_THICKNESS, track_len).build()
+                }
                 ScrollDirection::Horizontal => {
                     SizedBox::new().size(track_len, THUMB_THICKNESS).build()
                 }
@@ -131,10 +133,7 @@ impl ScrollBar {
         };
         let thumb_view = match thumb_drag {
             Some(on_pan_update) => super::GestureDetector::new()
-                .key(WidgetKey::new(
-                    "scrollbar-thumb",
-                    self.id.0.to_string(),
-                ))
+                .key(WidgetKey::new("scrollbar-thumb", self.id.0.to_string()))
                 .on_pan_update(on_pan_update)
                 .child(thumb_inner)
                 .build(ctx),

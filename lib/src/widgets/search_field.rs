@@ -5,11 +5,10 @@
 //! through the usual `TextFieldState` (readable via
 //! `Runtime::widget_state`) and never schedules work.
 
-use super::style::ComponentStyle;
 use super::state::{BuildContext, StateStore};
+use super::style::ComponentStyle;
 use super::{
-    Icon, IconButton, IconGlyph, TextField, TextFieldState, Widget, WidgetKey,
-    sanitize_for_mode,
+    Icon, IconButton, IconGlyph, TextField, TextFieldState, Widget, WidgetKey, sanitize_for_mode,
 };
 use crate::{ButtonId, View};
 

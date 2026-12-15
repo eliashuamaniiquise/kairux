@@ -512,7 +512,12 @@ fn slider_cancel_keeps_last_value_and_releases() {
         (45.0..=55.0).contains(&at_half),
         "valor central ~50: {at_half}"
     );
-    runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }).unwrap();
+    runtime
+        .dispatch(Event::PointerCancel {
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            time_us: 0,
+        })
+        .unwrap();
     assert_eq!(
         slider_value(&runtime),
         at_half,

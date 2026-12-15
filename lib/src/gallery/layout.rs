@@ -8,8 +8,8 @@ use crate::widgets::{
 };
 use crate::{
     BoxConstraints, ButtonId, Color, Column, ConstrainedBox, CrossAxisAlignment, EdgePadding,
-    Expanded, HorizontalAlignment, LayoutDebugConfig, MainAxisAlignment, OverflowPolicy,
-    Row, ScrollId, SizedBox, Spacer, VerticalAlignment, View,
+    Expanded, HorizontalAlignment, LayoutDebugConfig, MainAxisAlignment, OverflowPolicy, Row,
+    ScrollId, SizedBox, Spacer, VerticalAlignment, View,
 };
 
 /// Render-transform demo state (M06.2).
@@ -36,7 +36,6 @@ impl LayoutDiagState {
             selected_path: None,
         }
     }
-
 }
 
 fn diag_key() -> WidgetKey {
@@ -118,11 +117,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             // stale selection instead of retaining it.
             state.selected_path = None;
         }
-        (
-            state.mask,
-            state.tree_on,
-            state.selected_path.clone(),
-        )
+        (state.mask, state.tree_on, state.selected_path.clone())
     };
     let inspector_on = inspector_mask != 0;
     ctx.bind_button(ButtonId(1701), diag_key(), |state: &mut LayoutDiagState| {
@@ -417,7 +412,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             theme,
             format!(
                 "overflow {} {:?} +{}px alloc {:?} medido {:?} path {:?}",
-                report.kind, report.axis, report.amount, report.allocated, report.measured,
+                report.kind,
+                report.axis,
+                report.amount,
+                report.allocated,
+                report.measured,
                 report.path
             ),
         ));
@@ -451,7 +450,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         "Snapshot frame {} · {} nodos{} (textos redactados: solo longitudes)",
                         snapshot.frame_id,
                         snapshot.nodes.len(),
-                        if snapshot.truncated { " (truncado)" } else { "" }
+                        if snapshot.truncated {
+                            " (truncado)"
+                        } else {
+                            ""
+                        }
                     ),
                 ));
                 for (index, node) in snapshot.nodes.iter().take(40).enumerate() {
@@ -459,19 +462,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     let marker = if node.focused { " [foco]" } else { "" };
                     let selected = selected_path.as_ref() == Some(&node.path);
                     inspector_column = inspector_column.child(
-                        Button::new(format!(
-                            "{indent}{} #{}{marker}",
-                            node.kind, node.id
-                        ))
-                        .id(ButtonId(1750 + index as u64))
-                        .selected(selected)
-                        .build(),
+                        Button::new(format!("{indent}{} #{}{marker}", node.kind, node.id))
+                            .id(ButtonId(1750 + index as u64))
+                            .selected(selected)
+                            .build(),
                     );
                 }
-                if let Some(selected) =
-                    selected_path.as_ref().and_then(|path| {
-                        snapshot.nodes.iter().find(|node| &node.path == path)
-                    })
+                if let Some(selected) = selected_path
+                    .as_ref()
+                    .and_then(|path| snapshot.nodes.iter().find(|node| &node.path == path))
                 {
                     inspector_column = inspector_column.child(wrapped_text(
                         theme,

@@ -30,7 +30,11 @@ fn node<A: Application>(rt: &Runtime<A>, label: &str) -> SemanticsNode {
 fn node_prefix<A: Application>(rt: &Runtime<A>, prefix: &str) -> SemanticsNode {
     rt.semantics_tree()
         .iter()
-        .find(|n| n.label.as_deref().is_some_and(|label| label.starts_with(prefix)))
+        .find(|n| {
+            n.label
+                .as_deref()
+                .is_some_and(|label| label.starts_with(prefix))
+        })
         .unwrap_or_else(|| panic!("missing node with prefix {prefix}"))
         .clone()
 }
@@ -85,7 +89,10 @@ impl Application for IndependentApp {
     }
 
     fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
-        let amber = ctx.retained("amber", counter_factory(self.amber_exec.clone(), "Amber", 1));
+        let amber = ctx.retained(
+            "amber",
+            counter_factory(self.amber_exec.clone(), "Amber", 1),
+        );
         let blue = ctx.retained("blue", counter_factory(self.blue_exec.clone(), "Blue", 2));
         Column::new().child(amber).child(blue).build()
     }
@@ -114,7 +121,11 @@ fn independent_counters_rebuild_without_root_or_sibling() {
     assert_eq!(rt.root_build_executions(), 1);
     assert_eq!((count(&amber_exec), count(&blue_exec)), (2, 2));
     node(&rt, "Blue: 2");
-    assert_eq!(node(&rt, "Amber: 1").button_id, amber_id, "managed identity is stable");
+    assert_eq!(
+        node(&rt, "Amber: 1").button_id,
+        amber_id,
+        "managed identity is stable"
+    );
     assert_eq!(
         rt.widget_state::<Signal<u32>>(&WidgetKey::root("amber").child("count"))
             .unwrap()
@@ -263,14 +274,15 @@ fn failed_regional_build_preserves_applied_region_and_binding() {
         execs: execs.clone(),
     });
     let count_key = WidgetKey::root("region").child("count");
-    let signal = rt
-        .widget_state::<Signal<u32>>(&count_key)
-        .unwrap()
-        .clone();
+    let signal = rt.widget_state::<Signal<u32>>(&count_key).unwrap().clone();
     mode.store(1, Ordering::SeqCst);
     signal.set(10);
     assert!(rt.flush().is_err(), "duplicate claim must surface");
-    assert_eq!(rt.root_build_executions(), 2, "regional attempt fell back to root");
+    assert_eq!(
+        rt.root_build_executions(),
+        2,
+        "regional attempt fell back to root"
+    );
     node(&rt, "Region: 0");
     let dup_key = WidgetKey::root("region").child("dup");
     assert!(rt.widget_state::<u32>(&dup_key).is_none());
@@ -279,7 +291,11 @@ fn failed_regional_build_preserves_applied_region_and_binding() {
     click_label(&mut rt, "Region: 0");
     node(&rt, "Region: 11");
     assert_eq!(rt.root_build_executions(), 2, "recovery is regional");
-    assert_eq!(count(&execs), 4, "initial, regional attempt, root attempt, recovery");
+    assert_eq!(
+        count(&execs),
+        4,
+        "initial, regional attempt, root attempt, recovery"
+    );
 }
 
 impl Application for RollbackApp {
@@ -353,7 +369,11 @@ fn root_owned_dependency_falls_back_with_recorded_reason() {
     assert_eq!(rt.root_fallback_count(), 1);
     assert_eq!(rt.last_root_fallback_reason(), Some("root-dependency"));
     node(&rt, "Region: 5");
-    assert_eq!(count(&region_exec), 2, "factory reran inside the root build");
+    assert_eq!(
+        count(&region_exec),
+        2,
+        "factory reran inside the root build"
+    );
 }
 
 struct StructuralApp {
@@ -533,10 +553,9 @@ impl Application for AsyncRegionApp {
         let execs = self.execs.clone();
         let region = ctx.retained("async-region", move |ctx| {
             execs.fetch_add(1, Ordering::SeqCst);
-            let result = ctx.signal::<kairux::AsyncValue<u32>>(
-                &ctx.local_key("result"),
-                || kairux::AsyncValue::Idle,
-            );
+            let result = ctx.signal::<kairux::AsyncValue<u32>>(&ctx.local_key("result"), || {
+                kairux::AsyncValue::Idle
+            });
             let tasks = ctx.tasks();
             let state = ctx.observe(&result);
             let label = format!("Async: {state:?}");
@@ -562,7 +581,10 @@ fn worker_completion_rebuilds_the_async_region_only() {
     // the click; Loading is transient on this path. Success is polled.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while node_prefix(&rt, "Async:").label.as_deref() != Some("Async: Success(7)") {
-        assert!(std::time::Instant::now() < deadline, "worker did not publish");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "worker did not publish"
+        );
         std::thread::yield_now();
         rt.flush().unwrap();
     }
@@ -733,7 +755,11 @@ fn regional_build_measurements() {
         regional.push(rt.last_build_duration());
     }
     assert_eq!(rt.root_build_executions(), roots_before);
-    assert_eq!(count(&execs[8]), 1, "sibling factory never reran regionally");
+    assert_eq!(
+        count(&execs[8]),
+        1,
+        "sibling factory never reran regionally"
+    );
 
     let mut root = Vec::new();
     for value in 17..=31u32 {

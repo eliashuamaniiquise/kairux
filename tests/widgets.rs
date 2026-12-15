@@ -12,9 +12,9 @@ use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, PointerButton, Runtime};
 use kairux::widgets::{Container, Text, Widget};
 use kairux::{
-    ButtonId, Color, Column, Container as ContainerWidget, FontStyle, FontWeight, FontWidth,
-    Frame, Row, ScrollId, State, TextStyle, Transition, VerticalScroll, View, button, column,
-    row, text, typography, vertical_scroll,
+    ButtonId, Color, Column, Container as ContainerWidget, FontStyle, FontWeight, FontWidth, Frame,
+    Row, ScrollId, State, TextStyle, Transition, VerticalScroll, View, button, column, row, text,
+    typography, vertical_scroll,
 };
 
 const CLEAR: Color = Color(0, 0, 0);
@@ -41,16 +41,15 @@ impl Widget for Badge {
 }
 
 fn functional_badge(label: &str) -> View {
-    column([text(label, INK)]).stretch().padding(2).background(ACCENT)
+    column([text(label, INK)])
+        .stretch()
+        .padding(2)
+        .background(ACCENT)
 }
 
 fn functional_scene() -> View {
     column([
-        typography(
-            "Hola",
-            TextStyle::new(20.0).weight(FontWeight::Bold),
-            INK,
-        ),
+        typography("Hola", TextStyle::new(20.0).weight(FontWeight::Bold), INK),
         button(ACTION, text("Ir", INK)),
         row([text("A", INK), text("B", INK)]).gap(2),
         functional_badge("Nuevo"),
@@ -137,8 +136,7 @@ fn children_collection_and_nesting() {
     let from_collection = Column::new()
         .children((0..3).map(|i| Text::new(format!("L{i}")).color(INK)))
         .build();
-    let functional =
-        column([text("L0", INK), text("L1", INK), text("L2", INK)]);
+    let functional = column([text("L0", INK), text("L1", INK), text("L2", INK)]);
     assert_eq!(
         render_pixels(&from_collection, (40, 60), 1.0),
         render_pixels(&functional, (40, 60), 1.0)
@@ -153,8 +151,10 @@ fn children_collection_and_nesting() {
                 .padding(2),
         )
         .build();
-    let functional_nested =
-        row([column([column([text("X", INK)])]).stretch().padding(2).background(PANEL)]);
+    let functional_nested = row([column([column([text("X", INK)])])
+        .stretch()
+        .padding(2)
+        .background(PANEL)]);
     assert_eq!(
         render_pixels(&nested, (40, 30), 1.0),
         render_pixels(&functional_nested, (40, 30), 1.0)
@@ -251,7 +251,10 @@ fn button_label_style_changes_rendering() {
         (40, 30),
         1.0,
     );
-    assert_ne!(plain, styled, "text_style debe alcanzar al motor tipográfico");
+    assert_ne!(
+        plain, styled,
+        "text_style debe alcanzar al motor tipográfico"
+    );
 }
 
 #[test]
@@ -264,7 +267,9 @@ fn vertical_scroll_builder_clips_scrolls_and_preserves_offset() {
                 column([
                     text("B", INK),
                     text("C", INK),
-                    button(SCROLLED, text("D", INK)).padding(0).background(ACCENT),
+                    button(SCROLLED, text("D", INK))
+                        .padding(0)
+                        .background(ACCENT),
                 ]),
             )
             .flex(1),
@@ -275,20 +280,18 @@ fn vertical_scroll_builder_clips_scrolls_and_preserves_offset() {
         Column::new()
             .child(Text::new("A").color(INK))
             .child(
-                VerticalScroll::new(ScrollId(1))
-                    .flex(1)
-                    .child(
-                        Column::new()
-                            .child(Text::new("B").color(INK))
-                            .child(Text::new("C").color(INK))
-                            .child(
-                                kairux::Button::new("D")
-                                    .id(SCROLLED)
-                                    .text_color(INK)
-                                    .padding(0)
-                                    .background(ACCENT),
-                            ),
-                    ),
+                VerticalScroll::new(ScrollId(1)).flex(1).child(
+                    Column::new()
+                        .child(Text::new("B").color(INK))
+                        .child(Text::new("C").color(INK))
+                        .child(
+                            kairux::Button::new("D")
+                                .id(SCROLLED)
+                                .text_color(INK)
+                                .padding(0)
+                                .background(ACCENT),
+                        ),
+                ),
             )
             .child(
                 kairux::Button::new("E")
@@ -376,9 +379,10 @@ impl Application for DeclarativeDemoApp {
                     .padding(14)
                     .stretch(),
             )
-            .child(VerticalScroll::new(ScrollId(1)).child(
-                Column::new().child(Text::new("Zona").color(theme.colors.on_surface)),
-            ))
+            .child(
+                VerticalScroll::new(ScrollId(1))
+                    .child(Column::new().child(Text::new("Zona").color(theme.colors.on_surface))),
+            )
             .build()
     }
 
@@ -475,8 +479,5 @@ fn widget_trait_accepts_views_and_custom_components() {
         pixels.contains(&ACCENT),
         "el componente personalizado debe pintar su fondo"
     );
-    assert!(
-        pixels.contains(&INK),
-        "los textos deben pintar"
-    );
+    assert!(pixels.contains(&INK), "los textos deben pintar");
 }

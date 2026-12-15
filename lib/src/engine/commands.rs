@@ -370,9 +370,9 @@ pub(super) fn filter_command_indices(
         let skip = layers == 0
             && masks == 0
             && command_device_bounds(command).is_some_and(|b| {
-                !damage.iter().any(|d| {
-                    b.2 > d.0 && b.0 < d.2 && b.3 > d.1 && b.1 < d.3
-                })
+                !damage
+                    .iter()
+                    .any(|d| b.2 > d.0 && b.0 < d.2 && b.3 > d.1 && b.1 < d.3)
             });
         if !skip {
             kept.push(idx as u32);
@@ -784,9 +784,16 @@ mod tests {
         // identical rect inside the layer is kept; structure
         // preserved, in order, without cloning payloads.
         assert_eq!(kept, vec![0, 1, 2, 4, 5, 6, 7]);
-        assert!(matches!(commands[kept[2] as usize], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 0));
-        assert!(matches!(commands[kept[3] as usize], DrawCommand::BeginLayer { .. }));
-        assert!(matches!(commands[kept[4] as usize], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 500));
+        assert!(
+            matches!(commands[kept[2] as usize], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 0)
+        );
+        assert!(matches!(
+            commands[kept[3] as usize],
+            DrawCommand::BeginLayer { .. }
+        ));
+        assert!(
+            matches!(commands[kept[4] as usize], DrawCommand::FillRoundedRect { rect, .. } if rect.x == 500)
+        );
         assert!(matches!(commands[kept[5] as usize], DrawCommand::EndLayer));
         assert!(matches!(commands[kept[6] as usize], DrawCommand::PopClip));
     }
@@ -886,5 +893,3 @@ mod tests {
         assert_ne!(h1, h2);
     }
 }
-
-

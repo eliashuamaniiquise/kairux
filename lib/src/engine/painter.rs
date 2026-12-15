@@ -71,7 +71,11 @@ pub(super) fn rotated_clips_allow(
     if rotated.is_empty() {
         return true;
     }
-    let d = if density > 0.0 && density.is_finite() { density } else { 1.0 };
+    let d = if density > 0.0 && density.is_finite() {
+        density
+    } else {
+        1.0
+    };
     let logical = crate::core::Point::new(phys_x / d, phys_y / d);
     rotated.iter().all(|(rect, inverse)| {
         let local = inverse.map_point(logical);
@@ -117,7 +121,15 @@ impl Painter {
             return;
         }
         if !transform.is_identity() {
-            Self::draw_image_transformed(surface, image, clip, rect, opacity, transform, rotated_clips);
+            Self::draw_image_transformed(
+                surface,
+                image,
+                clip,
+                rect,
+                opacity,
+                transform,
+                rotated_clips,
+            );
             return;
         }
         let density = surface.density();
@@ -126,9 +138,16 @@ impl Painter {
         let width = scaled_size(rect.width, density);
         let height = scaled_size(rect.height, density);
         let (surface_width, surface_height) = surface.pixel_dimensions();
-        let Some(clip) = clip.scaled_f32(density).clamped(surface_width, surface_height)
-            .intersect(x, y, width, height) else { return; };
-        let radius = scaled_size(rect.radius, density).min(width / 2).min(height / 2) as f64;
+        let Some(clip) = clip
+            .scaled_f32(density)
+            .clamped(surface_width, surface_height)
+            .intersect(x, y, width, height)
+        else {
+            return;
+        };
+        let radius = scaled_size(rect.radius, density)
+            .min(width / 2)
+            .min(height / 2) as f64;
         let scale = (width as f64 / image.width as f64).max(height as f64 / image.height as f64);
         let offset_x = (image.width as f64 - width as f64 / scale) / 2.0;
         let offset_y = (image.height as f64 - height as f64 / scale) / 2.0;
@@ -137,7 +156,12 @@ impl Painter {
             let source_y = ((dy as f64 + 0.5) / scale + offset_y) as usize;
             let edge_y = dy.min(height - 1 - dy) as f64 + 0.5;
             for column in clip.left..clip.right {
-                if !rotated_clips_allow(rotated_clips, column as f32 + 0.5, row as f32 + 0.5, density) {
+                if !rotated_clips_allow(
+                    rotated_clips,
+                    column as f32 + 0.5,
+                    row as f32 + 0.5,
+                    density,
+                ) {
                     continue;
                 }
                 let dx = (column as i128 - x) as usize;
@@ -148,7 +172,9 @@ impl Painter {
                     continue;
                 }
                 let source_x = ((dx as f64 + 0.5) / scale + offset_x) as usize;
-                let start = (source_y.min(image.height - 1) * image.width + source_x.min(image.width - 1)) * 3;
+                let start = (source_y.min(image.height - 1) * image.width
+                    + source_x.min(image.width - 1))
+                    * 3;
                 let rgb = &image.pixels[start..start + 3];
                 let color = Color(rgb[0], rgb[1], rgb[2]);
                 if opacity == 255 {
@@ -200,9 +226,15 @@ impl Painter {
             fwd.map_point(crate::core::Point::new(x, y + height as f32)),
         ];
         let min_x = corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-        let max_x = corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let max_x = corners
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::NEG_INFINITY, f32::max);
         let min_y = corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-        let max_y = corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        let max_y = corners
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::NEG_INFINITY, f32::max);
         if !min_x.is_finite() || !max_x.is_finite() || !min_y.is_finite() || !max_y.is_finite() {
             return;
         }
@@ -214,7 +246,9 @@ impl Painter {
         ) else {
             return;
         };
-        let radius = scaled_size(rect.radius, density).min(width / 2).min(height / 2) as f64;
+        let radius = scaled_size(rect.radius, density)
+            .min(width / 2)
+            .min(height / 2) as f64;
         let scale = (width as f64 / image.width as f64).max(height as f64 / image.height as f64);
         let offset_x = (image.width as f64 - width as f64 / scale) / 2.0;
         let offset_y = (image.height as f64 - height as f64 / scale) / 2.0;
@@ -420,10 +454,7 @@ impl Painter {
         let clip = clip
             .scaled_f32(density)
             .clamped(surface.pixel_dimensions().0, surface.pixel_dimensions().1);
-        let mut config = LayoutConfig::new()
-            .density(density)
-            .wrap(wrap)
-            .align(align);
+        let mut config = LayoutConfig::new().density(density).wrap(wrap).align(align);
         if wrap != TextWrap::None
             && let Some(width) = max_width
             && width > 0.0
@@ -508,10 +539,19 @@ impl Painter {
                         )),
                     ];
                     let min_x = corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-                    let max_x = corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+                    let max_x = corners
+                        .iter()
+                        .map(|p| p.x)
+                        .fold(f32::NEG_INFINITY, f32::max);
                     let min_y = corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-                    let max_y = corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
-                    if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite()
+                    let max_y = corners
+                        .iter()
+                        .map(|p| p.y)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    if min_x.is_finite()
+                        && max_x.is_finite()
+                        && min_y.is_finite()
+                        && max_y.is_finite()
                     {
                         let Some(area) = clip.intersect(
                             min_x.floor() as i128,
@@ -540,8 +580,7 @@ impl Painter {
                                 ) {
                                     continue;
                                 }
-                                let coverage =
-                                    glyph.coverage()[gy as usize * gw + gx as usize];
+                                let coverage = glyph.coverage()[gy as usize * gw + gx as usize];
                                 if coverage > 0 {
                                     let target = surface.pixel_mut(column, row);
                                     let [r, g, b] = Gamma::blend_rgb(

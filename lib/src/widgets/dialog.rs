@@ -175,14 +175,12 @@ impl Dialog {
                 );
             }
             if let Some(title) = &self.title {
-                header = header.child(
-                    Expanded::new(
-                        Text::new(title.clone())
-                            .style(theme.typography.title)
-                            .color(theme.colors.on_surface)
-                            .build(),
-                    ),
-                );
+                header = header.child(Expanded::new(
+                    Text::new(title.clone())
+                        .style(theme.typography.title)
+                        .color(theme.colors.on_surface)
+                        .build(),
+                ));
             }
             column = column.child(header.build());
         }
@@ -190,10 +188,9 @@ impl Dialog {
         if let Some(build_content) = self.content {
             let content = build_content(ctx);
             let content = match self.scroll_id {
-                Some(scroll_id) => Expanded::new(
-                    VerticalScroll::new(scroll_id).child(content).build(),
-                )
-                .build(),
+                Some(scroll_id) => {
+                    Expanded::new(VerticalScroll::new(scroll_id).child(content).build()).build()
+                }
                 None => content,
             };
             column = column.child(content);

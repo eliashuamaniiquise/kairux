@@ -103,7 +103,9 @@ impl RetainedLayers {
                 .filter(|(_, idx)| !in_use_now.contains(idx))
                 .min_by_key(|(_, idx)| (pool.get(**idx).last_used, **idx))
                 .map(|(k, idx)| (*k, *idx));
-            let Some((victim_key, victim_idx)) = victim else { break };
+            let Some((victim_key, victim_idx)) = victim else {
+                break;
+            };
             self.map.remove(&victim_key);
             pool.release(victim_idx, frame);
         }
@@ -488,9 +490,7 @@ pub(crate) fn plan_layers(
                 };
                 if eligible && !retained_hit && entry != NO_ENTRY {
                     let mut in_use: Vec<usize> = retained_active.clone();
-                    in_use.extend(
-                        open.iter().map(|l| l.entry).filter(|e| *e != NO_ENTRY),
-                    );
+                    in_use.extend(open.iter().map(|l| l.entry).filter(|e| *e != NO_ENTRY));
                     retained.register(
                         pool,
                         layer_hash,

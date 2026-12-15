@@ -814,10 +814,7 @@ impl GestureArena {
 
     /// Evaluates one move. Returns the outcome and how many
     /// participants newly transitioned to `Rejected` (diagnostics).
-    pub(crate) fn on_move(
-        &mut self,
-        snapshot: &SequenceSnapshot,
-    ) -> (ArenaMove, usize) {
+    pub(crate) fn on_move(&mut self, snapshot: &SequenceSnapshot) -> (ArenaMove, usize) {
         let before = self.rejected_count();
         if let Some(index) = self.winner {
             return (ArenaMove::Claimed(index), 0);
@@ -830,10 +827,7 @@ impl GestureArena {
                         participant.reject();
                     }
                 }
-                return (
-                    ArenaMove::Claimed(index),
-                    self.rejected_count() - before,
-                );
+                return (ArenaMove::Claimed(index), self.rejected_count() - before);
             }
         }
         let outcome = if !self.participants.is_empty()
@@ -881,14 +875,14 @@ impl GestureArena {
         // is not retained here, so detector taps report their key and
         // button taps are identified by the caller via the pressed
         // button. Kept minimal: detector taps only.
-        self.participants[index].detector().cloned().map(TapTarget::Detector)
+        self.participants[index]
+            .detector()
+            .cloned()
+            .map(TapTarget::Detector)
     }
 
     /// Pending long-press deadline for `detector`, if this arena has one.
-    pub(crate) fn pending_long_press(
-        &self,
-        detector: &crate::WidgetKey,
-    ) -> Option<u64> {
+    pub(crate) fn pending_long_press(&self, detector: &crate::WidgetKey) -> Option<u64> {
         self.participants.iter().find_map(|participant| {
             if participant.kind() == RecognizerKind::LongPress
                 && participant.detector() == Some(detector)

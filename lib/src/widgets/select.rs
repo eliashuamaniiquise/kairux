@@ -30,8 +30,8 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, PointerPhase, StatefulWidget};
 use super::style::{ComponentVariant, ControlState, DANGER_BACKGROUND};
 use super::{
-    Button, Column, Expanded, Icon, IconGlyph, OverlayKind, OverlayView, Row, Surface,
-    SurfaceTone, Text, VerticalScroll, Widget, WidgetKey,
+    Button, Column, Expanded, Icon, IconGlyph, OverlayKind, OverlayView, Row, Surface, SurfaceTone,
+    Text, VerticalScroll, Widget, WidgetKey,
 };
 use crate::runtime::{KeyChord, KeyCode};
 use crate::{ButtonId, ScrollId, View};
@@ -310,7 +310,9 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                 anchor: None,
                 anchor_viewport: (0, 0),
             });
-            if state.open && let Some(rect) = painted {
+            if state.open
+                && let Some(rect) = painted
+            {
                 state.anchor = Some(rect);
                 state.anchor_viewport = dims;
             }
@@ -379,9 +381,7 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                                     .selected
                                     .as_ref()
                                     .and_then(|value| {
-                                        values
-                                            .iter()
-                                            .position(|candidate| candidate == value)
+                                        values.iter().position(|candidate| candidate == value)
                                     })
                                     .filter(|index| flags.get(*index).copied().unwrap_or(false))
                                     .or_else(|| flags.iter().position(|flag| *flag));
@@ -428,15 +428,12 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                             state.anchor_viewport = dims;
                         }
                         state.open = true;
-                        state.highlighted = Self::selected_index(
-                            &down_options,
-                            &state.selected.clone(),
-                        )
-                        .or_else(|| Self::first_enabled(&down_options));
+                        state.highlighted =
+                            Self::selected_index(&down_options, &state.selected.clone())
+                                .or_else(|| Self::first_enabled(&down_options));
                         return state.open;
                     }
-                    let next =
-                        Self::step_highlight(&down_options, state.highlighted, true);
+                    let next = Self::step_highlight(&down_options, state.highlighted, true);
                     let changed = next != state.highlighted;
                     state.highlighted = next;
                     changed
@@ -453,15 +450,12 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                             state.anchor_viewport = dims;
                         }
                         state.open = true;
-                        state.highlighted = Self::selected_index(
-                            &up_options,
-                            &state.selected.clone(),
-                        )
-                        .or_else(|| Self::first_enabled(&up_options));
+                        state.highlighted =
+                            Self::selected_index(&up_options, &state.selected.clone())
+                                .or_else(|| Self::first_enabled(&up_options));
                         return state.open;
                     }
-                    let next =
-                        Self::step_highlight(&up_options, state.highlighted, false);
+                    let next = Self::step_highlight(&up_options, state.highlighted, false);
                     let changed = next != state.highlighted;
                     state.highlighted = next;
                     changed
@@ -478,11 +472,9 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                             state.anchor_viewport = dims;
                         }
                         state.open = true;
-                        state.highlighted = Self::selected_index(
-                            &enter_options,
-                            &state.selected.clone(),
-                        )
-                        .or_else(|| Self::first_enabled(&enter_options));
+                        state.highlighted =
+                            Self::selected_index(&enter_options, &state.selected.clone())
+                                .or_else(|| Self::first_enabled(&enter_options));
                         return state.open;
                     }
                     let Some(index) = state.highlighted else {
@@ -535,13 +527,15 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
         let field_row = Row::new()
             .spacing(8)
             .cross_alignment(crate::CrossAxisAlignment::Center)
-            .child(
-                Expanded::new(
-                    Text::new(shown_label.clone().unwrap_or_else(|| self.placeholder.clone()))
-                        .color(field_text_color)
-                        .build(),
-                ),
-            )
+            .child(Expanded::new(
+                Text::new(
+                    shown_label
+                        .clone()
+                        .unwrap_or_else(|| self.placeholder.clone()),
+                )
+                .color(field_text_color)
+                .build(),
+            ))
             .child(
                 Icon::new(caret)
                     .size(18.0)
@@ -562,23 +556,26 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             .state(field_state)
             .enabled(enabled)
             .build_with_context(ctx);
-        let value_text = shown_label.clone().unwrap_or_else(|| self.placeholder.clone());
-        let mut desc = crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Button)
-            .label(
-                self.semantics_label
-                    .clone()
-                    .or_else(|| self.label_text.clone())
-                    .unwrap_or_else(|| value_text.clone()),
-            )
-            .value(crate::widgets::SemanticsValue::Text(value_text))
-            .enabled(enabled)
-            .expanded(open)
-            .actions(if enabled {
-                crate::widgets::SemanticsActions::ACTIVATE
-            } else {
-                crate::widgets::SemanticsActions::none()
-            })
-            .widget_key(key.clone());
+        let value_text = shown_label
+            .clone()
+            .unwrap_or_else(|| self.placeholder.clone());
+        let mut desc =
+            crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Button)
+                .label(
+                    self.semantics_label
+                        .clone()
+                        .or_else(|| self.label_text.clone())
+                        .unwrap_or_else(|| value_text.clone()),
+                )
+                .value(crate::widgets::SemanticsValue::Text(value_text))
+                .enabled(enabled)
+                .expanded(open)
+                .actions(if enabled {
+                    crate::widgets::SemanticsActions::ACTIVATE
+                } else {
+                    crate::widgets::SemanticsActions::none()
+                })
+                .widget_key(key.clone());
         if shown_value.is_some() {
             desc = desc.selected(true);
         }

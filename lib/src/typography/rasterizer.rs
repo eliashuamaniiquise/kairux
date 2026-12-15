@@ -1,19 +1,8 @@
 use std::fmt;
 
 use super::{
-    AlignmentZone,
-    FontParser,
-    FontParseError,
-    Glyph,
-    GlyphId,
-    GlyphMetrics,
-    HintAxis,
-    Hinting,
-    HintingConfig,
-    HintingMode,
-    RasterConfig,
-    RasterQuality,
-    SubpixelOffset,
+    AlignmentZone, FontParseError, FontParser, Glyph, GlyphId, GlyphMetrics, HintAxis, Hinting,
+    HintingConfig, HintingMode, RasterConfig, RasterQuality, SubpixelOffset,
 };
 
 const MAX_DIMENSION: usize = 4096;
@@ -110,7 +99,14 @@ struct Transform {
 
 impl Default for Transform {
     fn default() -> Self {
-        Self { xx: 1.0, xy: 0.0, yx: 0.0, yy: 1.0, dx: 0.0, dy: 0.0 }
+        Self {
+            xx: 1.0,
+            xy: 0.0,
+            yx: 0.0,
+            yy: 1.0,
+            dx: 0.0,
+            dy: 0.0,
+        }
     }
 }
 
@@ -139,14 +135,12 @@ struct OutlineReader<'a> {
 
 impl<'a> OutlineReader<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self {
-            data,
-            position: 0,
-        }
+        Self { data, position: 0 }
     }
 
     fn u8(&mut self) -> Result<u8, RasterError> {
-        let value = self.data
+        let value = self
+            .data
             .get(self.position)
             .copied()
             .ok_or(RasterError::InvalidOutline)?;
@@ -157,10 +151,7 @@ impl<'a> OutlineReader<'a> {
     }
 
     fn u16(&mut self) -> Result<u16, RasterError> {
-        Ok(u16::from_be_bytes([
-            self.u8()?,
-            self.u8()?,
-        ]))
+        Ok(u16::from_be_bytes([self.u8()?, self.u8()?]))
     }
 
     fn i16(&mut self) -> Result<i16, RasterError> {
@@ -176,7 +167,8 @@ impl<'a> OutlineReader<'a> {
     }
 
     fn skip(&mut self, length: usize) -> Result<(), RasterError> {
-        let end = self.position
+        let end = self
+            .position
             .checked_add(length)
             .ok_or(RasterError::InvalidOutline)?;
 
@@ -247,10 +239,7 @@ impl Rasterizer {
         offset: SubpixelOffset,
         hinting: &HintingConfig,
     ) -> Result<Glyph, RasterError> {
-        if !size.is_finite()
-            || size <= 0.0
-            || size > MAX_DIMENSION as f32
-        {
+        if !size.is_finite() || size <= 0.0 || size > MAX_DIMENSION as f32 {
             return Err(RasterError::InvalidSize);
         }
 
@@ -269,14 +258,11 @@ impl Rasterizer {
         let scale = parser.scale(size);
         let horizontal = parser.horizontal_metrics(id)?;
 
-        let advance_x =
-            f32::from(horizontal.advance_width) * scale;
+        let advance_x = f32::from(horizontal.advance_width) * scale;
 
         let mut visited = Vec::new();
         let mut component_count = 0;
-        let contours = Self::read_glyph_contours(
-            parser, id, &mut visited, &mut component_count,
-        )?;
+        let contours = Self::read_glyph_contours(parser, id, &mut visited, &mut component_count)?;
 
         let mut scaled_contours: Vec<Vec<Point>> = contours
             .into_iter()
@@ -325,10 +311,12 @@ impl Rasterizer {
             return Self::empty_glyph(id, advance_x);
         }
 
-        let (left, bottom, right, top) =
-            Self::bounds(&edges);
+        let (left, bottom, right, top) = Self::bounds(&edges);
 
-        if [left, bottom, right, top].iter().any(|v| !v.is_finite() || v.abs() > 1_000_000.0) {
+        if [left, bottom, right, top]
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > 1_000_000.0)
+        {
             return Err(RasterError::LimitExceeded);
         }
         let width = (right - left) as usize;
@@ -342,14 +330,7 @@ impl Rasterizer {
             .checked_mul(height)
             .ok_or(RasterError::LimitExceeded)?;
 
-        let coverage = Self::generate_coverage(
-            &edges,
-            left,
-            top,
-            width,
-            height,
-            config.samples(),
-        );
+        let coverage = Self::generate_coverage(&edges, left, top, width, height, config.samples());
 
         let metrics = GlyphMetrics {
             width,
@@ -360,8 +341,7 @@ impl Rasterizer {
             advance_y: 0.0,
         };
 
-        Glyph::new(id, metrics, coverage)
-            .ok_or(RasterError::InvalidCoverage)
+        Glyph::new(id, metrics, coverage).ok_or(RasterError::InvalidCoverage)
     }
 
     /// Ajusta geométricamente los puntos escalados a zonas de
@@ -395,11 +375,7 @@ impl Rasterizer {
             top = top.max(point.y);
         }
 
-        if !left.is_finite()
-            || !bottom.is_finite()
-            || !right.is_finite()
-            || !top.is_finite()
-        {
+        if !left.is_finite() || !bottom.is_finite() || !right.is_finite() || !top.is_finite() {
             return;
         }
 
@@ -407,8 +383,7 @@ impl Rasterizer {
         let ascender = f32::from(metrics.ascender) * scale;
         let descender = f32::from(metrics.descender) * scale;
 
-        let mut vertical_zones =
-            Hinting::vertical_zones(ascender, descender, None, None);
+        let mut vertical_zones = Hinting::vertical_zones(ascender, descender, None, None);
 
         for position in [top, bottom] {
             if let Some(zone) = AlignmentZone::snapped(position) {
@@ -442,17 +417,13 @@ impl Rasterizer {
         }
     }
 
-    fn empty_glyph(
-        id: GlyphId,
-        advance_x: f32,
-    ) -> Result<Glyph, RasterError> {
+    fn empty_glyph(id: GlyphId, advance_x: f32) -> Result<Glyph, RasterError> {
         let metrics = GlyphMetrics {
             advance_x,
             ..GlyphMetrics::default()
         };
 
-        Glyph::new(id, metrics, Vec::<u8>::new())
-            .ok_or(RasterError::InvalidCoverage)
+        Glyph::new(id, metrics, Vec::<u8>::new()).ok_or(RasterError::InvalidCoverage)
     }
 
     /// Lee contornos simples o compuestos, con límites y detección de ciclos.
@@ -536,11 +507,11 @@ impl Rasterizer {
             if scaled_offset && unscaled_offset {
                 return Err(RasterError::InvalidOutline);
             }
-            let mut component = Self::read_glyph_contours(
-                parser, glyph_id, visited, component_count,
-            )?;
+            let mut component =
+                Self::read_glyph_contours(parser, glyph_id, visited, component_count)?;
             let points: usize = component.iter().map(Vec::len).sum();
-            total_points = total_points.checked_add(points)
+            total_points = total_points
+                .checked_add(points)
                 .ok_or(RasterError::LimitExceeded)?;
             if total_points > MAX_POINTS {
                 return Err(RasterError::LimitExceeded);
@@ -556,10 +527,18 @@ impl Rasterizer {
                     transform.dy = y;
                 }
             } else {
-                let parent = contours.iter().flatten().nth(arg1 as usize)
-                    .copied().ok_or(RasterError::InvalidOutline)?;
-                let child = component.iter().flatten().nth(arg2 as usize)
-                    .copied().ok_or(RasterError::InvalidOutline)?;
+                let parent = contours
+                    .iter()
+                    .flatten()
+                    .nth(arg1 as usize)
+                    .copied()
+                    .ok_or(RasterError::InvalidOutline)?;
+                let child = component
+                    .iter()
+                    .flatten()
+                    .nth(arg2 as usize)
+                    .copied()
+                    .ok_or(RasterError::InvalidOutline)?;
                 let child = transform.apply(child);
                 transform.dx = parent.x - child.x;
                 transform.dy = parent.y - child.y;
@@ -586,9 +565,7 @@ impl Rasterizer {
     }
 
     /// Interpreta los contornos simples de la tabla glyf.
-    fn read_contours(
-        data: &[u8],
-    ) -> Result<Vec<Vec<Point>>, RasterError> {
+    fn read_contours(data: &[u8]) -> Result<Vec<Vec<Point>>, RasterError> {
         let mut reader = OutlineReader::new(data);
 
         let contour_count = reader.i16()?;
@@ -623,7 +600,8 @@ impl Rasterizer {
         let point_count = endpoints
             .last()
             .copied()
-            .ok_or(RasterError::InvalidOutline)? + 1;
+            .ok_or(RasterError::InvalidOutline)?
+            + 1;
 
         if point_count > MAX_POINTS {
             return Err(RasterError::LimitExceeded);
@@ -649,25 +627,13 @@ impl Rasterizer {
                     return Err(RasterError::InvalidOutline);
                 }
 
-                flags.extend(
-                    std::iter::repeat_n(flag, repeat)
-                );
+                flags.extend(std::iter::repeat_n(flag, repeat));
             }
         }
 
-        let xs = Self::read_coordinates(
-            &mut reader,
-            &flags,
-            0x02,
-            0x10,
-        )?;
+        let xs = Self::read_coordinates(&mut reader, &flags, 0x02, 0x10)?;
 
-        let ys = Self::read_coordinates(
-            &mut reader,
-            &flags,
-            0x04,
-            0x20,
-        )?;
+        let ys = Self::read_coordinates(&mut reader, &flags, 0x04, 0x20)?;
 
         let points: Vec<Point> = (0..point_count)
             .map(|index| Point {
@@ -681,9 +647,7 @@ impl Rasterizer {
         let mut start = 0;
 
         for end in endpoints {
-            let contour = points
-                .get(start..=end)
-                .ok_or(RasterError::InvalidOutline)?;
+            let contour = points.get(start..=end).ok_or(RasterError::InvalidOutline)?;
 
             contours.push(contour.to_vec());
 
@@ -708,11 +672,7 @@ impl Rasterizer {
             let delta = if flag & short_flag != 0 {
                 let value = i32::from(reader.u8()?);
 
-                if flag & same_flag != 0 {
-                    value
-                } else {
-                    -value
-                }
+                if flag & same_flag != 0 { value } else { -value }
             } else if flag & same_flag != 0 {
                 0
             } else {
@@ -761,14 +721,7 @@ impl Rasterizer {
         for &point in sequence {
             if point.on_curve {
                 if let Some(previous) = control.take() {
-                    Self::quadratic(
-                        current,
-                        previous,
-                        point,
-                        edges,
-                        tolerance,
-                        max_depth,
-                    )?;
+                    Self::quadratic(current, previous, point, edges, tolerance, max_depth)?;
                 } else {
                     Self::push_edge(current, point, edges)?;
                 }
@@ -777,14 +730,7 @@ impl Rasterizer {
             } else if let Some(previous) = control {
                 let middle = previous.midpoint(point);
 
-                Self::quadratic(
-                    current,
-                    previous,
-                    middle,
-                    edges,
-                    tolerance,
-                    max_depth,
-                )?;
+                Self::quadratic(current, previous, middle, edges, tolerance, max_depth)?;
 
                 current = middle;
                 control = Some(point);
@@ -802,11 +748,7 @@ impl Rasterizer {
         Ok(())
     }
 
-    fn push_edge(
-        start: Point,
-        end: Point,
-        edges: &mut Vec<Edge>,
-    ) -> Result<(), RasterError> {
+    fn push_edge(start: Point, end: Point, edges: &mut Vec<Edge>) -> Result<(), RasterError> {
         if start.x == end.x && start.y == end.y {
             return Ok(());
         }
@@ -881,12 +823,7 @@ impl Rasterizer {
             }
         }
 
-        (
-            left.floor(),
-            bottom.floor(),
-            right.ceil(),
-            top.ceil(),
-        )
+        (left.floor(), bottom.floor(), right.ceil(), top.ceil())
     }
 
     /// Genera una máscara mediante supermuestreo.
@@ -905,15 +842,13 @@ impl Rasterizer {
         samples_per_axis: usize,
     ) -> Vec<u8> {
         let mut counts = vec![0_u32; width * height];
-        let samples = u32::try_from(samples_per_axis * samples_per_axis)
-            .unwrap_or(u32::MAX);
+        let samples = u32::try_from(samples_per_axis * samples_per_axis).unwrap_or(u32::MAX);
 
         let mut intersections = Vec::new();
 
         for y in 0..height {
             for sy in 0..samples_per_axis {
-                let py = top - y as f32
-                    - (sy as f32 + 0.5) / samples_per_axis as f32;
+                let py = top - y as f32 - (sy as f32 + 0.5) / samples_per_axis as f32;
 
                 intersections.clear();
 
@@ -935,22 +870,16 @@ impl Rasterizer {
                     intersections.push((x, direction));
                 }
 
-                intersections.sort_unstable_by(
-                    |a, b| a.0.total_cmp(&b.0)
-                );
+                intersections.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 
                 let mut index = 0;
                 let mut winding = 0_i32;
 
                 for x in 0..width {
                     for sx in 0..samples_per_axis {
-                        let px = left + x as f32
-                            + (sx as f32 + 0.5)
-                                / samples_per_axis as f32;
+                        let px = left + x as f32 + (sx as f32 + 0.5) / samples_per_axis as f32;
 
-                        while index < intersections.len()
-                            && intersections[index].0 <= px
-                        {
+                        while index < intersections.len() && intersections[index].0 <= px {
                             winding += intersections[index].1;
                             index += 1;
                         }
@@ -964,10 +893,9 @@ impl Rasterizer {
             }
         }
 
-        counts.into_iter()
-            .map(|count| {
-                ((count * 255 + samples / 2) / samples) as u8
-            })
+        counts
+            .into_iter()
+            .map(|count| ((count * 255 + samples / 2) / samples) as u8)
             .collect()
     }
 }
@@ -980,9 +908,7 @@ mod tests {
     fn roboto() -> Font {
         Font::new(
             FontFamily::Roboto,
-            include_bytes!(
-                "../../assets/fonts/Roboto/static/Roboto-Regular.ttf"
-            ).as_slice(),
+            include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf").as_slice(),
         )
     }
 
@@ -992,29 +918,17 @@ mod tests {
 
         let parser = FontParser::parse(&font).unwrap();
 
-        let id = parser
-            .glyph_id('A')
-            .unwrap()
-            .unwrap();
+        let id = parser.glyph_id('A').unwrap().unwrap();
 
-        let glyph = Rasterizer::rasterize(
-            &parser,
-            id,
-            32.0,
-        ).unwrap();
+        let glyph = Rasterizer::rasterize(&parser, id, 32.0).unwrap();
 
         assert!(glyph.width() > 0);
         assert!(glyph.height() > 0);
         assert!(glyph.advance_x() > 0.0);
 
-        assert_eq!(
-            glyph.coverage().len(),
-            glyph.width() * glyph.height(),
-        );
+        assert_eq!(glyph.coverage().len(), glyph.width() * glyph.height(),);
 
-        assert!(
-            glyph.coverage().iter().any(|&value| value > 0)
-        );
+        assert!(glyph.coverage().iter().any(|&value| value > 0));
     }
 
     #[test]
@@ -1023,16 +937,9 @@ mod tests {
 
         let parser = FontParser::parse(&font).unwrap();
 
-        let id = parser
-            .glyph_id(' ')
-            .unwrap()
-            .unwrap();
+        let id = parser.glyph_id(' ').unwrap().unwrap();
 
-        let glyph = Rasterizer::rasterize(
-            &parser,
-            id,
-            16.0,
-        ).unwrap();
+        let glyph = Rasterizer::rasterize(&parser, id, 16.0).unwrap();
 
         assert!(glyph.is_empty());
         assert!(glyph.advance_x() > 0.0);
@@ -1044,19 +951,11 @@ mod tests {
 
         let parser = FontParser::parse(&font).unwrap();
 
-        let id = parser
-            .glyph_id('A')
-            .unwrap()
-            .unwrap();
+        let id = parser.glyph_id('A').unwrap().unwrap();
 
-        assert!(
-            Rasterizer::rasterize(&parser, id, 0.0).is_err()
-        );
+        assert!(Rasterizer::rasterize(&parser, id, 0.0).is_err());
 
-        assert!(
-            Rasterizer::rasterize(&parser, id, f32::NAN)
-                .is_err()
-        );
+        assert!(Rasterizer::rasterize(&parser, id, f32::NAN).is_err());
     }
 
     #[test]
@@ -1111,7 +1010,8 @@ mod tests {
         let mut mutated = ROBOTO.to_vec();
         // First component record: flags(2) at +10, glyphIndex(2) at +12.
         mutated[offset + 12..offset + 14].copy_from_slice(&(id.0 as u16).to_be_bytes());
-        let font2 = crate::typography::Font::new(crate::typography::FontFamily::Roboto, mutated.as_slice());
+        let font2 =
+            crate::typography::Font::new(crate::typography::FontFamily::Roboto, mutated.as_slice());
         let parser2 = FontParser::parse(&font2).unwrap();
         assert!(
             Rasterizer::rasterize(&parser2, id, 24.0).is_err(),
@@ -1161,7 +1061,12 @@ mod tests {
         hinting: &HintingConfig,
     ) -> Glyph {
         Rasterizer::rasterize_with_config(
-            parser, id, size, &RasterConfig::new(quality), offset, hinting,
+            parser,
+            id,
+            size,
+            &RasterConfig::new(quality),
+            offset,
+            hinting,
         )
         .unwrap()
     }
@@ -1182,8 +1087,12 @@ mod tests {
         let id = parser.glyph_id('O').unwrap().unwrap();
         let legacy = Rasterizer::rasterize(&parser, id, 32.0).unwrap();
         let balanced = configured(
-            &parser, id, 32.0, RasterQuality::Balanced,
-            SubpixelOffset::ZERO, &HintingConfig::new(HintingMode::None),
+            &parser,
+            id,
+            32.0,
+            RasterQuality::Balanced,
+            SubpixelOffset::ZERO,
+            &HintingConfig::new(HintingMode::None),
         );
         assert_same_glyph(&legacy, &balanced);
     }
@@ -1194,8 +1103,22 @@ mod tests {
         let parser = FontParser::parse(&font).unwrap();
         let id = parser.glyph_id('O').unwrap().unwrap();
         let none = HintingConfig::new(HintingMode::None);
-        let low = configured(&parser, id, 32.0, RasterQuality::Low, SubpixelOffset::ZERO, &none);
-        let ultra = configured(&parser, id, 32.0, RasterQuality::Ultra, SubpixelOffset::ZERO, &none);
+        let low = configured(
+            &parser,
+            id,
+            32.0,
+            RasterQuality::Low,
+            SubpixelOffset::ZERO,
+            &none,
+        );
+        let ultra = configured(
+            &parser,
+            id,
+            32.0,
+            RasterQuality::Ultra,
+            SubpixelOffset::ZERO,
+            &none,
+        );
         assert_ne!(low.coverage(), ultra.coverage());
         assert_eq!(low.advance_x(), ultra.advance_x());
         assert_eq!(low.coverage().len(), low.width() * low.height());
@@ -1211,7 +1134,14 @@ mod tests {
         let parser = FontParser::parse(&font).unwrap();
         let id = parser.glyph_id('A').unwrap().unwrap();
         let none = HintingConfig::new(HintingMode::None);
-        let base = configured(&parser, id, 24.0, RasterQuality::High, SubpixelOffset::ZERO, &none);
+        let base = configured(
+            &parser,
+            id,
+            24.0,
+            RasterQuality::High,
+            SubpixelOffset::ZERO,
+            &none,
+        );
         for offset in [
             SubpixelOffset::new(2, 0).unwrap(),
             SubpixelOffset::new(0, 2).unwrap(),
@@ -1225,8 +1155,20 @@ mod tests {
             // dimensiones solo pueden variar en un píxel de borde.
             assert!(shifted.width().abs_diff(base.width()) <= 1);
             assert!(shifted.height().abs_diff(base.height()) <= 1);
-            assert!(shifted.metrics().bearing_x.abs_diff(base.metrics().bearing_x) <= 1);
-            assert!(shifted.metrics().bearing_y.abs_diff(base.metrics().bearing_y) <= 1);
+            assert!(
+                shifted
+                    .metrics()
+                    .bearing_x
+                    .abs_diff(base.metrics().bearing_x)
+                    <= 1
+            );
+            assert!(
+                shifted
+                    .metrics()
+                    .bearing_y
+                    .abs_diff(base.metrics().bearing_y)
+                    <= 1
+            );
         }
     }
 
@@ -1244,10 +1186,21 @@ mod tests {
         let parser = FontParser::parse(&font).unwrap();
         let id = parser.glyph_id('H').unwrap().unwrap();
         let none = HintingConfig::new(HintingMode::None);
-        let base = configured(&parser, id, 24.0, RasterQuality::High, SubpixelOffset::ZERO, &none);
+        let base = configured(
+            &parser,
+            id,
+            24.0,
+            RasterQuality::High,
+            SubpixelOffset::ZERO,
+            &none,
+        );
         let shifted_down = configured(
-            &parser, id, 24.0, RasterQuality::High,
-            SubpixelOffset::new(0, 3).unwrap(), &none,
+            &parser,
+            id,
+            24.0,
+            RasterQuality::High,
+            SubpixelOffset::new(0, 3).unwrap(),
+            &none,
         );
 
         assert!(
@@ -1275,8 +1228,22 @@ mod tests {
         let id = parser.glyph_id('H').unwrap().unwrap();
         let none = HintingConfig::new(HintingMode::None);
         let light = HintingConfig::new(HintingMode::Light);
-        let plain = configured(&parser, id, 12.0, RasterQuality::High, SubpixelOffset::ZERO, &none);
-        let hinted = configured(&parser, id, 12.0, RasterQuality::High, SubpixelOffset::ZERO, &light);
+        let plain = configured(
+            &parser,
+            id,
+            12.0,
+            RasterQuality::High,
+            SubpixelOffset::ZERO,
+            &none,
+        );
+        let hinted = configured(
+            &parser,
+            id,
+            12.0,
+            RasterQuality::High,
+            SubpixelOffset::ZERO,
+            &light,
+        );
         assert_eq!(plain.advance_x(), hinted.advance_x());
         assert_eq!(hinted.coverage().len(), hinted.width() * hinted.height());
         assert!(hinted.coverage().iter().any(|&value| value > 0));
@@ -1285,8 +1252,22 @@ mod tests {
         // resultado coincide con None (misma normalización que
         // aplica HintingKey en el caché).
         let strong = HintingConfig::new(HintingMode::Strong);
-        let large_none = configured(&parser, id, 32.0, RasterQuality::High, SubpixelOffset::ZERO, &none);
-        let large_strong = configured(&parser, id, 32.0, RasterQuality::High, SubpixelOffset::ZERO, &strong);
+        let large_none = configured(
+            &parser,
+            id,
+            32.0,
+            RasterQuality::High,
+            SubpixelOffset::ZERO,
+            &none,
+        );
+        let large_strong = configured(
+            &parser,
+            id,
+            32.0,
+            RasterQuality::High,
+            SubpixelOffset::ZERO,
+            &strong,
+        );
         assert_same_glyph(&large_none, &large_strong);
     }
 
@@ -1297,8 +1278,12 @@ mod tests {
         let id = parser.glyph_id('A').unwrap().unwrap();
         let bad = HintingConfig::new(HintingMode::Light).with_strength(f32::NAN);
         let result = Rasterizer::rasterize_with_config(
-            &parser, id, 16.0, &RasterConfig::default(),
-            SubpixelOffset::ZERO, &bad,
+            &parser,
+            id,
+            16.0,
+            &RasterConfig::default(),
+            SubpixelOffset::ZERO,
+            &bad,
         );
         assert!(matches!(result, Err(RasterError::InvalidConfig)));
     }
@@ -1310,8 +1295,12 @@ mod tests {
         let id = parser.glyph_id('ñ').unwrap().unwrap();
         let hinting = HintingConfig::new(HintingMode::Normal);
         let glyph = configured(
-            &parser, id, 16.0, RasterQuality::Ultra,
-            SubpixelOffset::new(1, 2).unwrap(), &hinting,
+            &parser,
+            id,
+            16.0,
+            RasterQuality::Ultra,
+            SubpixelOffset::new(1, 2).unwrap(),
+            &hinting,
         );
         assert_eq!(glyph.coverage().len(), glyph.width() * glyph.height());
         assert!(glyph.advance_x() > 0.0);

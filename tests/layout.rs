@@ -6,10 +6,9 @@
 
 use kairux::widgets::{Center, Text, sized_box};
 use kairux::{
-    Align, BoxConstraints, Button, ButtonId, Column, ConstrainedBox, CrossAxisAlignment,
-    Expanded, Frame, HorizontalAlignment, MainAxisAlignment, Padding, Row, ScrollId, SizedBox,
-    Spacer, VerticalAlignment, VerticalScroll, View, column, row, text,
-    vertical_scroll,
+    Align, BoxConstraints, Button, ButtonId, Column, ConstrainedBox, CrossAxisAlignment, Expanded,
+    Frame, HorizontalAlignment, MainAxisAlignment, Padding, Row, ScrollId, SizedBox, Spacer,
+    VerticalAlignment, VerticalScroll, View, column, row, text, vertical_scroll,
 };
 
 const CLEAR: kairux::Color = kairux::Color(0, 0, 0);
@@ -20,13 +19,18 @@ const INK: kairux::Color = kairux::Color(255, 255, 255);
 
 fn render(root: &View, width: usize, height: usize, density: f32) -> Frame {
     let mut frame = Frame::new(width, height, CLEAR).unwrap();
-    frame.resize_with_density_f32(width, height, density).unwrap();
+    frame
+        .resize_with_density_f32(width, height, density)
+        .unwrap();
     frame.render(root).unwrap();
     frame
 }
 
 fn intrinsic(root: &View) -> (usize, usize) {
-    Frame::new(10, 10, CLEAR).unwrap().intrinsic_size(root).unwrap()
+    Frame::new(10, 10, CLEAR)
+        .unwrap()
+        .intrinsic_size(root)
+        .unwrap()
 }
 
 fn pixel(frame: &Frame, width: usize, x: usize, y: usize) -> kairux::Color {
@@ -34,7 +38,10 @@ fn pixel(frame: &Frame, width: usize, x: usize, y: usize) -> kairux::Color {
 }
 
 fn colored_box(color: kairux::Color, width: usize, height: usize) -> View {
-    SizedBox::new().size(width, height).background(color).build()
+    SizedBox::new()
+        .size(width, height)
+        .background(color)
+        .build()
 }
 
 #[test]
@@ -74,7 +81,10 @@ fn sized_box_builder_matches_functional_and_measures_exact() {
         render(&declarative, 40, 30, 1.0).pixels()
     );
     // Eje sin fijar = tamaño del hijo.
-    let partial = SizedBox::new().width(33).child(Text::new("A").color(INK)).build();
+    let partial = SizedBox::new()
+        .width(33)
+        .child(Text::new("A").color(INK))
+        .build();
     assert_eq!(partial_size(&partial).0, 33);
 }
 
@@ -276,13 +286,11 @@ fn spacer_pushes_siblings_apart() {
 fn align_positions_child_within_allocated_space() {
     let scene = Column::new()
         .child(
-            SizedBox::new()
-                .size(30, 20)
-                .child(
-                    Align::new(colored_box(RED, 6, 4))
-                        .horizontal(HorizontalAlignment::End)
-                        .vertical(VerticalAlignment::Center),
-                ),
+            SizedBox::new().size(30, 20).child(
+                Align::new(colored_box(RED, 6, 4))
+                    .horizontal(HorizontalAlignment::End)
+                    .vertical(VerticalAlignment::Center),
+            ),
         )
         .build();
     let frame = render(&scene, 40, 30, 1.0);
@@ -314,8 +322,7 @@ fn align_positions_child_within_allocated_space() {
 
 #[test]
 fn padding_widget_matches_functional_padding() {
-    let functional =
-        column([text("A", INK)]).padding(3).background(RED);
+    let functional = column([text("A", INK)]).padding(3).background(RED);
     let declarative = Padding::new(3)
         .child(Text::new("A").color(INK))
         .background(RED)
@@ -337,16 +344,23 @@ fn overflow_packs_at_start_and_clips() {
         .build();
     let frame = render(&scene, 20, 10, 1.0);
     assert_eq!(pixel(&frame, 20, 0, 0), RED);
-    assert_eq!(pixel(&frame, 20, 0, 9), BLUE, "el segundo se recorta al marco");
+    assert_eq!(
+        pixel(&frame, 20, 0, 9),
+        BLUE,
+        "el segundo se recorta al marco"
+    );
 }
 
 #[test]
 fn alignment_and_constraints_match_functional_across_densities() {
     fn functional() -> View {
         column([
-            row([text("A", INK), sized_box(Some(6), Some(4), None).background(RED)])
-                .gap(2)
-                .background(BLUE),
+            row([
+                text("A", INK),
+                sized_box(Some(6), Some(4), None).background(RED),
+            ])
+            .gap(2)
+            .background(BLUE),
             sized_box(Some(10), Some(5), None).background(GREEN),
         ])
         .gap(3)
@@ -395,14 +409,12 @@ fn scroll_preserves_offset_across_remove_and_reinsert_same_id() {
         Column::new()
             .child(Text::new("A").color(INK))
             .child(
-                VerticalScroll::new(ScrollId(1))
-                    .flex(1)
-                    .child(
-                        Column::new()
-                            .child(Text::new("B").color(INK))
-                            .child(Text::new("C").color(INK))
-                            .child(Button::new("D").id(ButtonId(8))),
-                    ),
+                VerticalScroll::new(ScrollId(1)).flex(1).child(
+                    Column::new()
+                        .child(Text::new("B").color(INK))
+                        .child(Text::new("C").color(INK))
+                        .child(Button::new("D").id(ButtonId(8))),
+                ),
             )
             .child(Button::new("E").id(ButtonId(10)).padding(0))
             .build()
@@ -427,18 +439,14 @@ fn scroll_with_cross_end_alignment_and_click() {
         .cross_alignment(CrossAxisAlignment::End)
         .child(Text::new("A").color(INK))
         .child(
-            VerticalScroll::new(ScrollId(2))
-                .flex(1)
-                .child(
-                    Column::new()
-                        .cross_alignment(CrossAxisAlignment::End)
-                        .child(Text::new("B").color(INK))
-                        .child(Text::new("C").color(INK))
-                        .child(Text::new("F").color(INK))
-                        .child(
-                            Button::new("D").id(ButtonId(9)).background(RED).padding(0),
-                        ),
-                ),
+            VerticalScroll::new(ScrollId(2)).flex(1).child(
+                Column::new()
+                    .cross_alignment(CrossAxisAlignment::End)
+                    .child(Text::new("B").color(INK))
+                    .child(Text::new("C").color(INK))
+                    .child(Text::new("F").color(INK))
+                    .child(Button::new("D").id(ButtonId(9)).background(RED).padding(0)),
+            ),
         )
         .build();
     let mut frame = Frame::new(24, 60, CLEAR).unwrap();
@@ -480,14 +488,9 @@ fn adaptable_scene() -> View {
             )
             .background(BLUE),
         )
-        .child(
-            VerticalScroll::new(ScrollId(3))
-                .flex(1)
-                .child(
-                    Column::new()
-                        .children((0..12).map(|i| Text::new(format!("Linea {i}")).color(INK))),
-                ),
-        )
+        .child(VerticalScroll::new(ScrollId(3)).flex(1).child(
+            Column::new().children((0..12).map(|i| Text::new(format!("Linea {i}")).color(INK))),
+        ))
         .build()
 }
 
@@ -522,14 +525,12 @@ fn nested_alignment_inside_scroll_viewport() {
     let scene = Column::new()
         .stretch()
         .child(
-            VerticalScroll::new(ScrollId(4))
-                .flex(1)
-                .child(
-                    Column::new()
-                        .cross_alignment(CrossAxisAlignment::End)
-                        .child(colored_box(RED, 6, 4))
-                        .child(colored_box(GREEN, 6, 4)),
-                ),
+            VerticalScroll::new(ScrollId(4)).flex(1).child(
+                Column::new()
+                    .cross_alignment(CrossAxisAlignment::End)
+                    .child(colored_box(RED, 6, 4))
+                    .child(colored_box(GREEN, 6, 4)),
+            ),
         )
         .build();
     let frame = render(&scene, 30, 40, 1.0);
@@ -542,23 +543,17 @@ fn legacy_stretch_and_flex_layouts_unchanged() {
     // Escena al estilo histórico: flex + stretch sin alineaciones.
     let functional = column([
         text("A", INK),
-        vertical_scroll(
-            ScrollId(1),
-            column([text("B", INK), text("C", INK)]),
-        )
-        .flex(1),
+        vertical_scroll(ScrollId(1), column([text("B", INK), text("C", INK)])).flex(1),
         text("E", INK),
     ]);
     let declarative = Column::new()
         .child(Text::new("A").color(INK))
         .child(
-            VerticalScroll::new(ScrollId(1))
-                .flex(1)
-                .child(
-                    Column::new()
-                        .child(Text::new("B").color(INK))
-                        .child(Text::new("C").color(INK)),
-                ),
+            VerticalScroll::new(ScrollId(1)).flex(1).child(
+                Column::new()
+                    .child(Text::new("B").color(INK))
+                    .child(Text::new("C").color(INK)),
+            ),
         )
         .child(Text::new("E").color(INK))
         .build();
@@ -570,7 +565,12 @@ fn legacy_stretch_and_flex_layouts_unchanged() {
 
 // --- Text wrapping (Fase 8.5, Paso 2) ---
 
-fn ink_span(frame: &Frame, width: usize, height: usize, color: kairux::Color) -> Option<(usize, usize, usize, usize)> {
+fn ink_span(
+    frame: &Frame,
+    width: usize,
+    height: usize,
+    color: kairux::Color,
+) -> Option<(usize, usize, usize, usize)> {
     let mut min_x = usize::MAX;
     let mut min_y = usize::MAX;
     let mut max_x = 0usize;
@@ -600,7 +600,11 @@ fn wrap_word_breaks_long_text_to_available_width() {
     let frame = render(&wrapped, 60, 80, 1.0);
     let (min_x, min_y, max_x, max_y) = ink_span(&frame, 60, 80, INK).expect("tinta visible");
     assert!(max_x < 60, "sin desborde por la derecha: x={max_x}");
-    assert!(max_y - min_y > 20, "varias líneas: alto {}px", max_y - min_y);
+    assert!(
+        max_y - min_y > 20,
+        "varias líneas: alto {}px",
+        max_y - min_y
+    );
     let _ = min_x;
 
     // Sin wrapping (defecto histórico): una sola línea recortada al marco.
@@ -657,7 +661,11 @@ fn wrap_character_breaks_long_words_and_explicit_newlines() {
     let frame = render(&by_char, 40, 90, 1.0);
     let (_, min_y, max_x, max_y) = ink_span(&frame, 40, 90, INK).expect("tinta");
     assert!(max_x < 40);
-    assert!(max_y - min_y > 25, "palabra rota en varias líneas: {}", max_y - min_y);
+    assert!(
+        max_y - min_y > 25,
+        "palabra rota en varias líneas: {}",
+        max_y - min_y
+    );
 
     let explicit = Text::new("Línea uno\nLínea dos\nLínea tres")
         .color(INK)
@@ -665,7 +673,11 @@ fn wrap_character_breaks_long_words_and_explicit_newlines() {
         .build();
     let frame = render(&explicit, 120, 90, 1.0);
     let (_, min_y, _, max_y) = ink_span(&frame, 120, 90, INK).expect("tinta");
-    assert!(max_y - min_y > 35, "tres líneas explícitas: {}", max_y - min_y);
+    assert!(
+        max_y - min_y > 35,
+        "tres líneas explícitas: {}",
+        max_y - min_y
+    );
 }
 
 #[test]
@@ -684,7 +696,10 @@ fn wrap_align_center_and_following_sibling_moves_down() {
     let red_top = (0..220)
         .find(|&y| (0..50).any(|x| pixel(&frame, 50, x, y) == RED))
         .expect("caja roja visible");
-    assert!(red_top > 30, "el hermano baja tras el texto envuelto: y={red_top}");
+    assert!(
+        red_top > 30,
+        "el hermano baja tras el texto envuelto: y={red_top}"
+    );
 
     // Alineación centrada de la segunda línea: la tinta no empieza en x=0 en todas.
     let centered = Text::new("una descripcion bastante larga para envolver")
@@ -694,7 +709,10 @@ fn wrap_align_center_and_following_sibling_moves_down() {
         .build();
     let frame = render(&centered, 60, 80, 1.0);
     let (min_x, _, _, _) = ink_span(&frame, 60, 80, INK).expect("tinta");
-    assert!(min_x <= 2, "la línea más ancha llena el ancho (centrada empieza en ~0): x={min_x}");
+    assert!(
+        min_x <= 2,
+        "la línea más ancha llena el ancho (centrada empieza en ~0): x={min_x}"
+    );
 }
 
 #[test]
@@ -731,13 +749,7 @@ fn scroll_with_aligned_content_keeps_natural_height() {
                         .spacing(0)
                         .children(
                             (0..12)
-                                .map(|i| {
-                                    colored_box(
-                                        if i % 2 == 0 { RED } else { BLUE },
-                                        60,
-                                        30,
-                                    )
-                                })
+                                .map(|i| colored_box(if i % 2 == 0 { RED } else { BLUE }, 60, 30))
                                 .collect::<Vec<_>>(),
                         )
                         .build(),
@@ -749,7 +761,10 @@ fn scroll_with_aligned_content_keeps_natural_height() {
     };
     let mut frame = Frame::new(120, 100, CLEAR).unwrap();
     frame.render(&tall()).unwrap();
-    assert!(frame.scroll_vertical(60, 50, 90), "aligned scroll content must scroll");
+    assert!(
+        frame.scroll_vertical(60, 50, 90),
+        "aligned scroll content must scroll"
+    );
     assert_eq!(frame.scroll_offset(ScrollId(77)), 90);
     frame.render(&tall()).unwrap();
     // After scrolling 90px, content y 90..120 (band 3,

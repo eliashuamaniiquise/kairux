@@ -208,9 +208,7 @@ impl Button {
         // resolves from the context theme (subtree override
         // or application root) instead of light defaults.
         // Fully unstyled buttons keep the legacy look.
-        if self.theme.is_none()
-            && (self.variant.is_some() || !self.control_style.is_empty())
-        {
+        if self.theme.is_none() && (self.variant.is_some() || !self.control_style.is_empty()) {
             self.theme = Some(ctx.theme().clone());
         }
         if let Some(id) = self.id {
@@ -304,7 +302,12 @@ impl Button {
             Some(view) => view,
             None => Text::new(self.label)
                 .style(resolved.text_style().unwrap_or_default())
-                .color(resolved.foreground_color().map(|c| c.rgb()).unwrap_or(LEGACY_LABEL_COLOR))
+                .color(
+                    resolved
+                        .foreground_color()
+                        .map(|c| c.rgb())
+                        .unwrap_or(LEGACY_LABEL_COLOR),
+                )
                 .build(),
         };
         let parts = ButtonParts {
@@ -381,7 +384,9 @@ impl Button {
                         } else {
                             crate::widgets::SemanticsActions::none()
                         });
-                if self.callback && let Some(id) = self.id {
+                if self.callback
+                    && let Some(id) = self.id
+                {
                     desc = desc.widget_key(crate::WidgetKey::new("@callback", id.0.to_string()));
                 }
                 if self.state.selected {

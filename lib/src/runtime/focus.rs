@@ -312,9 +312,7 @@ impl FocusManager {
             .filter(|destination| destination.button_id == Some(id) && destination.enabled)
             .fold(None, |best, candidate| match best {
                 None => Some(candidate),
-                Some(current) if candidate.overlay_depth > current.overlay_depth => {
-                    Some(candidate)
-                }
+                Some(current) if candidate.overlay_depth > current.overlay_depth => Some(candidate),
                 Some(current) => Some(current),
             })
     }

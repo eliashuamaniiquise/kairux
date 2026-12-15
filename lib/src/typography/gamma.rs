@@ -34,8 +34,7 @@ impl GammaTables {
         });
 
         let to_srgb = std::array::from_fn(|index| {
-            let value =
-                index as f32 / (LINEAR_LEVELS - 1) as f32;
+            let value = index as f32 / (LINEAR_LEVELS - 1) as f32;
 
             let encoded = if value <= 0.0031308 {
                 value * 12.92
@@ -43,15 +42,10 @@ impl GammaTables {
                 1.055 * value.powf(1.0 / 2.4) - 0.055
             };
 
-            (encoded * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8
+            (encoded * 255.0).round().clamp(0.0, 255.0) as u8
         });
 
-        Self {
-            to_linear,
-            to_srgb,
-        }
+        Self { to_linear, to_srgb }
     }
 
     fn global() -> &'static Self {
@@ -75,22 +69,14 @@ impl Gamma {
 
     /// Convierte una intensidad lineal a sRGB.
     pub fn linear_to_srgb(value: f32) -> u8 {
-        let index = (
-            value.clamp(0.0, 1.0)
-                * (LINEAR_LEVELS - 1) as f32
-        ).round() as usize;
+        let index = (value.clamp(0.0, 1.0) * (LINEAR_LEVELS - 1) as f32).round() as usize;
 
         GammaTables::global().to_srgb[index]
     }
 
     /// Mezcla dos canales utilizando una máscara
     /// de cobertura de 0 a 255.
-    pub fn blend_channel(
-        background: u8,
-        foreground: u8,
-        coverage: u8,
-        mode: GammaMode,
-    ) -> u8 {
+    pub fn blend_channel(background: u8, foreground: u8, coverage: u8, mode: GammaMode) -> u8 {
         if coverage == 0 {
             return background;
         }
@@ -107,27 +93,18 @@ impl Gamma {
             GammaMode::Srgb => {
                 let alpha = u16::from(coverage);
 
-                (
-                    (
-                        u16::from(background) * (255 - alpha)
-                        + u16::from(foreground) * alpha
-                        + 127
-                    ) / 255
-                ) as u8
+                ((u16::from(background) * (255 - alpha) + u16::from(foreground) * alpha + 127)
+                    / 255) as u8
             }
 
             GammaMode::Linear => {
                 let alpha = f32::from(coverage) / 255.0;
 
-                let background =
-                    Self::srgb_to_linear(background);
+                let background = Self::srgb_to_linear(background);
 
-                let foreground =
-                    Self::srgb_to_linear(foreground);
+                let foreground = Self::srgb_to_linear(foreground);
 
-                let result =
-                    background * (1.0 - alpha)
-                    + foreground * alpha;
+                let result = background * (1.0 - alpha) + foreground * alpha;
 
                 Self::linear_to_srgb(result)
             }
@@ -142,12 +119,7 @@ impl Gamma {
         mode: GammaMode,
     ) -> [u8; 3] {
         std::array::from_fn(|channel| {
-            Self::blend_channel(
-                background[channel],
-                foreground[channel],
-                coverage,
-                mode,
-            )
+            Self::blend_channel(background[channel], foreground[channel], coverage, mode)
         })
     }
 }
@@ -158,10 +130,7 @@ mod tests {
 
     #[test]
     fn default_gamma_mode() {
-        assert_eq!(
-            GammaMode::default(),
-            GammaMode::Linear,
-        );
+        assert_eq!(GammaMode::default(), GammaMode::Linear,);
     }
 
     #[test]
@@ -176,44 +145,25 @@ mod tests {
     #[test]
     fn zero_coverage_preserves_background() {
         for mode in [GammaMode::Srgb, GammaMode::Linear] {
-            assert_eq!(
-                Gamma::blend_channel(30, 200, 0, mode),
-                30,
-            );
+            assert_eq!(Gamma::blend_channel(30, 200, 0, mode), 30,);
         }
     }
 
     #[test]
     fn full_coverage_preserves_foreground() {
         for mode in [GammaMode::Srgb, GammaMode::Linear] {
-            assert_eq!(
-                Gamma::blend_channel(30, 200, 255, mode),
-                200,
-            );
+            assert_eq!(Gamma::blend_channel(30, 200, 255, mode), 200,);
         }
     }
 
     #[test]
     fn srgb_midpoint() {
-        assert_eq!(
-            Gamma::blend_channel(
-                0,
-                255,
-                128,
-                GammaMode::Srgb,
-            ),
-            128,
-        );
+        assert_eq!(Gamma::blend_channel(0, 255, 128, GammaMode::Srgb,), 128,);
     }
 
     #[test]
     fn linear_midpoint() {
-        let value = Gamma::blend_channel(
-            0,
-            255,
-            128,
-            GammaMode::Linear,
-        );
+        let value = Gamma::blend_channel(0, 255, 128, GammaMode::Linear);
 
         assert!((187..=189).contains(&value));
     }
@@ -222,12 +172,7 @@ mod tests {
     fn preserve_identical_colors() {
         for value in 0..=255 {
             assert_eq!(
-                Gamma::blend_channel(
-                    value,
-                    value,
-                    128,
-                    GammaMode::Linear,
-                ),
+                Gamma::blend_channel(value, value, 128, GammaMode::Linear,),
                 value,
             );
         }
@@ -245,12 +190,7 @@ mod tests {
 
     #[test]
     fn blend_rgb_channels() {
-        let result = Gamma::blend_rgb(
-            [0, 0, 0],
-            [255, 0, 0],
-            128,
-            GammaMode::Linear,
-        );
+        let result = Gamma::blend_rgb([0, 0, 0], [255, 0, 0], 128, GammaMode::Linear);
 
         assert!((187..=189).contains(&result[0]));
         assert_eq!(result[1], 0);
@@ -262,12 +202,7 @@ mod tests {
         let mut previous = 0;
 
         for coverage in 0..=255 {
-            let current = Gamma::blend_channel(
-                0,
-                255,
-                coverage,
-                GammaMode::Linear,
-            );
+            let current = Gamma::blend_channel(0, 255, coverage, GammaMode::Linear);
 
             assert!(current >= previous);
 

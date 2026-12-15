@@ -92,7 +92,9 @@ fn reference(theme: &MaterialTheme, offset: f32, pct: u32, header: bool, density
     if density != 1.0 {
         frame.resize_with_density_f32(W, H, density).unwrap();
     }
-    frame.render(&cards_view(theme, offset, pct, header)).unwrap();
+    frame
+        .render(&cards_view(theme, offset, pct, header))
+        .unwrap();
     frame
 }
 
@@ -123,14 +125,20 @@ fn integer_scroll_reuses_framebuffer_exactly() {
     let theme = MaterialTheme::light();
     let mut frame = Frame::new(W, H, BG).unwrap();
     for (step, offset) in [0.0f32, 37.0, 74.0, 111.0, 148.0].into_iter().enumerate() {
-        frame.render(&cards_view(&theme, offset, 42, false)).unwrap();
+        frame
+            .render(&cards_view(&theme, offset, 42, false))
+            .unwrap();
         let stats = frame.frame_stats();
         assert_eq!(
             stats.scroll_blit,
             step > 0,
             "step {step} offset {offset}: blit expected only after a retained frame"
         );
-        assert_matches(&frame, &reference(&theme, offset, 42, false, 1.0), "int scroll");
+        assert_matches(
+            &frame,
+            &reference(&theme, offset, 42, false, 1.0),
+            "int scroll",
+        );
     }
 }
 
@@ -139,8 +147,14 @@ fn direction_reversal_stays_exact() {
     let theme = MaterialTheme::light();
     let mut frame = Frame::new(W, H, BG).unwrap();
     for offset in [0.0f32, 37.0, 74.0, 37.0, 0.0, -20.0] {
-        frame.render(&cards_view(&theme, offset, 42, false)).unwrap();
-        assert_matches(&frame, &reference(&theme, offset, 42, false, 1.0), "reversal");
+        frame
+            .render(&cards_view(&theme, offset, 42, false))
+            .unwrap();
+        assert_matches(
+            &frame,
+            &reference(&theme, offset, 42, false, 1.0),
+            "reversal",
+        );
     }
 }
 
@@ -149,12 +163,18 @@ fn fractional_translation_falls_back_exactly() {
     let theme = MaterialTheme::light();
     let mut frame = Frame::new(W, H, BG).unwrap();
     for offset in [0.0f32, 37.5, 75.0] {
-        frame.render(&cards_view(&theme, offset, 42, false)).unwrap();
+        frame
+            .render(&cards_view(&theme, offset, 42, false))
+            .unwrap();
         assert!(
             !frame.frame_stats().scroll_blit,
             "fractional offsets must not blit (offset {offset})"
         );
-        assert_matches(&frame, &reference(&theme, offset, 42, false, 1.0), "fractional");
+        assert_matches(
+            &frame,
+            &reference(&theme, offset, 42, false, 1.0),
+            "fractional",
+        );
     }
 }
 
@@ -167,7 +187,11 @@ fn fixed_header_stays_exact() {
         // The fixed header may either fall back or be repainted
         // through damage over the blit; either way the result
         // must be pixel-identical to a fresh full render.
-        assert_matches(&frame, &reference(&theme, offset, 42, true, 1.0), "fixed header");
+        assert_matches(
+            &frame,
+            &reference(&theme, offset, 42, true, 1.0),
+            "fixed header",
+        );
     }
 }
 
@@ -176,7 +200,9 @@ fn mixed_scroll_and_content_change_falls_back() {
     let theme = MaterialTheme::light();
     let mut frame = Frame::new(W, H, BG).unwrap();
     for (offset, pct) in [(0.0f32, 42u32), (37.0, 43), (74.0, 43)] {
-        frame.render(&cards_view(&theme, offset, pct, false)).unwrap();
+        frame
+            .render(&cards_view(&theme, offset, pct, false))
+            .unwrap();
         assert_matches(
             &frame,
             &reference(&theme, offset, pct, false, 1.0),
@@ -190,26 +216,31 @@ fn resize_and_density_gate_blit() {
     let theme = MaterialTheme::light();
     // Density 1.25: logical dy 40 -> device 50 (eligible),
     // dy 37 -> device 46.25 (ineligible).
-    let (mut frame50, mut frame_frac) = (
-        Frame::new(W, H, BG).unwrap(),
-        Frame::new(W, H, BG).unwrap(),
-    );
+    let (mut frame50, mut frame_frac) =
+        (Frame::new(W, H, BG).unwrap(), Frame::new(W, H, BG).unwrap());
     frame50.resize_with_density_f32(W, H, 1.25).unwrap();
     frame_frac.resize_with_density_f32(W, H, 1.25).unwrap();
     for (frame, offsets, expect_blit, label) in [
         (&mut frame50, [0.0f32, 40.0, 80.0], true, "density-integral"),
-        (&mut frame_frac, [0.0f32, 37.0, 74.0], false, "density-fractional"),
+        (
+            &mut frame_frac,
+            [0.0f32, 37.0, 74.0],
+            false,
+            "density-fractional",
+        ),
     ] {
         for (step, offset) in offsets.into_iter().enumerate() {
-            frame.render(&cards_view(&theme, offset, 42, false)).unwrap();
+            frame
+                .render(&cards_view(&theme, offset, 42, false))
+                .unwrap();
             if step > 0 {
-                assert_eq!(frame.frame_stats().scroll_blit, expect_blit, "{label} step {step}");
+                assert_eq!(
+                    frame.frame_stats().scroll_blit,
+                    expect_blit,
+                    "{label} step {step}"
+                );
             }
-            assert_matches(
-                frame,
-                &reference(&theme, offset, 42, false, 1.25),
-                label,
-            );
+            assert_matches(frame, &reference(&theme, offset, 42, false, 1.25), label);
         }
     }
     // Resize between frames invalidates the retained list.

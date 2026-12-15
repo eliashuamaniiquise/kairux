@@ -426,9 +426,7 @@ impl SwipeBackHandle {
 
     /// Whether a scrub gesture is currently driving.
     pub fn is_active(&self) -> bool {
-        self.inner
-            .active
-            .load(std::sync::atomic::Ordering::SeqCst)
+        self.inner.active.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Takes the release decision (`true` = commit the
@@ -495,8 +493,7 @@ pub fn swipe_back_detector(
                 .inner
                 .start_progress
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                start_controller.progress();
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = start_controller.progress();
             if start_controller.direction() < 0 {
                 start_controller.reverse();
             }
@@ -519,8 +516,7 @@ pub fn swipe_back_detector(
                 .start_progress
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let progress =
-                (start_progress + (event.position.0 - start_x) / width).clamp(0.0, 1.0);
+            let progress = (start_progress + (event.position.0 - start_x) / width).clamp(0.0, 1.0);
             update_controller.seek(progress);
             update_controller.pause();
             update_handle.inner.progress.set(progress);
@@ -609,12 +605,7 @@ impl RoutePreservation {
     /// snapshots of removed entries, and registers
     /// retention suffixes for preserved offstage entries.
     /// Returns the current entry id (for `route_key`).
-    pub fn prepare(
-        &self,
-        ctx: &mut BuildContext,
-        current_entry: u64,
-        entry_ids: &[u64],
-    ) -> u64 {
+    pub fn prepare(&self, ctx: &mut BuildContext, current_entry: u64, entry_ids: &[u64]) -> u64 {
         let mut inner = self
             .inner
             .lock()
@@ -647,7 +638,11 @@ impl RoutePreservation {
         inner.saved.retain(|id, _| entry_ids.contains(id));
         // Bound: keep snapshots of the current entry plus
         // the most recent `max_preserved` offstage entries.
-        let offstage: Vec<u64> = entry_ids.iter().copied().filter(|id| *id != current_entry).collect();
+        let offstage: Vec<u64> = entry_ids
+            .iter()
+            .copied()
+            .filter(|id| *id != current_entry)
+            .collect();
         let keep_from = offstage.len().saturating_sub(self.max_preserved);
         let kept: std::collections::HashSet<u64> = offstage[keep_from..]
             .iter()

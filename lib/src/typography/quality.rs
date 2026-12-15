@@ -59,10 +59,7 @@ impl RasterQuality {
 }
 
 impl std::fmt::Display for RasterQuality {
-    fn fmt(
-        &self,
-        f: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.name())
     }
 }
@@ -102,10 +99,7 @@ impl RasterConfig {
         self.quality = quality;
     }
 
-    pub const fn with_quality(
-        mut self,
-        quality: RasterQuality,
-    ) -> Self {
+    pub const fn with_quality(mut self, quality: RasterQuality) -> Self {
         self.quality = quality;
         self
     }
@@ -117,10 +111,7 @@ mod tests {
 
     #[test]
     fn default_quality_is_high() {
-        assert_eq!(
-            RasterQuality::default(),
-            RasterQuality::High,
-        );
+        assert_eq!(RasterQuality::default(), RasterQuality::High,);
     }
 
     #[test]
@@ -133,25 +124,13 @@ mod tests {
 
     #[test]
     fn samples_per_pixel_are_correct() {
-        assert_eq!(
-            RasterQuality::Low.samples_per_pixel(),
-            4,
-        );
+        assert_eq!(RasterQuality::Low.samples_per_pixel(), 4,);
 
-        assert_eq!(
-            RasterQuality::Balanced.samples_per_pixel(),
-            16,
-        );
+        assert_eq!(RasterQuality::Balanced.samples_per_pixel(), 16,);
 
-        assert_eq!(
-            RasterQuality::High.samples_per_pixel(),
-            64,
-        );
+        assert_eq!(RasterQuality::High.samples_per_pixel(), 64,);
 
-        assert_eq!(
-            RasterQuality::Ultra.samples_per_pixel(),
-            256,
-        );
+        assert_eq!(RasterQuality::Ultra.samples_per_pixel(), 256,);
     }
 
     #[test]
@@ -164,10 +143,7 @@ mod tests {
         ];
 
         for pair in qualities.windows(2) {
-            assert!(
-                pair[0].curve_tolerance()
-                    > pair[1].curve_tolerance()
-            );
+            assert!(pair[0].curve_tolerance() > pair[1].curve_tolerance());
         }
     }
 
@@ -181,10 +157,7 @@ mod tests {
         ];
 
         for pair in qualities.windows(2) {
-            assert!(
-                pair[0].max_curve_depth()
-                    < pair[1].max_curve_depth()
-            );
+            assert!(pair[0].max_curve_depth() < pair[1].max_curve_depth());
         }
     }
 
@@ -192,10 +165,7 @@ mod tests {
     fn default_config() {
         let config = RasterConfig::default();
 
-        assert_eq!(
-            config.quality(),
-            RasterQuality::High,
-        );
+        assert_eq!(config.quality(), RasterQuality::High,);
 
         assert_eq!(config.samples(), 8);
     }
@@ -206,22 +176,15 @@ mod tests {
 
         config.set_quality(RasterQuality::Ultra);
 
-        assert_eq!(
-            config.quality(),
-            RasterQuality::Ultra,
-        );
+        assert_eq!(config.quality(), RasterQuality::Ultra,);
 
         assert_eq!(config.samples_per_pixel(), 256);
     }
 
     #[test]
     fn builder_quality() {
-        let config = RasterConfig::new(RasterQuality::Low)
-            .with_quality(RasterQuality::Balanced);
+        let config = RasterConfig::new(RasterQuality::Low).with_quality(RasterQuality::Balanced);
 
-        assert_eq!(
-            config.quality(),
-            RasterQuality::Balanced,
-        );
+        assert_eq!(config.quality(), RasterQuality::Balanced,);
     }
 }

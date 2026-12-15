@@ -1090,9 +1090,8 @@ impl Transition {
         }
         let t = self.elapsed_ms as f32 / self.duration_ms as f32;
         let eased = Curve::EaseInOut.transform(t);
-        (f32::from(self.from)
-            + (f32::from(self.target) - f32::from(self.from)) * eased)
-            .round() as u16
+        (f32::from(self.from) + (f32::from(self.target) - f32::from(self.from)) * eased).round()
+            as u16
     }
 
     pub fn retarget(&mut self, target: u16, duration_ms: u32) {
@@ -1157,9 +1156,7 @@ fn transition_wrap(view: View, kind: SwitchTransition, alpha: f32, slide_in: boo
                     .build()
             }
         }
-        SwitchTransition::Fade => {
-            view.opacity((alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
-        }
+        SwitchTransition::Fade => view.opacity((alpha.clamp(0.0, 1.0) * 255.0).round() as u8),
         SwitchTransition::Slide | SwitchTransition::SlideBack => {
             if slide_in {
                 // Transform-only entrance: the incoming view

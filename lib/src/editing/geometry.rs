@@ -61,12 +61,7 @@ impl TextGeometry {
                 break;
             }
         }
-        if byte_offset >= self
-            .positions
-            .last()
-            .map(|p| p.0)
-            .unwrap_or(0)
-        {
+        if byte_offset >= self.positions.last().map(|p| p.0).unwrap_or(0) {
             self.width.max(best)
         } else {
             best
@@ -173,10 +168,7 @@ impl MultilineTextGeometry {
     /// único bloque de texto (los offsets por línea se
     /// derivan de los glifos: inicio = byte del primer glifo
     /// de la línea, o el fin de la anterior si está vacía).
-    pub fn from_layout_result(
-        layout: &crate::typography::LayoutResult,
-        text: &str,
-    ) -> Self {
+    pub fn from_layout_result(layout: &crate::typography::LayoutResult, text: &str) -> Self {
         if layout.lines.is_empty() {
             return Self::new(vec![TextGeometry::empty()], vec![0], 1.0, 0.0);
         }
@@ -184,11 +176,7 @@ impl MultilineTextGeometry {
         let mut starts = Vec::with_capacity(layout.lines.len());
         let mut cursor = 0usize;
         for line in &layout.lines {
-            let start = line
-                .glyphs
-                .first()
-                .map(|g| g.byte_index)
-                .unwrap_or(cursor);
+            let start = line.glyphs.first().map(|g| g.byte_index).unwrap_or(cursor);
             starts.push(start);
             // Normalize this line's positions to line-local
             // byte offsets (TYP-08): `geometry_from_layout`
@@ -211,9 +199,15 @@ impl MultilineTextGeometry {
                 .map(|g| g.byte_index + g.character.len_utf8())
                 .unwrap_or(start);
             // Saltar el salto de línea entre líneas lógicas.
-            if text.get(cursor..).is_some_and(|rest| rest.starts_with("\r\n")) {
+            if text
+                .get(cursor..)
+                .is_some_and(|rest| rest.starts_with("\r\n"))
+            {
                 cursor += 2;
-            } else if text.get(cursor..).is_some_and(|rest| rest.starts_with('\n')) {
+            } else if text
+                .get(cursor..)
+                .is_some_and(|rest| rest.starts_with('\n'))
+            {
                 cursor += 1;
             }
         }
@@ -270,8 +264,8 @@ impl MultilineTextGeometry {
     /// Offset de inserción más cercano al punto `(x, y)`
     /// lógicos (misma regla de desempate que `hit_test`).
     pub fn offset_at(&self, x: f32, y: f32) -> usize {
-        let line = ((y / self.line_height).floor() as i64)
-            .clamp(0, self.lines.len() as i64 - 1) as usize;
+        let line =
+            ((y / self.line_height).floor() as i64).clamp(0, self.lines.len() as i64 - 1) as usize;
         self.line_starts[line] + self.lines[line].hit_test(x)
     }
 

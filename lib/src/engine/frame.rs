@@ -1143,8 +1143,7 @@ impl Frame {
         let (paint_key, has_custom) = {
             // KPA-II.1: one fused walk computes both
             // fingerprint identities (values unchanged).
-            let ((layout_hash, layout_custom), (paint_hash, paint_custom)) =
-                root.fingerprints();
+            let ((layout_hash, layout_custom), (paint_hash, paint_custom)) = root.fingerprints();
             // Custom paint closures cannot be fingerprinted:
             // their internal state may change without any View
             // field changing (same policy as the 06B layout
@@ -1269,7 +1268,9 @@ impl Frame {
         let composition_started = Instant::now();
         #[cfg(debug_assertions)]
         let mut inspector_capture = if self.inspector_enabled {
-            Some(crate::widgets::inspector::RawCapture::new(self.inspector_limit))
+            Some(crate::widgets::inspector::RawCapture::new(
+                self.inspector_limit,
+            ))
         } else {
             None
         };
@@ -1292,7 +1293,15 @@ impl Frame {
                 damage: &damage_rects,
             };
             let mut debug_path: Vec<usize> = Vec::new();
-            compositor.paint(&layout, 0, 0, clip, crate::core::Transform2D::IDENTITY, false, &mut debug_path);
+            compositor.paint(
+                &layout,
+                0,
+                0,
+                clip,
+                crate::core::Transform2D::IDENTITY,
+                false,
+                &mut debug_path,
+            );
             #[cfg(debug_assertions)]
             compositor.debug_root_overlays();
         }
@@ -1387,54 +1396,46 @@ impl Frame {
             && self.prev_font_generation == self.typography.generation()
             && self.prev_blit_dims == Some((width, height, self.density().to_bits()))
             && let Some(prev) = &prev_commands
-            && let Some((dy, extra)) =
-                scroll_blit_plan(prev.commands(), list.commands(), viewport)
+            && let Some((dy, extra)) = scroll_blit_plan(prev.commands(), list.commands(), viewport)
         {
             {
-                    let dy_device = dy as f64 * density;
-                    if dy_device.fract() == 0.0 && dy_device != 0.0 {
-                        let dy_device = dy_device as i64;
-                        if dy_device.unsigned_abs() < height as u64
-                            && self.backend.scroll_blit(0, dy_device)
-                        {
-                            scroll_blit_applied = true;
-                            let (w_i, h_i) = (
-                                i32::try_from(width).unwrap_or(i32::MAX),
-                                i32::try_from(height).unwrap_or(i32::MAX),
-                            );
-                            let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
-                            if dy_device > 0 {
-                                rects.push((0, 0, w_i, dy_device as i32));
-                            } else {
-                                rects.push((0, h_i + dy_device as i32, w_i, h_i));
-                            }
-                            for (x0, y0, x1, y1) in extra {
-                                let rx0 = ((x0 * density).floor() as i64).clamp(0, width as i64);
-                                let ry0 = ((y0 * density).floor() as i64).clamp(0, height as i64);
-                                let rx1 = ((x1 * density).ceil() as i64).clamp(0, width as i64);
-                                let ry1 = ((y1 * density).ceil() as i64).clamp(0, height as i64);
-                                if rx1 > rx0 && ry1 > ry0 {
-                                    rects.push((
-                                        rx0 as i32,
-                                        ry0 as i32,
-                                        rx1 as i32,
-                                        ry1 as i32,
-                                    ));
-                                }
-                            }
-                            damage_area_percent = rects
-                                .iter()
-                                .map(|r| {
-                                    (r.2 - r.0) as f64 * (r.3 - r.1) as f64
-                                })
-                                .sum::<f64>()
-                                * 100.0
-                                / ((width * height).max(1) as f64);
-                            damage_full = false;
-                            damage_regions = rects.len();
-                            damage_rects = rects;
+                let dy_device = dy as f64 * density;
+                if dy_device.fract() == 0.0 && dy_device != 0.0 {
+                    let dy_device = dy_device as i64;
+                    if dy_device.unsigned_abs() < height as u64
+                        && self.backend.scroll_blit(0, dy_device)
+                    {
+                        scroll_blit_applied = true;
+                        let (w_i, h_i) = (
+                            i32::try_from(width).unwrap_or(i32::MAX),
+                            i32::try_from(height).unwrap_or(i32::MAX),
+                        );
+                        let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
+                        if dy_device > 0 {
+                            rects.push((0, 0, w_i, dy_device as i32));
+                        } else {
+                            rects.push((0, h_i + dy_device as i32, w_i, h_i));
                         }
+                        for (x0, y0, x1, y1) in extra {
+                            let rx0 = ((x0 * density).floor() as i64).clamp(0, width as i64);
+                            let ry0 = ((y0 * density).floor() as i64).clamp(0, height as i64);
+                            let rx1 = ((x1 * density).ceil() as i64).clamp(0, width as i64);
+                            let ry1 = ((y1 * density).ceil() as i64).clamp(0, height as i64);
+                            if rx1 > rx0 && ry1 > ry0 {
+                                rects.push((rx0 as i32, ry0 as i32, rx1 as i32, ry1 as i32));
+                            }
+                        }
+                        damage_area_percent = rects
+                            .iter()
+                            .map(|r| (r.2 - r.0) as f64 * (r.3 - r.1) as f64)
+                            .sum::<f64>()
+                            * 100.0
+                            / ((width * height).max(1) as f64);
+                        damage_full = false;
+                        damage_regions = rects.len();
+                        damage_rects = rects;
                     }
+                }
             }
         }
         let requested_plan = if self.prev_paint_key.is_some() && damage_regions == 0 {
@@ -1450,8 +1451,8 @@ impl Frame {
         let gpu_backend = self.backend.is_gpu_backend();
         let can_partial = (requested_plan == "partial" && !has_custom)
             || (scroll_blit_applied && !has_backdrop)
-            && (!has_transformed_clip || !gpu_backend)
-            && self.backend.supports_partial();
+                && (!has_transformed_clip || !gpu_backend)
+                && self.backend.supports_partial();
         // Inspector overlays are not damage-tracked;
         // repaint in full while any is on (debug only).
         #[cfg(debug_assertions)]
@@ -1517,21 +1518,16 @@ impl Frame {
             // subset); CPU filters in-loop and needs neither.
             let filtered_indices;
             let keep: Option<&[u32]> = if gpu_backend {
-                filtered_indices = super::commands::filter_command_indices(
-                    list.commands(),
-                    &damage_rects,
-                );
+                filtered_indices =
+                    super::commands::filter_command_indices(list.commands(), &damage_rects);
                 Some(&filtered_indices)
             } else {
                 None
             };
             let kept_count = keep.map_or(0, <[u32]>::len);
-            let r = self.backend.execute_partial(
-                list.commands(),
-                &rects,
-                keep,
-                &mut self.typography,
-            );
+            let r =
+                self.backend
+                    .execute_partial(list.commands(), &rects, keep, &mut self.typography);
             self.backend.finish_frame();
             if gpu_backend {
                 commands_executed = kept_count;
@@ -1899,7 +1895,11 @@ impl Frame {
 
     /// Registered area for one container from the last render.
     pub(crate) fn scroll_area(&self, id: ScrollId) -> Option<ScrollArea> {
-        self.scroll_areas.iter().rev().find(|area| area.id == id).copied()
+        self.scroll_areas
+            .iter()
+            .rev()
+            .find(|area| area.id == id)
+            .copied()
     }
 
     /// All registered areas containing a point, innermost first.
@@ -1912,7 +1912,11 @@ impl Frame {
                 // layout space via the inverse transform.
                 if let Some(aabb) = area.device_aabb {
                     let (px, py) = (x as f32, y as f32);
-                    if px < aabb.x || py < aabb.y || px >= aabb.x + aabb.width || py >= aabb.y + aabb.height {
+                    if px < aabb.x
+                        || py < aabb.y
+                        || px >= aabb.x + aabb.width
+                        || py >= aabb.y + aabb.height
+                    {
                         return false;
                     }
                 }
@@ -1963,7 +1967,6 @@ impl Frame {
     pub fn scroll_vertical(&mut self, x: usize, y: usize, delta: isize) -> bool {
         self.scroll_vertical_id(x, y, delta).is_some()
     }
-
 
     /// Como `scroll_vertical`, devolviendo el `ScrollId` desplazado.
     /// Consumes one area's axis component: existing overscroll
@@ -2019,7 +2022,8 @@ impl Frame {
             &mut state.overscroll.1
         };
         let wanted = delta * OVERSCROLL_RESISTANCE;
-        let next = (*overscroll + wanted).clamp(-MAX_OVERSCROLL_LOGICAL_PX, MAX_OVERSCROLL_LOGICAL_PX);
+        let next =
+            (*overscroll + wanted).clamp(-MAX_OVERSCROLL_LOGICAL_PX, MAX_OVERSCROLL_LOGICAL_PX);
         let applied_overscroll = next - *overscroll;
         *overscroll = next;
         if OVERSCROLL_RESISTANCE > 0.0 {
@@ -2062,7 +2066,8 @@ impl Frame {
                 area.max_offset.1
             };
             let state = self.scroll_states.entry(area.id).or_default();
-            let (applied, moved) = Self::consume_area_component(state, max_offset, component, delta);
+            let (applied, moved) =
+                Self::consume_area_component(state, max_offset, component, delta);
             if component == 0 {
                 remaining.0 -= applied;
             } else {
@@ -2286,7 +2291,10 @@ fn paints_self(view: &View) -> bool {
 /// `collect_bounds`, including the previous frame's tree.
 fn layout_transform_unbounded(layout: &Layout<'_>) -> bool {
     let own = matches!(&layout.view.content, crate::Content::Transform { transform, .. } if !transform.is_finite());
-    own || layout.children.iter().any(|(_, _, child)| layout_transform_unbounded(child))
+    own || layout
+        .children
+        .iter()
+        .any(|(_, _, child)| layout_transform_unbounded(child))
 }
 
 fn collect_bounds(
@@ -2333,8 +2341,18 @@ fn collect_bounds(
         (
             (corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min) - expand_x).floor() as i32,
             (corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min) - expand_y).floor() as i32,
-            (corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max) + expand_x).ceil() as i32,
-            (corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max) + expand_y).ceil() as i32,
+            (corners
+                .iter()
+                .map(|p| p.x)
+                .fold(f32::NEG_INFINITY, f32::max)
+                + expand_x)
+                .ceil() as i32,
+            (corners
+                .iter()
+                .map(|p| p.y)
+                .fold(f32::NEG_INFINITY, f32::max)
+                + expand_y)
+                .ceil() as i32,
         )
     } else {
         // Non-finite corners: cover the whole plane; the caller
@@ -2354,9 +2372,7 @@ fn collect_bounds(
     // around the resolved origin at its absolute position.
     let child_to_device = match &layout.view.content {
         crate::Content::Transform {
-            transform,
-            origin,
-            ..
+            transform, origin, ..
         } if transform.is_finite() => {
             let local = *transform;
             let (ox, oy) = origin.resolve(layout.width as f32, layout.height as f32);
@@ -2364,9 +2380,15 @@ fn collect_bounds(
                 .concat(local)
                 .concat(crate::core::Transform2D::from_translation(-ox, -oy));
             to_device
-                .concat(crate::core::Transform2D::from_translation(abs_x as f32, abs_y as f32))
+                .concat(crate::core::Transform2D::from_translation(
+                    abs_x as f32,
+                    abs_y as f32,
+                ))
                 .concat(wrap)
-                .concat(crate::core::Transform2D::from_translation(-abs_x as f32, -abs_y as f32))
+                .concat(crate::core::Transform2D::from_translation(
+                    -abs_x as f32,
+                    -abs_y as f32,
+                ))
         }
         _ => to_device,
     };
@@ -2441,13 +2463,13 @@ impl Frame {
         let mut new_bounds: NodeBoundsMap = HashMap::new();
         let mut path = Vec::new();
         collect_bounds(
-                layout,
-                0,
-                0,
-                crate::core::Transform2D::IDENTITY,
-                &mut path,
-                &mut new_bounds,
-            );
+            layout,
+            0,
+            0,
+            crate::core::Transform2D::IDENTITY,
+            &mut path,
+            &mut new_bounds,
+        );
         let (vw, vh) = (width as i64, height as i64);
         let clip_rect = |r: DamageRect| {
             let x0 = (r.0 as i64).clamp(0, vw);
@@ -2536,7 +2558,6 @@ impl Frame {
     }
 }
 
-
 /// Axis-aligned rect in logical px (x0, y0, x1, y1).
 type DamageRectF = (f64, f64, f64, f64);
 
@@ -2590,9 +2611,8 @@ fn command_bounds(cmd: &DrawCommand) -> Option<DamageRectF> {
             ..
         } => {
             let origin = transform.map_point(crate::core::Point::new(*x as f32, *y as f32));
-            let width_est = max_width.unwrap_or_else(|| {
-                value.chars().count() as f32 * style.size * 2.0
-            });
+            let width_est =
+                max_width.unwrap_or_else(|| value.chars().count() as f32 * style.size * 2.0);
             let height_est = style.size * 2.0;
             Some((
                 f64::from(origin.x - width_est),
@@ -2822,14 +2842,16 @@ fn commands_match_shifted(p: &DrawCommand, c: &DrawCommand, dy: i128) -> bool {
         // the translation — equivalent by construction.
         (C::PushClip(_), C::PushTransformedClip { .. })
         | (C::PushTransformedClip { .. }, C::PushClip(_))
-        | (
-            C::PushTransformedClip { .. },
-            C::PushTransformedClip { .. },
-        ) => match (clip_device_rect(p), clip_device_rect(c)) {
-            (Some(pr), Some(cr)) => {
-                pr.0 == cr.0 && pr.2 == cr.2 && (cr.1 - pr.1) == dy as f64 && (cr.3 - pr.3) == dy as f64
+        | (C::PushTransformedClip { .. }, C::PushTransformedClip { .. }) => {
+            match (clip_device_rect(p), clip_device_rect(c)) {
+                (Some(pr), Some(cr)) => {
+                    pr.0 == cr.0
+                        && pr.2 == cr.2
+                        && (cr.1 - pr.1) == dy as f64
+                        && (cr.3 - pr.3) == dy as f64
+                }
+                _ => false,
             }
-            _ => false,
         }
         (C::PopClip, C::PopClip) => true,
         _ => false,
@@ -2842,10 +2864,9 @@ fn dy_candidates(prev: &[DrawCommand], cur: &[DrawCommand]) -> Vec<i128> {
     use super::commands::DrawCommand as C;
     fn pair_dy(p: &DrawCommand, c: &DrawCommand) -> Option<i128> {
         match (p, c) {
-            (
-                C::FillRoundedRect { rect: pr, .. },
-                C::FillRoundedRect { rect: cr, .. },
-            ) => Some(cr.y - pr.y),
+            (C::FillRoundedRect { rect: pr, .. }, C::FillRoundedRect { rect: cr, .. }) => {
+                Some(cr.y - pr.y)
+            }
             // DrawShadow rects are excluded as dy sources: the
             // compositor rounds their translation, which would
             // fabricate an integer candidate for fractional
@@ -2889,10 +2910,7 @@ fn dy_candidates(prev: &[DrawCommand], cur: &[DrawCommand]) -> Vec<i128> {
                     None
                 }
             }
-            (
-                C::DrawPath { transform: pt, .. },
-                C::DrawPath { transform: ct, .. },
-            ) => {
+            (C::DrawPath { transform: pt, .. }, C::DrawPath { transform: ct, .. }) => {
                 let d = ct.f - pt.f;
                 if d.is_finite() && d.fract() == 0.0 {
                     Some(d as i128)
@@ -2936,7 +2954,14 @@ fn dy_candidates(prev: &[DrawCommand], cur: &[DrawCommand]) -> Vec<i128> {
 fn union_area(rects: &[DamageRectF], vw: f64, vh: f64) -> f64 {
     let clamped: Vec<DamageRectF> = rects
         .iter()
-        .map(|r| (r.0.max(0.0).min(vw), r.1.max(0.0).min(vh), r.2.max(0.0).min(vw), r.3.max(0.0).min(vh)))
+        .map(|r| {
+            (
+                r.0.max(0.0).min(vw),
+                r.1.max(0.0).min(vh),
+                r.2.max(0.0).min(vw),
+                r.3.max(0.0).min(vh),
+            )
+        })
         .filter(|r| r.2 > r.0 && r.3 > r.1)
         .collect();
     if clamped.is_empty() {

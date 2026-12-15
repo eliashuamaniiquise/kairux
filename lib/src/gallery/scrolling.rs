@@ -3,8 +3,7 @@ use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
     BuildContext, Column, ExpandableTile, GestureDetector, ListTile, Row, Signal, Slider, Text,
-    VerticalScroll,
-    WidgetKey,
+    VerticalScroll, WidgetKey,
 };
 use crate::widgets::{ScrollController, ScrollView};
 use crate::{Button, ButtonId, ScrollDirection, ScrollId, ScrollPhysics, SizedBox, View};
@@ -34,10 +33,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             ),
     );
 
-    let long_lines =
-        Column::new().spacing(4).children((1..=24).map(|i| {
-            Text::new(format!("Scrollable line {i:02}")).color(theme.colors.on_surface)
-        }));
+    let long_lines = Column::new().spacing(4).children(
+        (1..=24)
+            .map(|i| Text::new(format!("Scrollable line {i:02}")).color(theme.colors.on_surface)),
+    );
 
     #[derive(Clone)]
     struct ArenaDemo {
@@ -71,11 +70,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .clone();
     if !arena.observed {
         let offset_signal = arena.horizontal_offset.clone();
-        arena
-            .controller
-            .observe_metrics(move |metrics| {
-                offset_signal.set(metrics.primary_offset());
-            });
+        arena.controller.observe_metrics(move |metrics| {
+            offset_signal.set(metrics.primary_offset());
+        });
         if let Some(state) = ctx.state_mut_existing::<ArenaDemo>(&arena_key) {
             state.observed = true;
         }

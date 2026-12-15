@@ -574,9 +574,7 @@ impl VulkanContext {
                 max_image_dimension_2d: max_dim_2d,
                 depth_stencil_format,
                 max_push_constants_size: max_push,
-                compute_supported: families[queue_family].queue_flags
-                    & VK_QUEUE_COMPUTE_BIT
-                    != 0,
+                compute_supported: families[queue_family].queue_flags & VK_QUEUE_COMPUTE_BIT != 0,
                 timestamp_period,
             };
             if best

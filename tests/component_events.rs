@@ -34,7 +34,11 @@ fn click<A: Application>(rt: &mut Runtime<A>, label: &str) {
 fn node_prefix<A: Application>(rt: &Runtime<A>, prefix: &str) -> SemanticsNode {
     rt.semantics_tree()
         .iter()
-        .find(|n| n.label.as_deref().is_some_and(|label| label.starts_with(prefix)))
+        .find(|n| {
+            n.label
+                .as_deref()
+                .is_some_and(|label| label.starts_with(prefix))
+        })
         .unwrap_or_else(|| panic!("missing node with prefix {prefix}"))
         .clone()
 }
@@ -59,7 +63,11 @@ fn gallery_keyed_counters_reorder_remove_and_reinsert() {
     assert_eq!(rt.root_build_executions(), roots_at_start);
     click(&mut rt, "Reverse order");
     let blue = node_prefix(&rt, "Blue:");
-    assert!(blue.label.as_deref().is_some_and(|label| label.starts_with("Blue: 2 (+2)")));
+    assert!(
+        blue.label
+            .as_deref()
+            .is_some_and(|label| label.starts_with("Blue: 2 (+2)"))
+    );
     let key = WidgetKey::root("gallery-counters")
         .child("Blue")
         .child("count");
@@ -76,7 +84,12 @@ fn gallery_keyed_counters_reorder_remove_and_reinsert() {
     assert!(!rt.perform_semantics_action(original.id, SemanticsAction::Activate));
     click(&mut rt, "Restore Blue");
     let fresh = node_prefix(&rt, "Blue:");
-    assert!(fresh.label.as_deref().is_some_and(|label| label.starts_with("Blue: 0 (+2)")));
+    assert!(
+        fresh
+            .label
+            .as_deref()
+            .is_some_and(|label| label.starts_with("Blue: 0 (+2)"))
+    );
     assert_ne!(fresh.button_id, original.button_id);
     assert!(!rt.perform_semantics_action(original.id, SemanticsAction::Activate));
     click_prefix(&mut rt, "Amber:");

@@ -114,7 +114,9 @@ pub struct FontParser<'a> {
     kern_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>>,
     /// Shared GSUB `liga` set cache (KPA-04A): parsed once per
     /// font instead of on every layout call.
-    ligatures: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::typography::shaping::LigatureSet>>>,
+    ligatures: std::sync::Arc<
+        std::sync::OnceLock<std::sync::Arc<crate::typography::shaping::LigatureSet>>,
+    >,
 }
 
 impl<'a> FontParser<'a> {
@@ -206,9 +208,7 @@ impl<'a> FontParser<'a> {
     /// Shared per-font kerning-pair cache (TYP-03): pairs are
     /// resolved once per font instead of rescanning GPOS
     /// subtables on every spacing query.
-    pub(crate) fn kern_cache(
-        &self,
-    ) -> std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>> {
+    pub(crate) fn kern_cache(&self) -> std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>> {
         self.kern_cache.clone()
     }
 
@@ -592,7 +592,9 @@ pub struct ParsedFont {
     loca_format: i16,
     horizontal_metric_count: u16,
     kern_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>>,
-    ligatures: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::typography::shaping::LigatureSet>>>,
+    ligatures: std::sync::Arc<
+        std::sync::OnceLock<std::sync::Arc<crate::typography::shaping::LigatureSet>>,
+    >,
 }
 
 impl ParsedFont {
