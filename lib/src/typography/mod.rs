@@ -4,6 +4,7 @@ mod font;
 mod gamma;
 mod glyph;
 mod hinting;
+pub(crate) mod itemize;
 mod kerning;
 mod layout;
 mod manager;

@@ -454,6 +454,14 @@ pub(crate) fn bidi_class(ch: char) -> BidiClass {
     bidi_class_cp(ch as u32)
 }
 
+/// Script identifier by generated long name (e.g. `"Latin"`).
+pub(crate) fn script_by_name(name: &str) -> Option<ScriptId> {
+    SCRIPT_NAMES
+        .iter()
+        .position(|&n| n == name)
+        .map(|i| ScriptId(i as u16))
+}
+
 /// Script of `ch` (`Unknown` where the UCD assigns none).
 pub(crate) fn script(ch: char) -> ScriptId {
     script_cp(ch as u32)

@@ -2,8 +2,10 @@ use std::fmt;
 
 use std::sync::Arc;
 
+use super::itemize::{ScriptRun, itemize_scripts_with_bounds, script_at};
 use super::{
     FontId, FontParseError, FontParser, GlyphId, Kerning, ParsedFont, SubpixelPosition, TextStyle,
+    unicode_props::ScriptId,
 };
 
 /// Alineación horizontal del texto.
@@ -170,10 +172,25 @@ pub struct PositionedGlyph {
     pub position: SubpixelPosition,
 }
 
+/// Crate-internal glyph run (KTE.2): a maximal span of
+/// consecutive glyphs sharing font and resolved script.
+/// Ranges index the line's glyph vec and the source text
+/// (logical order; no direction/bidi claim yet).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GlyphRun {
+    pub byte_range: std::ops::Range<usize>,
+    pub glyph_range: std::ops::Range<usize>,
+    pub font_id: FontId,
+    pub script: ScriptId,
+    pub scale: f32,
+}
+
 /// Línea de texto compuesta.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextLine {
     pub glyphs: Vec<PositionedGlyph>,
+    /// KTE.2 runs over `glyphs` (crate-internal contract).
+    pub(crate) runs: Vec<GlyphRun>,
     pub width: f32,
     pub height: f32,
     pub baseline: f32,
@@ -234,6 +251,7 @@ struct GlyphItem {
     font_id: FontId,
     character: char,
     byte_index: usize,
+    byte_end: usize,
     advance: f32,
 }
 
@@ -508,6 +526,10 @@ impl TextLayout {
         // GSUB ligature sets are cached per font in the parser
         // (KPA-04A), not re-parsed per layout call.
         let grapheme_bounds = super::unicode::grapheme_boundaries(text);
+        // KTE.2: logical-order script itemization (grapheme
+        // aligned) + per-font scale cache for this call.
+        let script_runs = itemize_scripts_with_bounds(text, &grapheme_bounds);
+        let mut scale_cache: Vec<(FontId, f32)> = Vec::new();
 
         // Shaping sweep by grapheme cluster (KPA-04B): the
         // first character resolves through the full ordered
@@ -524,7 +546,13 @@ impl TextLayout {
             cluster_index += 1;
             let cluster = &text[start..end];
             if cluster == "\n" || cluster == "\r" || cluster == "\r\n" {
-                Self::apply_ligatures(lookup, &mut paragraph, font_size)?;
+                Self::apply_ligatures(
+                    lookup,
+                    &mut paragraph,
+                    font_size,
+                    &script_runs,
+                    &mut scale_cache,
+                )?;
                 Self::compose_paragraph(
                     lookup,
                     &grapheme_bounds,
@@ -535,9 +563,19 @@ impl TextLayout {
                     max_width,
                     letter_spacing,
                     first_baseline,
+                    &script_runs,
+                    &scale_cache,
                 )?;
                 paragraph.clear();
-                Self::finish_line(&mut current, &mut result, config, max_width, first_baseline)?;
+                Self::finish_line(
+                    &mut current,
+                    &mut result,
+                    config,
+                    max_width,
+                    first_baseline,
+                    &script_runs,
+                    &scale_cache,
+                )?;
                 continue;
             }
             let mut buf = [('\0', 0usize); 16];
@@ -559,10 +597,12 @@ impl TextLayout {
                     Self::push_glyph_item(
                         lookup,
                         &mut paragraph,
+                        &mut scale_cache,
                         fid,
                         gid,
                         mapped,
                         start + rel,
+                        start + rel + ch.len_utf8(),
                         ch,
                         font_size,
                     )?;
@@ -575,10 +615,12 @@ impl TextLayout {
             Self::push_glyph_item(
                 lookup,
                 &mut paragraph,
+                &mut scale_cache,
                 cluster_font,
                 first_gid,
                 first_mapped,
                 first_byte,
+                first_byte + first_ch.len_utf8(),
                 first_ch,
                 font_size,
             )?;
@@ -597,17 +639,25 @@ impl TextLayout {
                 Self::push_glyph_item(
                     lookup,
                     &mut paragraph,
+                    &mut scale_cache,
                     fid,
                     gid,
                     mapped,
                     byte_index,
+                    byte_index + ch.len_utf8(),
                     ch,
                     font_size,
                 )?;
             }
         }
 
-        Self::apply_ligatures(lookup, &mut paragraph, font_size)?;
+        Self::apply_ligatures(
+            lookup,
+            &mut paragraph,
+            font_size,
+            &script_runs,
+            &mut scale_cache,
+        )?;
         Self::compose_paragraph(
             lookup,
             &grapheme_bounds,
@@ -618,9 +668,19 @@ impl TextLayout {
             max_width,
             letter_spacing,
             first_baseline,
+            &script_runs,
+            &scale_cache,
         )?;
 
-        Self::finish_line(&mut current, &mut result, config, max_width, first_baseline)?;
+        Self::finish_line(
+            &mut current,
+            &mut result,
+            config,
+            max_width,
+            first_baseline,
+            &script_runs,
+            &scale_cache,
+        )?;
 
         result.height = result.lines.len() as f32 * line_height;
 
@@ -631,16 +691,34 @@ impl TextLayout {
         Ok(result)
     }
 
+    /// Owner-font scale, computed once per font per layout
+    /// call (KTE.2 §11; KMF.5 correctness preserved).
+    fn scale_for(
+        cache: &mut Vec<(FontId, f32)>,
+        parser: &FontParser<'_>,
+        font_id: FontId,
+        font_size: f32,
+    ) -> f32 {
+        if let Some(&(_, scale)) = cache.iter().find(|(id, _)| *id == font_id) {
+            return scale;
+        }
+        let scale = parser.scale(font_size);
+        cache.push((font_id, scale));
+        scale
+    }
+
     /// Pushes one shaped character (tab expands to four
     /// spaces, as before) with metrics from its owning font.
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn push_glyph_item(
         lookup: &mut FontLookup<'_>,
         paragraph: &mut Vec<GlyphItem>,
+        scale_cache: &mut Vec<(FontId, f32)>,
         font_id: FontId,
         id: GlyphId,
         mapped: char,
         byte_index: usize,
+        byte_end: usize,
         original: char,
         font_size: f32,
     ) -> Result<(), LayoutError> {
@@ -652,13 +730,15 @@ impl TextLayout {
         // KMF.5/MAT-08: design-unit metrics convert with the
         // unitsPerEm of the font that owns the glyph, never
         // with the primary font's scale.
-        let advance = f32::from(horizontal.advance_width) * parser.scale(font_size);
+        let scale = Self::scale_for(scale_cache, &parser, font_id, font_size);
+        let advance = f32::from(horizontal.advance_width) * scale;
         for _ in 0..repetitions {
             paragraph.push(GlyphItem {
                 id,
                 font_id,
                 character: mapped,
                 byte_index,
+                byte_end,
                 advance,
             });
         }
@@ -702,6 +782,8 @@ impl TextLayout {
         lookup: &mut FontLookup<'_>,
         items: &mut Vec<GlyphItem>,
         font_size: f32,
+        script_runs: &[ScriptRun],
+        scale_cache: &mut Vec<(FontId, f32)>,
     ) -> Result<(), LayoutError> {
         if items.len() < 2 {
             return Ok(());
@@ -716,8 +798,12 @@ impl TextLayout {
         let mut index = 0;
         while index < items.len() {
             let font_id = items[index].font_id;
+            let run_script = script_at(script_runs, items[index].byte_index);
             let mut run_end = index + 1;
-            while run_end < items.len() && items[run_end].font_id == font_id {
+            while run_end < items.len()
+                && items[run_end].font_id == font_id
+                && script_at(script_runs, items[run_end].byte_index) == run_script
+            {
                 run_end += 1;
             }
             let set = lookup.parser_for(font_id).map(|p| p.ligature_set());
@@ -745,14 +831,16 @@ impl TextLayout {
                         let parser = lookup.parser_for(font_id).expect("font present in set");
                         // KMF.5/MAT-08: the ligature belongs to
                         // the run's font; scale by its unitsPerEm.
-                        let advance = f32::from(parser.horizontal_metrics(ligature)?.advance_width)
-                            * parser.scale(font_size);
+                        let scale = Self::scale_for(scale_cache, &parser, font_id, font_size);
+                        let advance =
+                            f32::from(parser.horizontal_metrics(ligature)?.advance_width) * scale;
                         let out = out.get_or_insert_with(|| items[..index + pos].to_vec());
                         out.push(GlyphItem {
                             id: ligature,
                             font_id,
                             character: items[index + pos].character,
                             byte_index: items[index + pos].byte_index,
+                            byte_end: items[index + pos + consumed - 1].byte_end,
                             advance,
                         });
                         pos += consumed;
@@ -812,6 +900,8 @@ impl TextLayout {
         max_width: Option<f32>,
         letter_spacing: f32,
         first_baseline: f32,
+        script_runs: &[ScriptRun],
+        scale_cache: &[(FontId, f32)],
     ) -> Result<(), LayoutError> {
         if config.wrap != TextWrap::Word {
             for &item in items {
@@ -825,6 +915,8 @@ impl TextLayout {
                     max_width,
                     letter_spacing,
                     first_baseline,
+                    script_runs,
+                    scale_cache,
                 )?;
             }
 
@@ -859,6 +951,8 @@ impl TextLayout {
                         max_width,
                         letter_spacing,
                         first_baseline,
+                        script_runs,
+                        scale_cache,
                     )?;
                 }
 
@@ -886,6 +980,8 @@ impl TextLayout {
                         max_width,
                         letter_spacing,
                         first_baseline,
+                        script_runs,
+                        scale_cache,
                     )?;
                     seg_start = i;
                 }
@@ -900,6 +996,8 @@ impl TextLayout {
                 max_width,
                 letter_spacing,
                 first_baseline,
+                script_runs,
+                scale_cache,
             )?;
         }
 
@@ -920,6 +1018,8 @@ impl TextLayout {
         max_width: Option<f32>,
         letter_spacing: f32,
         first_baseline: f32,
+        script_runs: &[ScriptRun],
+        scale_cache: &[(FontId, f32)],
     ) -> Result<(), LayoutError> {
         // Width of the segment before adding it.
         let mut width = current.width;
@@ -939,7 +1039,15 @@ impl TextLayout {
         }
 
         if max_width.is_some_and(|max| width > max) && !current.is_empty() {
-            Self::finish_line(current, result, config, max_width, first_baseline)?;
+            Self::finish_line(
+                current,
+                result,
+                config,
+                max_width,
+                first_baseline,
+                script_runs,
+                scale_cache,
+            )?;
         }
 
         for &item in segment {
@@ -953,6 +1061,8 @@ impl TextLayout {
                 max_width,
                 letter_spacing,
                 first_baseline,
+                script_runs,
+                scale_cache,
             )?;
         }
         Ok(())
@@ -1011,6 +1121,8 @@ impl TextLayout {
         max_width: Option<f32>,
         letter_spacing: f32,
         first_baseline: f32,
+        script_runs: &[ScriptRun],
+        scale_cache: &[(FontId, f32)],
     ) -> Result<(), LayoutError> {
         let mut spacing = Self::spacing(
             lookup,
@@ -1029,7 +1141,15 @@ impl TextLayout {
             && !Self::is_closing_punctuation(item.character)
             && max_width.is_some_and(|max| projected_width > max)
         {
-            Self::finish_line(current, result, config, max_width, first_baseline)?;
+            Self::finish_line(
+                current,
+                result,
+                config,
+                max_width,
+                first_baseline,
+                script_runs,
+                scale_cache,
+            )?;
 
             spacing = 0.0;
         }
@@ -1060,6 +1180,8 @@ impl TextLayout {
         config: &LayoutConfig,
         max_width: Option<f32>,
         first_baseline: f32,
+        script_runs: &[ScriptRun],
+        scale_cache: &[(FontId, f32)],
     ) -> Result<(), LayoutError> {
         let mut builder = std::mem::take(current);
 
@@ -1096,6 +1218,47 @@ impl TextLayout {
 
         let baseline = first_baseline + result.lines.len() as f32 * result.line_height;
 
+        // KTE.2: derive glyph runs over the final (trimmed)
+        // line items: consecutive glyphs sharing font and
+        // resolved script. Byte ranges use item spans, so
+        // ligatures cover their full consumed source span.
+        let mut runs: Vec<GlyphRun> = Vec::new();
+        let mut run_cursor = 0usize;
+        for (idx, item) in builder.items.iter().enumerate() {
+            while run_cursor + 1 < script_runs.len()
+                && item.byte_index >= script_runs[run_cursor + 1].byte_range.start
+            {
+                run_cursor += 1;
+            }
+            let script = script_runs
+                .get(run_cursor)
+                .filter(|r| item.byte_index < r.byte_range.end)
+                .map(|r| r.script)
+                .unwrap_or_else(|| super::unicode_props::script(item.character));
+            let extend = match runs.last() {
+                Some(last) => last.font_id == item.font_id && last.script == script,
+                None => false,
+            };
+            if extend {
+                let last = runs.last_mut().expect("run exists");
+                last.glyph_range.end = idx + 1;
+                last.byte_range.end = item.byte_end;
+            } else {
+                let scale = scale_cache
+                    .iter()
+                    .find(|(id, _)| *id == item.font_id)
+                    .map(|&(_, scale)| scale)
+                    .unwrap_or(0.0);
+                runs.push(GlyphRun {
+                    byte_range: item.byte_index..item.byte_end,
+                    glyph_range: idx..idx + 1,
+                    font_id: item.font_id,
+                    script,
+                    scale,
+                });
+            }
+        }
+
         let mut glyphs = Vec::with_capacity(builder.items.len());
 
         for (item, x) in builder.items.into_iter().zip(builder.positions) {
@@ -1120,6 +1283,7 @@ impl TextLayout {
 
         result.lines.push(TextLine {
             glyphs,
+            runs,
             width,
             height: result.line_height,
             baseline,
@@ -1336,6 +1500,106 @@ mod tests {
         assert_ne!(adjustment, 0, "fixture needs a nonzero Roboto kern pair");
         let pixels = crate::typography::Kerning::pixels(&fallback, a, v, 20.0).unwrap();
         assert!(close(pixels, adjustment as f32 * (20.0 / 1000.0)));
+    }
+
+    #[test]
+    fn glyph_runs_partition_mixed_font_line() {
+        // KTE.2: runs split by (font, resolved script) and
+        // cover every glyph exactly once, in logical order.
+        let primary_bytes = synthetic_primary();
+        let primary_font = Font::new(FontFamily::Roboto, primary_bytes.as_slice());
+        let primary = FontParser::parse(&primary_font).unwrap();
+        let fb_bytes = roboto_with_upm(1000);
+        let fb_font = Font::new(FontFamily::Roboto, fb_bytes.as_slice());
+        let fallback = FontParser::parse(&fb_font).unwrap();
+        let result = TextLayout::layout_with_fonts(
+            &[(FontId(1), &primary), (FontId(2), &fallback)],
+            "A\u{3A9}fi",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let line = &result.lines[0];
+        assert_eq!(line.runs.len(), 3);
+        let (r0, r1, r2) = (&line.runs[0], &line.runs[1], &line.runs[2]);
+        assert_eq!(r0.font_id, FontId(1));
+        assert_eq!(r0.script.name(), "Latin");
+        assert_eq!(r0.byte_range, 0..1);
+        assert_eq!(r0.glyph_range, 0..1);
+        assert!(close(r0.scale, 20.0 / 2048.0));
+        assert_eq!(r1.font_id, FontId(2));
+        assert_eq!(r1.script.name(), "Greek");
+        assert_eq!(r1.byte_range, 1..3);
+        assert_eq!(r1.glyph_range, 1..2);
+        assert!(close(r1.scale, 20.0 / 1000.0));
+        // 'fi' ligature lives in the fallback font (Latin script).
+        assert_eq!(r2.font_id, FontId(2));
+        assert_eq!(r2.script.name(), "Latin");
+        assert_eq!(r2.byte_range, 3..5);
+        assert_eq!(r2.glyph_range, 2..3);
+        // Coverage: glyph ranges tile the line exactly.
+        let covered: Vec<usize> = line
+            .runs
+            .iter()
+            .flat_map(|r| r.glyph_range.clone())
+            .collect();
+        assert_eq!(covered, (0..line.glyphs.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn glyph_runs_cover_wrapped_lines() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let config = LayoutConfig {
+            max_width: Some(60.0),
+            ..LayoutConfig::default()
+        };
+        let result =
+            TextLayout::layout(&parser, "hello world again", &TextStyle::new(16.0), &config)
+                .unwrap();
+        assert!(result.lines.len() > 1);
+        for line in &result.lines {
+            let covered: Vec<usize> = line
+                .runs
+                .iter()
+                .flat_map(|r| r.glyph_range.clone())
+                .collect();
+            assert_eq!(covered, (0..line.glyphs.len()).collect::<Vec<_>>());
+            for run in &line.runs {
+                assert!(run.byte_range.start < run.byte_range.end || line.glyphs.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn combining_cluster_forms_one_run() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let result = TextLayout::layout(
+            &parser,
+            "e\u{301}",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let line = &result.lines[0];
+        assert_eq!(line.runs.len(), 1);
+        assert_eq!(line.runs[0].byte_range, 0..3);
+        assert_eq!(line.runs[0].glyph_range, 0..line.glyphs.len());
+    }
+
+    #[test]
+    #[ignore = "measurement harness: run --release --ignored --nocapture"]
+    fn run_struct_sizes() {
+        eprintln!(
+            "SIZES GlyphRun={} align={} PositionedGlyph={} align={} TextLine={} LayoutResult={}",
+            std::mem::size_of::<GlyphRun>(),
+            std::mem::align_of::<GlyphRun>(),
+            std::mem::size_of::<PositionedGlyph>(),
+            std::mem::align_of::<PositionedGlyph>(),
+            std::mem::size_of::<TextLine>(),
+            std::mem::size_of::<LayoutResult>(),
+        );
     }
 
     #[test]
