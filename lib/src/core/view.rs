@@ -2197,7 +2197,10 @@ mod pack_len_tests {
         assert_eq!(unpack_len(pack_len(Some(12345))), Some(12345));
         // Absurd sizes saturate below the sentinel instead of
         // aliasing None.
-        assert_eq!(unpack_len(pack_len(Some(usize::MAX))), Some((u32::MAX - 1) as usize));
+        assert_eq!(
+            unpack_len(pack_len(Some(usize::MAX))),
+            Some((u32::MAX - 1) as usize)
+        );
         assert_eq!(pack_len(Some(usize::MAX)), u32::MAX - 1);
         assert_ne!(pack_len(Some(usize::MAX)), BOX_LEN_NONE);
     }
