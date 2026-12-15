@@ -122,7 +122,13 @@ restore still materializes skeletons (`layout_cache.rs`
 detached-skeleton accounting). No bottleneck is claimed;
 measure restore cost per hit before proposing changes.
 
-### P7. Typography capability gaps (not perf)
+### P7. Typography capability gaps (not perf) — DESIGNED in KPA-II.3
+Full inventory, bidi/itemization/GSUB-GPOS/Arabic/Indic
+design, glyph-run evolution, font-format and color-glyph
+requirements, security and conformance strategy:
+`typography-architecture.md`. Baseline measured (warm layout
+µs-scale; CJK/Arabic on embedded-only frames render as
+`.notdef` = unsupported, explicitly not a shaping result).
 GSUB ligature subset only (no GPOS positioning/marks), no
 bidi/RTL, no Arabic/Indic shaping, no color glyphs, glyf-only
 fonts. These are missing capabilities with their own

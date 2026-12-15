@@ -1799,6 +1799,18 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.3 (completed, architecture/design): typography
+inventory classified per capability, Unicode 15.0.0 data
+provenance, bidi/itemization/glyph-run designs, GSUB/GPOS
+extension table by lookup type, separate Arabic and Indic
+requirements, font-format (TTC/CFF/variable) and color-glyph
+architectures, security + conformance strategies, baseline
+measurements, and a dependency-ordered KTE.1–KTE.10
+sequence (data → itemization → shaping engine → bidi →
+Arabic → Indic → line-breaking/editing → formats → color →
+acceptance). See `typography-architecture.md`. No production
+typography implementation in this increment.
+
 KPA-II.2 (completed, evidence-only — no production change
 justified): layout-cache restoration measured (hit layout
 @10k wide 3.12 ms: streamed hash ≈12 %, rest necessary

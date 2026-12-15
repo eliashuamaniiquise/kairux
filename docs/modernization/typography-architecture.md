@@ -1,0 +1,361 @@
+# Typography Architecture & International Capability Program (KPA-II.3)
+
+Architecture and design increment: no production typography
+implementation changes. Classifications: **Implemented +
+validated**, **Partial**, **Implemented, insufficiently
+validated**, **Missing**, **Deferred**. Partial support never
+implies specification conformance.
+
+## 1. Capability inventory
+
+| Capability | Class | Evidence |
+|---|---|---|
+| SFNT parsing (TrueType `glyf` only; version `0x00010000` required) | Implemented + validated | `parser.rs` requires head/maxp/hhea/cmap/loca/glyf/hmtx; `OTTO`/TTC rejected at the version check |
+| cmap (formats used by embedded/system faces) | Implemented + validated | `parser.rs` cmap subtables |
+| Glyph outlines (quadratic `glyf`) | Implemented + validated | rasterizer + golden/visual suites |
+| Font discovery (system dirs) | Implemented + validated | `manager.rs`, 256-face cap, per-face byte budget |
+| Embedded faces | Implemented | Roboto family under `lib/assets/fonts/` |
+| Cross-font fallback + `.notdef` | Implemented + validated | ordered chain in `layout.rs` (`FontLookup`) |
+| Grapheme segmentation (UAX #29) | Implemented + validated | Unicode 15.0.0 tables (`unicode_tables.rs`), grapheme tests |
+| Line breaking | Partial | whitespace/word-oriented breaking in `layout.rs`; UAX #14 subset only (TYP-05) |
+| Kerning | Partial | GPOS `kern` PairPos (types 2 + extension 9) formats 1–2 with value-format filtering; legacy `kern` format 0 fallback (`kerning.rs`) |
+| GSUB shaping | Partial | `liga` feature, lookup type 4 format 1 only (`shaping.rs`) |
+| GPOS positioning beyond kern | Missing | no mark/cursive/contextual positioning |
+| Bidi / RTL | Missing (by design, TYP-06) | no bidi property tables or reordering anywhere |
+| Arabic joining/shaping | Missing | no joining-property data, no contextual forms |
+| Indic shaping | Missing | no syllable analysis or reordering |
+| Script itemization | Missing | fallback resolves per codepoint, not per script run |
+| Combining-mark positioning | Missing | marks render as spacing glyphs via fallback |
+| Color glyphs (COLR/CBDT/SVG) | Missing | monochrome coverage only |
+| CFF/CFF2 outlines | Missing (rejected at parse) | version gate above |
+| Font collections (TTC) | Missing (rejected at parse) | same |
+| Variable fonts | Missing | variable Roboto file ships but is parsed as static defaults |
+| Glyph cache | Implemented + validated | slab LRU, `(font, glyph, size, quality, subpixel, hinting)` key |
+| CPU/GPU glyph rendering | Implemented + validated | GPU atlas + CPU rasterizer; strict GPU suite green |
+| Text editing/caret (LTR) | Implemented + validated | `editing/geometry.rs` from `LayoutResult` glyph byte indices |
+| Malformed-font robustness | Partial | bounds-checked `Reader` everywhere; dedicated malformed corpus pending (TYP-15) |
+
+## 2. Ownership and data flow
+
+```
+Font bytes ──► FontManager (discovery, budgets)
+             └─► ParsedFont (Arc<[u8]> + Arc<tables> + metrics
+                  + kern cache + ligature OnceLock)
+Text (&str, logical, authoritative in editing controller)
+  └─► TextLayout::layout_resolved
+        grapheme segmentation (unicode.rs)
+        per-codepoint fallback resolution (FontLookup chain)
+        glyph run assembly (PositionedGlyph per glyph)
+        ligature collapse (GSUB liga, longest match)
+        kern adjustment (GPOS pair / kern table, cached per font)
+        line breaking + alignment
+      └─► LayoutResult { lines: [TextLine { glyphs, width, ... }] }
+            ├─► DisplayList (CPU rasterizer consumes glyph ids)
+            ├─► Vulkan atlas upload (same glyph cache key)
+            └─► editing/geometry (caret/hit-test from byte_index + x)
+```
+
+Findings:
+
+- `ParsedFont` sharing is sound: one `Arc<[u8]>` per face,
+  tables map shared, per-font caches (`kern_cache`,
+  ligature `OnceLock`) avoid rescans (TYP-03 fix preserved).
+- `PositionedGlyph` carries `character: char` (single scalar)
+  plus `byte_index`. A ligature glyph therefore reports only
+  its first scalar — adequate for LTR caret math today,
+  insufficient for cluster-accurate shaping output (§6).
+- Layout-cache `text_positions` are `Arc<[(usize, f32, f32)]>`
+  shared between cache and result (no copy on restore) ✓.
+- Fallback resolution is per codepoint with a resolution
+  cache keyed by char; shaping-relevant neighbors (marks,
+  joining letters) can land in different fonts — the main
+  structural blocker for complex shaping (§4).
+- No second pipeline exists; both backends consume the same
+  `LayoutResult` glyphs. Any shaping evolution must keep
+  that single output contract.
+
+## 3. Unicode version and data provenance
+
+Current data: **Unicode 15.0.0**, generated tables for
+GraphemeBreakProperty + emoji-data merged into sorted
+non-overlapping ranges (`unicode_tables.rs` header records
+provenance, regeneration rule, and license). No bidi,
+script, joining, or line-break property tables exist.
+
+Required additional official data (same generation
+discipline: pinned version, recorded source files, sorted
+range tables, tests regenerated together):
+
+- `DerivedBidiClass.txt`, `UnicodeData.txt` (bidi types,
+  mirrored glyphs), `DerivedJoiningType.txt` +
+  `ArabicShaping.txt` (joining types/groups),
+  `Scripts.txt` + `ScriptExtensions.txt` (itemization),
+  `LineBreak.txt` (UAX #14), `EastAsianWidth.txt` (display
+  widths), `IndicSyllabicCategory.txt` +
+  `IndicPositionalCategory.txt` + `IndicConjunctBreak.txt`
+  (later, Indic increment).
+
+Version policy: one pinned Unicode version across all tables
+per release; upgrades are atomic (data + segmentation/
+conformance tests together), never mixed silently. Current
+target for the KTE program: stay on 15.0.0 until the bidi
+increment lands, then evaluate a single jump.
+
+## 4. Itemization + glyph-run evolution (prerequisite design)
+
+New pipeline stages inserted between segmentation and glyph
+assembly, reusing existing structures:
+
+1. **Paragraph split** (bidi base direction per paragraph).
+2. **Script/directional itemization**: maximal runs of
+   constant script (Scripts.txt; Common resolved via
+   ScriptExtensions/context, Inherited attached to the
+   preceding run) *and* constant bidi level after UBA
+   resolution. Runs never split grapheme clusters; a
+   shaping cluster (base + marks) stays in one run.
+3. **Font resolution per run** against the existing
+   fallback chain (replacing per-codepoint resolution
+   inside a run; per-codepoint fallback remains only as
+   intra-run rescue for missing glyphs, preserving today's
+   `.notdef` policy).
+4. **Shaping per run** (§5–§6), producing glyphs with
+   cluster mapping.
+5. **Line breaking on logical order**, then **visual
+   reordering per line** (UBA L2) for display; logical
+   storage/order is never mutated.
+
+`PositionedGlyph` evolution (smallest coherent change):
+replace the single-`char` projection with an explicit
+cluster range `(byte_start, byte_end)` into the logical
+text (ligatures and reordered clusters map many-to-one
+cleanly), and add `x_offset/y_offset` (GPOS positioning is
+not always representable as advance/x alone) plus the
+resolved bidi `level` for caret affinity. `font_id`,
+advances and subpixel position stay. Both backends already
+consume `id + font_id + position`, so CPU/GPU rendering
+needs no new shaping output path.
+
+## 5. Bidi and RTL design (UBA)
+
+Implement UAX #9 in stages over the logical string:
+P1–P3 paragraph direction (first strong character or
+explicit embedding), X1–X10 explicit levels/isolates
+(incl. LRE/RLE/LRO/RLO/LRI/RLI/FSI/PDI handling),
+W1–W7 weak types, N1–N2 neutrals, I1–I2 implicit levels,
+L1 line resets, L2 visual reordering, L3/L4 mirroring.
+Resolved levels annotate runs (§4); line breaking operates
+on logical text with level-aware break opportunities
+(no break inside isolates/level runs beyond UAX #14 rules);
+visual order is computed per line at composition.
+Caret affinity: at a level boundary the same logical
+offset has two visual positions (upstream/downstream
+affinity) — the editing geometry must carry affinity, and
+hit-testing must invert visual→logical through the same
+level runs. Reversing strings is explicitly rejected;
+the editing controller keeps logical `String` storage.
+Conformance: `BidiTest.txt` / `BidiCharacterTest.txt`
+(§11).
+
+## 6. OpenType shaping engine design
+
+Current state, precisely: GSUB lookups of type 4
+(ligature substitution) format 1 under feature `liga`;
+GPOS PairPos (type 2, formats 1–2; extension type 9
+unwrapped) under feature `kern`, plus legacy `kern` table
+format 0. Everything else is absent.
+
+Extension design (one lookup-application engine behind the
+existing checked `Reader`, reusing coverage/classdef
+parsing shared with kerning):
+
+| Lookup | Current | Required work |
+|---|---|---|
+| GSUB 1 Single | absent | format 1/2 mapping |
+| GSUB 2 Multiple | absent | 1→n expansion with cluster propagation + output caps |
+| GSUB 4 Ligature | fmt 1 only | formats via selected features beyond `liga` (locl, rlig, calt ordering per script) |
+| GSUB 5 Contextual | absent | rule application with backtrack/input/lookahead |
+| GSUB 6 Chained | absent | as 5 + nested lookup application, cycle/depth caps |
+| GPOS 1 SinglePos | absent | format 1/2 value application |
+| GPOS 2 PairPos | implemented | keep; add contextual application in engine |
+| GPOS 4 MarkBase | absent | mark attachment classes from GDEF |
+| GPOS 5 MarkLig | absent | ligature component attachment |
+| GPOS 6 MarkMark | absent | as 4/5 |
+| GPOS 8 ChainCtx | absent | as GSUB 5/6 |
+| GDEF | absent | glyph class defs (marks, ligatures, bases, components) required by 4–8 |
+
+Feature/script/language selection: script system
+(`DFLT`/real scripts) → language system → feature list per
+run, driven by itemization (§4), with required features
+(`locl`, `rlig`, `ccmp`, script-mandated sets) always on.
+Lookup flags (ignoreMarks/base/ligatures, mark-attachment
+type) must be honored exactly; the current kern code
+already demonstrates the flag-checking pattern.
+
+Arabic (own increment): joining-type-driven contextual
+substitution (`init/medi/fina/isol` via `ccmp`/`locl`
+lookups in practice), transparent marks (joining-transparent
+skip rules), mandatory ligatures (`liga` on by default for
+Arabic), mark positioning over shaped clusters, RTL runs
+feeding §5 levels. Indic (own increment): syllable
+analysis (orthographic syllables), pre-base reordering
+(`rphf`), conjunct formation (`blwf`/`half`/`pstf`/`abvf`
+family), split matras (`split`), reordering (`pref`
+positioning) — GSUB support alone is explicitly not
+sufficient for either script.
+
+## 7. Paragraph layout and editing contracts
+
+- **Logical indices authoritative**: editing controller
+  already stores logical `String` + grapheme-aware movement
+  (UAX #29); selection/caret stay logical byte offsets.
+- **Caret affinity** (§5) is the one new concept editing
+  geometry must learn: `cursor_x`/`hit_test` in
+  `editing/geometry.rs` currently map byte offset ↔ x
+  monotonically; with levels they must consult the line's
+  level runs and affinity.
+- **Hit testing** inverts visual order through the same
+  runs; **selection rectangles** may be discontiguous in
+  bidi text (visual rects per level run, unioned by the
+  painter as multiple rects).
+- **IME composing ranges** are logical byte ranges in the
+  controller — compatible unchanged; preedit *display*
+  follows the same shaping/levels path.
+- **UTF-16 conversion** for platform APIs already exists
+  (`editing/unicode.rs`); bidi must not change its contract.
+- Alignment: `TextAlign` gains logical Start/End semantics
+  under RTL once levels exist (Start = right in RTL
+  paragraphs); currently LTR-only.
+
+## 8. Font format expansion requirements
+
+Parser today accepts only version `0x00010000` with
+`glyf` outlines. Separate, individually testable additions:
+
+- **Collections (TTC/OTC)**: index selection at parse
+  (`FontParser::parse` takes a face index; collection
+  header validation, per-face table bounds). Discovery
+  must enumerate faces inside collections (several system
+  CJK fonts ship as `.ttc`).
+- **CFF/CFF2**: CharStrings interpreter behind the existing
+  glyph-outline API (same `GlyphId → outline` boundary),
+  charset/fdselect parsing, bounds-checked anywhere the
+  interpreter reads. This also unlocks `OTTO` sfnt version.
+- **Variable fonts**: `fvar` axes + `gvar` deltas +
+  variation metrics (`HVAR`/`MVAR`); glyph-cache identity
+  must include normalized axis coordinates
+  (`GlyphKey` extension), and layout cache keys inherit
+  the variation state through font generation.
+
+## 9. Color glyph architecture
+
+Formats in preference order: COLR v0 (+CPAL) layered
+outlines first (rendered through existing path fills into
+the glyph cache as layered coverage, cache key gains a
+color-format discriminator), then CBDT/CBLC bitmap strikes
+(cached as image glyphs through the existing image path),
+SVG (`SVG` table) deferred — not required for initial
+emoji. Monochrome outline remains the fallback when a face
+offers both. Memory: color entries count against the same
+glyph-cache byte budget; CPU and Vulkan consume the same
+layered coverage (GPU uploads the composited bitmap).
+
+## 10. Baseline measurements (this increment)
+
+Fixture `measure_typography_baseline` (release, Ryzen
+5 7520U, 480×800 CPU Frame, embedded Roboto):
+
+| Workload | Cold total | Cold layout | Warm layout med | Glyph hits/misses |
+|---|---|---|---|---|
+| Latin ASCII ×50 lines | 4.25 ms | 99.5 µs | 9.1 µs | 6507 / 48 |
+| Latin accents ×50 | 4.13 ms | 99.2 µs | 9.4 µs | 7818 / 46 |
+| Combining marks ×50 | 2.76 ms | 68.2 µs | 9.0 µs | 4973 / 35 |
+| Multiline paragraph | 4.87 ms | 339 µs | 2.4 µs | 17981 / 149 |
+| CJK (system font absent in Frame) | 0.90 ms | 37.2 µs | 4.8 µs | 1733 / 5 — `.notdef` rendering, **unsupported** |
+| Arabic (same) | 1.01 ms | 50.4 µs | 4.7 µs | 2308 / 6 — **unsupported, not a shaping result** |
+
+Font discovery: 256 faces in 5.83 ms on this machine
+(budget-capped). Warm layout medians are tiny because the
+layout cache hits after first measure; cold layout is
+dominated by first-time shaping/measurement, glyph raster
+by cache misses on first frame only.
+
+## 11. Security requirements (present + future)
+
+Present: checked `Reader` on every table read (no unchecked
+indexing in parser/shaping/kerning), `MAX_FONT_BYTES`
+per-face budget, discovery caps (256 faces + aggregate
+bytes), glyph-cache byte budget with eviction, layout-cache
+entry cap. Required before enabling new shaping surface:
+per-font lookup expansion caps (total substituted glyphs
+per run, nested-lookup depth, ligature lengths), CFF
+charstring stack/depth limits, collection face-count and
+total-size limits, variation-coordinate count limits, and
+the malformed-font corpus (TYP-15) extended per new parser
+(`GSUB`/`GPOS`/`CFF`/`COLR` fuzz fixtures kept in-tree as
+synthetic byte fixtures, following the existing parser
+probe pattern).
+
+## 12. Conformance strategy
+
+Dependency-free, in-tree only: official Unicode test files
+(bidi, grapheme, line-break) parsed by test code at
+runtime from committed fixtures with recorded version;
+synthetic minimal fonts (builder pattern already in
+`parser.rs` tests) for GSUB/GPOS lookup fixtures and
+malformed inputs — no reliance on system-installed fonts
+for correctness gates. Script shaping samples use fonts
+with verifiable redistribution terms, pinned by hash.
+Golden PPM frames cover representative script samples once
+shaping exists; CPU/GPU consistency via the existing
+strict-GPU suite; caret/selection via `editing` geometry
+tests. Goldens are never auto-regenerated to hide diffs.
+
+## 13. Proposed KTE sequence (dependencies reconciled)
+
+1. **KTE.1 Unicode data foundation**: pinned-version
+   bidi/script/joining/line-break tables + generation
+   discipline (no behavior change).
+2. **KTE.2 Itemization + glyph-run evolution**: script/
+   directional runs, cluster ranges, offsets (§4).
+3. **KTE.3 GSUB/GPOS engine**: single/multiple/contextual/
+   chained + mark/cursive positioning (§6), fixture fonts.
+4. **KTE.4 Bidi algorithm + visual ordering** (§5) with
+   `BidiTest` conformance.
+5. **KTE.5 Arabic shaping + marks** (needs 2–4).
+6. **KTE.6 Indic shaping** (needs 2–3; syllable analysis).
+7. **KTE.7 UAX #14 line breaking + international editing**
+   (affinity, hit-test inversion, alignment semantics).
+8. **KTE.8 Font collections + CFF/CFF2 + variable fonts**
+   (§8), independent of shaping order after parser work.
+9. **KTE.9 Color glyphs** (§9) (COLR first).
+10. **KTE.10 Performance/cache integration + conformance
+    acceptance**: budgets, benchmarks per workload §10,
+    full official test pass.
+
+Reordering vs the provisional list: itemization/data move
+before bidi (bidi levels need runs), GSUB/GPOS engine
+before Arabic/Indic (both consume it), collections/CFF
+floats independent of script work.
+
+## 14. Capability acceptance criteria (measurable)
+
+| Capability | Acceptance |
+|---|---|
+| Parsing | Malformed corpus: zero panics, all errors typed; format gates explicit |
+| Grapheme/UAX#29 | Official `GraphemeBreakTest` 100 % at pinned version |
+| Line breaking | Official `LineBreakTest` pass rate reported; target 100 % for classes in scope |
+| Bidi | `BidiTest`/`BidiCharacterTest` 100 % at pinned version; visual-order golden frames |
+| Shaping (per script) | Fixture-font golden frames pixel-stable; cluster mapping unit-tested (marks never split) |
+| Rendering | CPU golden + GPU strict consistency for script samples |
+| Editing | Caret/selection/hit-test tests across levels and affinities; grapheme deletion in RTL contexts |
+| Performance | §10 workloads re-measured per increment; warm layout budgets held; glyph-cache hit rates reported |
+| Security | Fuzz/malformed corpus green; expansion caps proven by fixture |
+| IME/native | Preedit display through same shaping path (platform work stays M10) |
+
+## 15. Preservation
+
+KPA-II.1 fingerprints, KPA-II.2 layout retention decision,
+R06.2 fast path, glyph-cache budgets, inspectors/profiler,
+golden/checksum gates and strict-GPU mode are unchanged by
+this design increment. No production typography code was
+modified.
