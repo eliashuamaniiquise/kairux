@@ -1799,6 +1799,17 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KMF.5 (completed): MAT-08 mixed-font metric defect fixed
+— advances and ligatures now scale with the owning
+font's unitsPerEm; deterministic UPM fixtures (2048
+synthetic primary + 1000 Roboto fallback) pin fallback
+and ligature advances; primary line-metric policy kept;
+Typography Lab gained a Font Metrics demonstration.
+KMF.0's emoji fixture premise corrected in the audit
+record (emoji resolved to primary .notdef; defect
+confirmed by the synthetic fixture). KTE.2 design
+proposal recorded; not implemented.
+
 KMF.0 (completed, research only): mathematical audit
 MAT-01..14 reproduced through real code paths (confirmed
 defects: vector overflow/underflow, affine inverse

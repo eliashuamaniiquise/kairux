@@ -465,3 +465,44 @@ space/hyphen wrapping, GSUB liga + kern).
   property correctness is pinned by spot checks derived
   from the official files plus structural invariants
   (full 0..=10FFFF coverage) and generator cross-checks.
+
+## KTE.2 readiness (design proposal, not implemented)
+
+Prerequisite KMF.5 is complete: every glyph advance now
+scales with its owning font, so runs can be formed
+without inheriting metric errors.
+
+Proposed KTE.2 scope (script itemization + font runs):
+
+- **Itemization input**: grapheme clusters (existing)
+  classified with KTE.1 data: `Script` first, then
+  `Script_Extensions` resolution for Common/Inherited
+  (contextual: inherit surrounding script, Common stays
+  neutral), producing monotonic script runs in logical
+  order. Script is *not* direction: Hebrew/Arabic
+  scripts are RTL-leaning, but direction/levels are
+  UAX #9 output (later increment), never derived from
+  script alone.
+- **Run identity**: (font resolution per run via the
+  existing FontManager fallback chain, language tag when
+  the platform provides one — currently best-effort
+  empty, cluster byte-range span, script). Runs are
+  formed *before* shaping; glyph items keep today's
+  `GlyphItem`/cluster mapping.
+- **Shaping input per run**: same-font GSUB/GPOS only
+  (existing contract), per-font scale (KMF.5), logical
+  order preserved; glyph offsets remain zero until
+  GPOS positioning is wired per run.
+- **Editing/caret**: caret positions derive from run
+  glyph x/advances (logical order mapping stays
+  byte-based; visual reordering arrives with bidi).
+- **Fallback policy**: unresolved/Common runs use the
+  primary font chain exactly as today; no new shaping
+  features (no joining, no Indic reordering, no bidi
+  levels) in KTE.2 — those are KTE.4/KTE.5/KTE.6.
+
+Acceptance sketch: itemization unit tests over mixed
+samples (Latin+Common digits, Inherited combining
+marks, Hebrew/Arabic/Devanagari spans), run-boundary
+stability under cache reuse, existing layout suites
+unchanged for single-script text.

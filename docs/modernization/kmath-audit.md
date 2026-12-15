@@ -452,3 +452,35 @@ the probe fixture becomes its regression test. Follow
 with the one-line-class fixes: MAT-11 identity guard for
 σ²-underflow, MAT-03 Option bounds, MAT-01 hypot,
 MAT-10 overdamped branch, MAT-09 modular PingPong.
+
+## KMF.5 correction record (MAT-08 fixed)
+
+Implemented in `typography/layout.rs`: glyph advances and
+ligature advances now convert design units with the
+**owning font's** `unitsPerEm` (`parser.scale(font_size)`
+inside `push_glyph_item` and the ligature branch of
+`apply_ligatures`), replacing the single primary-font
+scale. Kerning already scaled per defining font
+(`Kerning::pixels`) and is now pinned by test. Vertical
+metrics (ascender/descender/line gap/line height) remain
+primary-font by policy; fallback ink overflow is a
+documented KTE.7 topic.
+
+Evidence correction to the KMF.0 fixture: its emoji probe
+resolved to the *primary* .notdef in both resolution
+paths (identical Roboto cmaps), so the observed
+8.867px was primary-correct; the defect itself was
+confirmed by code inspection then and is now confirmed
+by deterministic fixtures: synthetic primary (UPM 2048,
+maps only 'A') + Roboto patched to UPM 1000. Omega from
+fallback: 13.301px (old formula) → 27.240px (owner
+scale). Fallback 'fi' ligature: 11.084 → 22.700.
+Permanent regression tests:
+`fallback_advance_uses_owner_units_per_em`,
+`fallback_ligature_advance_uses_owner_units_per_em`,
+`primary_line_metrics_policy_preserved`,
+`kerning_pixels_use_owner_scale` (verified to fail with
+the old formula). Primary-only advances are bit-identical
+before/after; layout timing unchanged within noise
+(2000-layout samples: primary-only 25.6→26.9ms,
+mixed 26.0→26.7ms, same workload).
