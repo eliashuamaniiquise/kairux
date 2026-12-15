@@ -244,16 +244,9 @@ impl LayoutResult {
     }
 }
 
-/// Glifo preparado para la composición.
-#[derive(Debug, Clone, Copy)]
-struct GlyphItem {
-    id: GlyphId,
-    font_id: FontId,
-    character: char,
-    byte_index: usize,
-    byte_end: usize,
-    advance: f32,
-}
+/// GlyphItem lives in `gsub` (KTE.3B single shaping stream).
+use super::gsub::{ExecState, GlyphItem, apply_program};
+use super::opentype::{ExecutionBudget, GdefTable, script_tag_for};
 
 /// Estado temporal de una línea.
 #[derive(Debug, Default)]
@@ -530,6 +523,8 @@ impl TextLayout {
         // aligned) + per-font scale cache for this call.
         let script_runs = itemize_scripts_with_bounds(text, &grapheme_bounds);
         let mut scale_cache: Vec<(FontId, f32)> = Vec::new();
+        // KTE.3B: paragraph-scoped GSUB execution budget.
+        let mut exec_state = ExecState::new(ExecutionBudget::default(), 0);
 
         // Shaping sweep by grapheme cluster (KPA-04B): the
         // first character resolves through the full ordered
@@ -546,6 +541,14 @@ impl TextLayout {
             cluster_index += 1;
             let cluster = &text[start..end];
             if cluster == "\n" || cluster == "\r" || cluster == "\r\n" {
+                Self::apply_gsub(
+                    lookup,
+                    &mut paragraph,
+                    &script_runs,
+                    font_size,
+                    &mut scale_cache,
+                    &mut exec_state,
+                );
                 Self::apply_ligatures(
                     lookup,
                     &mut paragraph,
@@ -651,6 +654,14 @@ impl TextLayout {
             }
         }
 
+        Self::apply_gsub(
+            lookup,
+            &mut paragraph,
+            &script_runs,
+            font_size,
+            &mut scale_cache,
+            &mut exec_state,
+        );
         Self::apply_ligatures(
             lookup,
             &mut paragraph,
@@ -740,6 +751,7 @@ impl TextLayout {
                 byte_index,
                 byte_end,
                 advance,
+                components: 0,
             });
         }
         Ok(())
@@ -778,6 +790,63 @@ impl TextLayout {
     /// collapsed item keeps the first character's byte index
     /// and character, so cursor/selection geometry stays exact;
     /// the following item starts after the consumed chars.
+    /// Generalized GSUB execution over the paragraph's
+    /// (font, script) shaping ranges (KTE.3B). Legacy
+    /// ligature sweep runs after this until 3B.3 folds it in.
+    #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
+    fn apply_gsub(
+        lookup: &mut FontLookup<'_>,
+        paragraph: &mut Vec<GlyphItem>,
+        script_runs: &[ScriptRun],
+        font_size: f32,
+        scale_cache: &mut Vec<(FontId, f32)>,
+        state: &mut ExecState,
+    ) {
+        state.output_glyphs = paragraph.len();
+        // Snapshot (font, script) runs over the paragraph.
+        let mut runs: Vec<(usize, usize, FontId, super::unicode_props::ScriptId)> = Vec::new();
+        for (idx, item) in paragraph.iter().enumerate() {
+            let script = script_at(script_runs, item.byte_index)
+                .unwrap_or_else(|| super::unicode_props::script(item.character));
+            match runs.last_mut() {
+                Some(last) if last.2 == item.font_id && last.3 == script => {
+                    last.1 = idx + 1;
+                }
+                _ => runs.push((idx, idx + 1, item.font_id, script)),
+            }
+        }
+        let mut shift: i64 = 0;
+        for (start, end, font_id, script) in runs {
+            let lo = (start as i64 + shift).max(0) as usize;
+            let hi = (end as i64 + shift).max(0) as usize;
+            let Some(parser) = lookup.parser_for(font_id) else {
+                continue;
+            };
+            let tag = script_tag_for(script).unwrap_or(*b"DFLT");
+            let program = parser.gsub_program(tag);
+            if program.is_empty() {
+                continue;
+            }
+            let gdef = parser
+                .table(*b"GDEF")
+                .ok()
+                .and_then(|d| GdefTable::parse(d));
+            let before = paragraph.len();
+            {
+                let parser_ref = &parser;
+                let mut adv = |fid: FontId, gid: GlyphId| -> f32 {
+                    let scale = Self::scale_for(scale_cache, parser_ref, fid, font_size);
+                    parser_ref
+                        .horizontal_metrics(gid)
+                        .map(|h| f32::from(h.advance_width) * scale)
+                        .unwrap_or(0.0)
+                };
+                apply_program(paragraph, lo, hi, &program, state, &mut adv, gdef.as_ref());
+            }
+            shift += paragraph.len() as i64 - before as i64;
+        }
+    }
+
     fn apply_ligatures(
         lookup: &mut FontLookup<'_>,
         items: &mut Vec<GlyphItem>,
@@ -842,6 +911,7 @@ impl TextLayout {
                             byte_index: items[index + pos].byte_index,
                             byte_end: items[index + pos + consumed - 1].byte_end,
                             advance,
+                            components: consumed as u16,
                         });
                         pos += consumed;
                     }

@@ -307,6 +307,26 @@ impl<'a> LayoutTable<'a> {
         tags
     }
 
+    /// Tag of the FeatureRecord at `index` (diagnostics/selection).
+    pub(crate) fn feature_tag_at(&self, index: u16) -> Option<[u8; 4]> {
+        let features = self.list_reader(6)?;
+        if usize::from(index) >= usize::from(features.u16(0)?) {
+            return None;
+        }
+        let t = features.bytes(2 + usize::from(index) * 6, 4)?;
+        Some([t[0], t[1], t[2], t[3]])
+    }
+
+    /// Lookup indices of the FeatureRecord at `index`.
+    pub(crate) fn feature_lookups_at(&self, index: u16) -> Option<Vec<u16>> {
+        let features = self.list_reader(6)?;
+        if usize::from(index) >= usize::from(features.u16(0)?) {
+            return None;
+        }
+        let off = usize::from(features.u16(2 + usize::from(index) * 6 + 4)?);
+        self.feature_lookup_indices_at(off)
+    }
+
     fn feature_lookup_indices_at(&self, feature_offset: usize) -> Option<Vec<u16>> {
         let features = self.list_reader(6)?;
         let feature = features.sub(feature_offset)?;

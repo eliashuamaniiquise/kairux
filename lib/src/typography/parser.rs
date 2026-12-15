@@ -117,6 +117,15 @@ pub struct FontParser<'a> {
     ligatures: std::sync::Arc<
         std::sync::OnceLock<std::sync::Arc<crate::typography::shaping::LigatureSet>>,
     >,
+    /// KTE.3B GSUB programs by script tag (shared per font).
+    gsub_programs: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                [u8; 4],
+                std::sync::Arc<crate::typography::gsub::GsubProgram>,
+            >,
+        >,
+    >,
 }
 
 impl<'a> FontParser<'a> {
@@ -173,6 +182,9 @@ impl<'a> FontParser<'a> {
             horizontal_metric_count: 0,
             kern_cache: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             ligatures: std::sync::Arc::new(std::sync::OnceLock::new()),
+            gsub_programs: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         };
 
         parser.read_metadata()?;
@@ -192,7 +204,26 @@ impl<'a> FontParser<'a> {
             horizontal_metric_count: parsed.horizontal_metric_count,
             kern_cache: parsed.kern_cache.clone(),
             ligatures: parsed.ligatures.clone(),
+            gsub_programs: parsed.gsub_programs.clone(),
         }
+    }
+
+    /// GSUB execution program for `script_tag` (KTE.3B),
+    /// parsed once per font+script and shared.
+    pub(crate) fn gsub_program(
+        &self,
+        script_tag: [u8; 4],
+    ) -> std::sync::Arc<crate::typography::gsub::GsubProgram> {
+        if let Ok(cache) = self.gsub_programs.lock()
+            && let Some(p) = cache.get(&script_tag)
+        {
+            return p.clone();
+        }
+        let program = crate::typography::gsub::build_program(self, script_tag);
+        if let Ok(mut cache) = self.gsub_programs.lock() {
+            cache.insert(script_tag, program.clone());
+        }
+        program
     }
 
     /// Shared GSUB `liga` ligature set for this font, parsed
@@ -595,6 +626,14 @@ pub struct ParsedFont {
     ligatures: std::sync::Arc<
         std::sync::OnceLock<std::sync::Arc<crate::typography::shaping::LigatureSet>>,
     >,
+    gsub_programs: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                [u8; 4],
+                std::sync::Arc<crate::typography::gsub::GsubProgram>,
+            >,
+        >,
+    >,
 }
 
 impl ParsedFont {
@@ -609,6 +648,7 @@ impl ParsedFont {
             horizontal_metric_count: parser.horizontal_metric_count,
             kern_cache: parser.kern_cache.clone(),
             ligatures: parser.ligatures.clone(),
+            gsub_programs: parser.gsub_programs.clone(),
         }))
     }
 }

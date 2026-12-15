@@ -3,6 +3,7 @@ mod family;
 mod font;
 mod gamma;
 mod glyph;
+pub(crate) mod gsub;
 mod hinting;
 pub(crate) mod itemize;
 mod kerning;

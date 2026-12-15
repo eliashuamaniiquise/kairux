@@ -1,0 +1,1363 @@
+//! Generalized GSUB execution (KTE.3B).
+//!
+//! Parses selected GSUB lookups into owned, validated plans
+//! (KTE.3A `LayoutTable` infrastructure) and applies them
+//! to transient shaping ranges over the authoritative
+//! `GlyphItem` stream — no second glyph-stream authority.
+//! Every lookup is fully validated at program-build time;
+//! execution either applies a validated plan or leaves the
+//! stream untouched (no partial mutations). Budgets come
+//! from KTE.3A `ExecutionBudget`/`LookupGuard`, shared
+//! across a whole paragraph (never reset per lookup).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::GlyphId;
+use super::kerning::Reader;
+use super::opentype::{
+    BudgetError, ExecutionBudget, GdefTable, GlyphClass, LayoutTable, LookupFlags, LookupGuard,
+    coverage_glyphs,
+};
+use super::unicode_props::ScriptId;
+
+/// Glyph item in the transient shaping stream (single
+/// authoritative storage shared with final layout runs).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GlyphItem {
+    pub id: GlyphId,
+    pub font_id: super::FontId,
+    pub character: char,
+    pub byte_index: usize,
+    pub byte_end: usize,
+    pub advance: f32,
+    /// Ligature component count when this item was produced
+    /// by ligature substitution (0 = not a ligature product);
+    /// consumed by future mark-to-ligature positioning.
+    pub components: u16,
+}
+
+/// Default-on GSUB features (KTE.3B policy): required-for-
+/// correct-rendering features only. Stylistic/contextual
+/// alternates (salt, aalt, titl, ...) are never executed
+/// implicitly.
+pub(crate) const ENABLED_FEATURES: &[&[u8; 4]] = &[
+    b"abvm", b"blwm", b"ccmp", b"clig", b"dist", b"liga", b"locl", b"rclt",
+];
+
+/// Paragraph-scoped execution state (aggregate budget).
+pub(crate) struct ExecState {
+    pub guard: LookupGuard,
+    /// Current total output glyph count across the paragraph.
+    pub output_glyphs: usize,
+    budget: ExecutionBudget,
+}
+
+impl ExecState {
+    pub(crate) fn new(budget: ExecutionBudget, initial_glyphs: usize) -> Self {
+        Self {
+            guard: LookupGuard::new(budget),
+            output_glyphs: initial_glyphs,
+            budget,
+        }
+    }
+
+    fn grow(&mut self, delta: i64) -> Result<(), BudgetError> {
+        let next = (self.output_glyphs as i64 + delta).max(0) as usize;
+        if next > self.budget.max_output_glyphs {
+            return Err(BudgetError::OperationsExceeded);
+        }
+        self.output_glyphs = next;
+        Ok(())
+    }
+}
+
+/// Owned, validated single-substitution plan.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SingleSub {
+    /// coverage glyphs + constant delta (mod 65536).
+    Delta { coverage: Vec<u16>, delta: i16 },
+    /// coverage glyphs + explicit substitutes per index.
+    Map {
+        coverage: Vec<u16>,
+        substitutes: Vec<u16>,
+    },
+}
+
+impl SingleSub {
+    fn apply(&self, gid: u16) -> Option<u16> {
+        match self {
+            Self::Delta { coverage, delta } => {
+                if coverage.binary_search(&gid).is_ok() {
+                    Some(gid.wrapping_add(*delta as u16))
+                } else {
+                    None
+                }
+            }
+            Self::Map {
+                coverage,
+                substitutes,
+            } => {
+                let idx = coverage.binary_search(&gid).ok()?;
+                substitutes.get(idx).copied()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PlanKind {
+    Single(Vec<SingleSub>),
+    Multiple(Vec<MultipleSub>),
+    Alternate(Vec<AlternateSub>),
+    Ligature(Vec<LigatureSub>),
+    Context(Vec<ContextSub>),
+    Chained(Vec<ChainedSub>),
+    Reverse(Vec<ReverseSub>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MultipleSub {
+    pub coverage: Vec<u16>,
+    /// Replacement sequences indexed by coverage index.
+    pub sequences: Vec<Vec<u16>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AlternateSub {
+    pub coverage: Vec<u16>,
+    /// Alternate sets indexed by coverage index.
+    pub sets: Vec<Vec<u16>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LigatureSub {
+    pub coverage: Vec<u16>,
+    /// Ligature entries per coverage index (table order,
+    /// longest-first enforced at parse for compatibility).
+    pub sets: Vec<Vec<LigatureEntry>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LigatureEntry {
+    /// Full component sequence including the first glyph.
+    pub components: Vec<u16>,
+    pub glyph: u16,
+}
+
+/// One position matcher in a contextual/chained rule.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PosMatcher {
+    Glyph(u16),
+    Class(u16),
+    Coverage(Vec<u16>),
+}
+
+impl PosMatcher {
+    fn matches(&self, gid: u16, classes: &ClassPlan) -> bool {
+        match self {
+            Self::Glyph(g) => *g == gid,
+            Self::Class(c) => classes.class_of(gid) == *c,
+            Self::Coverage(list) => list.binary_search(&gid).is_ok(),
+        }
+    }
+}
+
+/// Owned ClassDef plan (formats 1/2).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ClassPlan {
+    Format1 { start: u16, classes: Vec<u16> },
+    Format2 { ranges: Vec<(u16, u16, u16)> },
+}
+
+impl ClassPlan {
+    fn class_of(&self, gid: u16) -> u16 {
+        match self {
+            Self::Format1 { start, classes } => match gid.checked_sub(*start) {
+                Some(i) => classes.get(i as usize).copied().unwrap_or(0),
+                None => 0,
+            },
+            Self::Format2 { ranges } => {
+                let (mut lo, mut hi) = (0usize, ranges.len());
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let (s, e, c) = ranges[mid];
+                    if gid < s {
+                        hi = mid;
+                    } else if gid > e {
+                        lo = mid + 1;
+                    } else {
+                        return c;
+                    }
+                }
+                0
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SeqAction {
+    pub sequence_index: u16,
+    pub lookup_id: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ContextRule {
+    /// Matchers for every input position (incl. first).
+    pub input: Vec<PosMatcher>,
+    pub records: Vec<SeqAction>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ContextSub {
+    /// Format 1: rules grouped by coverage index (first glyph).
+    GlyphRules {
+        coverage: Vec<u16>,
+        rule_sets: Vec<Vec<ContextRule>>,
+    },
+    /// Format 2: rules grouped by first-glyph class value.
+    ClassRules {
+        coverage: Vec<u16>,
+        class_def: Box<ClassPlan>,
+        rule_sets: Vec<Vec<ContextRule>>,
+    },
+    /// Format 3: single coverage-based rule.
+    CoverageRule(ContextRule),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ChainedRule {
+    /// In stored order (closest to input first).
+    pub backtrack: Vec<PosMatcher>,
+    pub input: Vec<PosMatcher>,
+    pub lookahead: Vec<PosMatcher>,
+    pub records: Vec<SeqAction>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ChainedSub {
+    GlyphRules {
+        coverage: Vec<u16>,
+        rule_sets: Vec<Vec<ChainedRule>>,
+    },
+    ClassRules {
+        coverage: Vec<u16>,
+        backtrack_def: Box<ClassPlan>,
+        input_def: Box<ClassPlan>,
+        lookahead_def: Box<ClassPlan>,
+        rule_sets: Vec<Vec<ChainedRule>>,
+    },
+    CoverageRule(ChainedRule),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReverseSub {
+    pub coverage: Vec<u16>,
+    pub substitutes: Vec<u16>,
+    /// Closest-to-input first (spec order).
+    pub backtrack_coverages: Vec<Vec<u16>>,
+    pub lookahead_coverages: Vec<Vec<u16>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LookupPlan {
+    pub id: u16,
+    pub flags: LookupFlags,
+    pub kind: PlanKind,
+}
+
+/// Parsed GSUB program for one (font, script tag): plans in
+/// LookupList execution order plus id index for nesting.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GsubProgram {
+    pub plans: Vec<LookupPlan>,
+    by_id: HashMap<u16, usize>,
+}
+
+impl GsubProgram {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.plans.is_empty()
+    }
+
+    fn plan(&self, id: u16) -> Option<&LookupPlan> {
+        self.by_id.get(&id).map(|&i| &self.plans[i])
+    }
+}
+
+fn parse_class_plan(reader: &Reader<'_>) -> Option<ClassPlan> {
+    match reader.u16(0)? {
+        1 => {
+            let start = reader.u16(2)?;
+            let count = usize::from(reader.u16(4)?);
+            let mut classes = Vec::with_capacity(count);
+            for i in 0..count {
+                classes.push(reader.u16(6 + i * 2)?);
+            }
+            Some(ClassPlan::Format1 { start, classes })
+        }
+        2 => {
+            let count = usize::from(reader.u16(2)?);
+            let mut ranges = Vec::with_capacity(count);
+            for i in 0..count {
+                let rec = 4 + i * 6;
+                let s = reader.u16(rec)?;
+                let e = reader.u16(rec + 2)?;
+                let c = reader.u16(rec + 4)?;
+                if e < s {
+                    return None;
+                }
+                ranges.push((s, e, c));
+            }
+            Some(ClassPlan::Format2 { ranges })
+        }
+        _ => None,
+    }
+}
+
+fn coverage_vec(sub: &Reader<'_>, offset_at: usize) -> Option<Vec<u16>> {
+    let cov = sub.offset16(offset_at)?;
+    let glyphs = coverage_glyphs(&cov)?;
+    Some(glyphs.iter().map(|g| g.0).collect())
+}
+
+/// Parse subtables of one lookup into a plan. `None` drops
+/// the whole lookup (malformed or unsupported).
+fn plan_for_lookup(
+    table: &LayoutTable<'_>,
+    id: u16,
+    info: &super::opentype::LookupInfo,
+) -> Option<LookupPlan> {
+    let kind = parse_kind(table, id, info.lookup_type, info.subtable_count)?;
+    Some(LookupPlan {
+        id,
+        flags: info.flags,
+        kind,
+    })
+}
+
+fn parse_kind(
+    table: &LayoutTable<'_>,
+    id: u16,
+    lookup_type: u16,
+    subtable_count: u16,
+) -> Option<PlanKind> {
+    match lookup_type {
+        1 => {
+            let mut subs = Vec::new();
+            for s in 0..subtable_count {
+                let sub = table.subtable(id, s)?;
+                let cov = coverage_vec(&sub, 2)?;
+                subs.push(match sub.u16(0)? {
+                    1 => SingleSub::Delta {
+                        coverage: cov,
+                        delta: sub.i16(4)?,
+                    },
+                    2 => {
+                        let count = usize::from(sub.u16(4)?);
+                        if count != cov.len() {
+                            return None;
+                        }
+                        let mut substitutes = Vec::with_capacity(count);
+                        for i in 0..count {
+                            substitutes.push(sub.u16(6 + i * 2)?);
+                        }
+                        SingleSub::Map {
+                            coverage: cov,
+                            substitutes,
+                        }
+                    }
+                    _ => return None,
+                });
+            }
+            Some(PlanKind::Single(subs))
+        }
+        2 => {
+            let mut subs = Vec::new();
+            for s in 0..subtable_count {
+                let sub = table.subtable(id, s)?;
+                if sub.u16(0)? != 1 {
+                    return None;
+                }
+                let cov = coverage_vec(&sub, 2)?;
+                let seq_count = usize::from(sub.u16(4)?);
+                if seq_count != cov.len() {
+                    return None;
+                }
+                let mut sequences = Vec::with_capacity(seq_count);
+                let mut total: usize = 0;
+                for i in 0..seq_count {
+                    let seq = sub.offset16(6 + i * 2)?;
+                    let n = usize::from(seq.u16(0)?);
+                    total += n;
+                    if total > 65536 {
+                        return None;
+                    }
+                    let mut glyphs = Vec::with_capacity(n);
+                    for j in 0..n {
+                        glyphs.push(seq.u16(2 + j * 2)?);
+                    }
+                    sequences.push(glyphs);
+                }
+                subs.push(MultipleSub {
+                    coverage: cov,
+                    sequences,
+                });
+            }
+            Some(PlanKind::Multiple(subs))
+        }
+        3 => {
+            let mut subs = Vec::new();
+            for s in 0..subtable_count {
+                let sub = table.subtable(id, s)?;
+                if sub.u16(0)? != 1 {
+                    return None;
+                }
+                let cov = coverage_vec(&sub, 2)?;
+                let set_count = usize::from(sub.u16(4)?);
+                if set_count != cov.len() {
+                    return None;
+                }
+                let mut sets = Vec::with_capacity(set_count);
+                for i in 0..set_count {
+                    let set = sub.offset16(6 + i * 2)?;
+                    let n = usize::from(set.u16(0)?);
+                    let mut glyphs = Vec::with_capacity(n);
+                    for j in 0..n {
+                        glyphs.push(set.u16(2 + j * 2)?);
+                    }
+                    sets.push(glyphs);
+                }
+                subs.push(AlternateSub {
+                    coverage: cov,
+                    sets,
+                });
+            }
+            Some(PlanKind::Alternate(subs))
+        }
+        4 => {
+            let mut subs = Vec::new();
+            for s in 0..subtable_count {
+                let sub = table.subtable(id, s)?;
+                if sub.u16(0)? != 1 {
+                    return None;
+                }
+                let cov = coverage_vec(&sub, 2)?;
+                let set_count = usize::from(sub.u16(4)?);
+                if set_count != cov.len() {
+                    return None;
+                }
+                let mut sets: Vec<Vec<LigatureEntry>> = Vec::with_capacity(set_count);
+                for (cov_idx, first) in cov.iter().enumerate() {
+                    let set = sub.offset16(6 + cov_idx * 2)?;
+                    let lig_count = usize::from(set.u16(0)?);
+                    let mut entries = Vec::new();
+                    for lig in 0..lig_count {
+                        let rec = set.offset16(2 + lig * 2)?;
+                        let glyph = rec.u16(0)?;
+                        let components = usize::from(rec.u16(2)?);
+                        if components == 0 {
+                            return None;
+                        }
+                        let mut seq = vec![*first];
+                        for c in 0..components - 1 {
+                            seq.push(rec.u16(4 + c * 2)?);
+                        }
+                        entries.push(LigatureEntry {
+                            components: seq,
+                            glyph,
+                        });
+                    }
+                    entries.sort_by_key(|e| std::cmp::Reverse(e.components.len()));
+                    sets.push(entries);
+                }
+                subs.push(LigatureSub {
+                    coverage: cov,
+                    sets,
+                });
+            }
+            Some(PlanKind::Ligature(subs))
+        }
+        5 => parse_context(table, id, subtable_count),
+        6 => parse_chained(table, id, subtable_count),
+        7 => {
+            // Extension: inner type must be uniform; dispatch
+            // through the same plan parser by rewriting type.
+            let first = table.subtable(id, 0)?;
+            if first.u16(0)? != 1 {
+                return None;
+            }
+            let inner = first.u16(2)?;
+            if inner == 7 || inner == 0 {
+                return None;
+            }
+            // Parse each extension subtable under its inner type
+            // by borrowing the resolved subtable readers.
+            parse_extension_kind(table, id, inner, subtable_count)
+        }
+        8 => parse_reverse(table, id, subtable_count),
+        _ => None,
+    }
+}
+
+fn parse_extension_kind(
+    table: &LayoutTable<'_>,
+    id: u16,
+    inner_type: u16,
+    subtable_count: u16,
+) -> Option<PlanKind> {
+    // Reuse per-type parsing by constructing the kind from
+    // resolved subtable readers (same code paths as direct).
+    let subs: Vec<Reader<'_>> = (0..subtable_count)
+        .map(|s| {
+            let raw = table.subtable(id, s)?;
+            LayoutTable::extension_target(&raw, inner_type)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    match inner_type {
+        1 => {
+            let mut out = Vec::new();
+            for sub in &subs {
+                let cov = coverage_vec(sub, 2)?;
+                out.push(match sub.u16(0)? {
+                    1 => SingleSub::Delta {
+                        coverage: cov,
+                        delta: sub.i16(4)?,
+                    },
+                    2 => {
+                        let count = usize::from(sub.u16(4)?);
+                        if count != cov.len() {
+                            return None;
+                        }
+                        let mut substitutes = Vec::with_capacity(count);
+                        for i in 0..count {
+                            substitutes.push(sub.u16(6 + i * 2)?);
+                        }
+                        SingleSub::Map {
+                            coverage: cov,
+                            substitutes,
+                        }
+                    }
+                    _ => return None,
+                });
+            }
+            Some(PlanKind::Single(out))
+        }
+        2 => {
+            let mut out = Vec::new();
+            for sub in &subs {
+                if sub.u16(0)? != 1 {
+                    return None;
+                }
+                let cov = coverage_vec(sub, 2)?;
+                let seq_count = usize::from(sub.u16(4)?);
+                if seq_count != cov.len() {
+                    return None;
+                }
+                let mut sequences = Vec::with_capacity(seq_count);
+                for i in 0..seq_count {
+                    let seq = sub.offset16(6 + i * 2)?;
+                    let n = usize::from(seq.u16(0)?);
+                    let mut glyphs = Vec::with_capacity(n);
+                    for j in 0..n {
+                        glyphs.push(seq.u16(2 + j * 2)?);
+                    }
+                    sequences.push(glyphs);
+                }
+                out.push(MultipleSub {
+                    coverage: cov,
+                    sequences,
+                });
+            }
+            Some(PlanKind::Multiple(out))
+        }
+        3 => {
+            let mut out = Vec::new();
+            for sub in &subs {
+                if sub.u16(0)? != 1 {
+                    return None;
+                }
+                let cov = coverage_vec(sub, 2)?;
+                let set_count = usize::from(sub.u16(4)?);
+                if set_count != cov.len() {
+                    return None;
+                }
+                let mut sets = Vec::with_capacity(set_count);
+                for i in 0..set_count {
+                    let set = sub.offset16(6 + i * 2)?;
+                    let n = usize::from(set.u16(0)?);
+                    let mut glyphs = Vec::with_capacity(n);
+                    for j in 0..n {
+                        glyphs.push(set.u16(2 + j * 2)?);
+                    }
+                    sets.push(glyphs);
+                }
+                out.push(AlternateSub {
+                    coverage: cov,
+                    sets,
+                });
+            }
+            Some(PlanKind::Alternate(out))
+        }
+        4 => {
+            let mut out = Vec::new();
+            for sub in &subs {
+                if sub.u16(0)? != 1 {
+                    return None;
+                }
+                let cov = coverage_vec(sub, 2)?;
+                let set_count = usize::from(sub.u16(4)?);
+                if set_count != cov.len() {
+                    return None;
+                }
+                let mut sets: Vec<Vec<LigatureEntry>> = Vec::with_capacity(set_count);
+                for (cov_idx, first) in cov.iter().enumerate() {
+                    let set = sub.offset16(6 + cov_idx * 2)?;
+                    let lig_count = usize::from(set.u16(0)?);
+                    let mut entries = Vec::new();
+                    for lig in 0..lig_count {
+                        let rec = set.offset16(2 + lig * 2)?;
+                        let glyph = rec.u16(0)?;
+                        let components = usize::from(rec.u16(2)?);
+                        if components == 0 {
+                            return None;
+                        }
+                        let mut seq = vec![*first];
+                        for c in 0..components - 1 {
+                            seq.push(rec.u16(4 + c * 2)?);
+                        }
+                        entries.push(LigatureEntry {
+                            components: seq,
+                            glyph,
+                        });
+                    }
+                    entries.sort_by_key(|e| std::cmp::Reverse(e.components.len()));
+                    sets.push(entries);
+                }
+                out.push(LigatureSub {
+                    coverage: cov,
+                    sets,
+                });
+            }
+            Some(PlanKind::Ligature(out))
+        }
+        _ => None,
+    }
+}
+
+fn parse_records(reader: &Reader<'_>, at: usize, count: usize) -> Option<Vec<SeqAction>> {
+    let mut records = Vec::with_capacity(count);
+    for i in 0..count {
+        records.push(SeqAction {
+            sequence_index: reader.u16(at + i * 4)?,
+            lookup_id: reader.u16(at + i * 4 + 2)?,
+        });
+    }
+    Some(records)
+}
+
+fn parse_context(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Option<PlanKind> {
+    let mut subs = Vec::new();
+    for s in 0..subtable_count {
+        let sub = table.subtable(id, s)?;
+        subs.push(match sub.u16(0)? {
+            1 => {
+                let cov = coverage_vec(&sub, 2)?;
+                let set_count = usize::from(sub.u16(4)?);
+                let mut rule_sets: Vec<Vec<ContextRule>> = Vec::new();
+                for i in 0..set_count {
+                    let set_off = sub.u16(6 + i * 2)?;
+                    if set_off == 0 {
+                        rule_sets.push(Vec::new());
+                        continue;
+                    }
+                    let set = sub.sub(set_off as usize)?;
+                    let rule_count = usize::from(set.u16(0)?);
+                    let mut rules = Vec::new();
+                    for r in 0..rule_count {
+                        let rule = set.offset16(2 + r * 2)?;
+                        let glyph_count = usize::from(rule.u16(0)?);
+                        if glyph_count == 0 {
+                            return None;
+                        }
+                        let lookup_count = usize::from(rule.u16(2)?);
+                        let first = *cov.get(i)?;
+                        let mut input = vec![PosMatcher::Glyph(first)];
+                        for g in 0..glyph_count - 1 {
+                            input.push(PosMatcher::Glyph(rule.u16(4 + g * 2)?));
+                        }
+                        let records =
+                            parse_records(&rule, 4 + (glyph_count - 1) * 2, lookup_count)?;
+                        rules.push(ContextRule { input, records });
+                    }
+                    rule_sets.push(rules);
+                }
+                ContextSub::GlyphRules {
+                    coverage: cov,
+                    rule_sets,
+                }
+            }
+            2 => {
+                let cov = coverage_vec(&sub, 2)?;
+                let class_def_reader = sub.offset16(4)?;
+                let class_def = parse_class_plan(&class_def_reader)?;
+                let set_count = usize::from(sub.u16(6)?);
+                let mut rule_sets: Vec<Vec<ContextRule>> = Vec::new();
+                for i in 0..set_count {
+                    let set_off = sub.u16(8 + i * 2)?;
+                    if set_off == 0 {
+                        rule_sets.push(Vec::new());
+                        continue;
+                    }
+                    let set = sub.sub(set_off as usize)?;
+                    let rule_count = usize::from(set.u16(0)?);
+                    let mut rules = Vec::new();
+                    for r in 0..rule_count {
+                        let rule = set.offset16(2 + r * 2)?;
+                        let glyph_count = usize::from(rule.u16(0)?);
+                        if glyph_count == 0 {
+                            return None;
+                        }
+                        let lookup_count = usize::from(rule.u16(2)?);
+                        let mut input = vec![PosMatcher::Class(i as u16)];
+                        for g in 0..glyph_count - 1 {
+                            input.push(PosMatcher::Class(rule.u16(4 + g * 2)?));
+                        }
+                        let records =
+                            parse_records(&rule, 4 + (glyph_count - 1) * 2, lookup_count)?;
+                        rules.push(ContextRule { input, records });
+                    }
+                    rule_sets.push(rules);
+                }
+                ContextSub::ClassRules {
+                    coverage: cov,
+                    class_def: Box::new(class_def),
+                    rule_sets,
+                }
+            }
+            3 => {
+                let glyph_count = usize::from(sub.u16(2)?);
+                if glyph_count == 0 {
+                    return None;
+                }
+                let lookup_count = usize::from(sub.u16(4)?);
+                let mut input = Vec::with_capacity(glyph_count);
+                for i in 0..glyph_count {
+                    input.push(PosMatcher::Coverage(coverage_vec(&sub, 6 + i * 2)?));
+                }
+                let records = parse_records(&sub, 6 + glyph_count * 2, lookup_count)?;
+                ContextSub::CoverageRule(ContextRule { input, records })
+            }
+            _ => return None,
+        });
+    }
+    Some(PlanKind::Context(subs))
+}
+
+fn parse_chained_rule(
+    rule: &Reader<'_>,
+    kind: u8,
+    classes: Option<(&ClassPlan, &ClassPlan, &ClassPlan)>,
+) -> Option<ChainedRule> {
+    // kind: 1 glyph, 2 class (classes provided), 3 handled elsewhere.
+    let _ = kind;
+    let backtrack_count = usize::from(rule.u16(0)?);
+    let mut at = 2;
+    let mut backtrack = Vec::with_capacity(backtrack_count);
+    for _ in 0..backtrack_count {
+        let v = rule.u16(at)?;
+        at += 2;
+        backtrack.push(match classes {
+            Some((bt, _, _)) => {
+                let _ = bt;
+                PosMatcher::Class(v)
+            }
+            None => PosMatcher::Glyph(v),
+        });
+    }
+    let input_count = usize::from(rule.u16(at)?);
+    at += 2;
+    if input_count == 0 {
+        return None;
+    }
+    let mut input = Vec::with_capacity(input_count);
+    for _ in 0..input_count - 1 {
+        let v = rule.u16(at)?;
+        at += 2;
+        input.push(match classes {
+            Some((_, inp, _)) => {
+                let _ = inp;
+                PosMatcher::Class(v)
+            }
+            None => PosMatcher::Glyph(v),
+        });
+    }
+    let lookahead_count = usize::from(rule.u16(at)?);
+    at += 2;
+    let mut lookahead = Vec::with_capacity(lookahead_count);
+    for _ in 0..lookahead_count {
+        let v = rule.u16(at)?;
+        at += 2;
+        lookahead.push(match classes {
+            Some((_, _, la)) => {
+                let _ = la;
+                PosMatcher::Class(v)
+            }
+            None => PosMatcher::Glyph(v),
+        });
+    }
+    let lookup_count = usize::from(rule.u16(at)?);
+    at += 2;
+    let records = parse_records(rule, at, lookup_count)?;
+    Some(ChainedRule {
+        backtrack,
+        input,
+        lookahead,
+        records,
+    })
+}
+
+fn parse_chained(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Option<PlanKind> {
+    let mut subs = Vec::new();
+    for s in 0..subtable_count {
+        let sub = table.subtable(id, s)?;
+        subs.push(match sub.u16(0)? {
+            1 => {
+                let cov = coverage_vec(&sub, 2)?;
+                let set_count = usize::from(sub.u16(4)?);
+                let mut rule_sets: Vec<Vec<ChainedRule>> = Vec::new();
+                for i in 0..set_count {
+                    let set_off = sub.u16(6 + i * 2)?;
+                    if set_off == 0 {
+                        rule_sets.push(Vec::new());
+                        continue;
+                    }
+                    let set = sub.sub(set_off as usize)?;
+                    let rule_count = usize::from(set.u16(0)?);
+                    let mut rules = Vec::new();
+                    for r in 0..rule_count {
+                        let rule = set.offset16(2 + r * 2)?;
+                        let mut parsed = parse_chained_rule(&rule, 1, None)?;
+                        // Input matchers exclude the first glyph
+                        // (coverage); prepend it as Glyph matcher.
+                        let first = *cov.get(i)?;
+                        parsed.input.insert(0, PosMatcher::Glyph(first));
+                        rules.push(parsed);
+                    }
+                    rule_sets.push(rules);
+                }
+                ChainedSub::GlyphRules {
+                    coverage: cov,
+                    rule_sets,
+                }
+            }
+            2 => {
+                let cov = coverage_vec(&sub, 2)?;
+                let bt_reader = sub.offset16(4)?;
+                let in_reader = sub.offset16(6)?;
+                let la_reader = sub.offset16(8)?;
+                let bt_def = parse_class_plan(&bt_reader)?;
+                let in_def = parse_class_plan(&in_reader)?;
+                let la_def = parse_class_plan(&la_reader)?;
+                let set_count = usize::from(sub.u16(10)?);
+                let mut rule_sets: Vec<Vec<ChainedRule>> = Vec::new();
+                for i in 0..set_count {
+                    let set_off = sub.u16(12 + i * 2)?;
+                    if set_off == 0 {
+                        rule_sets.push(Vec::new());
+                        continue;
+                    }
+                    let set = sub.sub(set_off as usize)?;
+                    let rule_count = usize::from(set.u16(0)?);
+                    let mut rules = Vec::new();
+                    for r in 0..rule_count {
+                        let rule = set.offset16(2 + r * 2)?;
+                        let mut parsed =
+                            parse_chained_rule(&rule, 2, Some((&bt_def, &in_def, &la_def)))?;
+                        parsed.input.insert(0, PosMatcher::Class(i as u16));
+                        rules.push(parsed);
+                    }
+                    rule_sets.push(rules);
+                }
+                ChainedSub::ClassRules {
+                    coverage: cov,
+                    backtrack_def: Box::new(bt_def),
+                    input_def: Box::new(in_def),
+                    lookahead_def: Box::new(la_def),
+                    rule_sets,
+                }
+            }
+            3 => {
+                let mut at = 2;
+                let bt_count = usize::from(sub.u16(at)?);
+                at += 2;
+                let mut backtrack = Vec::new();
+                for _ in 0..bt_count {
+                    backtrack.push(PosMatcher::Coverage(coverage_vec_at(&sub, at)?));
+                    at += 2;
+                }
+                let input_count = usize::from(sub.u16(at)?);
+                at += 2;
+                if input_count == 0 {
+                    return None;
+                }
+                let mut input = Vec::new();
+                for _ in 0..input_count {
+                    input.push(PosMatcher::Coverage(coverage_vec_at(&sub, at)?));
+                    at += 2;
+                }
+                let la_count = usize::from(sub.u16(at)?);
+                at += 2;
+                let mut lookahead = Vec::new();
+                for _ in 0..la_count {
+                    lookahead.push(PosMatcher::Coverage(coverage_vec_at(&sub, at)?));
+                    at += 2;
+                }
+                let lookup_count = usize::from(sub.u16(at)?);
+                at += 2;
+                let records = parse_records(&sub, at, lookup_count)?;
+                ChainedSub::CoverageRule(ChainedRule {
+                    backtrack,
+                    input,
+                    lookahead,
+                    records,
+                })
+            }
+            _ => return None,
+        });
+    }
+    Some(PlanKind::Chained(subs))
+}
+
+fn coverage_vec_at(sub: &Reader<'_>, at: usize) -> Option<Vec<u16>> {
+    let off = usize::from(sub.u16(at)?);
+    let cov = sub.sub(off)?;
+    let glyphs = coverage_glyphs(&cov)?;
+    Some(glyphs.iter().map(|g| g.0).collect())
+}
+
+fn parse_reverse(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Option<PlanKind> {
+    let mut subs = Vec::new();
+    for s in 0..subtable_count {
+        let sub = table.subtable(id, s)?;
+        if sub.u16(0)? != 1 {
+            return None;
+        }
+        let cov = coverage_vec(&sub, 2)?;
+        let bt_count = usize::from(sub.u16(4)?);
+        let mut backtrack_coverages = Vec::with_capacity(bt_count);
+        for i in 0..bt_count {
+            backtrack_coverages.push(coverage_vec_at(&sub, 6 + i * 2)?);
+        }
+        let la_at = 6 + bt_count * 2;
+        let la_count = usize::from(sub.u16(la_at)?);
+        let mut lookahead_coverages = Vec::with_capacity(la_count);
+        for i in 0..la_count {
+            lookahead_coverages.push(coverage_vec_at(&sub, la_at + 2 + i * 2)?);
+        }
+        let gc_at = la_at + 2 + la_count * 2;
+        let glyph_count = usize::from(sub.u16(gc_at)?);
+        if glyph_count != cov.len() {
+            return None;
+        }
+        let mut substitutes = Vec::with_capacity(glyph_count);
+        for i in 0..glyph_count {
+            substitutes.push(sub.u16(gc_at + 2 + i * 2)?);
+        }
+        subs.push(ReverseSub {
+            coverage: cov,
+            substitutes,
+            backtrack_coverages,
+            lookahead_coverages,
+        });
+    }
+    Some(PlanKind::Reverse(subs))
+}
+
+/// Build the program for one font + script tag.
+pub(crate) fn build_program(
+    parser: &super::FontParser<'_>,
+    script_tag: [u8; 4],
+) -> Arc<GsubProgram> {
+    let empty = Arc::new(GsubProgram::default());
+    let Ok(data) = parser.table(*b"GSUB") else {
+        return empty;
+    };
+    let Some(table) = LayoutTable::parse(data) else {
+        return empty;
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    if let Some(selection) = table.select_script(script_tag, None) {
+        // Script-aware: features of the selected LangSys.
+        let tag_of = |idx: u16| -> Option<[u8; 4]> { table.feature_tag_at(idx) };
+        let mut wanted: Vec<u16> = selection.feature_indices.clone();
+        if let Some(req) = selection.required_feature_index {
+            wanted.push(req);
+        }
+        for idx in wanted {
+            if let Some(tag) = tag_of(idx)
+                && ENABLED_FEATURES.contains(&&tag)
+                && let Some(looks) = table.feature_lookups_at(idx)
+            {
+                ids.extend(looks);
+            }
+        }
+    } else {
+        for tag in ENABLED_FEATURES {
+            if let Some(looks) = table.all_feature_lookups(tag) {
+                ids.extend(looks);
+            }
+        }
+    }
+    let mut plans = Vec::new();
+    let mut by_id = HashMap::new();
+    for id in ids {
+        if let Some(info) = table.lookup(id)
+            && let Some(plan) = plan_for_lookup(&table, id, &info)
+        {
+            by_id.insert(id, plans.len());
+            plans.push(plan);
+        }
+    }
+    Arc::new(GsubProgram { plans, by_id })
+}
+
+/// Result of one successful application at a position.
+struct Applied {
+    /// Index to continue scanning from (absolute in segment vec).
+    next: usize,
+    /// Length delta of the whole segment vec.
+    delta: i64,
+}
+
+/// Execute every plan of `program` over `seg[lo..hi]`, in
+/// LookupList order. Stops all further work when the shared
+/// budget is exhausted (stream remains valid).
+pub(crate) fn apply_program(
+    seg: &mut Vec<GlyphItem>,
+    lo: usize,
+    hi: usize,
+    program: &GsubProgram,
+    state: &mut ExecState,
+    adv: &mut dyn FnMut(super::FontId, GlyphId) -> f32,
+    gdef: Option<&GdefTable<'_>>,
+) {
+    let mut hi = hi;
+    for plan in &program.plans {
+        let before = seg.len();
+        exec_scan(seg, lo, &mut hi, plan, program, state, adv, gdef);
+        let _ = before;
+        if state.guard.spend(0).is_err() {
+            break;
+        }
+    }
+}
+
+fn exec_scan(
+    seg: &mut Vec<GlyphItem>,
+    lo: usize,
+    hi: &mut usize,
+    plan: &LookupPlan,
+    program: &GsubProgram,
+    state: &mut ExecState,
+    adv: &mut dyn FnMut(super::FontId, GlyphId) -> f32,
+    gdef: Option<&GdefTable<'_>>,
+) {
+    if state.guard.enter(plan.id).is_err() {
+        return;
+    }
+    let mut i = lo;
+    while i < *hi {
+        if state.guard.spend(1).is_err() {
+            break;
+        }
+        match apply_at(seg, lo, *hi, i, plan, program, state, adv, gdef) {
+            Some(applied) => {
+                *hi = (*hi as i64 + applied.delta).max(0) as usize;
+                i = applied.next;
+            }
+            None => i += 1,
+        }
+    }
+    state.guard.leave(plan.id);
+}
+
+/// Try to apply `plan` with its first glyph at `pos`.
+/// `None` = no match (no mutation).
+fn apply_at(
+    seg: &mut Vec<GlyphItem>,
+    lo: usize,
+    hi: usize,
+    pos: usize,
+    plan: &LookupPlan,
+    program: &GsubProgram,
+    state: &mut ExecState,
+    adv: &mut dyn FnMut(super::FontId, GlyphId) -> f32,
+    gdef: Option<&GdefTable<'_>>,
+) -> Option<Applied> {
+    let _ = (lo, hi, program, state, gdef);
+    match &plan.kind {
+        PlanKind::Single(subs) => {
+            let item = seg[pos];
+            for sub in subs {
+                if let Some(new_gid) = sub.apply(item.id.0) {
+                    let it = &mut seg[pos];
+                    it.id = GlyphId(new_gid);
+                    it.advance = adv(it.font_id, GlyphId(new_gid));
+                    it.components = 0;
+                    return Some(Applied {
+                        next: pos + 1,
+                        delta: 0,
+                    });
+                }
+            }
+            None
+        }
+        PlanKind::Alternate(subs) => {
+            // Deterministic default: first alternate (index 0).
+            // Feature-specific alternate selection (salt/aalt)
+            // stays disabled (KTE.3B §10 conservative policy).
+            let item = seg[pos];
+            for sub in subs {
+                if let Ok(idx) = sub.coverage.binary_search(&item.id.0)
+                    && let Some(Some(alt)) = sub.sets.get(idx).map(|s| s.first())
+                {
+                    let it = &mut seg[pos];
+                    it.id = GlyphId(*alt);
+                    it.advance = adv(it.font_id, GlyphId(*alt));
+                    it.components = 0;
+                    return Some(Applied {
+                        next: pos + 1,
+                        delta: 0,
+                    });
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::typography::{Font, FontFamily, FontParser};
+
+    const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
+
+    fn coverage_fmt1(glyphs: &[u16]) -> Vec<u8> {
+        let mut v = vec![1u16, glyphs.len() as u16];
+        for g in glyphs {
+            v.push(*g);
+        }
+        v.iter().flat_map(|x| x.to_be_bytes()).collect()
+    }
+
+    fn single_fmt1(glyphs: &[u16], delta: i16) -> Vec<u8> {
+        let mut v = vec![1u16, 6, delta as u16]
+            .iter()
+            .flat_map(|x| x.to_be_bytes())
+            .collect::<Vec<u8>>();
+        v.extend(coverage_fmt1(glyphs));
+        v
+    }
+
+    fn single_fmt2(glyphs: &[u16], subs: &[u16]) -> Vec<u8> {
+        let cov_off = 6 + subs.len() * 2;
+        let mut hdr = vec![2u16, cov_off as u16, glyphs.len() as u16];
+        hdr.extend_from_slice(subs);
+        let mut v: Vec<u8> = hdr.iter().flat_map(|x| x.to_be_bytes()).collect();
+        v.extend(coverage_fmt1(glyphs));
+        v
+    }
+
+    fn alternate_fmt1(glyphs: &[u16], sets: &[Vec<u16>]) -> Vec<u8> {
+        // header: format, coverageOff, altSetCount, offsets...
+        let header_len = 6 + sets.len() * 2;
+        let cov_off = header_len as u16;
+        let mut v: Vec<u8> = vec![1u16, cov_off, glyphs.len() as u16]
+            .iter()
+            .flat_map(|x| x.to_be_bytes())
+            .collect();
+        let mut set_offsets = Vec::new();
+        let mut body: Vec<u8> = Vec::new();
+        let cov = coverage_fmt1(glyphs);
+        let mut cur = header_len + cov.len();
+        for set in sets {
+            set_offsets.push(cur as u16);
+            let mut sb = vec![set.len() as u16];
+            sb.extend(set.iter().copied());
+            let bytes: Vec<u8> = sb.iter().flat_map(|x| x.to_be_bytes()).collect();
+            cur += bytes.len();
+            body.extend(bytes);
+        }
+        for o in set_offsets {
+            v.extend(o.to_be_bytes());
+        }
+        v.extend(cov);
+        v.extend(body);
+        v
+    }
+
+    /// Assemble GSUB with one 'test' feature referencing every
+    /// lookup; subtables appended after lookup headers.
+    fn build_gsub(lookups: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+        let mut b: Vec<u8> = Vec::new();
+        let put = |b: &mut Vec<u8>, v: u16| b.extend(v.to_be_bytes());
+        // header 10 bytes
+        put(&mut b, 1);
+        put(&mut b, 0);
+        put(&mut b, 0); // scriptListOffset = NULL
+        put(&mut b, 0); // featureListOffset (patched)
+        let lookup_list_at_pos = b.len();
+        put(&mut b, 0); // lookupListOffset (patched)
+        let feat_list_at = b.len();
+        // FeatureList at feat_list_at
+        put(&mut b, 1);
+        b.extend_from_slice(b"test");
+        let feat_rec_off_at = b.len();
+        put(&mut b, 0);
+        // Feature table
+        let feature_at = b.len();
+        put(&mut b, 0);
+        put(&mut b, lookups.len() as u16);
+        for i in 0..lookups.len() {
+            put(&mut b, i as u16);
+        }
+        // LookupList
+        let lookup_list_at = b.len();
+        put(&mut b, lookups.len() as u16);
+        let mut lookup_off_positions = Vec::new();
+        for _ in lookups {
+            lookup_off_positions.push(b.len());
+            put(&mut b, 0);
+        }
+        // Lookup headers + subtables
+        let mut lookup_ats = Vec::new();
+        let mut sub_ats = Vec::new();
+        for &(ty, flags, ref sub_bytes) in lookups {
+            let lookup_at = b.len();
+            lookup_ats.push(lookup_at);
+            put(&mut b, ty);
+            put(&mut b, flags);
+            put(&mut b, 1);
+            let sub_off_at = b.len();
+            put(&mut b, 0);
+            if flags & 0x10 != 0 {
+                put(&mut b, 0); // markFilteringSet placeholder
+            }
+            let sub_at = b.len();
+            sub_ats.push((sub_off_at, lookup_at, sub_at));
+            b.extend_from_slice(sub_bytes);
+        }
+        // Patch offsets.
+        let w =
+            |b: &mut Vec<u8>, at: usize, v: u16| b[at..at + 2].copy_from_slice(&v.to_be_bytes());
+        w(&mut b, 6, feat_list_at as u16);
+        w(&mut b, 8, lookup_list_at as u16);
+        w(&mut b, feat_rec_off_at, (feature_at - feat_list_at) as u16);
+        for (i, &at) in lookup_off_positions.iter().enumerate() {
+            w(&mut b, at, (lookup_ats[i] - lookup_list_at) as u16);
+        }
+        for &(sub_off_at, lookup_at, sub_at) in &sub_ats {
+            w(&mut b, sub_off_at, (sub_at - lookup_at) as u16);
+        }
+        let _ = lookup_list_at_pos;
+        b
+    }
+
+    fn item(gid: u16, byte_index: usize) -> GlyphItem {
+        GlyphItem {
+            id: GlyphId(gid),
+            font_id: super::super::FontId(7),
+            character: 'A',
+            byte_index,
+            byte_end: byte_index + 1,
+            advance: 10.0,
+            components: 3,
+        }
+    }
+
+    fn program_for(data: &[u8]) -> GsubProgram {
+        let table = LayoutTable::parse(data).unwrap();
+        let mut program = GsubProgram::default();
+        for id in table.all_feature_lookups(b"test").unwrap() {
+            let info = table.lookup(id).unwrap();
+            let plan = plan_for_lookup(&table, id, &info).unwrap();
+            program.by_id.insert(id, program.plans.len());
+            program.plans.push(plan);
+        }
+        program
+    }
+
+    #[test]
+    fn single_delta_and_map_execute() {
+        let font = Font::new(FontFamily::Roboto, ROBOTO);
+        let parser = FontParser::parse(&font).unwrap();
+        let gid_a = parser.glyph_id('A').unwrap().unwrap().0;
+        let gid_c = parser.glyph_id('C').unwrap().unwrap().0;
+        let data = build_gsub(&[
+            (1, 0, single_fmt1(&[gid_a], 1)),
+            (1, 0, single_fmt2(&[gid_c], &[gid_a])),
+        ]);
+        let program = program_for(&data);
+        assert_eq!(program.plans.len(), 2);
+        let mut seg = vec![item(gid_a, 0), item(gid_c, 1)];
+        let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
+        let mut adv_calls = 0usize;
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| {
+            adv_calls += 1;
+            42.0
+        };
+        apply_program(&mut seg, 0, 2, &program, &mut state, &mut adv, None);
+        assert_eq!(seg[0].id.0, gid_a + 1);
+        assert_eq!(seg[0].advance, 42.0);
+        assert_eq!(seg[0].components, 0);
+        assert_eq!(seg[1].id.0, gid_a);
+        assert_eq!(adv_calls, 2);
+    }
+
+    #[test]
+    fn alternate_executes_first_alternate() {
+        let data = build_gsub(&[(3, 0, alternate_fmt1(&[10], &[vec![77, 78]]))]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 1);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
+        assert_eq!(seg[0].id.0, 77);
+    }
+
+    #[test]
+    fn extension_dispatches_to_single() {
+        // Extension subtable (type 7) wrapping Single fmt1.
+        let inner = single_fmt1(&[10], 5);
+        let mut ext: Vec<u8> = Vec::new();
+        ext.extend(1u16.to_be_bytes());
+        ext.extend(1u16.to_be_bytes()); // extensionLookupType = 1
+        ext.extend(8u32.to_be_bytes()); // offset to inner at +8
+        ext.extend(inner);
+        let data = build_gsub(&[(7, 0, ext)]);
+        let program = program_for(&data);
+        assert!(
+            matches!(program.plans[0].kind, PlanKind::Single(_)),
+            "extension must dispatch to the inner plan kind"
+        );
+        let mut seg = vec![item(10, 0)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 1);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
+        assert_eq!(seg[0].id.0, 15);
+    }
+
+    #[test]
+    fn malformed_single_fails_closed() {
+        // Format 2 claims 2 substitutes but coverage has 1.
+        let mut sub = single_fmt2(&[10], &[11]);
+        sub[4..6].copy_from_slice(&2u16.to_be_bytes()); // glyphCount = 2
+        let data = build_gsub(&[(1, 0, sub)]);
+        let table = LayoutTable::parse(&data).unwrap();
+        let info = table.lookup(0).unwrap();
+        assert!(plan_for_lookup(&table, 0, &info).is_none());
+    }
+}
