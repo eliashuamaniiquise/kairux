@@ -57,12 +57,12 @@ impl Align {
         let child = self.child.unwrap_or_else(|| crate::column([]));
         let view = View::new(Content::Box {
             child: Box::new(child),
-            width: None,
-            height: None,
-            min_width: None,
-            max_width: None,
-            min_height: None,
-            max_height: None,
+            width: crate::core::pack_len(None),
+            height: crate::core::pack_len(None),
+            min_width: crate::core::pack_len(None),
+            max_width: crate::core::pack_len(None),
+            min_height: crate::core::pack_len(None),
+            max_height: crate::core::pack_len(None),
             halign: self.horizontal,
             valign: self.vertical,
         });

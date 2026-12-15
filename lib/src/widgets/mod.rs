@@ -319,12 +319,12 @@ pub fn container(child: View) -> View {
 pub fn sized_box(width: Option<usize>, height: Option<usize>, child: Option<View>) -> View {
     View::new(Content::Box {
         child: Box::new(child.unwrap_or_else(|| column([]))),
-        width,
-        height,
-        min_width: None,
-        max_width: None,
-        min_height: None,
-        max_height: None,
+        width: crate::core::pack_len(width),
+        height: crate::core::pack_len(height),
+        min_width: crate::core::pack_len(None),
+        max_width: crate::core::pack_len(None),
+        min_height: crate::core::pack_len(None),
+        max_height: crate::core::pack_len(None),
         halign: HorizontalAlignment::Start,
         valign: VerticalAlignment::Start,
     })

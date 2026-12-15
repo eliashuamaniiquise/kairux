@@ -40,4 +40,4 @@ pub use view::{
 pub(crate) use geometry::Axis;
 pub(crate) use semantics::{SemanticsActionCall, semantics_id};
 pub(crate) use vector::PathVerb;
-pub(crate) use view::{Content, Flow, StackPosition};
+pub(crate) use view::{Content, Flow, StackPosition, TextFieldContent, pack_len, unpack_len};

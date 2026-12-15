@@ -42,12 +42,12 @@ impl ConstrainedBox {
         let c = self.constraints;
         let view = View::new(Content::Box {
             child: Box::new(child),
-            width: None,
-            height: None,
-            min_width: (c.min_width > 0).then_some(c.min_width),
-            max_width: c.max_width,
-            min_height: (c.min_height > 0).then_some(c.min_height),
-            max_height: c.max_height,
+            width: crate::core::pack_len(None),
+            height: crate::core::pack_len(None),
+            min_width: crate::core::pack_len((c.min_width > 0).then_some(c.min_width)),
+            max_width: crate::core::pack_len(c.max_width),
+            min_height: crate::core::pack_len((c.min_height > 0).then_some(c.min_height)),
+            max_height: crate::core::pack_len(c.max_height),
             halign: crate::HorizontalAlignment::Start,
             valign: crate::VerticalAlignment::Start,
         });

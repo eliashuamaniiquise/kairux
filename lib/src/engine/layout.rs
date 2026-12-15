@@ -47,8 +47,8 @@ fn child_minimums(
         ..
     } = &view.content
     {
-        min_w = min_width.unwrap_or(0);
-        min_h = min_height.unwrap_or(0);
+        min_w = crate::core::unpack_len(*min_width).unwrap_or(0);
+        min_h = crate::core::unpack_len(*min_height).unwrap_or(0);
     }
     if let Some(min) = view.min_width_length {
         min_w = min_w.max(min.resolve_px(reference_w, min_w));
@@ -354,16 +354,17 @@ impl<'a> Layout<'a> {
                     height,
                 )
             }
-            Content::TextField {
-                text,
-                placeholder,
-                style,
-                family,
-                multiline,
-                min_lines,
-                max_lines,
-                ..
-            } => {
+            Content::TextField(c) => {
+                let crate::core::TextFieldContent {
+                    text,
+                    placeholder,
+                    style,
+                    family,
+                    multiline,
+                    min_lines,
+                    max_lines,
+                    ..
+                } = &**c;
                 let shown: &str = if text.is_empty() {
                     placeholder.as_deref().unwrap_or("")
                 } else {
@@ -601,18 +602,24 @@ impl<'a> Layout<'a> {
                 max_height,
                 ..
             } => {
+                let width = crate::core::unpack_len(*width);
+                let height = crate::core::unpack_len(*height);
+                let min_width = crate::core::unpack_len(*min_width);
+                let max_width = crate::core::unpack_len(*max_width);
+                let min_height = crate::core::unpack_len(*min_height);
+                let max_height = crate::core::unpack_len(*max_height);
                 // Restricciones en saturación, sin infinitos
                 // aritméticos: cada límite explícito recorta el
                 // disponible del hijo y el tamaño resultante.
                 let mut child_avail = available_width.map(|avail| avail.saturating_sub(inset));
                 if let Some(w) = width {
-                    child_avail = Some(child_avail.map_or(*w, |a| a.min(*w)));
+                    child_avail = Some(child_avail.map_or(w, |a| a.min(w)));
                 }
                 if let Some(m) = max_width {
-                    child_avail = Some(child_avail.map_or(*m, |a| a.min(*m)));
+                    child_avail = Some(child_avail.map_or(m, |a| a.min(m)));
                 }
                 if let Some(m) = min_width {
-                    child_avail = Some(child_avail.map_or(*m, |a| a.max(*m)));
+                    child_avail = Some(child_avail.map_or(m, |a| a.max(m)));
                 }
                 // Height bound for the child mirrors the
                 // width logic: incoming bound (deflated by
@@ -620,17 +627,17 @@ impl<'a> Layout<'a> {
                 // height/max, raised by min.
                 let mut child_max_h = height_bound.map(|h| h.saturating_sub(inset));
                 for bound in [height, max_height].into_iter().flatten() {
-                    child_max_h = Some(child_max_h.map_or(*bound, |v| v.min(*bound)));
+                    child_max_h = Some(child_max_h.map_or(bound, |v| v.min(bound)));
                 }
                 if let Some(m) = min_height {
-                    child_max_h = Some(child_max_h.map_or(*m, |v| v.max(*m)));
+                    child_max_h = Some(child_max_h.map_or(m, |v| v.max(m)));
                 }
                 let child = Self::measure_entry(
                     child,
                     BoxConstraints::new(
-                        (*min_width).unwrap_or(0),
+                        min_width.unwrap_or(0),
                         child_avail,
-                        (*min_height).unwrap_or(0),
+                        min_height.unwrap_or(0),
                         child_max_h,
                     ),
                     safe,
@@ -640,17 +647,17 @@ impl<'a> Layout<'a> {
                 )?;
                 let mut size_w = width.unwrap_or(child.width);
                 if let Some(m) = max_width {
-                    size_w = size_w.min(*m);
+                    size_w = size_w.min(m);
                 }
                 if let Some(m) = min_width {
-                    size_w = size_w.max(*m);
+                    size_w = size_w.max(m);
                 }
                 let mut size_h = height.unwrap_or(child.height);
                 if let Some(m) = max_height {
-                    size_h = size_h.min(*m);
+                    size_h = size_h.min(m);
                 }
                 if let Some(m) = min_height {
-                    size_h = size_h.max(*m);
+                    size_h = size_h.max(m);
                 }
                 children.push((0, 0, child));
                 (size_w, size_h)

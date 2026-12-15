@@ -628,23 +628,24 @@ impl<'list> Compositor<'list> {
                     }
                 }
             }
-            Content::TextField {
-                text,
-                color,
-                placeholder,
-                style,
-                family,
-                selection,
-                cursor,
-                scroll_x,
-                multiline,
-                min_lines: _,
-                max_lines: _,
-                scroll_y,
-                placeholder_color,
-                selection_color,
-                cursor_color,
-            } => {
+            Content::TextField(c) => {
+                let crate::core::TextFieldContent {
+                    text,
+                    color,
+                    placeholder,
+                    style,
+                    family,
+                    selection,
+                    cursor,
+                    scroll_x,
+                    multiline,
+                    min_lines: _,
+                    max_lines: _,
+                    scroll_y,
+                    placeholder_color,
+                    selection_color,
+                    cursor_color,
+                } = &**c;
                 let inset = layout.view.padding.saturating_mul(2);
                 let inner_w = layout.width.saturating_sub(inset) as f32;
                 let inner_h = layout.height.saturating_sub(inset);
@@ -1090,8 +1091,8 @@ impl<'list> Compositor<'list> {
                 ("Typography", None, None, Some(value.chars().count()))
             }
             Content::Reveal(..) => ("Reveal", None, None, None),
-            Content::TextField { text, .. } => {
-                ("TextField", None, None, Some(text.chars().count()))
+            Content::TextField(c) => {
+                ("TextField", None, None, Some(c.text.chars().count()))
             }
             Content::Custom(..) => ("Custom", None, None, None),
             Content::SafeArea { .. } => ("SafeArea", None, None, None),

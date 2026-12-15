@@ -766,7 +766,7 @@ impl TextField {
         } else {
             self.family.clone()
         };
-        let content = Content::TextField {
+        let content = Content::TextField(Box::new(crate::core::TextFieldContent {
             text: display,
             placeholder,
             style: resolved.text_style().unwrap_or(self.style),
@@ -788,7 +788,7 @@ impl TextField {
             } else {
                 DISABLED
             },
-        };
+        }));
         let mut view = View::new(content);
         view.button = Some(self.button_id);
         // The preset padding (8) enters through modifiers in

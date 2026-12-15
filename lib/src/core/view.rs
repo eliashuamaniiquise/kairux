@@ -216,6 +216,52 @@ impl TransformOrigin {
     }
 }
 
+/// Packed length sentinel for `Content::Box` (KPA-II.7):
+/// `u32::MAX` means None; finite values saturate at
+/// `u32::MAX - 1` (far beyond any frame).
+pub(crate) const BOX_LEN_NONE: u32 = u32::MAX;
+
+pub(crate) fn pack_len(value: Option<usize>) -> u32 {
+    match value {
+        None => BOX_LEN_NONE,
+        Some(v) => v.min((u32::MAX - 1) as usize) as u32,
+    }
+}
+
+pub(crate) fn unpack_len(value: u32) -> Option<usize> {
+    if value == BOX_LEN_NONE {
+        None
+    } else {
+        Some(value as usize)
+    }
+}
+
+/// Editor snapshot payload for `Content::TextField`, boxed
+/// in the variant (KPA-II.7): at ~168 B it previously sized
+/// the whole `Content` enum for every node.
+#[derive(Clone)]
+pub(crate) struct TextFieldContent {
+    pub(crate) text: String,
+    pub(crate) color: Color,
+    pub(crate) placeholder: Option<String>,
+    pub(crate) style: TextStyle,
+    pub(crate) family: FontFamily,
+    /// Ordered start and end offsets in UTF-8 bytes.
+    pub(crate) selection: (usize, usize),
+    /// Cursor offset when focused.
+    pub(crate) cursor: Option<usize>,
+    /// Preferred horizontal offset in logical cells. The engine clamps it to
+    /// keep the cursor visible.
+    pub(crate) scroll_x: usize,
+    pub(crate) multiline: bool,
+    pub(crate) min_lines: usize,
+    pub(crate) max_lines: usize,
+    pub(crate) scroll_y: usize,
+    pub(crate) placeholder_color: Color,
+    pub(crate) selection_color: Color,
+    pub(crate) cursor_color: Color,
+}
+
 pub(crate) enum Content {
     Image(RgbImage, usize, usize, u8),
     Stack(Flow, Vec<View>),
@@ -237,12 +283,14 @@ pub(crate) enum Content {
     },
     Box {
         child: Box<View>,
-        width: Option<usize>,
-        height: Option<usize>,
-        min_width: Option<usize>,
-        max_width: Option<usize>,
-        min_height: Option<usize>,
-        max_height: Option<usize>,
+        // Packed lengths (KPA-II.7): u32::MAX = None; finite
+        // frame sizes never approach the saturating clamp.
+        width: u32,
+        height: u32,
+        min_width: u32,
+        max_width: u32,
+        min_height: u32,
+        max_height: u32,
         halign: HorizontalAlignment,
         valign: VerticalAlignment,
     },
@@ -265,27 +313,7 @@ pub(crate) enum Content {
     /// `scroll_y` is the preferred vertical offset in logical
     /// px (the compositor clamps it and keeps the cursor
     /// visible, like `scroll_x`).
-    TextField {
-        text: String,
-        color: Color,
-        placeholder: Option<String>,
-        style: TextStyle,
-        family: FontFamily,
-        /// Ordered start and end offsets in UTF-8 bytes.
-        selection: (usize, usize),
-        /// Cursor offset when focused.
-        cursor: Option<usize>,
-        /// Preferred horizontal offset in logical cells. The engine clamps it to
-        /// keep the cursor visible.
-        scroll_x: usize,
-        multiline: bool,
-        min_lines: usize,
-        max_lines: usize,
-        scroll_y: usize,
-        placeholder_color: Color,
-        selection_color: Color,
-        cursor_color: Color,
-    },
+    TextField(Box<TextFieldContent>),
     /// Custom vector painting: `measure()` reserves the
     /// logical box during layout; `paint()` records commands
     /// through a `PaintSink` during composition (see
@@ -445,39 +473,7 @@ impl Clone for Content {
                 origin: *origin,
                 child: Box::new((**child).clone()),
             },
-            Content::TextField {
-                text,
-                color,
-                placeholder,
-                style,
-                family,
-                selection,
-                cursor,
-                scroll_x,
-                multiline,
-                min_lines,
-                max_lines,
-                scroll_y,
-                placeholder_color,
-                selection_color,
-                cursor_color,
-            } => Content::TextField {
-                text: text.clone(),
-                color: *color,
-                placeholder: placeholder.clone(),
-                style: *style,
-                family: family.clone(),
-                selection: *selection,
-                cursor: *cursor,
-                scroll_x: *scroll_x,
-                multiline: *multiline,
-                min_lines: *min_lines,
-                max_lines: *max_lines,
-                scroll_y: *scroll_y,
-                placeholder_color: *placeholder_color,
-                selection_color: *selection_color,
-                cursor_color: *cursor_color,
-            },
+            Content::TextField(c) => Content::TextField(c.clone()),
             Content::Custom(paint) => Content::Custom(paint.clone()),
             Content::SafeArea {
                 child,
@@ -770,16 +766,17 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             mix(hasher, disc(align));
             false
         }
-        Content::TextField {
-            text,
-            placeholder,
-            style,
-            family,
-            multiline,
-            min_lines,
-            max_lines,
-            ..
-        } => {
+        Content::TextField(c) => {
+            let TextFieldContent {
+                text,
+                placeholder,
+                style,
+                family,
+                multiline,
+                min_lines,
+                max_lines,
+                ..
+            } = &**c;
             mix(hasher, 6u8);
             let shown: &str = if text.is_empty() {
                 placeholder.as_deref().unwrap_or("")
@@ -918,7 +915,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             Content::Scroll { .. } => 3,
             Content::Box { .. } => 4,
             Content::Typography { .. } => 5,
-            Content::TextField { .. } => 6,
+            Content::TextField(_) => 6,
             Content::Reveal(..) => 7,
             Content::Custom(_) => 8,
             Content::SafeArea { .. } => 9,
@@ -1190,7 +1187,7 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
             Content::Transform { child, .. } => child.contains_virtual_scroll(id),
             Content::SafeArea { child, .. } => child.contains_virtual_scroll(id),
             Content::Typography { .. }
-            | Content::TextField { .. }
+            | Content::TextField(_)
             | Content::Image(..)
             | Content::Custom(_) => false,
         }
@@ -1362,12 +1359,14 @@ fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
     pub fn constrained(self, constraints: BoxConstraints) -> Self {
         View::new(Content::Box {
             child: Box::new(self),
-            width: None,
-            height: None,
-            min_width: (constraints.min_width > 0).then_some(constraints.min_width),
-            max_width: constraints.max_width,
-            min_height: (constraints.min_height > 0).then_some(constraints.min_height),
-            max_height: constraints.max_height,
+            width: pack_len(None),
+            height: pack_len(None),
+            min_width: pack_len((constraints.min_width > 0).then_some(constraints.min_width)),
+            max_width: pack_len(constraints.max_width),
+            min_height: pack_len(
+                (constraints.min_height > 0).then_some(constraints.min_height),
+            ),
+            max_height: pack_len(constraints.max_height),
             halign: HorizontalAlignment::Start,
             valign: VerticalAlignment::Start,
         })
@@ -1696,24 +1695,24 @@ impl View {
                 std::mem::discriminant(wrap).hash(&mut hasher);
                 std::mem::discriminant(align).hash(&mut hasher);
             }
-            Content::TextField {
-                text,
-                placeholder,
-                style,
-                family,
-                color: c,
-                selection,
-                cursor,
-                scroll_x,
-                multiline,
-                min_lines,
-                max_lines,
-                scroll_y,
-                placeholder_color,
-                selection_color,
-                cursor_color,
-                ..
-            } => {
+            Content::TextField(c) => {
+                let TextFieldContent {
+                    text,
+                    placeholder,
+                    style,
+                    family,
+                    color: c,
+                    selection,
+                    cursor,
+                    scroll_x,
+                    multiline,
+                    min_lines,
+                    max_lines,
+                    scroll_y,
+                    placeholder_color,
+                    selection_color,
+                    cursor_color,
+                } = &**c;
                 mix(&mut hasher, 6u8);
                 let shown: &str = if text.is_empty() {
                     placeholder.as_deref().unwrap_or("")
@@ -1932,16 +1931,17 @@ impl View {
                     mix(hasher, 5u8);
                     color(hasher, Some(*c));
                 }
-                Content::TextField {
-                    color: c,
-                    selection,
-                    cursor,
-                    scroll_x,
-                    placeholder_color,
-                    selection_color,
-                    cursor_color,
-                    ..
-                } => {
+                Content::TextField(c) => {
+                    let TextFieldContent {
+                        color: c,
+                        selection,
+                        cursor,
+                        scroll_x,
+                        placeholder_color,
+                        selection_color,
+                        cursor_color,
+                        ..
+                    } = &**c;
                     mix(hasher, 6u8);
                     color(hasher, Some(*c));
                     mix(hasher, *selection);
