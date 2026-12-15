@@ -1166,3 +1166,79 @@ fn measure_layout_cache() {
         );
     }
 }
+
+// --- Typography baseline (KPA-II.3) ------------------------------------------
+// Supported workloads only: complex-script shaping is reported
+// as unsupported (no bidi/RTL/Arabic/Indic in the current
+// engine), never rendered-and-called-correct.
+
+fn text_view(lines: &[String]) -> View {
+    let mut col = Column::new().spacing(2);
+    for line in lines {
+        col = col.child(Text::new(line.clone()).build());
+    }
+    col.build()
+}
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_typography_baseline() {
+    let repeated = |s: &str, n: usize| -> Vec<String> { (0..n).map(|_| s.to_string()).collect() };
+    let workloads: Vec<(&str, Vec<String>)> = vec![
+        ("latin-ascii-x50", repeated("The quick brown fox jumps over the lazy dog 0123456789.", 50)),
+        ("latin-accents-x50", repeated("El veloz murciélago hindú comía feliz cardillo y kiwi. ¡Qué éxito!", 50)),
+        ("combining-marks-x50", repeated("e\u{301} o\u{308} n\u{303} a\u{300} c\u{327} — grapheme integrity check.", 50)),
+        ("multiline-paragraph", vec![
+            "Kairux layout wraps long paragraphs by words and measures every line with the shared typography engine.".repeat(6),
+            "Second paragraph with áéíóú ñ ¡¿ and the digits 0123456789 for coverage.".repeat(4),
+        ]),
+        ("mixed-cjk-systemfont-x20", repeated("你好世界这是一个测试文本用于回退测量", 20)),
+        ("arabic-unsupported-x20", repeated("مرحبا بالعالم هذا اختبار", 20)),
+    ];
+    for (name, lines) in &workloads {
+        let view = text_view(lines);
+        // Cold: fresh frame (font parse + glyph cache cold).
+        let mut cold_frame = Frame::new(480, 800, Color(244, 244, 248)).unwrap();
+        let started = Instant::now();
+        cold_frame.render(&view).unwrap();
+        let cold_total = started.elapsed();
+        let cold_layout = cold_frame.frame_stats().layout_duration;
+        // Warm: median layout over repeated renders (alternating
+        // two texts to defeat whole-frame reuse).
+        let mut frame = Frame::new(480, 800, Color(244, 244, 248)).unwrap();
+        frame.render(&view).unwrap();
+        let mut layouts = Vec::new();
+        let mut totals = Vec::new();
+        for i in 0..20 {
+            let v = if i % 2 == 0 {
+                text_view(lines)
+            } else {
+                let mut alt = lines.clone();
+                if let Some(first) = alt.first_mut() {
+                    first.push(' ');
+                }
+                text_view(&alt)
+            };
+            let started = Instant::now();
+            frame.render(&v).unwrap();
+            totals.push(started.elapsed());
+            layouts.push(frame.frame_stats().layout_duration);
+        }
+        let (t_med, _) = median_p95(totals);
+        let (l_med, _) = median_p95(layouts);
+        let glyph = frame.typography().cache_stats();
+        eprintln!(
+            "MEASURE typo {name}: cold_total={cold_total:?} cold_layout={cold_layout:?} warm_total_med={t_med:?} warm_layout_med={l_med:?} glyph_hits={} misses={} entries={} used_bytes={}",
+            glyph.hits, glyph.misses, glyph.entries, glyph.used_bytes
+        );
+    }
+
+    // Font discovery (system dirs) + cold resolution timing.
+    let started = Instant::now();
+    let mut manager = kairux::typography::FontManager::new();
+    let discovered = manager.discover_system_fonts().unwrap_or(0);
+    eprintln!(
+        "MEASURE typo discovery: faces={discovered} elapsed={:?}",
+        started.elapsed()
+    );
+}
