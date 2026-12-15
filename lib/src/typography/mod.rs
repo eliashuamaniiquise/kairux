@@ -15,6 +15,9 @@ mod style;
 mod unicode;
 #[rustfmt::skip] // generated tables (Unicode 15.0.0): keep generator output stable
 mod unicode_tables;
+pub(crate) mod unicode_props;
+#[rustfmt::skip] // generated tables (Unicode 15.0.0, KTE.1): keep generator output stable
+mod unicode_props_tables;
 mod subpixel;
 
 pub use hinting::{AlignmentZone, HintAxis, HintMetrics, Hinting, HintingConfig, HintingMode};
