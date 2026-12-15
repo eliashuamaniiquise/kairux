@@ -1799,6 +1799,16 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.6 (completed, structural): Vulkan backend audited
+(device AMD Radeon 610M/RADV for measurements) and decomposed
+mechanically — `creation.rs` (frame slots + object factories)
+and `prepared.rs` (prepared scene records, gradient packing,
+scene classifier) extracted from the 8,972-line `mod.rs`
+(now 8,186 lines) with identical bench checksums and strict
+GPU suites green (20/20 + transforms 19/19 + incremental 9/9
+executed). No synchronization or staging changes: audit found
+per-slot fences only and the shared KPA-07B staging buffer.
+
 KPA-II.5 (completed): CPU primitive fast paths — axis-aligned
 straight strokes (butt/square) route through filled rects
 (pixel-identical across integral/fractional/translucent/

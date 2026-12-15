@@ -136,7 +136,14 @@ when integral and axis-aligned. Each primitive needs its own
 equivalence proof (R06.2 pattern) before widening. Impact:
 custom-paint-heavy scenes. Risk: medium per primitive.
 
-### P5. GPU backend is a 8,972-line monolith
+### P5. GPU backend is a 8,972-line monolith — PARTIALLY RESOLVED in KPA-II.6
+Mechanical extraction (behavior unchanged, checksums identical,
+strict GPU suite green): `creation.rs` (frame slots + Vulkan
+object factories, 246 lines) and `prepared.rs` (prepared-scene
+records, gradient packing, scene classifier, 570 lines) split
+from `mod.rs` (now 8,186 lines; orchestration stays central).
+Sync audit found no redundant per-frame waits (per-slot fences
+only); staging is the shared reusable buffer from KPA-07B.
 `backend/gpu/mod.rs` concentrates submission, resources,
 glyphs, layers and presentation; `vulkan/pipeline.rs` adds
 2,356 more. This is an ownership/comprehension risk, not a
