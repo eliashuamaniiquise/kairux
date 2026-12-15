@@ -1,4 +1,4 @@
-//! Animation screen: the legacy `Transition` reveal plus the
+//! Animation screen: the app-owned reveal controller plus the
 //! Phase 07F declarative system (animated container/opacity/
 //! size/padding/translation, curves, a manual controller with
 //! play/pause/reverse/seek/cancel, scale+rotation through
@@ -484,10 +484,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     }
     .build(ctx);
 
-    // Legacy Transition demo (pre-07F).
-    let value = app.transition.value();
-    let percent = value as u32 * 100 / u32::from(u16::MAX);
-    let legacy_state = if app.animating {
+    // Reveal demo driven by the app-owned controller
+    // (migrated off the legacy Transition in M08.3).
+    let reveal_fraction = app.reveal.curved_progress();
+    let value = (reveal_fraction.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+    let percent = (reveal_fraction.clamp(0.0, 1.0) * 100.0) as u32;
+    let legacy_state = if app.reveal.is_active() {
         "en curso"
     } else {
         "detenida (el scheduler reposa)"
@@ -498,7 +500,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .stretch()
         .child(section(
             theme,
-            "Reveal con Transition (legacy)",
+            "Reveal con AnimationController (app-owned)",
             "La barra se revela con el progreso de la transición (tick del scheduler).",
             Column::new()
                 .spacing(6)
@@ -507,7 +509,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     value,
                     sized_box(Some(220), Some(26), None).background(theme.colors.primary),
                 ))
-                .child(theme.primary_progress(value as f32 / f32::from(u16::MAX))),
+                .child(theme.primary_progress(reveal_fraction)),
         ))
         .child(section(
             theme,

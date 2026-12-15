@@ -1,6 +1,7 @@
 use std::{collections::HashMap, time::Instant};
 
-use crate::{ScrollId, Transition};
+use crate::ScrollId;
+use crate::widgets::Curve;
 
 const DURATION_MS: u32 = 240;
 
@@ -66,13 +67,12 @@ impl KeyboardScroll {
                 }
                 return false;
             }
-            let mut easing = Transition::new(0);
-            easing.retarget(u16::MAX, DURATION_MS);
-            easing.advance(elapsed as u32);
-            let distance = motion.from.abs_diff(motion.to) as u128;
-            let fraction = u128::from(easing.value());
-            let absolute = u128::from(u16::MAX);
-            let amount = ((distance * fraction + absolute / 2) / absolute) as usize;
+            // Authoritative easing (M08.3): the same Curve
+            // machinery AnimationSpec uses, evaluated on
+            // normalized elapsed time.
+            let t = (elapsed as f32 / DURATION_MS as f32).clamp(0.0, 1.0);
+            let distance = motion.from.abs_diff(motion.to) as f32;
+            let amount = (distance * Curve::EaseInOut.transform(t)).round() as usize;
             let offset = if motion.to >= motion.from {
                 motion.from + amount
             } else {

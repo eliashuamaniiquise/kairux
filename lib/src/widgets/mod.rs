@@ -197,7 +197,7 @@ pub use align::Align;
 pub use animation::{
     AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize, AnimatedSwitcher,
     AnimatedTranslation, AnimStatus, AnimationController, AnimationSpec, Curve, Interpolate,
-    Repeat, SwitchTransition, Tween, transition_pair,
+    Repeat, SwitchTransition, Transition, Tween, transition_pair,
 };
 pub use appbar::AppBar;
 pub use checkbox::Checkbox;

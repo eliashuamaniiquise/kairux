@@ -279,7 +279,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
 
     let scenario_view: View = match scenario {
         LAB_ANIMATION => {
-            let progress = app.transition.value() as f32 / u16::MAX as f32;
+            let progress = app.reveal.curved_progress();
             Custom::from_paint(AnimPaint { count, progress }).build()
         }
         LAB_TEXT_PATHS => Custom::from_paint(TextPathsPaint { count }).build(),

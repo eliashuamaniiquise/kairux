@@ -1056,6 +1056,74 @@ impl AnimatedTranslation {
     }
 }
 
+/// Compatibility adapter for the removed legacy
+/// `motion::Transition` smoothstep engine (API-30,
+/// M08.3): a plain `Copy` value type preserving the
+/// old `new/value/retarget/advance/finish` surface for
+/// the two published examples that still store it by
+/// value, with easing delegated to the authoritative
+/// [`Curve::EaseInOut`] transform. Internal consumers
+/// use claimed [`AnimationController`]s instead; this
+/// adapter is scheduled for removal when those examples
+/// migrate under separate authorization.
+#[derive(Clone, Copy)]
+pub struct Transition {
+    from: u16,
+    target: u16,
+    elapsed_ms: u32,
+    duration_ms: u32,
+}
+
+impl Transition {
+    pub const fn new(value: u16) -> Self {
+        Self {
+            from: value,
+            target: value,
+            elapsed_ms: 0,
+            duration_ms: 0,
+        }
+    }
+
+    pub fn value(self) -> u16 {
+        if self.elapsed_ms >= self.duration_ms {
+            return self.target;
+        }
+        let t = self.elapsed_ms as f32 / self.duration_ms as f32;
+        let eased = Curve::EaseInOut.transform(t);
+        (f32::from(self.from)
+            + (f32::from(self.target) - f32::from(self.from)) * eased)
+            .round() as u16
+    }
+
+    pub fn retarget(&mut self, target: u16, duration_ms: u32) {
+        if self.target == target {
+            return;
+        }
+        self.from = self.value();
+        self.target = target;
+        self.elapsed_ms = 0;
+        self.duration_ms = if self.from == target { 0 } else { duration_ms };
+    }
+
+    /// Advances the transition. Returns whether it was
+    /// active during this call (including the completing
+    /// call and zero-elapsed calls while active).
+    pub fn advance(&mut self, elapsed_ms: u32) -> bool {
+        if self.elapsed_ms >= self.duration_ms {
+            return false;
+        }
+        self.elapsed_ms = self
+            .elapsed_ms
+            .saturating_add(elapsed_ms)
+            .min(self.duration_ms);
+        true
+    }
+
+    pub fn finish(&mut self) {
+        self.elapsed_ms = self.duration_ms;
+    }
+}
+
 /// Transition style for [`AnimatedSwitcher`],
 /// [`transition_pair`] and animated overlays: the single
 /// public transition vocabulary (API-07, M08.1). `Scale`

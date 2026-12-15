@@ -36,7 +36,8 @@ use crate::material::MaterialTheme;
 use crate::runtime::TickOutcome;
 use crate::widgets::BuildContext;
 use crate::widgets::Text;
-use crate::{ButtonId, Column, ScrollId, State, Transition, VerticalScroll, View, widgets};
+use crate::widgets::{AnimationController, AnimationSpec, Curve};
+use crate::{ButtonId, Column, ScrollId, State, VerticalScroll, View, widgets};
 
 pub use registry::{GALLERY_REGISTRY, GalleryEntry, registry_count_in, registry_len};
 
@@ -170,9 +171,11 @@ pub struct GalleryApp {
     pub(crate) last_event: State<String>,
     pub(crate) app_clicks: State<u32>,
     pub(crate) order: Vec<widgets::WidgetKey>,
-    pub(crate) transition: Transition,
-    pub(crate) animating: bool,
-    pub(crate) anim_duration_ms: u32,
+    /// App-owned reveal controller for the legacy demo
+    /// and the Performance Lab animation scenario
+    /// (M08.3: migrated off `motion::Transition`).
+    pub(crate) reveal: AnimationController,
+    pub(crate) reveal_duration_ms: u32,
     /// Cantidad de la lista principal de la galería (Lists).
     pub(crate) list_count: usize,
     /// Performance Lab scenario index (performance_lab::LAB_*).
@@ -230,9 +233,11 @@ impl GalleryApp {
                 widgets::WidgetKey::new("gallery-state", "b"),
                 widgets::WidgetKey::new("gallery-state", "c"),
             ],
-            transition: Transition::new(0),
-            animating: false,
-            anim_duration_ms: 1000,
+            reveal: AnimationController::new(AnimationSpec::new(
+                std::time::Duration::from_millis(1000),
+                Curve::EaseInOut,
+            )),
+            reveal_duration_ms: 1000,
             list_count: 100_000,
             lab_scenario: State::new(performance_lab::LAB_STATIC),
             lab_count: State::new(1000),
@@ -260,9 +265,9 @@ impl GalleryApp {
         *self.screen.get()
     }
 
-    /// Si hay una animación temporal en curso (Android/tests).
+    /// Whether the app-owned reveal animation is running.
     pub fn is_animating(&self) -> bool {
-        self.animating
+        self.reveal.is_active()
     }
 
     fn note(&mut self, what: &str) {
@@ -582,36 +587,44 @@ impl Application for GalleryApp {
                 self.note("Restaurar contador c");
             }
             ButtonId(81) => {
-                self.transition.retarget(u16::MAX, self.anim_duration_ms);
-                self.animating = true;
+                self.reveal.configure(AnimationSpec::new(
+                    std::time::Duration::from_millis(u64::from(self.reveal_duration_ms)),
+                    Curve::EaseInOut,
+                ));
+                self.reveal.play();
                 self.note("Iniciar animación");
             }
             ButtonId(82) => {
-                self.transition = Transition::new(0);
-                self.transition.retarget(u16::MAX, self.anim_duration_ms);
-                self.animating = true;
+                self.reveal.seek(0.0);
+                self.reveal.play();
                 self.note("Reiniciar animación");
             }
             ButtonId(83) => {
-                let target = if self.transition.value() < u16::MAX / 2 {
-                    u16::MAX
-                } else {
-                    0
-                };
-                self.transition.retarget(target, self.anim_duration_ms);
-                self.animating = true;
+                self.reveal.reverse();
                 self.note("Cambiar dirección");
             }
             ButtonId(84) => {
-                self.anim_duration_ms = 400;
+                self.reveal_duration_ms = 400;
+                self.reveal.configure(AnimationSpec::new(
+                    std::time::Duration::from_millis(400),
+                    Curve::EaseInOut,
+                ));
                 self.note("Duración 400 ms");
             }
             ButtonId(85) => {
-                self.anim_duration_ms = 1000;
+                self.reveal_duration_ms = 1000;
+                self.reveal.configure(AnimationSpec::new(
+                    std::time::Duration::from_millis(1000),
+                    Curve::EaseInOut,
+                ));
                 self.note("Duración 1000 ms");
             }
             ButtonId(86) => {
-                self.anim_duration_ms = 2000;
+                self.reveal_duration_ms = 2000;
+                self.reveal.configure(AnimationSpec::new(
+                    std::time::Duration::from_millis(2000),
+                    Curve::EaseInOut,
+                ));
                 self.note("Duración 2000 ms");
             }
             ButtonId(1001) => {
@@ -655,9 +668,12 @@ impl Application for GalleryApp {
                 if *self.lab_scenario.get() != performance_lab::LAB_ANIMATION {
                     self.lab_scenario.set(performance_lab::LAB_ANIMATION);
                 }
-                self.transition = Transition::new(0);
-                self.transition.retarget(u16::MAX, 2000);
-                self.animating = true;
+                self.reveal.configure(AnimationSpec::new(
+                    std::time::Duration::from_millis(2000),
+                    Curve::EaseInOut,
+                ));
+                self.reveal.seek(0.0);
+                self.reveal.play();
                 self.note("Run animation (Performance Lab)");
             }
             ButtonId(331) => self.list_count = 100,
@@ -765,25 +781,12 @@ impl Application for GalleryApp {
     }
 
     fn tick(&mut self, elapsed: std::time::Duration) -> TickOutcome {
-        if !self.animating {
-            return TickOutcome::default();
-        }
-        let before = self.transition.value();
-        let millis = u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX);
-        let active = self.transition.advance(millis);
-        // `advance` devuelve false en el tick posterior a llegar
-        // al objetivo; ese tick también debe invalidar para que
-        // la etiqueta pase a «detenida» sin esperar a un click.
-        let finished_now = !active;
-        if !active {
-            self.animating = false;
-        }
-        // El tick que termina la animación también invalida: si
-        // no, la etiqueta quedaría en «en curso» al 100 %.
-        TickOutcome::new(
-            self.transition.value() != before || finished_now,
-            active && self.animating,
-        )
+        // The app-owned reveal controller advances here
+        // (it is not ctx-claimed); `advance` reports the
+        // completing tick as changed, so the resting label
+        // updates without waiting for a click.
+        let changed = self.reveal.advance(elapsed);
+        TickOutcome::new(changed, self.reveal.is_active())
     }
 }
 

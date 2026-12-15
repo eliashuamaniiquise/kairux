@@ -11,7 +11,6 @@ pub mod runtime;
 pub mod live_layout;
 
 
-mod motion;
 mod state;
 
 
@@ -109,7 +108,7 @@ pub use widgets::{
     pick, pick_size_class, resolve_control_style, state_style, token_style, transition_pair,
     variant_style,
 };
-pub use motion::Transition;
+pub use widgets::Transition;
 pub use state::State;
 pub use typography::{
     FontFamily, FontStyle, FontWeight, FontWidth, TextAlign, TextStyle, TextWrap,
