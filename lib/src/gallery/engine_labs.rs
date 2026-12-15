@@ -32,7 +32,123 @@ struct LabsState {
     show_states: bool,
     inspector_on: bool,
     unicode_sample: usize,
+    font_metrics: FontMetricsDemo,
     controller: ScrollController,
+}
+
+/// KMF.5/MAT-08 font-metrics demonstration data, measured once
+/// from the real parsers/layout (primary Roboto UPM 2048,
+/// fallback Roboto bytes patched to UPM 1000). The historical
+/// column reproduces the pre-KMF.5 formula (primary scale
+/// applied to fallback units) for comparison only.
+#[derive(Clone)]
+struct FontMetricsDemo {
+    primary_upm: u16,
+    fallback_upm: u16,
+    scale_primary: f32,
+    scale_fallback: f32,
+    a_advance: f32,
+    omega_units: u16,
+    omega_advance: f32,
+    omega_advance_historical: f32,
+    ligature_advance: f32,
+    baseline: f32,
+    line_height: f32,
+    text_width: f32,
+}
+
+impl FontMetricsDemo {
+    fn measure() -> Self {
+        use crate::typography::{
+            Font, FontFamily, FontId, FontParser, LayoutConfig, TextLayout, TextStyle,
+        };
+        const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
+        // Primary fixture: Roboto with U+03A9 removed from its
+        // cmap format-4 segment, so Omega resolves to the
+        // fallback font (Roboto covers it natively).
+        let mut primary_bytes = ROBOTO.to_vec();
+        {
+            let u16_at = |d: &[u8], off: usize| u16::from_be_bytes([d[off], d[off + 1]]);
+            let n_tables = u16_at(&primary_bytes, 4) as usize;
+            let mut cmap_off = 0usize;
+            for i in 0..n_tables {
+                let e = 12 + i * 16;
+                if &primary_bytes[e..e + 4] == b"cmap" {
+                    cmap_off = u32::from_be_bytes([
+                        primary_bytes[e + 8],
+                        primary_bytes[e + 9],
+                        primary_bytes[e + 10],
+                        primary_bytes[e + 11],
+                    ]) as usize;
+                }
+            }
+            // First encoding record's subtable offset (u32).
+            let fmt4 = cmap_off
+                + u32::from_be_bytes([
+                    primary_bytes[cmap_off + 8],
+                    primary_bytes[cmap_off + 9],
+                    primary_bytes[cmap_off + 10],
+                    primary_bytes[cmap_off + 11],
+                ]) as usize;
+            let seg_count = (u16_at(&primary_bytes, fmt4 + 6) / 2) as usize;
+            let ends_at = fmt4 + 14;
+            let starts_at = ends_at + seg_count * 2 + 2;
+            for i in 0..seg_count {
+                let start = u16_at(&primary_bytes, starts_at + i * 2);
+                let end = u16_at(&primary_bytes, ends_at + i * 2);
+                if start <= 0x03A9 && 0x03A9 <= end {
+                    primary_bytes[ends_at + i * 2..ends_at + i * 2 + 2]
+                        .copy_from_slice(&0x03A8u16.to_be_bytes());
+                }
+            }
+        }
+        let primary_font = Font::new(FontFamily::Roboto, primary_bytes.as_slice());
+        let primary = FontParser::parse(&primary_font).expect("builtin roboto parses");
+        let mut patched = ROBOTO.to_vec();
+        let n = u16::from_be_bytes([patched[4], patched[5]]) as usize;
+        for i in 0..n {
+            let e = 12 + i * 16;
+            if &patched[e..e + 4] == b"head" {
+                let off = u32::from_be_bytes([
+                    patched[e + 8],
+                    patched[e + 9],
+                    patched[e + 10],
+                    patched[e + 11],
+                ]) as usize;
+                patched[off + 18..off + 20].copy_from_slice(&1000u16.to_be_bytes());
+            }
+        }
+        let fallback_font = Font::new(FontFamily::Roboto, patched.as_slice());
+        let fallback = FontParser::parse(&fallback_font).expect("patched roboto parses");
+        let style = TextStyle::new(20.0);
+        let layout = TextLayout::layout_with_fonts(
+            &[(FontId(1), &primary), (FontId(2), &fallback)],
+            "A\u{3A9}fi",
+            &style,
+            &LayoutConfig::default(),
+        )
+        .expect("demo layout");
+        let glyphs = &layout.lines[0].glyphs;
+        let omega = glyphs[1];
+        let omega_units = fallback
+            .horizontal_metrics(omega.id)
+            .expect("omega metrics")
+            .advance_width;
+        Self {
+            primary_upm: primary.metrics().units_per_em,
+            fallback_upm: fallback.metrics().units_per_em,
+            scale_primary: primary.scale(20.0),
+            scale_fallback: fallback.scale(20.0),
+            a_advance: glyphs[0].advance_x,
+            omega_units,
+            omega_advance: omega.advance_x,
+            omega_advance_historical: f32::from(omega_units) * primary.scale(20.0),
+            ligature_advance: glyphs.last().map(|g| g.advance_x).unwrap_or(0.0),
+            baseline: layout.lines[0].baseline,
+            line_height: layout.height,
+            text_width: layout.width,
+        }
+    }
 }
 
 impl Default for LabsState {
@@ -51,6 +167,7 @@ impl Default for LabsState {
             show_states: false,
             inspector_on: false,
             unicode_sample: 0,
+            font_metrics: FontMetricsDemo::measure(),
             controller: ScrollController::new(ScrollId(2100)),
         }
     }
@@ -969,6 +1086,63 @@ fn typography_lab(
             .child(hint(
                 theme,
                 "Property lookup only: international shaping/bidi rendering is a later KTE increment.",
+            ));
+    }
+    // KMF.5: font-specific metrics demonstration (real measured
+    // values from FontMetricsDemo; historical column = the
+    // pre-KMF.5 primary-scale formula, labeled as historical).
+    {
+        let m = &state.font_metrics;
+        col = col
+            .child(
+                Text::new("Font metrics (KMF.5/MAT-08 corrected)")
+                    .color(theme.colors.on_surface)
+                    .wrap(crate::TextWrap::Word),
+            )
+            .child(row(
+                theme,
+                "Primary font Roboto unitsPerEm",
+                format!("{}", m.primary_upm),
+            ))
+            .child(row(
+                theme,
+                "Fallback font Roboto (fixture) unitsPerEm",
+                format!("{}", m.fallback_upm),
+            ))
+            .child(row(
+                theme,
+                "Effective scale @20px (primary / fallback)",
+                format!("{:.6} / {:.6}", m.scale_primary, m.scale_fallback),
+            ))
+            .child(row(
+                theme,
+                "Advance 'A' (primary glyph, px)",
+                format!("{:.3}", m.a_advance),
+            ))
+            .child(row(
+                theme,
+                "Advance Omega (fallback glyph, px)",
+                format!("{:.3} ({} units)", m.omega_advance, m.omega_units),
+            ))
+            .child(row(
+                theme,
+                "Advance Omega historical (pre-KMF.5, px)",
+                format!("{:.3}", m.omega_advance_historical),
+            ))
+            .child(row(
+                theme,
+                "Ligature advance (px)",
+                format!("{:.3}", m.ligature_advance),
+            ))
+            .child(row(
+                theme,
+                "Baseline / line height (primary policy, px)",
+                format!("{:.3} / {:.3}", m.baseline, m.line_height),
+            ))
+            .child(row(
+                theme,
+                "Measured width of demo text (px)",
+                format!("{:.3}", m.text_width),
             ));
     }
     section(
