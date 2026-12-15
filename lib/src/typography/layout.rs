@@ -524,7 +524,7 @@ impl TextLayout {
             cluster_index += 1;
             let cluster = &text[start..end];
             if cluster == "\n" || cluster == "\r" || cluster == "\r\n" {
-                Self::apply_ligatures(lookup, &mut paragraph, scale)?;
+                Self::apply_ligatures(lookup, &mut paragraph, font_size)?;
                 Self::compose_paragraph(
                     lookup,
                     &grapheme_bounds,
@@ -564,7 +564,7 @@ impl TextLayout {
                         mapped,
                         start + rel,
                         ch,
-                        scale,
+                        font_size,
                     )?;
                 }
                 continue;
@@ -580,7 +580,7 @@ impl TextLayout {
                 first_mapped,
                 first_byte,
                 first_ch,
-                scale,
+                font_size,
             )?;
             for &(ch, byte_index) in &buf[1..n] {
                 let mapped = if ch == '\t' { ' ' } else { ch };
@@ -602,12 +602,12 @@ impl TextLayout {
                     mapped,
                     byte_index,
                     ch,
-                    scale,
+                    font_size,
                 )?;
             }
         }
 
-        Self::apply_ligatures(lookup, &mut paragraph, scale)?;
+        Self::apply_ligatures(lookup, &mut paragraph, font_size)?;
         Self::compose_paragraph(
             lookup,
             &grapheme_bounds,
@@ -642,14 +642,17 @@ impl TextLayout {
         mapped: char,
         byte_index: usize,
         original: char,
-        scale: f32,
+        font_size: f32,
     ) -> Result<(), LayoutError> {
         let repetitions = if original == '\t' { 4 } else { 1 };
         let parser = lookup
             .parser_for(font_id)
             .expect("resolved font has a parser");
         let horizontal = parser.horizontal_metrics(id)?;
-        let advance = f32::from(horizontal.advance_width) * scale;
+        // KMF.5/MAT-08: design-unit metrics convert with the
+        // unitsPerEm of the font that owns the glyph, never
+        // with the primary font's scale.
+        let advance = f32::from(horizontal.advance_width) * parser.scale(font_size);
         for _ in 0..repetitions {
             paragraph.push(GlyphItem {
                 id,
@@ -698,7 +701,7 @@ impl TextLayout {
     fn apply_ligatures(
         lookup: &mut FontLookup<'_>,
         items: &mut Vec<GlyphItem>,
-        scale: f32,
+        font_size: f32,
     ) -> Result<(), LayoutError> {
         if items.len() < 2 {
             return Ok(());
@@ -740,8 +743,10 @@ impl TextLayout {
                 match matched {
                     Some((consumed, ligature)) => {
                         let parser = lookup.parser_for(font_id).expect("font present in set");
-                        let advance =
-                            f32::from(parser.horizontal_metrics(ligature)?.advance_width) * scale;
+                        // KMF.5/MAT-08: the ligature belongs to
+                        // the run's font; scale by its unitsPerEm.
+                        let advance = f32::from(parser.horizontal_metrics(ligature)?.advance_width)
+                            * parser.scale(font_size);
                         let out = out.get_or_insert_with(|| items[..index + pos].to_vec());
                         out.push(GlyphItem {
                             id: ligature,
@@ -1136,6 +1141,201 @@ mod tests {
             FontFamily::Roboto,
             include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf").as_slice(),
         )
+    }
+
+    /// Minimal synthetic primary font (KMF.5/MAT-08 fixture):
+    /// UPM 2048, cmap maps only 'A' (gid 1, advance 1000), .notdef
+    /// advance 500. All other characters resolve to fallbacks.
+    fn synthetic_primary() -> Vec<u8> {
+        let mut head = vec![0u8; 54];
+        head[18..20].copy_from_slice(&2048u16.to_be_bytes());
+        let mut hhea = vec![0u8; 36];
+        hhea[4..6].copy_from_slice(&1900i16.to_be_bytes());
+        hhea[6..8].copy_from_slice(&(-500i16).to_be_bytes());
+        hhea[34..36].copy_from_slice(&2u16.to_be_bytes());
+        let mut maxp = vec![0u8; 32];
+        maxp[4..6].copy_from_slice(&2u16.to_be_bytes());
+        let hmtx: Vec<u8> = [500u16, 0, 1000, 0]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let mut cmap: Vec<u8> = Vec::new();
+        cmap.extend([0u16, 1, 3, 1].iter().flat_map(|v| v.to_be_bytes()));
+        cmap.extend(12u32.to_be_bytes()); // subtable offset (u32)
+        cmap.extend(4u16.to_be_bytes());
+        cmap.extend(32u16.to_be_bytes()); // format4 subtable length
+        cmap.extend(0u16.to_be_bytes()); // language
+        cmap.extend(4u16.to_be_bytes()); // segCountX2 = 2 segments
+        cmap.extend(4u16.to_be_bytes()); // searchRange
+        cmap.extend(1u16.to_be_bytes()); // entrySelector
+        cmap.extend(0u16.to_be_bytes()); // rangeShift
+        for v in [0x41u16, 0xFFFF, 0, 0x41, 0xFFFF, 0xFFC0, 1, 0, 0] {
+            cmap.extend(v.to_be_bytes());
+        }
+        let tables: [(&[u8; 4], Vec<u8>); 7] = [
+            (b"cmap", cmap),
+            (b"glyf", vec![0, 0, 0, 0]),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", vec![0u8; 6]),
+            (b"maxp", maxp),
+        ];
+        let mut out: Vec<u8> = Vec::new();
+        out.extend(0x00010000u32.to_be_bytes());
+        out.extend(7u16.to_be_bytes());
+        out.extend([0u16; 3].iter().flat_map(|v| v.to_be_bytes()));
+        let mut offset = out.len() + 7 * 16;
+        let mut records: Vec<u8> = Vec::new();
+        let mut body: Vec<u8> = Vec::new();
+        for (tag, data) in &tables {
+            records.extend_from_slice(*tag);
+            records.extend_from_slice(&0u32.to_be_bytes());
+            records.extend_from_slice(&(offset as u32).to_be_bytes());
+            records.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            body.extend_from_slice(data);
+            while !body.len().is_multiple_of(4) {
+                body.push(0);
+            }
+            offset += data.len() + (4 - data.len() % 4) % 4;
+        }
+        out.extend_from_slice(&records);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    /// Roboto bytes with `head.unitsPerEm` patched (KMF.5
+    /// fixture): same outlines/metrics, different UPM.
+    fn roboto_with_upm(upm: u16) -> Vec<u8> {
+        let mut data =
+            include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf").to_vec();
+        let n = u16::from_be_bytes([data[4], data[5]]) as usize;
+        for i in 0..n {
+            let e = 12 + i * 16;
+            if &data[e..e + 4] == b"head" {
+                let off = u32::from_be_bytes([data[e + 8], data[e + 9], data[e + 10], data[e + 11]])
+                    as usize;
+                data[off + 18..off + 20].copy_from_slice(&upm.to_be_bytes());
+            }
+        }
+        data
+    }
+
+    fn close(actual: f32, expected: f32) -> bool {
+        (actual - expected).abs() <= f32::EPSILON.max(expected.abs() * 1e-6)
+    }
+
+    #[test]
+    fn fallback_advance_uses_owner_units_per_em() {
+        // MAT-08 regression: primary UPM 2048 (synthetic, maps
+        // 'A' only), fallback Roboto patched to UPM 1000.
+        let primary_bytes = synthetic_primary();
+        let primary_font = Font::new(FontFamily::Roboto, primary_bytes.as_slice());
+        let primary = FontParser::parse(&primary_font).unwrap();
+        assert_eq!(primary.metrics().units_per_em, 2048);
+        let fb_bytes = roboto_with_upm(1000);
+        let fb_font = Font::new(FontFamily::Roboto, fb_bytes.as_slice());
+        let fallback = FontParser::parse(&fb_font).unwrap();
+        assert_eq!(fallback.metrics().units_per_em, 1000);
+
+        let result = TextLayout::layout_with_fonts(
+            &[(FontId(1), &primary), (FontId(2), &fallback)],
+            "A\u{3A9}",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let glyphs = &result.lines[0].glyphs;
+        assert_eq!(glyphs.len(), 2);
+        assert_eq!(glyphs[0].font_id, FontId(1));
+        assert!(close(glyphs[0].advance_x, 1000.0 * 20.0 / 2048.0));
+        assert_eq!(glyphs[1].font_id, FontId(2));
+        let omega_gid = fallback.glyph_id('\u{3A9}').unwrap().unwrap();
+        let expected = f32::from(
+            fallback
+                .horizontal_metrics(omega_gid)
+                .unwrap()
+                .advance_width,
+        ) * (20.0 / 1000.0);
+        assert!(
+            close(glyphs[1].advance_x, expected),
+            "fallback advance {} != owner-scaled {expected}",
+            glyphs[1].advance_x
+        );
+        // Position of the fallback glyph follows the primary advance.
+        assert!(close(glyphs[1].x, glyphs[0].advance_x));
+    }
+
+    #[test]
+    fn fallback_ligature_advance_uses_owner_units_per_em() {
+        // MAT-08: ligature glyphs belong to the run's font
+        // (here the UPM-1000 fallback).
+        let primary_bytes = synthetic_primary();
+        let primary_font = Font::new(FontFamily::Roboto, primary_bytes.as_slice());
+        let primary = FontParser::parse(&primary_font).unwrap();
+        let fb_bytes = roboto_with_upm(1000);
+        let fb_font = Font::new(FontFamily::Roboto, fb_bytes.as_slice());
+        let fallback = FontParser::parse(&fb_font).unwrap();
+
+        let result = TextLayout::layout_with_fonts(
+            &[(FontId(1), &primary), (FontId(2), &fallback)],
+            "Afi",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let glyphs = &result.lines[0].glyphs;
+        assert_eq!(glyphs.len(), 2, "fi must ligate in the fallback font");
+        assert_eq!(glyphs[1].font_id, FontId(2));
+        let expected = f32::from(
+            fallback
+                .horizontal_metrics(glyphs[1].id)
+                .unwrap()
+                .advance_width,
+        ) * (20.0 / 1000.0);
+        assert!(
+            close(glyphs[1].advance_x, expected),
+            "ligature advance {} != owner-scaled {expected}",
+            glyphs[1].advance_x
+        );
+    }
+
+    #[test]
+    fn primary_line_metrics_policy_preserved() {
+        // KMF.5 §10: line height/baseline policy stays with the
+        // primary font; only glyph advances are owner-scaled.
+        let primary_bytes = synthetic_primary();
+        let primary_font = Font::new(FontFamily::Roboto, primary_bytes.as_slice());
+        let primary = FontParser::parse(&primary_font).unwrap();
+        let fb_bytes = roboto_with_upm(1000);
+        let fb_font = Font::new(FontFamily::Roboto, fb_bytes.as_slice());
+        let fallback = FontParser::parse(&fb_font).unwrap();
+        let result = TextLayout::layout_with_fonts(
+            &[(FontId(1), &primary), (FontId(2), &fallback)],
+            "A\u{3A9}",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        // (ascender 1900 + descender 500 + line_gap 0) at UPM 2048.
+        assert!(close(result.height, 2400.0 * 20.0 / 2048.0));
+        assert!(close(result.lines[0].baseline, 1900.0 * 20.0 / 2048.0));
+    }
+
+    #[test]
+    fn kerning_pixels_use_owner_scale() {
+        // Kerning contract pin: adjustments convert with the
+        // defining font's unitsPerEm (already correct pre-fix;
+        // pinned so KTE.2 cannot regress it).
+        let fb_bytes = roboto_with_upm(1000);
+        let fb_font = Font::new(FontFamily::Roboto, fb_bytes.as_slice());
+        let fallback = FontParser::parse(&fb_font).unwrap();
+        let a = fallback.glyph_id('A').unwrap().unwrap();
+        let v = fallback.glyph_id('V').unwrap().unwrap();
+        let adjustment = crate::typography::Kerning::adjustment(&fallback, a, v).unwrap();
+        assert_ne!(adjustment, 0, "fixture needs a nonzero Roboto kern pair");
+        let pixels = crate::typography::Kerning::pixels(&fallback, a, v, 20.0).unwrap();
+        assert!(close(pixels, adjustment as f32 * (20.0 / 1000.0)));
     }
 
     #[test]
