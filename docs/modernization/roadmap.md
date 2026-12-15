@@ -1567,6 +1567,19 @@ truncation defect (surrogate-safe bounding); physical
 Windows validation remains pending. Distribution pin
 unchanged this increment.
 
+M08.2 (completed, Linux-validated): one reduced-motion
+authority (Runtime predicate: host override > theme token,
+applied at advance time; functional timers exempt via
+`AnimationSpec::functional`; theme-token durations no
+longer collapse independently) and selective animation
+invalidation (ticks whose changed controllers are all
+claimed inside retained boundaries rebuild those regions
+via the existing planner instead of the root; measured
+29 root -> 0 root + 29 regional per 30 ticks for retained
+workloads, root path preserved for root-owned claims).
+No scheduler rewrite, no new invalidation system.
+API-30 removal remains M08.3.
+
 ## M09 — Debug & Developer Tools
 
 Goal: trustworthy diagnostics and test infrastructure.
