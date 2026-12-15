@@ -1708,6 +1708,37 @@ cases (LAY-04 acceptance).
 
 ## M10 — Platform & Accessibility Reliability
 
+M10.0 (completed, planning + research increment; see
+`platform-architecture.md` for the full inventory, shared
+contracts and physical acceptance matrix): Windows WIN-01 is
+code-complete but only cross-compiled (GNU), macOS is a minimal
+compile-checked host, Android is partially validated with
+predictive-Back/clipboard-provider gaps, Linux/X11 is the most
+complete host (Clipboard provider and IME preedit still missing),
+Wayland is deferred. Smallest coherent order: M10.1 Windows
+physical acceptance → M10.2 Android completion + clipboard
+providers → M10.3 macOS completion-or-declaration → M10.4
+accessibility bridges (A11Y-03 decision first) → M10.5 IME
+preedit/candidate feeds. No new platform contract is needed;
+the gaps are host providers/feeders.
+
+R06 integrated raster research (evidence only, no optimization
+campaign): temp-harness card ablations at 480x800 on CPU show
+scroll-shift frames are raster-dominated (full card wall
+3.28 ms, raster 3.06 ms) while localized-change frames stay
+cheap through damage tracking (raster 45 us). Costs are
+non-additive: removing the card surface drops raster to
+0.35 ms, removing text to 0.57 ms, removing the progress bar
+changes nothing (≈full), and a raw custom rounded-fill scene
+costs more (5.62 ms) than the widget card path. Dominant
+measured cost = full repaint of card surface+text under
+scroll damage; retained-layer reuse under translation and
+custom-paint rounded-fill parity are the proposed targeted
+investigations (benefits simulated/proposed, not measured).
+Vulkan: with readback 4.58 ms vs 1.04 ms without at 1280x720
+(1000 rects) — mirror readback, not device execution, is the
+headless cost; native presentation avoids it where accepted.
+
 Goal: every declared platform honest about its state.
 Findings: SEC-01…11 (SEC-07 after REN-03), PLA-01…03 (tick/wake/keyboard/
 wheel/resize completion or explicit partial declaration), TYP-10/11/12
