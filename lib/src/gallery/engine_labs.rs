@@ -288,6 +288,9 @@ impl FontMetricsDemo {
                         byte_end: 1,
                         advance: 0.0,
                         components: 0,
+                        x_offset: 0.0,
+                        y_offset: 0.0,
+                        y_advance: 0.0,
                         uid: 0,
                     },
                     GlyphItem {
@@ -298,6 +301,9 @@ impl FontMetricsDemo {
                         byte_end: 2,
                         advance: 0.0,
                         components: 0,
+                        x_offset: 0.0,
+                        y_offset: 0.0,
+                        y_advance: 0.0,
                         uid: 1,
                     },
                 ];

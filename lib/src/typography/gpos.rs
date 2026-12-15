@@ -144,9 +144,45 @@ pub(crate) struct PairClassData {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MarkRecord {
+    pub class: u16,
+    pub anchor: Option<Anchor>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MarkBaseSub {
+    pub mark_coverage: Vec<u16>,
+    pub base_coverage: Vec<u16>,
+    pub marks: Vec<MarkRecord>,
+    /// [base coverage index][mark class] anchor.
+    pub bases: Vec<Vec<Option<Anchor>>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MarkLigSub {
+    pub mark_coverage: Vec<u16>,
+    pub lig_coverage: Vec<u16>,
+    pub marks: Vec<MarkRecord>,
+    /// [lig coverage index][component][mark class] anchor.
+    pub ligatures: Vec<Vec<Vec<Option<Anchor>>>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MarkMarkSub {
+    pub mark1_coverage: Vec<u16>,
+    pub mark2_coverage: Vec<u16>,
+    pub marks: Vec<MarkRecord>,
+    /// [mark2 coverage index][mark1 class] anchor.
+    pub mark2s: Vec<Vec<Option<Anchor>>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum GposKind {
     Single(Vec<SinglePosSub>),
     Pair(Vec<PairPosSub>),
+    MarkBase(Vec<MarkBaseSub>),
+    MarkLig(Vec<MarkLigSub>),
+    MarkMark(Vec<MarkMarkSub>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -192,6 +228,28 @@ impl GposProgram {
                                 total += vb(coverage) + vb(records)
                             }
                         }
+                    }
+                }
+                GposKind::MarkBase(subs) => {
+                    for sub in subs {
+                        total += vb(&sub.mark_coverage) + vb(&sub.base_coverage) + vb(&sub.marks);
+                        total += sub.bases.iter().map(vb).sum::<usize>();
+                    }
+                }
+                GposKind::MarkLig(subs) => {
+                    for sub in subs {
+                        total += vb(&sub.mark_coverage) + vb(&sub.lig_coverage) + vb(&sub.marks);
+                        total += sub
+                            .ligatures
+                            .iter()
+                            .map(|comps| comps.iter().map(vb).sum::<usize>() + vb(comps))
+                            .sum::<usize>();
+                    }
+                }
+                GposKind::MarkMark(subs) => {
+                    for sub in subs {
+                        total += vb(&sub.mark1_coverage) + vb(&sub.mark2_coverage) + vb(&sub.marks);
+                        total += sub.mark2s.iter().map(vb).sum::<usize>();
                     }
                 }
                 GposKind::Pair(subs) => {
@@ -355,6 +413,150 @@ fn parse_pair_subs(subs: &[Reader<'_>]) -> Option<Vec<PairPosSub>> {
     Some(out)
 }
 
+fn parse_mark_array(
+    sub: &Reader<'_>,
+    array_off_at: usize,
+    coverage_len: usize,
+    class_count: u16,
+) -> Option<Vec<MarkRecord>> {
+    let arr = sub.offset16(array_off_at)?;
+    let count = usize::from(arr.u16(0)?);
+    if count != coverage_len {
+        return None;
+    }
+    let mut marks = Vec::with_capacity(count);
+    for i in 0..count {
+        let rec = 2 + i * 4;
+        let class = arr.u16(rec)?;
+        if class >= class_count {
+            return None;
+        }
+        let anchor_off = usize::from(arr.u16(rec + 2)?);
+        let anchor = if anchor_off == 0 {
+            None
+        } else {
+            Some(read_anchor(&arr.sub(anchor_off)?)?)
+        };
+        marks.push(MarkRecord { class, anchor });
+    }
+    Some(marks)
+}
+
+fn parse_anchor_rows(
+    sub: &Reader<'_>,
+    array_off_at: usize,
+    coverage_len: usize,
+    class_count: u16,
+) -> Option<Vec<Vec<Option<Anchor>>>> {
+    let arr = sub.offset16(array_off_at)?;
+    let count = usize::from(arr.u16(0)?);
+    if count != coverage_len {
+        return None;
+    }
+    let mut rows = Vec::with_capacity(count);
+    for i in 0..count {
+        let rec = arr.offset16(2 + i * 2)?;
+        let mut anchors = Vec::with_capacity(class_count as usize);
+        for c in 0..usize::from(class_count) {
+            let off = usize::from(rec.u16(c * 2)?);
+            anchors.push(if off == 0 {
+                None
+            } else {
+                Some(read_anchor(&rec.sub(off)?)?)
+            });
+        }
+        rows.push(anchors);
+    }
+    Some(rows)
+}
+
+fn parse_markbase_subs(subs: &[Reader<'_>]) -> Option<Vec<MarkBaseSub>> {
+    let mut out = Vec::new();
+    for sub in subs {
+        if sub.u16(0)? != 1 {
+            return None;
+        }
+        let mark_cov = coverage_vec(sub, 2)?;
+        let base_cov = coverage_vec(sub, 4)?;
+        let class_count = sub.u16(6)?;
+        let marks = parse_mark_array(sub, 8, mark_cov.len(), class_count)?;
+        let bases = parse_anchor_rows(sub, 10, base_cov.len(), class_count)?;
+        out.push(MarkBaseSub {
+            mark_coverage: mark_cov,
+            base_coverage: base_cov,
+            marks,
+            bases,
+        });
+    }
+    Some(out)
+}
+
+fn parse_marklig_subs(subs: &[Reader<'_>]) -> Option<Vec<MarkLigSub>> {
+    let mut out = Vec::new();
+    for sub in subs {
+        if sub.u16(0)? != 1 {
+            return None;
+        }
+        let mark_cov = coverage_vec(sub, 2)?;
+        let lig_cov = coverage_vec(sub, 4)?;
+        let class_count = sub.u16(6)?;
+        let marks = parse_mark_array(sub, 8, mark_cov.len(), class_count)?;
+        let arr = sub.offset16(10)?;
+        let count = usize::from(arr.u16(0)?);
+        if count != lig_cov.len() {
+            return None;
+        }
+        let mut ligatures = Vec::with_capacity(count);
+        for i in 0..count {
+            let rec = arr.offset16(2 + i * 2)?;
+            let comp_count = usize::from(rec.u16(0)?);
+            let mut comps = Vec::with_capacity(comp_count);
+            for c in 0..comp_count {
+                let comp = rec.offset16(2 + c * 2)?;
+                let mut anchors = Vec::with_capacity(class_count as usize);
+                for cl in 0..usize::from(class_count) {
+                    let off = usize::from(comp.u16(cl * 2)?);
+                    anchors.push(if off == 0 {
+                        None
+                    } else {
+                        Some(read_anchor(&comp.sub(off)?)?)
+                    });
+                }
+                comps.push(anchors);
+            }
+            ligatures.push(comps);
+        }
+        out.push(MarkLigSub {
+            mark_coverage: mark_cov,
+            lig_coverage: lig_cov,
+            marks,
+            ligatures,
+        });
+    }
+    Some(out)
+}
+
+fn parse_markmark_subs(subs: &[Reader<'_>]) -> Option<Vec<MarkMarkSub>> {
+    let mut out = Vec::new();
+    for sub in subs {
+        if sub.u16(0)? != 1 {
+            return None;
+        }
+        let m1_cov = coverage_vec(sub, 2)?;
+        let m2_cov = coverage_vec(sub, 4)?;
+        let class_count = sub.u16(6)?;
+        let marks = parse_mark_array(sub, 8, m1_cov.len(), class_count)?;
+        let mark2s = parse_anchor_rows(sub, 10, m2_cov.len(), class_count)?;
+        out.push(MarkMarkSub {
+            mark1_coverage: m1_cov,
+            mark2_coverage: m2_cov,
+            marks,
+            mark2s,
+        });
+    }
+    Some(out)
+}
+
 fn subs_of<'a>(table: &LayoutTable<'a>, id: u16, count: u16) -> Option<Vec<Reader<'a>>> {
     (0..count)
         .map(|s| table.subtable(id, s))
@@ -374,6 +576,21 @@ fn plan_for_lookup(
             info.subtable_count,
         )?)?),
         2 => GposKind::Pair(parse_pair_subs(&subs_of(table, id, info.subtable_count)?)?),
+        4 => GposKind::MarkBase(parse_markbase_subs(&subs_of(
+            table,
+            id,
+            info.subtable_count,
+        )?)?),
+        5 => GposKind::MarkLig(parse_marklig_subs(&subs_of(
+            table,
+            id,
+            info.subtable_count,
+        )?)?),
+        6 => GposKind::MarkMark(parse_markmark_subs(&subs_of(
+            table,
+            id,
+            info.subtable_count,
+        )?)?),
         9 => {
             // Extension: inner type uniform across subtables.
             let first = table.subtable(id, 0)?;
@@ -393,6 +610,9 @@ fn plan_for_lookup(
             match inner {
                 1 => GposKind::Single(parse_single_subs(&resolved)?),
                 2 => GposKind::Pair(parse_pair_subs(&resolved)?),
+                4 => GposKind::MarkBase(parse_markbase_subs(&resolved)?),
+                5 => GposKind::MarkLig(parse_marklig_subs(&resolved)?),
+                6 => GposKind::MarkMark(parse_markmark_subs(&resolved)?),
                 _ => return None,
             }
         }
@@ -515,7 +735,17 @@ pub(crate) fn apply_gpos_program(
             if state.guard.spend(1).is_err() {
                 break;
             }
-            match apply_at_gpos(seg, lo, hi, i, plan, scale, gdef, &mut classes) {
+            match apply_at_gpos(
+                seg,
+                lo,
+                hi,
+                i,
+                plan,
+                scale,
+                gdef,
+                &mut classes,
+                &state.ligature_parts,
+            ) {
                 Some(ap) => i = ap.next,
                 None => i += 1,
             }
@@ -525,6 +755,61 @@ pub(crate) fn apply_gpos_program(
             break;
         }
     }
+}
+
+/// Align mark item at `pos` onto `base_anchor` of the item
+/// at `base_idx` (both anchors in font units). Returns
+/// false without mutating when the result is non-finite.
+fn align_mark(
+    seg: &mut [GlyphItem],
+    pos: usize,
+    base_idx: usize,
+    base_anchor: Anchor,
+    mark_anchor: Anchor,
+    scale: f32,
+) -> bool {
+    let adv_sum: f32 = seg[base_idx..pos].iter().map(|i| i.advance).sum();
+    let yadv_sum: f32 = seg[base_idx..pos].iter().map(|i| i.y_advance).sum();
+    let base = seg[base_idx];
+    let nx =
+        base.x_offset + (f32::from(base_anchor.x) - f32::from(mark_anchor.x)) * scale - adv_sum;
+    let ny =
+        base.y_offset + (f32::from(base_anchor.y) - f32::from(mark_anchor.y)) * scale - yadv_sum;
+    if !(nx.is_finite() && ny.is_finite()) {
+        return false;
+    }
+    seg[pos].x_offset = nx;
+    seg[pos].y_offset = ny;
+    true
+}
+
+/// Walk backward from `pos` over flag-filtered glyphs;
+/// return the first index whose glyph is in `coverage`.
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
+fn find_base(
+    seg: &[GlyphItem],
+    pos: usize,
+    lo: usize,
+    coverage: &[u16],
+    plan: &GposLookupPlan,
+    gdef: Option<&GdefTable<'_>>,
+    classes: &mut ClassCache,
+) -> Option<usize> {
+    let mut i = pos;
+    while i > lo {
+        i -= 1;
+        if super::gsub::is_ignored(
+            seg[i].id.0,
+            plan.flags,
+            plan.mark_filtering_set,
+            gdef,
+            classes,
+        ) {
+            continue;
+        }
+        return coverage.binary_search(&seg[i].id.0).ok().map(|_| i);
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
@@ -537,6 +822,7 @@ fn apply_at_gpos(
     scale: f32,
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
+    ligature_parts: &std::collections::HashMap<u32, std::sync::Arc<[(usize, usize)]>>,
 ) -> Option<AppliedG> {
     let _ = lo;
     match &plan.kind {
@@ -635,6 +921,130 @@ fn apply_at_gpos(
             }
             None
         }
+        GposKind::MarkBase(subs) => {
+            let gid = seg[pos].id.0;
+            for sub in subs {
+                let Ok(mi) = sub.mark_coverage.binary_search(&gid) else {
+                    continue;
+                };
+                let Some(mark_rec) = sub.marks.get(mi) else {
+                    continue;
+                };
+                let Some(mark_anchor) = mark_rec.anchor else {
+                    continue;
+                };
+                let Some(base_idx) =
+                    find_base(seg, pos, lo, &sub.base_coverage, plan, gdef, classes)
+                else {
+                    continue;
+                };
+                let Ok(bi) = sub.base_coverage.binary_search(&seg[base_idx].id.0) else {
+                    continue;
+                };
+                let Some(Some(base_anchor)) = sub
+                    .bases
+                    .get(bi)
+                    .and_then(|row| row.get(mark_rec.class as usize))
+                else {
+                    continue;
+                };
+                if align_mark(seg, pos, base_idx, *base_anchor, mark_anchor, scale) {
+                    return Some(AppliedG { next: pos + 1 });
+                }
+            }
+            None
+        }
+        GposKind::MarkLig(subs) => {
+            let gid = seg[pos].id.0;
+            for sub in subs {
+                let Ok(mi) = sub.mark_coverage.binary_search(&gid) else {
+                    continue;
+                };
+                let Some(mark_rec) = sub.marks.get(mi) else {
+                    continue;
+                };
+                let Some(mark_anchor) = mark_rec.anchor else {
+                    continue;
+                };
+                let Some(base_idx) =
+                    find_base(seg, pos, lo, &sub.lig_coverage, plan, gdef, classes)
+                else {
+                    continue;
+                };
+                let Ok(bi) = sub.lig_coverage.binary_search(&seg[base_idx].id.0) else {
+                    continue;
+                };
+                let Some(comps) = sub.ligatures.get(bi) else {
+                    continue;
+                };
+                // Component selection (spec: association tracked
+                // from GSUB): count recorded parts ending at or
+                // before the mark's first byte; clamp to last.
+                let lig_uid = seg[base_idx].uid;
+                let part_count = seg[base_idx].components as usize;
+                let comp_idx = match ligature_parts.get(&lig_uid) {
+                    Some(parts) if !parts.is_empty() => {
+                        let byte_index = seg[pos].byte_index;
+                        let mut c = parts.iter().take_while(|&&(_, e)| e <= byte_index).count();
+                        if c >= parts.len() {
+                            c = parts.len() - 1;
+                        }
+                        c
+                    }
+                    _ => 0,
+                };
+                let effective = if part_count == 0 {
+                    comp_idx
+                } else {
+                    comp_idx.min((part_count as usize).saturating_sub(1))
+                };
+                let Some(Some(base_anchor)) = comps
+                    .get(effective)
+                    .and_then(|row| row.get(mark_rec.class as usize))
+                else {
+                    continue;
+                };
+                if align_mark(seg, pos, base_idx, *base_anchor, mark_anchor, scale) {
+                    return Some(AppliedG { next: pos + 1 });
+                }
+            }
+            None
+        }
+        GposKind::MarkMark(subs) => {
+            let gid = seg[pos].id.0;
+            for sub in subs {
+                let Ok(mi) = sub.mark1_coverage.binary_search(&gid) else {
+                    continue;
+                };
+                let Some(mark_rec) = sub.marks.get(mi) else {
+                    continue;
+                };
+                let Some(mark_anchor) = mark_rec.anchor else {
+                    continue;
+                };
+                // Preceding glyph (flag-filtered) must be a
+                // covered mark2 — spec applies precisely then.
+                let Some(base_idx) =
+                    find_base(seg, pos, lo, &sub.mark2_coverage, plan, gdef, classes)
+                else {
+                    continue;
+                };
+                let Ok(bi) = sub.mark2_coverage.binary_search(&seg[base_idx].id.0) else {
+                    continue;
+                };
+                let Some(Some(base_anchor)) = sub
+                    .mark2s
+                    .get(bi)
+                    .and_then(|row| row.get(mark_rec.class as usize))
+                else {
+                    continue;
+                };
+                if align_mark(seg, pos, base_idx, *base_anchor, mark_anchor, scale) {
+                    return Some(AppliedG { next: pos + 1 });
+                }
+            }
+            None
+        }
     }
 }
 
@@ -644,11 +1054,11 @@ mod tests {
     use super::super::opentype::ExecutionBudget;
     use super::*;
 
-    fn u16s_bytes(vals: &[u16]) -> Vec<u8> {
+    pub(super) fn u16s_bytes(vals: &[u16]) -> Vec<u8> {
         vals.iter().flat_map(|v| v.to_be_bytes()).collect()
     }
 
-    fn coverage_fmt1(glyphs: &[u16]) -> Vec<u8> {
+    pub(super) fn coverage_fmt1(glyphs: &[u16]) -> Vec<u8> {
         let mut v = vec![1u16, glyphs.len() as u16];
         v.extend_from_slice(glyphs);
         u16s_bytes(&v)
@@ -875,5 +1285,253 @@ mod tests {
         let table = LayoutTable::parse(&data).unwrap();
         let info = table.lookup(0).unwrap();
         assert!(plan_for_lookup(&table, 0, &info, false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::super::gsub::tests::{build_gsub, item};
+    use super::super::opentype::ExecutionBudget;
+    use super::tests::{coverage_fmt1, u16s_bytes};
+    use super::*;
+
+    fn anchor_bytes(x: i16, y: i16) -> Vec<u8> {
+        let mut v = vec![1u16];
+        v.push(x as u16);
+        v.push(y as u16);
+        v.iter().flat_map(|w| w.to_be_bytes()).collect()
+    }
+
+    fn opt_anchor_bytes(a: Option<(i16, i16)>) -> Vec<u8> {
+        match a {
+            Some((x, y)) => anchor_bytes(x, y),
+            None => Vec::new(),
+        }
+    }
+
+    /// MarkArray section: count, records(class, anchorOff rel), anchors.
+    fn mark_array(marks: &[(u16, Option<(i16, i16)>)]) -> Vec<u8> {
+        let header = 2 + marks.len() * 4;
+        let mut v: Vec<u8> = (marks.len() as u16).to_be_bytes().to_vec();
+        let mut body: Vec<u8> = Vec::new();
+        let mut cur = header;
+        for &(class, anchor) in marks {
+            v.extend(class.to_be_bytes());
+            let off = if anchor.is_some() { cur } else { 0 };
+            v.extend((off as u16).to_be_bytes());
+            let bytes = opt_anchor_bytes(anchor);
+            cur += bytes.len();
+            body.extend(bytes);
+        }
+        v.extend(body);
+        v
+    }
+
+    /// Base/Mark2 array section: count, offsets, records(anchorOffs), anchors.
+    fn anchor_rows(rows: &[Vec<Option<(i16, i16)>>]) -> Vec<u8> {
+        let header = 2 + rows.len() * 2;
+        let mut v: Vec<u8> = (rows.len() as u16).to_be_bytes().to_vec();
+        let mut body: Vec<u8> = Vec::new();
+        let mut cur = header;
+        for row in rows {
+            v.extend((cur as u16).to_be_bytes());
+            let rec_start = cur;
+            let mut rec: Vec<u8> = Vec::new();
+            let mut anchors: Vec<u8> = Vec::new();
+            let mut acur = rec_start + row.len() * 2;
+            for a in row {
+                let off = if a.is_some() { acur - rec_start } else { 0 };
+                rec.extend((off as u16).to_be_bytes());
+                let bytes = opt_anchor_bytes(*a);
+                acur += bytes.len();
+                anchors.extend(bytes);
+            }
+            cur = acur;
+            body.extend(rec);
+            body.extend(anchors);
+        }
+        v.extend(body);
+        v
+    }
+
+    fn markbase_sub(
+        mark_cov: &[u16],
+        base_cov: &[u16],
+        marks: &[(u16, Option<(i16, i16)>)],
+        bases: &[Vec<Option<(i16, i16)>>],
+    ) -> Vec<u8> {
+        let header_len = 12;
+        let mc = coverage_fmt1(mark_cov);
+        let bc = coverage_fmt1(base_cov);
+        let ma = mark_array(marks);
+        let ba = anchor_rows(bases);
+        let mut v = u16s_bytes(&[
+            1,
+            header_len as u16,
+            (header_len + mc.len()) as u16,
+            marks.iter().map(|m| m.0).max().unwrap_or(0) + 1,
+            (header_len + mc.len() + bc.len()) as u16,
+            (header_len + mc.len() + bc.len() + ma.len()) as u16,
+        ]);
+        v.extend(mc);
+        v.extend(bc);
+        v.extend(ma);
+        v.extend(ba);
+        v
+    }
+
+    fn marklig_sub(
+        mark_cov: &[u16],
+        lig_cov: &[u16],
+        marks: &[(u16, Option<(i16, i16)>)],
+        ligatures: &[Vec<Vec<Option<(i16, i16)>>>],
+    ) -> Vec<u8> {
+        // LigatureArray section.
+        let mut lig_array: Vec<u8> = (ligatures.len() as u16).to_be_bytes().to_vec();
+        let mut lig_body: Vec<u8> = Vec::new();
+        let mut cur = 2 + ligatures.len() * 2;
+        for comps in ligatures {
+            lig_array.extend((cur as u16).to_be_bytes());
+            // LigatureAttach: componentCount, componentOffsets,
+            // then per-component records + anchors.
+            let attach_start = cur;
+            let mut attach: Vec<u8> = (comps.len() as u16).to_be_bytes().to_vec();
+            let mut comp_offsets: Vec<u16> = Vec::new();
+            let mut comp_cur = attach_start + 2 + comps.len() * 2;
+            for comp in comps {
+                comp_offsets.push((comp_cur - attach_start) as u16);
+                comp_cur += comp.len() * 2;
+            }
+            for o in comp_offsets {
+                attach.extend(o.to_be_bytes());
+            }
+            let mut anchors: Vec<u8> = Vec::new();
+            let mut anchor_cur = attach_start
+                + 2
+                + comps.len() * 2
+                + comps.iter().map(|c| c.len() * 2).sum::<usize>();
+            for comp in comps {
+                let rec_start = attach.len() + attach_start;
+                for a in comp {
+                    if a.is_some() {
+                        attach.extend(((anchor_cur - rec_start) as u16).to_be_bytes());
+                        let bytes = opt_anchor_bytes(*a);
+                        anchor_cur += bytes.len();
+                        anchors.extend(bytes);
+                    } else {
+                        attach.extend(0u16.to_be_bytes());
+                    }
+                }
+            }
+            attach.extend(anchors);
+            cur += attach.len();
+            lig_body.extend(attach);
+        }
+        lig_array.extend(lig_body);
+        let header_len = 12;
+        let mc = coverage_fmt1(mark_cov);
+        let lc = coverage_fmt1(lig_cov);
+        let ma = mark_array(marks);
+        let class_count = marks.iter().map(|m| m.0).max().unwrap_or(0) + 1;
+        let mut v = u16s_bytes(&[
+            1,
+            header_len as u16,
+            (header_len + mc.len()) as u16,
+            class_count,
+            (header_len + mc.len() + lc.len()) as u16,
+            (header_len + mc.len() + lc.len() + ma.len()) as u16,
+        ]);
+        v.extend(mc);
+        v.extend(lc);
+        v.extend(ma);
+        v.extend(lig_array);
+        v
+    }
+
+    fn program_for(data: &[u8]) -> GposProgram {
+        let table = LayoutTable::parse(data).unwrap();
+        let mut program = GposProgram::default();
+        for id in table.all_feature_lookups(b"test").unwrap() {
+            let info = table.lookup(id).unwrap();
+            let plan = plan_for_lookup(&table, id, &info, false).unwrap();
+            program.by_id.insert(id, program.plans.len());
+            program.plans.push(plan);
+        }
+        program
+    }
+
+    fn exec(seg: &mut Vec<GlyphItem>, program: &GposProgram, scale: f32) -> ExecState {
+        let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
+        state.reset_paragraph(seg);
+        apply_gpos_program(seg, 0, seg.len(), program, &mut state, scale, None, true);
+        state
+    }
+
+    #[test]
+    fn markbase_aligns_mark_anchor_to_base() {
+        let data = build_gsub(&[(
+            4,
+            0,
+            markbase_sub(
+                &[30],
+                &[10],
+                &[(0, Some((10, 20)))],
+                &[vec![Some((50, 80))]],
+            ),
+        )]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(30, 1)];
+        seg[0].advance = 100.0;
+        seg[1].advance = 0.0;
+        exec(&mut seg, &program, 1.0);
+        assert_eq!(seg[1].x_offset, -60.0);
+        assert_eq!(seg[1].y_offset, 60.0);
+        assert_eq!(seg[0].x_offset, 0.0);
+    }
+
+    #[test]
+    fn marklig_uses_recorded_component_anchor() {
+        let data = build_gsub(&[(
+            5,
+            0,
+            marklig_sub(
+                &[30],
+                &[40],
+                &[(0, Some((10, 20)))],
+                &[vec![vec![Some((10, 10))], vec![Some((44, 70))]]],
+            ),
+        )]);
+        let program = program_for(&data);
+        let mut seg = vec![item(40, 0), item(30, 2)];
+        seg[0].advance = 120.0;
+        seg[0].byte_end = 2;
+        seg[0].components = 2;
+        seg[1].advance = 0.0;
+        let mut state = ExecState::new(ExecutionBudget::default(), 2);
+        state.reset_paragraph(&seg);
+        state.ligature_parts.insert(
+            seg[0].uid,
+            std::sync::Arc::from([(0usize, 1usize), (1, 2)].as_slice()),
+        );
+        apply_gpos_program(&mut seg, 0, 2, &program, &mut state, 1.0, None, true);
+        assert_eq!(seg[1].x_offset, (44.0 - 10.0) - 120.0);
+        assert_eq!(seg[1].y_offset, 50.0);
+    }
+
+    #[test]
+    fn markmark_chains_off_previous_mark() {
+        let data = build_gsub(&[(
+            6,
+            0,
+            markbase_sub(&[31], &[30], &[(0, Some((5, 5)))], &[vec![Some((20, 30))]]),
+        )]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(30, 1), item(31, 2)];
+        seg[0].advance = 100.0;
+        seg[1].advance = 0.0;
+        seg[2].advance = 0.0;
+        exec(&mut seg, &program, 1.0);
+        assert_eq!(seg[2].x_offset, 15.0);
+        assert_eq!(seg[2].y_offset, 25.0);
     }
 }
