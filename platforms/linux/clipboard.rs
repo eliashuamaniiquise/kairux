@@ -469,7 +469,6 @@ mod tests {
             let win_b = XCreateSimpleWindow(display_b, root_b, 0, 0, 10, 10, 0, 0, 0);
             let owner = std::sync::Arc::new(X11Clipboard::new(display_a, win_a));
             let requester = X11Clipboard::new(display_b, win_b);
-            owner.set_text("héllo 🌍 clipboard");
             let stop = std::sync::Arc::new(AtomicBool::new(false));
             let display_a_addr = display_a as usize;
             let pump = {
@@ -481,9 +480,13 @@ mod tests {
                         if XPending(display_a) > 0 {
                             let mut event = XEvent { pad: [0; 24] };
                             XNextEvent(display_a, &mut event);
-                            if event.kind == SELECTION_REQUEST {
-                                let request = event.selection_request;
-                                owner.handle_selection_request(request);
+                            match event.kind {
+                                SELECTION_REQUEST => {
+                                    let request = event.selection_request;
+                                    owner.handle_selection_request(request);
+                                }
+                                SELECTION_CLEAR => owner.handle_selection_clear(),
+                                _ => {}
                             }
                         } else {
                             std::thread::sleep(Duration::from_millis(1));
@@ -491,11 +494,15 @@ mod tests {
                     }
                 })
             };
-            // Retry: under heavy parallel test load the pump
-            // thread can miss the 250 ms conversion window;
-            // re-converting is idempotent (owner retains text).
+            // Retry whole exchanges: on a shared X server another
+            // client may take CLIPBOARD ownership between attempts
+            // (SelectionClear), and under parallel test load the
+            // pump thread can miss a conversion window. Re-setting
+            // ownership per attempt makes recovery deterministic
+            // rather than relying on the owner text surviving.
             let mut got = None;
             for _ in 0..60 {
+                owner.set_text("héllo 🌍 clipboard");
                 got = requester.get_text();
                 if got.is_some() {
                     break;

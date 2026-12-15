@@ -171,7 +171,6 @@ impl CachedLayout {
 /// height bound, safe insets) -> measured skeleton.
 /// Density is part of the key because measured text
 /// widths are taken at presentation density.
-#[derive(Default)]
 pub(crate) struct LayoutCache {
     map: HashMap<LayoutCacheKey, (Arc<CachedLayout>, usize)>,
     /// Insertion order for batch eviction (KPA-01B).
@@ -192,6 +191,26 @@ pub(crate) struct LayoutCache {
     detached: HashMap<*const CachedLayout, usize>,
     pub(crate) hits: u64,
     pub(crate) misses: u64,
+    /// Retention limits (defaults are the production bounds
+    /// below; tests may shrink them via `with_limits`).
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl Default for LayoutCache {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            used_bytes: 0,
+            hashes: HashMap::new(),
+            detached: HashMap::new(),
+            hits: 0,
+            misses: 0,
+            max_entries: MAX_ENTRIES,
+            max_bytes: MAX_BYTES,
+        }
+    }
 }
 
 /// Retention bounds for skeletons (KPA-01B, raised in
@@ -234,8 +253,20 @@ impl LayoutCache {
         self.map.get(key).map(|(arc, _)| arc.clone())
     }
 
+    /// Test-only small-budget construction (KPA-II.9 §6):
+    /// exercises saturation/eviction paths without allocating
+    /// anywhere near the production 64 MB budget.
+    #[cfg(test)]
+    fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            max_entries,
+            max_bytes,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn insert(&mut self, key: LayoutCacheKey, cached: Arc<CachedLayout>, bytes: usize) {
-        if bytes > MAX_BYTES {
+        if bytes > self.max_bytes {
             return;
         }
         if self.map.contains_key(&key) {
@@ -243,7 +274,7 @@ impl LayoutCache {
         } else {
             self.order.push_back(key);
         }
-        while self.used_bytes + bytes > MAX_BYTES || self.map.len() >= MAX_ENTRIES {
+        while self.used_bytes + bytes > self.max_bytes || self.map.len() >= self.max_entries {
             match self.order.pop_front() {
                 Some(oldest) => self.release_entry(oldest),
                 None => break,
@@ -400,5 +431,60 @@ mod detached_accounting_tests {
 
         cache.release_entry(key(1));
         assert_eq!(cache.used_bytes, 0);
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    fn leaf() -> Arc<CachedLayout> {
+        Arc::new(CachedLayout {
+            width: 1,
+            height: 1,
+            axis: None,
+            children: Vec::new(),
+            text_positions: std::sync::Arc::from(&[][..]),
+            text_height: 0,
+            text_line_height: 0,
+            measured_width: 1,
+            measured_height: 1,
+            safe_pad: (0, 0, 0, 0),
+            safe_key: 0,
+            baseline: 0,
+            local_constraints: crate::BoxConstraints::unbounded(),
+        })
+    }
+
+    fn key(n: u64) -> LayoutCacheKey {
+        (n, 0, 0, 0, 0, 0, 0, 0)
+    }
+
+    #[test]
+    fn small_budget_saturates_and_evicts_oldest_first() {
+        // Entry cap binds first: 3 entries max.
+        let mut cache = LayoutCache::with_limits(3, 1_000_000);
+        for n in 0..6 {
+            cache.insert(key(n), leaf(), 100);
+        }
+        assert_eq!(cache.map.len(), 3);
+        assert_eq!(cache.used_bytes, 300);
+        assert!(cache.peek_arc(&key(0)).is_none(), "oldest evicted");
+        assert!(cache.peek_arc(&key(5)).is_some(), "newest retained");
+
+        // Byte cap binds: 4 entries x 100 B under a 350 B budget.
+        let mut cache = LayoutCache::with_limits(1024, 350);
+        for n in 0..6 {
+            cache.insert(key(n), leaf(), 100);
+        }
+        assert!(cache.used_bytes <= 350, "used={}", cache.used_bytes);
+        assert_eq!(cache.used_bytes, cache.map.len() * 100);
+        // Oversized single entries are refused, never retained.
+        cache.insert(key(99), leaf(), 351);
+        assert!(cache.peek_arc(&key(99)).is_none());
+        // Re-inserting an existing key replaces without leaking count.
+        let before = cache.used_bytes;
+        cache.insert(key(5), leaf(), 100);
+        assert_eq!(cache.used_bytes, before);
     }
 }
