@@ -1310,6 +1310,35 @@ struct Applied {
     next: usize,
     /// Length delta of the whole segment vec.
     delta: i64,
+    /// Concrete splice edits for exact position remapping
+    /// (KTE.3D): removed indices + insertion point/count.
+    edits: Vec<Edit>,
+}
+
+#[derive(Debug, Clone)]
+struct Edit {
+    removed: Vec<usize>,
+    inserted_at: usize,
+    inserted: usize,
+}
+
+fn apply_edit(map: &mut [Option<usize>], e: &Edit) {
+    for slot in map.iter_mut() {
+        let Some(p) = *slot else {
+            continue;
+        };
+        if p != e.inserted_at && e.removed.contains(&p) {
+            *slot = None;
+            continue;
+        }
+        let removed_before = e.removed.iter().filter(|&&r| r < p).count() as i64;
+        let inserted_before = if p > e.inserted_at {
+            e.inserted as i64
+        } else {
+            0
+        };
+        *slot = Some((p as i64 - removed_before + inserted_before).max(0) as usize);
+    }
 }
 
 /// Per-execution glyph-class cache: (glyph, class, attach class).
@@ -1618,12 +1647,14 @@ fn apply_records(
     adv: &mut dyn FnMut(super::FontId, GlyphId) -> f32,
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
-) -> (usize, i64) {
-    // Exact identity tracking (KTE.3B-H): snapshot uids are
-    // relocated after every nested mutation; a record whose
-    // target item was consumed (e.g. by a ligature collapse)
-    // is skipped instead of hitting a wrong glyph.
-    let snap_uids: Vec<u32> = positions.iter().map(|&i| seg[i].uid).collect();
+) -> (usize, i64, Vec<Edit>) {
+    // Exact position tracking (KTE.3B-H uid + KTE.3D edits):
+    // pos_map entries are updated by every nested splice;
+    // a record whose target was consumed is skipped, a
+    // record targeting a replaced position hits the first
+    // replacement item (spec sequence semantics).
+    let mut pos_map: Vec<Option<usize>> = positions.iter().map(|&i| Some(i)).collect();
+    let mut all_edits: Vec<Edit> = Vec::new();
     let mut total_delta: i64 = 0;
     let mut cur_hi = hi;
     for rec in records {
@@ -1634,33 +1665,36 @@ fn apply_records(
             continue;
         };
         let nested = nested.clone();
-        let Some(&target_uid) = snap_uids.get(usize::from(rec.sequence_index)) else {
+        let Some(Some(target)) = pos_map.get(usize::from(rec.sequence_index)) else {
             continue;
         };
-        let Some(target) = (lo..cur_hi).find(|&i| seg[i].uid == target_uid) else {
+        if *target < lo || *target >= cur_hi || *target >= seg.len() {
             continue;
-        };
+        }
         if state.guard.enter(nested.id).is_err() {
             continue;
         }
         let res = apply_at(
-            seg, lo, cur_hi, target, &nested, program, state, adv, gdef, classes,
+            seg, lo, cur_hi, *target, &nested, program, state, adv, gdef, classes,
         );
         state.guard.leave(nested.id);
         if let Some(ap) = res {
             cur_hi = (cur_hi as i64 + ap.delta).max(lo as i64) as usize;
             total_delta += ap.delta;
+            for edit in &ap.edits {
+                apply_edit(&mut pos_map, edit);
+            }
+            all_edits.extend(ap.edits);
         }
     }
     // Cursor: after the last surviving input item.
-    let mut next = lo;
-    for &uid in snap_uids.iter().rev() {
-        if let Some(idx) = (lo..cur_hi).find(|&i| seg[i].uid == uid) {
-            next = idx + 1;
-            break;
-        }
-    }
-    (next, total_delta)
+    let next = pos_map
+        .iter()
+        .rev()
+        .find_map(|&p| p)
+        .map(|p| p + 1)
+        .unwrap_or(lo);
+    (next, total_delta, all_edits)
 }
 
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
@@ -1692,6 +1726,7 @@ fn apply_at(
                     return Some(Applied {
                         next: pos + 1,
                         delta: 0,
+                        edits: Vec::new(),
                     });
                 }
             }
@@ -1722,9 +1757,18 @@ fn apply_at(
                         });
                     }
                     state.ligature_parts.remove(&item.uid);
-                    let next = pos + replacements.len();
+                    let inserted = replacements.len();
+                    let next = pos + inserted;
                     seg.splice(pos..pos + 1, replacements);
-                    return Some(Applied { next, delta });
+                    return Some(Applied {
+                        next,
+                        delta,
+                        edits: vec![Edit {
+                            removed: vec![pos],
+                            inserted_at: pos,
+                            inserted,
+                        }],
+                    });
                 }
             }
             None
@@ -1747,6 +1791,7 @@ fn apply_at(
                     return Some(Applied {
                         next: pos + 1,
                         delta: 0,
+                        edits: Vec::new(),
                     });
                 }
             }
@@ -1794,10 +1839,16 @@ fn apply_at(
                     if state.grow(delta).is_err() {
                         return None;
                     }
-                    let parts: Vec<(usize, usize)> = indices
-                        .iter()
-                        .map(|&ci| (seg[ci].byte_index, seg[ci].byte_end))
-                        .collect();
+                    // Flatten nested ligature parts (KTE.3D):
+                    // a component that is itself a ligature
+                    // product contributes its recorded spans.
+                    let mut parts: Vec<(usize, usize)> = Vec::new();
+                    for &ci in &indices {
+                        match state.ligature_parts.get(&seg[ci].uid) {
+                            Some(sub) => parts.extend(sub.iter().copied()),
+                            None => parts.push((seg[ci].byte_index, seg[ci].byte_end)),
+                        }
+                    }
                     state
                         .ligature_parts
                         .insert(first.uid, std::sync::Arc::from(parts));
@@ -1814,6 +1865,11 @@ fn apply_at(
                     return Some(Applied {
                         next: pos + 1,
                         delta,
+                        edits: vec![Edit {
+                            removed: indices.clone(),
+                            inserted_at: pos,
+                            inserted: 1,
+                        }],
                     });
                 }
             }
@@ -1865,7 +1921,7 @@ fn apply_at(
                     ) else {
                         continue;
                     };
-                    let (next, delta) = apply_records(
+                    let (next, delta, edits) = apply_records(
                         seg,
                         lo,
                         hi,
@@ -1877,7 +1933,7 @@ fn apply_at(
                         gdef,
                         classes,
                     );
-                    return Some(Applied { next, delta });
+                    return Some(Applied { next, delta, edits });
                 }
             }
             None
@@ -1975,7 +2031,7 @@ fn apply_at(
                     ) {
                         continue;
                     }
-                    let (next, delta) = apply_records(
+                    let (next, delta, edits) = apply_records(
                         seg,
                         lo,
                         hi,
@@ -1987,7 +2043,7 @@ fn apply_at(
                         gdef,
                         classes,
                     );
-                    return Some(Applied { next, delta });
+                    return Some(Applied { next, delta, edits });
                 }
             }
             None
@@ -2064,6 +2120,7 @@ fn apply_at(
                 return Some(Applied {
                     next: pos,
                     delta: 0,
+                    edits: Vec::new(),
                 });
             }
             None
@@ -2704,6 +2761,63 @@ pub(crate) mod tests {
         state.reset_paragraph(&paragraph);
         assert!(state.grow(600_000).is_ok());
         assert!(state.grow(1).is_err());
+    }
+    #[test]
+    fn contextual_multiple_then_single_same_position() {
+        // Records: (0 -> Multiple 10->[20,21]), (0 -> Single 20->99).
+        // The second record must hit the first produced glyph.
+        let data = build_gsub(&[
+            (5, 0, context_fmt3(&[vec![10]], &[(0, 1), (0, 2)])),
+            (
+                2,
+                0,
+                super::multiple_tests::multiple_fmt1(&[10], &[vec![20, 21]]),
+            ),
+            (1, 0, single_fmt2(&[20], &[99])),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 1);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
+        assert_eq!(seg.iter().map(|i| i.id.0).collect::<Vec<_>>(), vec![99, 21]);
+    }
+
+    #[test]
+    fn contextual_records_non_monotonic_order() {
+        // Records apply in listed order regardless of position:
+        // (1 -> Single 11->99) before (0 -> Single 10->88).
+        let data = build_gsub(&[
+            (5, 0, context_fmt3(&[vec![10], vec![11]], &[(1, 1), (0, 2)])),
+            (1, 0, single_fmt2(&[11], &[99])),
+            (1, 0, single_fmt2(&[10], &[88])),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(11, 1)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 2);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 2, &program, &mut state, &mut adv, None);
+        assert_eq!(seg.iter().map(|i| i.id.0).collect::<Vec<_>>(), vec![88, 99]);
+    }
+
+    #[test]
+    fn nested_ligature_parts_flatten() {
+        // Lookup0: [10,11]->40. Lookup1: [40,12]->50.
+        // Final item parts must flatten to [(0,1),(1,2),(2,3)].
+        let data = build_gsub(&[
+            (4, 0, ligature_fmt1(10, 40, &[11])),
+            (4, 0, ligature_fmt1(40, 50, &[12])),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(11, 1), item(12, 2)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 3);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 3, &program, &mut state, &mut adv, None);
+        assert_eq!(seg.len(), 1);
+        assert_eq!(seg[0].id.0, 50);
+        assert_eq!(seg[0].components, 2);
+        let parts = state.ligature_parts.get(&seg[0].uid).expect("parts");
+        assert_eq!(parts.as_ref(), &[(0, 1), (1, 2), (2, 3)]);
     }
 }
 #[cfg(test)]
