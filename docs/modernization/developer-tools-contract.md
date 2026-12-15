@@ -1,0 +1,229 @@
+# Developer Tools Contract (M09.0)
+
+Status: architecture and inventory for M09, audited at
+`379b9ab` (+ M08.1–M08.5). This document classifies what
+exists, fixes the contracts for the inspector, profiler
+and runtime/memory inspection on top of current
+instrumentation, and sequences the minimum increments.
+It implements nothing by itself. Developer Tools observe
+the framework; they never become a second runtime,
+renderer, state manager, or visual tree.
+
+## 1. Inventory (classified)
+
+| Capability | State | Evidence |
+|---|---|---|
+| `FrameStats` (layout/composition/raster/GPU/damage/cache timings) | Complete for executed frames; **incomplete propagation** on reuse/error paths (zeroed defaults) | `engine/frame.rs:134-297,1127-1500` |
+| `GpuInfo` inventory (device, submissions, caches, memory breakdown, timestamps) | Complete; **stale `gpu_time_ns` possible** when timestamp read unavailable (never reset in `begin_frame`) | `engine/frame.rs:304-496`, `backend/gpu/mod.rs:7851` |
+| `DiagnosticsInfo` snapshot (build/regional/gesture/scroll/frame counters) | Complete broad snapshot; **duplicated** GPU timing pair (`gpu_time_ms` vs `gpu_execution_ms`); missing prep/record/fence/readback durations, errors, animation registry state | `widgets/state.rs:481-798`, `runtime/diagnostics.rs` |
+| Bounded frame history (240) + percentiles/jitter/slow frames | Complete for totals; samples carry only total/layout/composition/raster/gpu | `runtime/history.rs:14-146` |
+| Profile export JSON/CSV | Complete and numeric-only (escaped strings); **device name emitted despite doc claim** | `runtime/history.rs:243-313` |
+| Layout inspector engine (8 overlay families + `OverflowReport`) | Complete, `cfg(debug_assertions)` only (zero release cost) | `engine/layout_debug.rs`, `compositor.rs:953-1094` |
+| Layout inspector Gallery UI | Incomplete: all-or-nothing toggle, overflow **count only**, no structured report list | `gallery/layout.rs:101-115,309-333` |
+| Semantics inspector demo | Incomplete: scratch frame sample, not the live tree | `gallery/accessibility.rs:145-174` |
+| Widget-tree viewer for arbitrary apps | **Missing** | — |
+| Gallery Diagnostics screen | Complete for frame/GPU/font; regional/focus/gesture/scroll counters exist but are **not displayed** | `gallery/diagnostics.rs` |
+| Performance Lab (5 scenarios + overlay + sparkline) | Complete scenarios; overlay hand-duplicates ~30 Diagnostics rows; **no continuous refresh** (rebuild-only cadence) | `gallery/performance_lab.rs` |
+| Registry claims (`FrameMetrics`, “Profiling export”) | **Overclaim**: no `FrameMetrics` type exists; export exists on `Runtime` only | `gallery/registry.rs:151-152` vs `runtime/history.rs:243` |
+| CLI `new/build/migrate/version` | Complete (iOS host deferred) | `kairux-cli/src/main.rs` |
+| CLI desktop hot-reload | Complete (full rebuild + reopen) | `main.rs:2106-2175` |
+| CLI Android live-patch | Incomplete: debug-only, narrow patterns, no auto-rebuild fallback | `main.rs:1763-2012` |
+| `KAIRUX_*` knobs | Incomplete/fragmented (11 ad-hoc vars, no unified diagnostics switch) | both repos |
+| PPM headless export | Complete single-frame; no CLI pass-through, no flag combos | `app.rs:46-68` |
+| Backend selection | Complete on Android (env > sysprop > CLI); desktop config-text only | `ffi.rs:198-237`, `runtime/mod.rs:245` |
+| System-theme env | Incomplete: Linux only; Windows/macOS fall back to light | `platforms/linux/mod.rs:288` |
+| `pipeline_bench` | Complete harness, **print-only** (no thresholds/checksum gate, TST-07) | `benches/pipeline_bench.rs` |
+| RT-22 staging measurements | Complete as ignored tests; not surfaced in Gallery/benches | `tests/regional.rs:711`, `tests/m082_measure.rs` |
+| Test suites (513 integration + 354 lib + 40 platform units) | Complete breadth; **helpers duplicated** in ~15 files, no shared harness; macros crate 0 unit tests; macOS 0 tests | `tests/`, `lib/src` |
+| Golden-image/PPM assertions | **Missing** (manual PPM page only, TST-06) | `tests/typography/visual.rs` |
+| Vulkan test parameterization | Incomplete: Frame-level only, **vacuous pass** without GPU (TST-09) | `tests/gpu.rs` |
+| CI gates (check, clippy ×2, test ×2, MSRV 1.88) | Complete for Linux; no doc/release/bench/Android steps; `rust-version` undeclared in manifests; fmt non-blocking debt | `.github/workflows/ci.yml` |
+| Diagnostics redaction | **Missing**: semantics text, overflow labels, device name, focused widget keys are plaintext; no password/obscure concept exists | `core/semantics.rs`, `history.rs`, `layout_debug.rs` |
+| Diagnostics overhead model | Always-on timers/counters/history/snapshot per build (incl. ≤240-sample sort + totals alloc each build); inspector overlays debug-gated | `runtime/diagnostics.rs`, `scheduler.rs` |
+
+## 2. Widget & Layout Inspector contract
+
+One read-only snapshot, captured on demand from data
+the frame already produced — never a second retained
+visual tree:
+
+- **Source of truth:** the applied `View` tree (walked
+  crate-internally reusing the `retained_paths`/`node_at`
+  patterns), the last layout pass records (allocated and
+  measured rects, `local_constraints` for LayoutBuilder
+  keys), the semantics snapshot, frame hit/button rects,
+  the focus registry, overlay stack entries, and the
+  retained-region registry. The snapshot is
+  `Option`-gated: `None` unless explicitly enabled.
+- **Node record (bounded):** child-index path, stable
+  identity where the widget declared one (`WidgetKey`,
+  semantics id, button id), content kind, logical bounds,
+  physical bounds (× density, fractional kept), measured
+  vs allocated size, transform (matrix + origin kind),
+  clip/visibility flags, hit-testability, focus
+  destination info, overlay/retained ownership.
+- **Text safety:** labels/values are redacted by
+  default — text-bearing nodes report role + length (and
+  widget key), never the payload. Redaction is
+  unconditional, independent of enablement.
+- **Capture cost:** only when enabled; in release the
+  capture is off unless explicitly enabled (layout
+  already records measured/allocated transiently, so
+  capture piggybacks the existing layout pass; no extra
+  measurement pass). Disabled ⇒ byte-identical frames
+  (existing pixel tests are the regression gate).
+- **LAY-04 acceptance:** the snapshot must surface
+  measured-vs-allocated discrepancies (the audit's
+  false-negative cases) instead of hiding them.
+
+## 3. Performance Profiler contract
+
+Existing counters are the profiler; M09 fixes accuracy
+and presentation, not new instrumentation engines:
+
+- **Canonical GPU time:** `gpu_execution_ms`
+  (`Option`, from timestamp queries) is authoritative;
+  the duplicated `gpu_time_ms` alias is documented as
+  legacy-compatible, never summed with CPU stages.
+  CPU stage durations (layout/composition/raster/submit/
+  acquire/present, `total_duration` wall) stay separate
+  from GPU device time; stage sums may overlap and must
+  not be presented as additive.
+- **Accuracy fixes (M09.1):** reset `gpu_time_ns` when a
+  timestamp read is unavailable; propagate lifetime
+  fields on the reuse path instead of zeroed defaults;
+  expose prep/record/fence-wait/readback durations,
+  error counters, and animation registry state
+  (count/active) in `DiagnosticsInfo`.
+- **History:** keep the bounded 240 ring; extend samples
+  with build/event durations so percentiles can be
+  split by phase. `summarize()` results are cached and
+  invalidated only by new samples (snapshot cost drops
+  when nothing changed).
+- **Presentation:** Gallery Diagnostics gains the
+  regional/focus/gesture/scroll counter groups that
+  already exist; the Performance Lab overlay stops
+  duplicating rows and reads the same snapshot fields.
+- **Overhead contract:** timers/counters stay always-on
+  but bounded (fixed-cost `Instant` reads + increments);
+  enabling the inspector adds snapshot capture only.
+  Disabled-vs-enabled overhead is measured with
+  `pipeline_bench` A/B in the acceptance increment and
+  reported, never assumed.
+
+## 4. Runtime & Memory Inspector contract
+
+Read-only, logical accounting first, estimates labeled:
+
+- **Expose (counts, not payloads):** StateStore entry
+  count (exists as `retained_states`), signal
+  subscriptions total (today only regional-owned are
+  counted), retained regions (key, claimed count,
+  feature flags), animation registry (count + active),
+  scroll activities, gesture arenas, task-hub queue
+  depth if the hub exposes it.
+- **App-owned state is invisible by design:** Navigator
+  entries, preserved-route snapshots, and app data are
+  reported only as *unavailable* unless the app
+  registers counts explicitly (future opt-in hook; not
+  assumed in M09.1–M09.4).
+- **Memory honesty:** `framebuffer_bytes` and retained
+  command bytes are *estimates* (documented as such);
+  GPU memory breakdown is backend-reported accounting;
+  process RSS is host-specific and stays a harness-only
+  measurement (`/proc`), never a framework claim.
+
+## 5. Testing infrastructure contract
+
+- **Shared harness (M09.5):** a test-only common module
+  (config builder, semantics-first activation, pointer/
+  keyboard drivers, chord builders) adopted
+  incrementally by suites; brute-force pixel scans and
+  duplicated `activate`/`find_point` families retire
+  suite by suite. No speculative framework.
+- **Golden fixtures:** deterministic scenes rendered
+  via PPM with raw-pixel comparison (tolerance-counted,
+  no new dependencies) for a small curated set; the
+  typography visual page gains real assertions.
+- **GPU honesty (TST-09):** Vulkan tests print an
+  explicit SKIP summary and fail under a strict env
+  (`KAIRUX_STRICT_GPU=1`); CPU matrix unchanged.
+- **Bench gating (TST-07, partial; budgets stay M12):**
+  `pipeline_bench` checksums compared by a local
+  CI-style script; no absolute-ms budgets.
+- **Clock discipline (TST-F1..F4):** synthetic `tick`
+  instants anchored to a real render, following the
+  `m082_measure` virtual-clock pattern; no sleep-polling.
+- **Manifests:** declare `rust-version = "1.88"` in
+  both manifests (CI pin already enforces it).
+
+## 6. Security & overhead requirements
+
+- **Explicit enablement:** inspector capture defaults
+  off; layout overlays remain `cfg(debug_assertions)`
+  (zero release cost as today). No remote exposure, no
+  debug server, no automatic upload — exports are local
+  files only (`--ppm`, profile JSON/CSV to caller).
+- **Redaction boundary:** profile *exports* carry no
+  user text, widget keys, or device identifiers (today
+  the device name leaks into JSON despite the doc
+  claim — fixed in M09.1); in-process snapshots redact
+  text payloads by default (§2). Diagnostics stay
+  in-process objects, never serialized automatically.
+- **Bounded storage:** history ring 240; inspector
+  snapshot single-latest with a node cap and truncation
+  flag; overflow reports deduped (existing behavior).
+- **Non-interference:** with tools disabled, frames are
+  pixel-identical (existing equivalence suites gate
+  this); enabling tools must not change layout,
+  hit-testing, focus, or scheduling outcomes.
+
+## 7. Presentation decision
+
+Gallery-first, CLI-second, no new application:
+Diagnostics/Performance screens and the layout demo
+gain the missing groups and structured reports;
+semantics inspection moves from the scratch-frame demo
+to the live snapshot; CLI keeps `new/build/run/migrate`
+and may adopt a unified `KAIRUX_DIAGNOSTICS` knob only
+if a consumer proves the need. A dedicated dev-tools
+app is out of scope unless a later increment
+demonstrates the Gallery surfaces are insufficient.
+
+## 8. Canonical M09 sequence
+
+- **M09.1 — Diagnostic accuracy fixes.** Stale
+  `gpu_time_ns` reset; reuse-path propagation; missing
+  `DiagnosticsInfo` fields (prep/record/fence/readback,
+  errors, animation registry); export device-name
+  redaction; registry `FrameMetrics` wording fix;
+  `rust-version` in manifests. Acceptance: accuracy
+  tests per field group, export snapshot test, clippy
+  clean, suites green.
+- **M09.2 — Widget & Layout Inspector.** On-demand
+  snapshot (§2) + Gallery structured overflow reports,
+  per-flag overlay toggles, live semantics tree.
+  Acceptance: LAY-04 false-negative cases reported,
+  identity/geometry correctness vs semantics/focus/hit
+  records, redaction test, disabled = identical pixels.
+- **M09.3 — Performance Profiler consolidation.**
+  Diagnostics/PerfLab dedupe, regional/gesture/scroll
+  counter display, extended history samples, summary
+  caching; A/B overhead measurement. Acceptance:
+  before/after overhead report, no invented FPS.
+- **M09.4 — Runtime & Memory Inspector.** Total
+  subscriptions, retained-region listing, task queue
+  depth if exposed; estimates labeled. Acceptance:
+  counts vs constructible ground truth in tests.
+- **M09.5 — Testing ergonomics + integrated acceptance.**
+  Shared harness adoption (pilot suites), golden PPM
+  fixtures, GPU SKIP/strict reporting, bench checksum
+  gate script, CI doc-step evaluation. Acceptance:
+  harness pilot green with less duplicated code,
+  strict-GPU failure demonstrated off-GPU, checksum
+  gate passes/fails on demand.
+
+Deferred beyond M09: bench budgets (M12), host-loop
+test coverage and platform acceptance (M10), API-30
+adapter retirement (examples authorization), advanced
+IME/predictive back (platform contracts).

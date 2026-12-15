@@ -1621,6 +1621,19 @@ Windows/Android acceptance remains pending.
 
 ## M09 — Debug & Developer Tools
 
+M09.0 (completed, architecture): full diagnostic/tooling
+inventory and contracts in
+`docs/modernization/developer-tools-contract.md` —
+existing counters/history/layout-inspector are largely
+complete; accuracy gaps (stale GPU timestamps, reuse-path
+propagation, missing fields), a missing widget-tree
+inspector, duplicated Perf Lab presentation, fragmented
+`KAIRUX_*` knobs, duplicated test helpers, vacuous GPU
+skips (TST-09) and absent diagnostics redaction are
+sequenced as M09.1 (accuracy fixes) -> M09.2 (inspector)
+-> M09.3 (profiler consolidation) -> M09.4 (runtime/memory
+inspector) -> M09.5 (testing ergonomics + acceptance).
+
 Goal: trustworthy diagnostics and test infrastructure.
 Findings: LAY-04/05/07/13 (inspector vs constraints, zero-height scroll
 report, reveal probe), RT-16 (live-patch pruning), API-32 (`live_layout`
