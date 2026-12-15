@@ -206,6 +206,23 @@ impl SurrogateState {
     }
 }
 
+/// Bounded UTF-16 encoding for the clipboard: whole
+/// scalar values only — a supplementary character that
+/// would straddle the limit is dropped whole, never
+/// split into a lone surrogate.
+pub(crate) fn truncate_utf16_units(text: &str, max_units: usize) -> Vec<u16> {
+    let mut units = Vec::new();
+    for ch in text.chars() {
+        let mut buf = [0u16; 2];
+        let encoded = ch.encode_utf16(&mut buf);
+        if units.len() + encoded.len() > max_units {
+            break;
+        }
+        units.extend_from_slice(encoded);
+    }
+    units
+}
+
 /// Decodes bounded little-endian UTF-16 bytes (IME result
 /// strings, clipboard text) lossily: unpaired surrogates
 /// become U+FFFD, as `String::from_utf16_lossy` does.
@@ -336,6 +353,15 @@ mod tests {
         assert_eq!(state.feed(0xD83D), None);
         state.reset();
         assert_eq!(state.feed(0xDE00), None);
+    }
+
+    #[test]
+    fn clipboard_truncation_never_splits_surrogate_pairs() {
+        // "a" + emoji (2 units) + "b" with room for 2:
+        // the emoji does not fit whole, so it is dropped.
+        assert_eq!(truncate_utf16_units("a\u{1f600}b", 2), vec![u16::from(b'a')]);
+        assert_eq!(truncate_utf16_units("a\u{1f600}b", 3), vec![u16::from(b'a'), 0xD83D, 0xDE00]);
+        assert_eq!(truncate_utf16_units("abc", 0), Vec::<u16>::new());
     }
 
     #[test]

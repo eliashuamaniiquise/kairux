@@ -11,7 +11,10 @@ use crate::editing::{Clipboard, ClipboardService};
 use crate::runtime::{
     Application, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers, PointerButton, Runtime,
 };
-use crate::windows_input::{KeyAction, SurrogateState, classify, decode_utf16le_bytes, modifiers_from_states};
+use crate::windows_input::{
+    KeyAction, SurrogateState, classify, decode_utf16le_bytes, modifiers_from_states,
+    truncate_utf16_units,
+};
 use crate::{Color, Frame};
 use win32::*;
 
@@ -264,7 +267,7 @@ struct WinClipboard;
 
 impl Clipboard for WinClipboard {
     fn set_text(&self, text: &str) {
-        let units: Vec<u16> = text.encode_utf16().take(MAX_CLIPBOARD_UNITS).collect();
+        let units = truncate_utf16_units(text, MAX_CLIPBOARD_UNITS);
         unsafe {
             let handle = GlobalAlloc(GMEM_MOVEABLE, (units.len() + 1) * 2);
             if handle.is_null() {
