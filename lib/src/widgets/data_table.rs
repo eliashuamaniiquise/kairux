@@ -271,7 +271,14 @@ impl DataTable {
             let enabled = self.enabled;
             let table_key = key.clone();
             let row_height = self.row_height;
-            let mut list = VirtualList::new(key.clone(), self.scroll_id)
+            // The inner list claims its own derived key: the
+            // table key belongs to DataTableState, and two
+            // claims on one key in a pass are a build error.
+            let list_key = WidgetKey::new(
+                key.scope().to_string(),
+                format!("{}#list", key.name()),
+            );
+            let mut list = VirtualList::new(list_key, self.scroll_id)
                 .item_count(rows.len())
                 .item_height(row_height)
                 .item_builder(move |index, ctx| {
