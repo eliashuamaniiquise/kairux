@@ -363,9 +363,11 @@ impl Swapchain {
         // and recreating from the attach-time snapshot
         // would rebuild the portrait swapchain in
         // landscape (wrong extent/transform forever,
-        // M07.3.1). Falls back to the stored caps only if
-        // the fresh query itself fails.
-        let caps = super::wsi::query_caps(ctx, self.surface).unwrap_or(self.caps);
+        // M07.3.1). A failed fresh query propagates: the
+        // caller keeps `swapchain_dirty` set and retries
+        // on the next present, but never presents with
+        // stale extent/transform information.
+        let caps = super::wsi::query_caps(ctx, self.surface)?;
         let query = SurfaceQuery {
             surface: self.surface,
             format: self.format,

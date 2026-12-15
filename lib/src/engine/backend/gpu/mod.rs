@@ -7193,16 +7193,23 @@ impl GpuBackend {
         // Keep depth/offscreen targets matched to the extent
         // the driver will actually give us.
         if let Some(sc) = self.swapchain.as_ref() {
+            // Fresh caps for the same reason as in
+            // `Swapchain::recreate` (M07.3.1 follow-up): the
+            // stored snapshot predates any rotation. A
+            // failed query leaves the target as-is here;
+            // `recreate` below propagates the error before
+            // anything presents.
+            let caps = self::vulkan::wsi::query_caps(&self.ctx, sc.surface).unwrap_or(sc.caps);
             let extent = self::vulkan::swapchain::clamp_extent(
                 (self.physical.0 as u32, self.physical.1 as u32),
-                (sc.caps.current_extent.width, sc.caps.current_extent.height),
+                (caps.current_extent.width, caps.current_extent.height),
                 (
-                    sc.caps.min_image_extent.width,
-                    sc.caps.min_image_extent.height,
+                    caps.min_image_extent.width,
+                    caps.min_image_extent.height,
                 ),
                 (
-                    sc.caps.max_image_extent.width,
-                    sc.caps.max_image_extent.height,
+                    caps.max_image_extent.width,
+                    caps.max_image_extent.height,
                 ),
             );
             if extent != (self.physical.0 as u32, self.physical.1 as u32)
