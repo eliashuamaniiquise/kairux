@@ -8,6 +8,7 @@ pub(crate) mod itemize;
 mod kerning;
 mod layout;
 mod manager;
+pub(crate) mod opentype;
 mod parser;
 mod quality;
 mod rasterizer;

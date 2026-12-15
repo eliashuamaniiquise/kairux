@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use super::{FontParseError, FontParser, GlyphId};
 
 /// Lector seguro de tablas de posicionamiento.
@@ -221,74 +219,46 @@ impl Kerning {
             return Some(None);
         }
 
-        let features = reader.offset16(6)?;
-        let lookups = reader.offset16(8)?;
-
-        let feature_count = usize::from(features.u16(0)?);
-
-        let mut selected = BTreeSet::new();
-
-        // Seleccionar los lookups de la característica kern.
-        for index in 0..feature_count {
-            let position = 2 + index * 6;
-
-            if features.bytes(position, 4)? != b"kern" {
-                continue;
-            }
-
-            let feature = features.offset16(position + 4)?;
-
-            let lookup_count = usize::from(feature.u16(2)?);
-
-            for lookup in 0..lookup_count {
-                let id = feature.u16(4 + lookup * 2)?;
-
-                selected.insert(id);
-            }
-        }
+        // KTE.3A: shared LayoutTable parsing; selection stays
+        // the legacy union over all `kern` features.
+        let table = super::opentype::LayoutTable::parse(data)?;
+        let selected = table.all_feature_lookups(b"kern")?;
 
         if selected.is_empty() {
             return Some(None);
         }
 
-        let lookup_count = lookups.u16(0)?;
-
         let mut adjustment = 0_i32;
         let mut supported = false;
 
         for id in selected {
-            if id >= lookup_count {
-                return None;
-            }
-
-            let lookup = lookups.offset16(2 + usize::from(id) * 2)?;
-
-            let lookup_type = lookup.u16(0)?;
-            let lookup_flags = lookup.u16(2)?;
-            let subtable_count = usize::from(lookup.u16(4)?);
-
-            const IGNORE_MARKS: u16 = 0x0008;
+            let info = table.lookup(id)?;
+            let lookup_type = info.lookup_type;
+            let subtable_count = usize::from(info.subtable_count);
 
             // Permitir lookups con IGNORE_MARKS para pares
-            // de caracteres base consecutivos.
-            if lookup_flags & !IGNORE_MARKS != 0 {
+            // de caracteres base consecutivos (others skipped).
+            let flags = info.flags;
+            if flags.ignore_base_glyphs()
+                || flags.ignore_ligatures()
+                || flags.use_mark_filtering_set()
+                || flags.right_to_left()
+                || flags.mark_attachment_type() != 0
+            {
                 continue;
             }
 
             for index in 0..subtable_count {
-                let subtable = lookup.offset16(6 + index * 2)?;
+                let subtable = table.subtable(id, index as u16)?;
 
                 let pair_table = match lookup_type {
                     2 => subtable,
 
                     // Extension positioning.
-                    9 => {
-                        if subtable.u16(0)? != 1 || subtable.u16(2)? != 2 {
-                            continue;
-                        }
-
-                        subtable.sub(subtable.u32(4)? as usize)?
-                    }
+                    9 => match super::opentype::LayoutTable::extension_target(&subtable, 2) {
+                        Some(inner) => inner,
+                        None => continue,
+                    },
 
                     _ => continue,
                 };

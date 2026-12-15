@@ -35,41 +35,23 @@ impl LigatureSet {
     }
 
     fn parse_gsub(data: &[u8]) -> Option<Self> {
-        let reader = Reader::new(data);
-        if reader.u16(0)? != 1 {
-            return None;
-        }
-        let features = reader.offset16(6)?;
-        let lookups = reader.offset16(8)?;
-        let feature_count = usize::from(features.u16(0)?);
-        let mut selected = std::collections::BTreeSet::new();
-        for index in 0..feature_count {
-            let position = 2 + index * 6;
-            if features.bytes(position, 4)? != b"liga" {
-                continue;
-            }
-            let feature = features.offset16(position + 4)?;
-            let lookup_count = usize::from(feature.u16(2)?);
-            for lookup in 0..lookup_count {
-                selected.insert(feature.u16(4 + lookup * 2)?);
-            }
-        }
+        // KTE.3A: shared LayoutTable parsing; selection stays
+        // the legacy union over all `liga` features (script-
+        // aware selection arrives with run context in KTE.3B).
+        let table = super::opentype::LayoutTable::parse(data)?;
+        let selected = table.all_feature_lookups(b"liga")?;
         if selected.is_empty() {
             return Some(Self::default());
         }
-        let lookup_count = usize::from(lookups.u16(0)?);
         let mut rules: HashMap<GlyphId, Vec<(Vec<GlyphId>, GlyphId)>> = HashMap::new();
         for id in selected {
-            if usize::from(id) >= lookup_count {
-                return None;
-            }
-            let lookup = lookups.offset16(2 + usize::from(id) * 2)?;
-            if lookup.u16(0)? != 4 {
+            let info = table.lookup(id)?;
+            if info.lookup_type != 4 {
                 continue;
             }
-            let subtable_count = usize::from(lookup.u16(4)?);
+            let subtable_count = usize::from(info.subtable_count);
             for sub in 0..subtable_count {
-                let subtable = lookup.offset16(6 + sub * 2)?;
+                let subtable = table.subtable(id, sub as u16)?;
                 if subtable.u16(0)? != 1 {
                     continue;
                 }
@@ -129,56 +111,8 @@ impl LigatureSet {
 /// Coverage table (formats 1 and 2) to glyph ids in coverage
 /// order, as ligature set indices require.
 fn coverage_glyphs(coverage: &Reader<'_>) -> Option<Vec<GlyphId>> {
-    match coverage.u16(0)? {
-        1 => {
-            let count = usize::from(coverage.u16(2)?);
-            let mut glyphs = Vec::with_capacity(count);
-            for index in 0..count {
-                glyphs.push(GlyphId(coverage.u16(4 + index * 2)?));
-            }
-            Some(glyphs)
-        }
-        2 => {
-            // H-04 bounds: records must be ascending and
-            // non-overlapping (as the OpenType spec requires),
-            // each record's coverageIndex must equal the
-            // running glyph count (the sequential index GSUB
-            // consumers rely on), and the aggregate expansion
-            // is capped at the u16 glyph space. Without these,
-            // a tiny malformed table could expand overlapping
-            // ranges into unbounded memory/process work.
-            const MAX_COVERAGE_GLYPHS: usize = 65536;
-            let count = usize::from(coverage.u16(2)?);
-            let mut glyphs: Vec<GlyphId> = Vec::new();
-            let mut prev_end: Option<u16> = None;
-            for index in 0..count {
-                let record = 4 + index * 6;
-                let start = coverage.u16(record)?;
-                let end = coverage.u16(record + 2)?;
-                let coverage_index = usize::from(coverage.u16(record + 4)?);
-                if end < start {
-                    return None;
-                }
-                if prev_end.is_some_and(|prev| start <= prev) {
-                    return None;
-                }
-                if coverage_index != glyphs.len() {
-                    return None;
-                }
-                let range_len = usize::from(end) - usize::from(start) + 1;
-                if glyphs.len() + range_len > MAX_COVERAGE_GLYPHS {
-                    return None;
-                }
-                glyphs.reserve(range_len);
-                for glyph in start..=end {
-                    glyphs.push(GlyphId(glyph));
-                }
-                prev_end = Some(end);
-            }
-            Some(glyphs)
-        }
-        _ => None,
-    }
+    // Shared implementation (KTE.3A): see opentype::coverage_glyphs.
+    super::opentype::coverage_glyphs(coverage)
 }
 
 #[cfg(test)]
