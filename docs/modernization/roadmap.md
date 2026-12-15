@@ -1405,6 +1405,40 @@ and `uiMode` handling in M07.3.1's manifest must be
 mirrored in `kairux-cli` templates under separate
 authorization (no CLI changes in M07.4).
 
+### M07.4 completion addendum — floating Select, lifecycles, stable identity
+
+Select panels now register as root overlays composed by
+the Runtime after each full build: they float over the
+full frame (no reserved-height displacement), placement
+flips above the anchor when space below is insufficient,
+panel height is capped by the available space with
+internal scrolling, and the modal barrier dismisses
+across the whole frame. The field captures its frame
+rect on pointer down/enter; if the viewport changes
+since capture, the panel dismisses safely at the next
+build instead of keeping stale coordinates, and resizes
+rebuild immediately while registered overlays exist.
+Select inside a Dialog stacks above it (later
+registration), its barrier dismisses only the select,
+and Dialog focus containment/restoration works through
+the existing overlay scopes (dialog content now builds
+deferred inside the scope). Toast gained app-owned
+expiration through a claimed one-shot animation
+controller (no frames scheduled after expiry; durations
+are functional and unaffected by reduced motion) and a
+bounded demo stack. DataTable selection moved to stable
+application row ids (survives sorting/filtering/restack;
+stale ids clear at build), with controlled sort state
+and header-button callbacks; sorting stays
+application-owned. A 10,000-row workload measures 15
+materialized rows and ~14 ms initial build+render
+(release, Linux). Animation lifecycle verified:
+removing Skeleton/CircularProgress releases claims and
+stops scheduling; reduced motion claims none. Physical
+Android validation of the new overlays remains pending
+(owner unavailable for install confirmations during this
+increment; device still carries the M07.3.1 build).
+
 ## M08 — Animation & Navigation
 
 Goal: one transition vocabulary on the M04 runtime.
