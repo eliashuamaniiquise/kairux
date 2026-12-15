@@ -1551,6 +1551,22 @@ animation rebuild cost reduction measured against RT-22 staging.
 Exit: no public `Transition` from `motion`; animation frame counts from
 benchmarks before/after; navigation/overlay suites green.
 
+M08.1 (completed, Linux-validated): unified on
+`SwitchTransition` (+ derived `SlideBack`), fixed the
+overlay host `Scale` to scale about the panel center with
+fade, added `Navigator::transition_token`/`switcher` and
+`bind_navigator_back`, migrated the Gallery animation demo
+to the composition helper (derived navigation transitions,
+cycled overlay kinds, formal Back precedence), and added
+focused tests (direction mapping, overlay Scale geometry,
+Back precedence, interruption + resize settling). No
+scheduler/StateStore/layout changes; `motion::Transition`
+removal remains M08.3 (API-07 vocabulary resolved, API-30
+pending). WIN-01 follow-up review corrected one clipboard
+truncation defect (surrogate-safe bounding); physical
+Windows validation remains pending. Distribution pin
+unchanged this increment.
+
 ## M09 — Debug & Developer Tools
 
 Goal: trustworthy diagnostics and test infrastructure.

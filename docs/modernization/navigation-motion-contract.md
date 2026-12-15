@@ -183,9 +183,35 @@ Exit (unchanged from roadmap): no public `Transition`
 from `motion`; animation frame counts from benchmarks
 before/after; navigation/overlay suites green.
 
-## 5. Recommended M08.1 scope
+### Dashboard migration requirements (future, examples repo)
 
-Vocabulary unification plus Navigator wiring (§4):
+The dashboard is the integrated acceptance reference for
+a later increment (not modified by M08.1 without separate
+owner authorization). Migration requirements when that
+authorization exists:
+
+- Replace the `App.section` field with
+  `Navigator<Section>` rooted at Overview; sidebar/rail/
+  bottom-nav activation uses `replace` (depth-1 tab
+  semantics) so no synthetic history accumulates, while
+  detail screens later push normally.
+- Render the section body through `Navigator::switcher`
+  (derived Slide/SlideBack/Fade + token) instead of the
+  match on `self.section`.
+- Keep dialog dismissal first in Back precedence: the
+  existing dialog `bind_back` registers after
+  `bind_navigator_back`, per §3 rule 4; at the root both
+  return `false` and the host fallback applies.
+- Preserve current selection guards (Edit/Delete enabled
+  states) — navigation changes must not alter the
+  UiState sync design validated in M07.5.
+- Acceptance: existing pilot test suite green, plus a
+  Back-sequence test (dialog → section root → exit) and
+  the five responsive fixtures unchanged.
+
+## 5. M08.1 scope (implemented)
+
+Vocabulary unification plus Navigator wiring (§4) landed in M08.1:
 overlay Scale fix, composition + Back helpers, and the
 Gallery/dashboard migrations as acceptance evidence.
 Estimated surface: `widgets/overlay.rs`,

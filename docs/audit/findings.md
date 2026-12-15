@@ -154,7 +154,7 @@ register as audited; resolution status lives in the table's Status column.
 | API-04 | Public API | P4 | Documented in M01 (spec §9) | M01 | Four flex entry names, two semantics |
 | API-05 | Public API | P3 | Partially fixed in M01 (`fb485d0`): `Text` root-exported; fn trio retained compat | M01 | Four Text entry points; `Text` builder not at root |
 | API-06 | Public API | P4 | **Fixed in M01** (`fb485d0`) | M01 | `spacing()` vs `gap()` naming split |
-| API-07 | Public API | P3 | Confirmed | M08 | Four transition concepts at root |
+| API-07 | Public API | P3 | Resolved vocab. in M08.1 | M08.3 (removal) | Four transition concepts at root |
 | API-08 | Public API | P4 | Documented in M01 (spec §9) | M01 | Case-only and State-vocabulary collisions |
 | API-09 | Public API | P2 | **Fixed in M01** (`fb485d0`) | M01 | `Application`/`AppConfig` (and more) not at root |
 | API-10 | Public API | P4 | **Fixed in M01** (doc redistribution) | M01 | Stacked doc blocks misattribute trait hooks |
@@ -1501,9 +1501,14 @@ Fix: root-export `Text`; deprecate fn trio over one cycle.
 Same setter in builders (`modifiers.rs:585-593`); `View` has only `gap()`.
 Fix: add `View::spacing` alias or document deliberate split.
 
-**API-07 — Four transition concepts (P3, confirmed, M08).**
+**API-07 — Four transition concepts (P3, resolved vocabulary in M08.1; removal pending API-30/M08.3).**
 `motion::Transition`, `SwitchTransition`, `NavTransition`, `transition_pair()`.
-Fix: rename/consolidate in M08 with API-30.
+M08.1 consolidated the public vocabulary on `SwitchTransition`
+(+ derived `SlideBack`): Navigator operations derive it via
+`Navigator::transition_token`, the overlay host renders the
+same kinds (Scale now scales), and `NavTransition` remains
+the passive record. The legacy `motion::Transition` type
+itself is removed only in M08.3 (API-30).
 
 **API-08 — Naming collisions (P4, confirmed, M01).**
 `typography()` fn vs `material::Typography` struct (case-only);
