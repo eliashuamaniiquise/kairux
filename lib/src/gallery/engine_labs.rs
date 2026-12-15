@@ -31,6 +31,7 @@ struct LabsState {
     regional_signal: Signal<u32>,
     show_states: bool,
     inspector_on: bool,
+    unicode_sample: usize,
     controller: ScrollController,
 }
 
@@ -49,6 +50,7 @@ impl Default for LabsState {
             regional_signal: Signal::new(0),
             show_states: false,
             inspector_on: false,
+            unicode_sample: 0,
             controller: ScrollController::new(ScrollId(2100)),
         }
     }
@@ -118,7 +120,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         3 => vulkan_lab(theme, ctx),
         4 => runtime_lab(theme, ctx, &state, &key),
         5 => layout_lab(theme, ctx, &state, &key),
-        6 => typography_lab(theme, ctx),
+        6 => typography_lab(theme, ctx, &state, &key),
         7 => memory_lab(theme, ctx, &state, &key),
         _ => overview_lab(theme, ctx),
     };
@@ -822,7 +824,36 @@ fn layout_lab(
     )
 }
 
-fn typography_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+/// KTE.1 Unicode property samples: (label, display text, char
+/// whose properties are shown). Display glyphs may use fallback
+/// faces or .notdef; the property values are exact regardless.
+const UNICODE_SAMPLES: &[(&str, &str, char)] = &[
+    ("Latin", "A", 'A'),
+    ("Greek", "\u{3B1}", '\u{3B1}'),
+    ("Cyrillic", "\u{416}", '\u{416}'),
+    ("Hebrew", "\u{5D0}", '\u{5D0}'),
+    ("Arabic", "\u{627}", '\u{627}'),
+    ("Devanagari", "\u{905}", '\u{905}'),
+    ("Han", "\u{4E2D}", '\u{4E2D}'),
+    ("Combining acute on e", "e\u{301}", '\u{301}'),
+    ("Emoji", "\u{1F600}", '\u{1F600}'),
+    ("Mirrored bracket", "(", '('),
+];
+
+fn typography_lab(
+    theme: &MaterialTheme,
+    ctx: &mut BuildContext,
+    state: &LabsState,
+    key: &WidgetKey,
+) -> View {
+    ctx.bind_button(ButtonId(2602), key.clone(), move |s: &mut LabsState| {
+        s.unicode_sample = (s.unicode_sample + UNICODE_SAMPLES.len() - 1) % UNICODE_SAMPLES.len();
+        true
+    });
+    ctx.bind_button(ButtonId(2603), key.clone(), move |s: &mut LabsState| {
+        s.unicode_sample = (s.unicode_sample + 1) % UNICODE_SAMPLES.len();
+        true
+    });
     let field_key = WidgetKey::new("gallery-labs", "type-field");
     let field = TextField::new(field_key, ButtonId(2601))
         .placeholder("Type here (multiline editing in Forms lab)")
@@ -864,6 +895,82 @@ fn typography_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
             "Glyph cache bytes (recorded)",
             format!("{} B", d.glyph_used_bytes),
         ));
+    // KTE.1: Unicode property foundation demo. Values come from
+    // the generated lookup tables; this is character-property
+    // support, NOT shaping/rendering support for these scripts.
+    {
+        use crate::typography::unicode_props as up;
+        let (label, display, ch) = UNICODE_SAMPLES[state.unicode_sample % UNICODE_SAMPLES.len()];
+        let ext = up::script_extensions(ch);
+        let mut ext_names = String::new();
+        for i in 0..ext.len() {
+            if i > 0 {
+                ext_names.push_str(", ");
+            }
+            if let Some(id) = ext.get(i) {
+                ext_names.push_str(id.name());
+            }
+        }
+        let mirrored = match up::bidi_mirroring_glyph(ch) {
+            Some(glyph) if up::bidi_mirrored(ch) => {
+                format!("yes (mirrors to U+{:04X})", glyph as u32)
+            }
+            _ => {
+                if up::bidi_mirrored(ch) {
+                    "yes".to_string()
+                } else {
+                    "no".to_string()
+                }
+            }
+        };
+        let paired = match up::bidi_paired_bracket(ch) {
+            Some((pair, kind)) => format!("U+{:04X} ({:?})", pair as u32, kind),
+            None => "-".to_string(),
+        };
+        col = col
+            .child(
+                Text::new(format!(
+                    "Unicode properties (KTE.1 data, Unicode {}): {}",
+                    up::UNICODE_VERSION, label
+                ))
+                .color(theme.colors.on_surface)
+                .wrap(crate::TextWrap::Word),
+            )
+            .child(
+                Row::new()
+                    .spacing(6)
+                    .child(Button::new("Prev sample").id(ButtonId(2602)))
+                    .child(Button::new("Next sample").id(ButtonId(2603)))
+                    .build(),
+            )
+            .child(row(theme, "Code point", format!("U+{:04X}", ch as u32)))
+            .child(row(theme, "Character", display.to_string()))
+            .child(row(theme, "Script", up::script(ch).name().to_string()))
+            .child(row(theme, "Script_Extensions", ext_names))
+            .child(row(theme, "Bidi class", up::bidi_class(ch).name().to_string()))
+            .child(row(theme, "Joining type", up::joining_type(ch).name().to_string()))
+            .child(row(
+                theme,
+                "Joining group",
+                up::joining_group(ch).name().to_string(),
+            ))
+            .child(row(
+                theme,
+                "Line break class",
+                up::line_break_class(ch).name().to_string(),
+            ))
+            .child(row(
+                theme,
+                "East Asian Width",
+                up::east_asian_width(ch).name().to_string(),
+            ))
+            .child(row(theme, "Bidi mirrored", mirrored))
+            .child(row(theme, "Paired bracket", paired))
+            .child(hint(
+                theme,
+                "Property lookup only: international shaping/bidi rendering is a later KTE increment.",
+            ));
+    }
     section(
         theme,
         "Typography lab",
