@@ -1314,18 +1314,25 @@ fn glyph_classes(
     gdef: Option<&GdefTable<'_>>,
     gid: u16,
 ) -> (Option<GlyphClass>, u16) {
-    if let Some(&(_, c, a)) = cache.iter().find(|&&(g, _, _)| g == gid) {
-        return (c, a);
+    // Cache kept sorted by glyph id (binary search; inserts
+    // are rare distinct-glyph events).
+    match cache.binary_search_by_key(&gid, |&(g, _, _)| g) {
+        Ok(idx) => {
+            let (_, c, a) = cache[idx];
+            (c, a)
+        }
+        Err(idx) => {
+            let (c, a) = match gdef {
+                Some(g) => (
+                    g.glyph_class(GlyphId(gid)),
+                    g.mark_attach_class(GlyphId(gid)).unwrap_or(0),
+                ),
+                None => (None, 0),
+            };
+            cache.insert(idx, (gid, c, a));
+            (c, a)
+        }
     }
-    let (c, a) = match gdef {
-        Some(g) => (
-            g.glyph_class(GlyphId(gid)),
-            g.mark_attach_class(GlyphId(gid)).unwrap_or(0),
-        ),
-        None => (None, 0),
-    };
-    cache.push((gid, c, a));
-    (c, a)
 }
 
 /// Lookup-flag filtering for non-current glyphs in a match
