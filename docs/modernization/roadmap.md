@@ -1593,6 +1593,18 @@ compile unchanged against the consolidated framework.
 Reduced-motion unity and regional animation invalidation
 (M08.2) verified preserved.
 
+M08.4 (completed, Linux-validated): gesture-driven
+navigation via `swipe_back_detector` — axis-locked drag
+scrubs a claimed `AnimationController` (seek + progress
+Signal), release settles by progress/velocity policy
+(>= 0.5, or >= 0.15 at >= 500 px/s), previewing the
+previous route with `transition_pair` without touching
+history until the exactly-once commit pop. Gallery demo
+extended; arbitration (inner controls and modal barriers
+keep priority), resize/reduced-motion/interruption
+covered by focused tests. Manual composition proved
+sufficient — no `AnimatedBuilder` or new animated widgets.
+
 ## M09 — Debug & Developer Tools
 
 Goal: trustworthy diagnostics and test infrastructure.

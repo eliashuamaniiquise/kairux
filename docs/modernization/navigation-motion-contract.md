@@ -117,12 +117,29 @@ render transform, layout untouched).
    Sequential motion today is completion polling in app
    code; a controller completion callback is the
    candidate M08.x addition if proven necessary.
-10. **Gesture-driven progress.** `GestureDetector`
-    callbacks drive `AnimationController::seek` (or
-    signals, as today) for scrubbing; release velocity
-    completes or reverses. Swipe-back is composed from
-    the pan recognizer + the navigation helper, not a
-    new gesture subsystem.
+10. **Gesture-driven progress (implemented in M08.4).**
+    `swipe_back_detector` binds an axis-locked drag
+    recognizer to a claimed `AnimationController`:
+    scrubbing pauses the controller and seeks it from
+    displacement normalized by the logical viewport
+    width (starting from the progress captured at grab
+    time, so interrupting a settle is continuous);
+    progress is published through a `Signal` so builds
+    invalidate exactly their observing owner. Release
+    commits at progress >= 0.5, or >= 0.15 with release
+    velocity >= 500 px/s along the axis; otherwise the
+    controller reverses to rest. The preview renders
+    `transition_pair` from the outgoing snapshot toward
+    the previous screen without touching history; the
+    pop lands exactly once when the build consumes the
+    commit decision. Arbitration policy: attach the
+    detector to the navigated surface only when a pop
+    is available; inner controls keep priority (a modal
+    barrier above blocks the gesture entirely), and the
+    axis lock leaves vertical scrolls to their owners.
+    Under reduced motion, scrubbing stays direct
+    manipulation while the settle finish lands
+    immediately (functional timers unaffected).
 11. **Reduced motion: one source.** The Runtime's
     reduced-motion predicate (host override, else theme
     token) is the only authority, exposed to builds as
@@ -180,11 +197,12 @@ as acceptance references; none begins automatically.
   `widgets::animation` only for published examples that
   store the type by value (removal conditioned on their
   authorized migration).
-- **M08.4 — Gesture-driven transitions.** Scrub helper
-  (pan → `seek`, velocity complete/reverse) demonstrated
-  as swipe-back in the Gallery; `AnimatedBuilder` /
-  `AnimatedScale`/`AnimatedRotation` only if the demo
-  proves the manual pattern insufficient.
+- **M08.4 — Gesture-driven transitions. Done:**
+  scrub helper (`swipe_back_detector`) demonstrated as
+  interactive swipe-back in the Gallery. Manual
+  composition (`transition_pair` + `Transform`/`Tween`)
+  proved sufficient; no `AnimatedBuilder`/new animated
+  widgets were introduced.
 - **M08.5 — Preservation evaluation.** Measure a
   per-route retention experiment (retained boundaries
   keyed by route, scroll/focus snapshots) against the
