@@ -1178,6 +1178,8 @@ impl RenderBackend for GpuBackend {
             device_name: self.ctx.info.name.clone(),
             device_type: self.ctx.info.type_name().to_string(),
             api_version: self.ctx.info.api_version_string(),
+            max_compute_workgroup_count: self.ctx.info.max_compute_workgroup_count,
+            max_compute_workgroup_invocations: self.ctx.info.max_compute_workgroup_invocations,
             draw_calls: self.stats.draw_calls,
             memory_bytes: self.stats.memory_bytes,
             unsupported_ops: self.stats.unsupported_summary(),
@@ -4419,7 +4421,13 @@ impl GpuBackend {
                             rt.upload_edges(&self.ctx, offset, edges)?;
                             offset +=
                                 (edges.len() * std::mem::size_of::<self::vector::GpuEdge>()) as u64;
-                            out_words += ((item.w as usize).div_ceil(4) * item.h as usize) as u32;
+                            let words = (item.w as usize).div_ceil(4) * item.h as usize;
+                            let words = u32::try_from(words).map_err(|_| {
+                                GpuError::Unsupported("coverage output words overflow u32".into())
+                            })?;
+                            out_words = out_words.checked_add(words).ok_or_else(|| {
+                                GpuError::Unsupported("coverage output words overflow u32".into())
+                            })?;
                         }
                     }
                 }
@@ -4460,11 +4468,20 @@ impl GpuBackend {
                                 samples,
                             } = &item.payload
                             {
+                                let edge_words = u32::try_from(gpu_edge_offsets[slot] / 16)
+                                    .map_err(|_| {
+                                        GpuError::Unsupported(
+                                            "coverage edge offset overflow u32".into(),
+                                        )
+                                    })?;
+                                let edge_count = u32::try_from(edges.len()).map_err(|_| {
+                                    GpuError::Unsupported("coverage edge count overflow u32".into())
+                                })?;
                                 rt.dispatch(
                                     &self.ctx,
                                     cmd,
-                                    (gpu_edge_offsets[slot] / 16) as u32,
-                                    edges.len() as u32,
+                                    edge_words,
+                                    edge_count,
                                     gpu_out_offsets[slot],
                                     item.w,
                                     item.h,

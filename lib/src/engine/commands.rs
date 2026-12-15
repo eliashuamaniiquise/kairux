@@ -690,7 +690,6 @@ mod tests {
     /// stroke expansion, and structural commands must never
     /// report bounds (they are never skipped).
     #[test]
-    #[test]
     fn command_bounds_preserve_path_origin() {
         // MAT-14 residual (KMF.2): a path starting at the
         // origin must produce damage bounds covering (0,0);
@@ -710,6 +709,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn command_bounds_cover_rotation_stroke_and_structure() {
         let rotated = Transform2D::from_rotation(0.7);
         let path_cmd = DrawCommand::DrawPath {

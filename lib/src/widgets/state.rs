@@ -592,6 +592,9 @@ pub struct DiagnosticsInfo {
     pub gpu_device_type: String,
     /// Device Vulkan API version, decoded ("1.4.363").
     pub gpu_api_version: String,
+    /// Formatted device compute limits (KMF.8A), e.g.
+    /// "65535x65535x65535 groups, 1024 invocations".
+    pub gpu_compute_limits: String,
     /// GPU draw calls submitted in the last frame.
     pub gpu_draw_calls: usize,
     /// GPU resource bytes held by the backend.

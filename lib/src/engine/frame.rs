@@ -318,6 +318,10 @@ pub struct GpuInfo {
     pub device_type: String,
     /// Vulkan API version of the device, decoded "1.x.y".
     pub api_version: String,
+    /// Queried compute limits (KMF.8A): max workgroup count
+    /// per dimension and invocations per workgroup.
+    pub max_compute_workgroup_count: [u32; 3],
+    pub max_compute_workgroup_invocations: u32,
     /// Draw calls submitted in the last frame.
     pub draw_calls: usize,
     /// Bytes of GPU resources currently held.

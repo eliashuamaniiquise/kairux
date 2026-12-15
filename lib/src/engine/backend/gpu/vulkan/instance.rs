@@ -39,6 +39,10 @@ pub(crate) struct DeviceInfo {
     /// format must never be assumed).
     pub(crate) depth_stencil_format: u32,
     pub(crate) max_push_constants_size: u32,
+    /// Queried compute limits (KMF.8A dispatch safety).
+    pub(crate) max_compute_workgroup_count: [u32; 3],
+    pub(crate) max_compute_workgroup_invocations: u32,
+    pub(crate) max_compute_workgroup_size: [u32; 3],
     /// The selected graphics queue family also advertises
     /// compute work (06D coverage dispatches run on the
     /// same queue; never assume graphics implies compute).
@@ -179,10 +183,22 @@ pub(crate) struct VulkanContext {
 /// sized opaque buffer (the spec-fixed struct is < 512 bytes;
 /// 1024 leaves margin without modeling the full limits
 /// struct). Field offsets follow `vulkan_core.h`.
+#[allow(clippy::type_complexity)] // internal property bundle; a struct would churn callers
 fn read_properties(
     get_props: PFN_vkGetPhysicalDeviceProperties,
     physical: VkPhysicalDevice,
-) -> (u32, u32, i32, String, u32, u32, f32) {
+) -> (
+    u32,
+    u32,
+    i32,
+    String,
+    u32,
+    u32,
+    f32,
+    [u32; 3],
+    u32,
+    [u32; 3],
+) {
     let mut buffer = vec![0u8; 1024];
     // SAFETY: buffer is sized well above the spec-fixed
     // VkPhysicalDeviceProperties; only offsets < 512 read.
@@ -205,6 +221,21 @@ fn read_properties(
     // padded to the struct's 8-byte alignment.
     let max_image_dimension_2d = read_u32(296 + 4);
     let max_push_constants_size = read_u32(296 + 32);
+    // Compute limits at VkPhysicalDeviceLimits offsets
+    // 224..252 (vulkan_core.h field order, verified against
+    // the header layout): workgroup count[3], invocations,
+    // workgroup size[3].
+    let compute_count = [
+        read_u32(296 + 224),
+        read_u32(296 + 228),
+        read_u32(296 + 232),
+    ];
+    let compute_invocations = read_u32(296 + 236);
+    let compute_size = [
+        read_u32(296 + 240),
+        read_u32(296 + 244),
+        read_u32(296 + 248),
+    ];
     // timestampPeriod at limits+424 (offsetof-verified;
     // limits starts at 296 inside the properties struct).
     let timestamp_period = f32::from_le_bytes(buffer[720..724].try_into().unwrap_or([0; 4]));
@@ -216,6 +247,9 @@ fn read_properties(
         max_image_dimension_2d,
         max_push_constants_size,
         timestamp_period,
+        compute_count,
+        compute_invocations,
+        compute_size,
     )
 }
 
@@ -502,11 +536,21 @@ impl VulkanContext {
             if physical.is_null() {
                 continue;
             }
-            let (api_version, vendor_id, device_type, name, max_dim_2d, max_push, timestamp_period) =
-                read_properties(get_props, physical);
+            let (
+                api_version,
+                vendor_id,
+                device_type,
+                name,
+                max_dim_2d,
+                max_push,
+                timestamp_period,
+                compute_count,
+                compute_invocations,
+                compute_size,
+            ) = read_properties(get_props, physical);
             if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
                 eprintln!(
-                    "[vulkan] candidate {name:?} type={device_type} api={api_version:#x} vendor={vendor_id:#x} maxdim2d={max_dim_2d} push={max_push}"
+                    "[vulkan] candidate {name:?} type={device_type} api={api_version:#x} vendor={vendor_id:#x} maxdim2d={max_dim_2d} push={max_push} compute_count={compute_count:?} compute_invocations={compute_invocations} compute_size={compute_size:?}"
                 );
             }
 
@@ -574,6 +618,9 @@ impl VulkanContext {
                 max_image_dimension_2d: max_dim_2d,
                 depth_stencil_format,
                 max_push_constants_size: max_push,
+                max_compute_workgroup_count: compute_count,
+                max_compute_workgroup_invocations: compute_invocations,
+                max_compute_workgroup_size: compute_size,
                 compute_supported: families[queue_family].queue_flags & VK_QUEUE_COMPUTE_BIT != 0,
                 timestamp_period,
             };

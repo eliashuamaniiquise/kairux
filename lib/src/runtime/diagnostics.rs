@@ -97,6 +97,10 @@ impl<A: Application> Runtime<A> {
             gpu_device_name: gpu.device_name.clone(),
             gpu_device_type: gpu.device_type.clone(),
             gpu_api_version: gpu.api_version.clone(),
+            gpu_compute_limits: format!(
+                "{:?} groups, {} invocations",
+                gpu.max_compute_workgroup_count, gpu.max_compute_workgroup_invocations
+            ),
             gpu_draw_calls: gpu.draw_calls,
             gpu_memory_bytes: gpu.memory_bytes,
             gpu_unsupported_ops: gpu.unsupported_ops.clone(),

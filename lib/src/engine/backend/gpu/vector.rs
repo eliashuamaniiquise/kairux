@@ -625,6 +625,41 @@ impl CoverageRuntime {
     }
 
     #[allow(clippy::too_many_arguments)] // one call site; grouping would hide job fields
+    /// Checked dispatch geometry (KMF.8A): zero-work is
+    /// explicit (`None` = skip), group counts use checked
+    /// ceiling division and must fit the queried device
+    /// limits (never assumed above the Vulkan minimums).
+    pub(crate) fn plan_groups(
+        width: u32,
+        height: u32,
+        edge_count: u32,
+        max_count: [u32; 3],
+    ) -> Result<Option<(u32, u32)>, super::vulkan::loader::GpuError> {
+        use super::vulkan::loader::GpuError;
+        if width == 0 || height == 0 || edge_count == 0 {
+            return Ok(None);
+        }
+        let row_words = width.div_ceil(4);
+        let groups_x = row_words.div_ceil(8);
+        let groups_y = height.div_ceil(8);
+        if groups_x > max_count[0] || groups_y > max_count[1] {
+            return Err(GpuError::Unsupported(format!(
+                "coverage dispatch {groups_x}x{groups_y} exceeds device workgroup limits {}x{}",
+                max_count[0], max_count[1]
+            )));
+        }
+        // Aggregate thread estimate (checked): documented
+        // safety accounting, not a time claim. Per-submit
+        // work stays bounded by caller chunking (64 jobs).
+        let threads = u64::from(groups_x)
+            .checked_mul(u64::from(groups_y))
+            .and_then(|g| g.checked_mul(64))
+            .ok_or_else(|| GpuError::Unsupported("coverage dispatch work overflow".to_string()))?;
+        let _ = threads;
+        Ok(Some((groups_x, groups_y)))
+    }
+
+    #[allow(clippy::too_many_arguments)] // internal dispatch; grouping hides the ABI contract
     pub(crate) fn dispatch(
         &mut self,
         ctx: &VulkanContext,
@@ -637,6 +672,15 @@ impl CoverageRuntime {
         fill_rule: u32,
         samples: u32,
     ) -> GpuResult<()> {
+        let Some((groups_x, groups_y)) = Self::plan_groups(
+            width,
+            height,
+            edge_count,
+            ctx.info.max_compute_workgroup_count,
+        )?
+        else {
+            return Ok(()); // zero-work: nothing to dispatch
+        };
         // SAFETY: pipeline/set/buffers owned here; push
         // constants fit the layout range; dispatch counts
         // cover the extent (shader guards per-pixel and
@@ -675,9 +719,6 @@ impl CoverageRuntime {
                 size_of::<CoveragePush>() as u32,
                 &push as *const CoveragePush as *const c_void,
             );
-            let row_words = (width as usize).div_ceil(4);
-            let groups_x = row_words.div_ceil(8).max(1) as u32;
-            let groups_y = (height as usize).div_ceil(8).max(1) as u32;
             lib.dev(&lib.cmd_dispatch, "vkCmdDispatch")?(cmd, groups_x, groups_y, 1);
         }
         Ok(())
@@ -793,5 +834,28 @@ mod tests {
             }
         );
         assert_eq!(decide(auto, true, 10, 100), PathChoice::Gpu { samples: 8 });
+    }
+    #[test]
+    fn dispatch_plan_zero_work_and_limits() {
+        type R = Result<Option<(u32, u32)>, super::super::vulkan::loader::GpuError>;
+        let plan =
+            |w: u32, h: u32, e: u32, m: [u32; 3]| -> R { CoverageRuntime::plan_groups(w, h, e, m) };
+        let generous = [65535, 65535, 65535];
+        // Zero-work explicit skip.
+        assert_eq!(plan(0, 10, 5, generous).unwrap(), None);
+        assert_eq!(plan(10, 0, 5, generous).unwrap(), None);
+        assert_eq!(plan(10, 10, 0, generous).unwrap(), None);
+        // Ordinary sizes: 8px per workgroup in x after word packing.
+        assert_eq!(plan(64, 64, 10, generous).unwrap(), Some((2, 8)));
+        assert_eq!(plan(1, 1, 1, generous).unwrap(), Some((1, 1)));
+        // Exceeding queried limits (even below spec max on x=65535
+        // devices is fine; above queried limit errors).
+        assert!(plan(3_000_000, 8, 10, generous).is_err());
+        assert!(plan(8, 3_000_000, 10, generous).is_err());
+        // Tight device limits honoured exactly at boundary.
+        assert!(plan(1024, 8, 1, [32, 65535, 65535]).is_ok());
+        assert!(plan(1032, 8, 1, [32, 65535, 65535]).is_err());
+        // Absurd dimensions checked without overflow/panic.
+        assert!(plan(u32::MAX, u32::MAX, u32::MAX, generous).is_err());
     }
 }
