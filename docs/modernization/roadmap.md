@@ -1797,6 +1797,29 @@ Exit: per-platform checklist (DPI/resize/orientation/IME/keyboard/cursor/
 lifecycle/a11y/presentation) executed with evidence; no platform claimed
 beyond its checklist.
 
+## KPA-II — Integrated Engine Refactoring & Performance Architecture
+
+KPA-II.0 (completed, audit + baseline; see
+`kpa2-architecture-audit.md`): architecture map from source,
+confirmed problems P1–P8 with evidence, workload matrix
+W01–W13 mapped to existing fixtures, reproducible baseline
+(pipeline_bench + dashboard at HEAD), capability criteria
+for the 9.0–9.5 planning objective, and ranked candidates.
+Headline findings: two unconditional full-tree hash walks
+per frame before reuse can succeed; `View` is 672 B/node;
+paint-key binding forces full execution on any geometry
+change with no CPU layer-content cache; fast paths stop at
+rects/rounded-rects; the GPU backend is a 9k-line monolith.
+Recommended sequence: II.1 runtime/invalidation (single-pass
+fingerprint first) → II.2 layout restore measurement →
+II.3 typography architecture → II.4 DisplayList/compositor
+execution-planning spike → II.5 CPU graphics per-primitive
+fast paths → II.6 Vulkan split + sync audit → II.7 memory/
+`View` size → II.8 integrated execution → II.9 acceptance.
+Typography capabilities and multimedia stay separate tracks;
+M10 platform work continues independently. No production
+refactoring in KPA-II.0.
+
 ## M11 — API Migration & Ecosystem
 
 Goal: consumers migrate without breakage surprises.
