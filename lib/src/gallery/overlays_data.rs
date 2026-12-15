@@ -1,0 +1,319 @@
+//! M07.4 gallery screen: professional overlays (Dialog,
+//! Toast) over the existing overlay host, a virtualized
+//! DataTable, and feedback components (EmptyState, Alert,
+//! Skeleton, CircularProgress). Button ids 1600..=1899
+//! belong to this screen.
+
+use super::{section, wrapped_text};
+use crate::material::MaterialTheme;
+use crate::widgets::{
+    Alert, AlertSeverity, BuildContext, Button, CircularProgress, Column, DataColumn, DataTable,
+    DataTableState, Dialog, DialogAction, EmptyState, IconGlyph, Row, Skeleton, Text, Toast,
+    WidgetKey, overlay_host,
+};
+use crate::{ButtonId, ScrollId, View};
+
+const OPEN_DIALOG_ID: ButtonId = ButtonId(1600);
+const DIALOG_BARRIER_ID: ButtonId = ButtonId(1601);
+const DIALOG_CANCEL_ID: ButtonId = ButtonId(1602);
+const DIALOG_DELETE_ID: ButtonId = ButtonId(1603);
+const SHOW_TOAST_ID: ButtonId = ButtonId(1604);
+const TOAST_ACTION_ID: ButtonId = ButtonId(1605);
+const HIDE_TOAST_ID: ButtonId = ButtonId(1606);
+const EMPTY_ACTION_ID: ButtonId = ButtonId(1610);
+const ALERT_DISMISS_ID: ButtonId = ButtonId(1611);
+// DataTable rows occupy 1700..=1899 (200 rows).
+const TABLE_FIRST_ROW_ID: ButtonId = ButtonId(1700);
+const TABLE_SCROLL: ScrollId = ScrollId(1700);
+const TABLE_H_SCROLL: ScrollId = ScrollId(1701);
+const CIRCULAR_KEY: &str = "gallery-overlays-data";
+
+#[derive(Debug, Clone, Default)]
+struct OverlaysDemoState {
+    dialog_open: bool,
+    toast_open: bool,
+    last_event: String,
+}
+
+fn demo_key() -> WidgetKey {
+    WidgetKey::new(CIRCULAR_KEY, "demo")
+}
+
+pub(super) fn build(
+    _app: &super::GalleryApp,
+    theme: &MaterialTheme,
+    ctx: &mut BuildContext,
+) -> View {
+    ctx.set_theme(theme.clone());
+    let viewport = ctx.viewport();
+    let key = demo_key();
+
+    let (dialog_open, toast_open, last_event) = {
+        let state = ctx.state::<OverlaysDemoState>(&key, OverlaysDemoState::default);
+        (state.dialog_open, state.toast_open, state.last_event.clone())
+    };
+    ctx.bind_button(OPEN_DIALOG_ID, key.clone(), |state: &mut OverlaysDemoState| {
+        state.dialog_open = true;
+        true
+    });
+    ctx.bind_button(
+        DIALOG_BARRIER_ID,
+        key.clone(),
+        |state: &mut OverlaysDemoState| {
+            if state.dialog_open {
+                state.dialog_open = false;
+                state.last_event = "Dialog dismissed (barrier)".to_string();
+                true
+            } else {
+                false
+            }
+        },
+    );
+    ctx.bind_button(
+        DIALOG_CANCEL_ID,
+        key.clone(),
+        |state: &mut OverlaysDemoState| {
+            state.dialog_open = false;
+            state.last_event = "Dialog cancelled".to_string();
+            true
+        },
+    );
+    ctx.bind_button(
+        DIALOG_DELETE_ID,
+        key.clone(),
+        |state: &mut OverlaysDemoState| {
+            state.dialog_open = false;
+            state.last_event = "Draft deleted".to_string();
+            true
+        },
+    );
+    ctx.bind_back(key.clone(), |state: &mut OverlaysDemoState| {
+        if state.dialog_open {
+            state.dialog_open = false;
+            state.last_event = "Dialog dismissed (back)".to_string();
+            true
+        } else {
+            false
+        }
+    });
+    ctx.bind_button(SHOW_TOAST_ID, key.clone(), |state: &mut OverlaysDemoState| {
+        state.toast_open = true;
+        true
+    });
+    ctx.bind_button(
+        TOAST_ACTION_ID,
+        key.clone(),
+        |state: &mut OverlaysDemoState| {
+            state.toast_open = false;
+            state.last_event = "Toast action: Undo".to_string();
+            true
+        },
+    );
+    ctx.bind_button(HIDE_TOAST_ID, key.clone(), |state: &mut OverlaysDemoState| {
+        state.toast_open = false;
+        true
+    });
+    ctx.bind_button(EMPTY_ACTION_ID, key.clone(), |state: &mut OverlaysDemoState| {
+        state.last_event = "EmptyState action".to_string();
+        true
+    });
+    ctx.bind_button(ALERT_DISMISS_ID, key.clone(), |state: &mut OverlaysDemoState| {
+        state.last_event = "Alert dismissed".to_string();
+        true
+    });
+
+    let rows: Vec<Vec<String>> = (0..200)
+        .map(|i| {
+            vec![
+                format!("User {i:03}"),
+                ["Admin", "Editor", "Viewer"][i % 3].to_string(),
+                format!("{}", (i * 37) % 100),
+            ]
+        })
+        .collect();
+    let selected = ctx
+        .peek_state::<DataTableState>(&WidgetKey::new(CIRCULAR_KEY, "table"))
+        .and_then(|state| state.selected());
+    let selected_text = match selected {
+        Some(index) => format!("Selected row: {index}"),
+        None => "No row selected".to_string(),
+    };
+
+    let button = |id: ButtonId, label: &str| {
+        Button::new(label)
+            .id(id)
+            .variant_with_theme(theme, crate::widgets::ComponentVariant::Secondary)
+            .build_with_context(ctx)
+    };
+
+    let base = Column::new()
+        .spacing(12)
+        .stretch()
+        .child(section(
+            theme,
+            "Dialog",
+            "Modal panel through the overlay host: barrier, actions and Back dismiss; placement follows the viewport.",
+            Column::new()
+                .spacing(8)
+                .child(button(OPEN_DIALOG_ID, "Open dialog"))
+                .child(wrapped_text(theme, format!("Latest event: {last_event}"))),
+        ))
+        .child(section(
+            theme,
+            "Toast",
+            "Non-modal snackbar panel; the application owns its lifetime.",
+            Row::new()
+                .spacing(8)
+                .child(button(SHOW_TOAST_ID, "Show toast"))
+                .child(button(HIDE_TOAST_ID, "Hide toast")),
+        ))
+        .child(section(
+            theme,
+            "DataTable",
+            "Virtualized rows over the existing VirtualList; click a row to select it.",
+            Column::new()
+                .spacing(8)
+                .stretch()
+                .child(
+                    DataTable::new(
+                        WidgetKey::new(CIRCULAR_KEY, "table"),
+                        TABLE_SCROLL,
+                    )
+                    .columns(vec![
+                        DataColumn::new("Name"),
+                        DataColumn::new("Role").width(140),
+                        DataColumn::new("Score")
+                            .width(90)
+                            .align(crate::TextAlign::End),
+                    ])
+                    .rows(rows)
+                    .height(280)
+                    .selectable(TABLE_FIRST_ROW_ID)
+                    .horizontal_scroll(TABLE_H_SCROLL)
+                    .themed_with(theme)
+                    .build(ctx),
+                )
+                .child(wrapped_text(theme, selected_text)),
+        ))
+        .child(section(
+            theme,
+            "Feedback",
+            "EmptyState, severity alerts, skeleton placeholders and circular progress.",
+            Column::new()
+                .spacing(12)
+                .stretch()
+                .child(
+                    EmptyState::new("No results")
+                        .icon(IconGlyph::Search)
+                        .message("Try a different search term.")
+                        .action("Clear search", EMPTY_ACTION_ID)
+                        .themed_with(theme)
+                        .build(ctx),
+                )
+                .child(
+                    Alert::new("A new version is available.")
+                        .severity(AlertSeverity::Info)
+                        .title("Update")
+                        .themed_with(theme)
+                        .build(ctx),
+                )
+                .child(
+                    Alert::new("Saved successfully.")
+                        .severity(AlertSeverity::Success)
+                        .themed_with(theme)
+                        .build(ctx),
+                )
+                .child(
+                    Alert::new("Storage is almost full.")
+                        .severity(AlertSeverity::Warning)
+                        .title("Low space")
+                        .themed_with(theme)
+                        .build(ctx),
+                )
+                .child(
+                    Alert::new("Could not delete the item.")
+                        .severity(AlertSeverity::Error)
+                        .title("Delete failed")
+                        .dismiss(ALERT_DISMISS_ID)
+                        .themed_with(theme)
+                        .build(ctx),
+                )
+                .child(
+                    Column::new()
+                        .spacing(8)
+                        .stretch()
+                        .child(
+                            Skeleton::new(WidgetKey::new(CIRCULAR_KEY, "sk1"))
+                                .width(220)
+                                .height(20)
+                                .build(ctx),
+                        )
+                        .child(
+                            Skeleton::new(WidgetKey::new(CIRCULAR_KEY, "sk2"))
+                                .width(160)
+                                .height(14)
+                                .build(ctx),
+                        )
+                        .child(
+                            Skeleton::new(WidgetKey::new(CIRCULAR_KEY, "sk3"))
+                                .height(48)
+                                .radius(8)
+                                .build(ctx),
+                        ),
+                )
+                .child(
+                    Row::new()
+                        .spacing(16)
+                        .cross_alignment(crate::CrossAxisAlignment::Center)
+                        .child(
+                            CircularProgress::determinate(0.7)
+                                .progress_color(theme.colors.primary)
+                                .track_color(theme.colors.secondary_container)
+                                .build(),
+                        )
+                        .child(
+                            CircularProgress::indeterminate(WidgetKey::new(
+                                CIRCULAR_KEY,
+                                "spinner",
+                            ))
+                            .progress_color(theme.colors.primary)
+                            .track_color(theme.colors.secondary_container)
+                            .build_with_context(ctx),
+                        )
+                        .child(Text::new("70%").color(theme.colors.on_surface).build()),
+                ),
+        ))
+        .build();
+
+    let mut views = Vec::new();
+    if dialog_open {
+        views.push(
+            Dialog::new()
+                .title("Delete draft?")
+                .icon(IconGlyph::Warning)
+                .content(
+                    Text::new("This draft will be permanently deleted.")
+                        .style(theme.typography.body)
+                        .color(theme.colors.on_surface)
+                        .build(),
+                )
+                .actions(vec![
+                    DialogAction::new("Cancel", DIALOG_CANCEL_ID),
+                    DialogAction::new("Delete", DIALOG_DELETE_ID)
+                        .variant(crate::widgets::ComponentVariant::Danger),
+                ])
+                .themed_with(theme)
+                .overlay(ctx),
+        );
+    }
+    if toast_open {
+        views.push(
+            Toast::new("Message sent")
+                .icon(IconGlyph::Check)
+                .action("Undo", TOAST_ACTION_ID)
+                .themed_with(theme)
+                .overlay(ctx),
+        );
+    }
+    overlay_host(base, &viewport, views, DIALOG_BARRIER_ID)
+}

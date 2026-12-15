@@ -217,6 +217,14 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("Select", "Forms & Input"),
     entry!("SearchField", "Forms & Input"),
     entry!("SegmentedControl", "Forms & Input"),
+    // Overlays & Data (M07.4)
+    entry!("Dialog", "Overlays & Data"),
+    entry!("Toast", "Overlays & Data"),
+    entry!("DataTable", "Overlays & Data"),
+    entry!("EmptyState", "Overlays & Data"),
+    entry!("Alert", "Overlays & Data"),
+    entry!("Skeleton", "Overlays & Data"),
+    entry!("CircularProgress", "Overlays & Data"),
 ];
 
 /// Número de demostraciones registradas.

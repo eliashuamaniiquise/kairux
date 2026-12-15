@@ -192,6 +192,13 @@ fn registry_matches_expected_inventory_exactly() {
         "Select",
         "SearchField",
         "SegmentedControl",
+        "Dialog",
+        "Toast",
+        "DataTable",
+        "EmptyState",
+        "Alert",
+        "Skeleton",
+        "CircularProgress",
     ]
     .into_iter()
     .collect();

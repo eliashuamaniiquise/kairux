@@ -1,0 +1,280 @@
+//! M07.4 overlays: Dialog/Toast lifecycle over the existing
+//! overlay host, including viewport-resize behavior with a
+//! dialog open (repositioning + fresh hit areas), plus
+//! Skeleton/CircularProgress rendering.
+
+use kairux::app::{AppConfig, Application};
+use kairux::material::MaterialTheme;
+use kairux::runtime::{Event, Runtime};
+use kairux::widgets::{
+    AccessibilityRole, Alert, AlertSeverity, BuildContext, Button, CircularProgress, Column, ComponentVariant,
+    Dialog, DialogAction, IconGlyph, Skeleton, Text, Toast, WidgetKey, overlay_host,
+};
+use kairux::{ButtonId, Color, Frame, SemanticsAction, View};
+
+const OPEN_ID: ButtonId = ButtonId(1);
+const BARRIER_ID: ButtonId = ButtonId(2);
+const CANCEL_ID: ButtonId = ButtonId(3);
+const DELETE_ID: ButtonId = ButtonId(4);
+const TOAST_ID: ButtonId = ButtonId(5);
+const UNDO_ID: ButtonId = ButtonId(6);
+
+#[derive(Default)]
+struct DemoState {
+    dialog_open: bool,
+    toast_open: bool,
+    last: String,
+}
+
+struct OverlayApp;
+
+impl Application for OverlayApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        ctx.set_theme(theme.clone());
+        let viewport = ctx.viewport();
+        let key = WidgetKey::new("overlay-test", "demo");
+        let (dialog_open, toast_open) = {
+            let state = ctx.state::<DemoState>(&key, DemoState::default);
+            (state.dialog_open, state.toast_open)
+        };
+        ctx.bind_button(OPEN_ID, key.clone(), |s: &mut DemoState| {
+            s.dialog_open = true;
+            true
+        });
+        ctx.bind_button(BARRIER_ID, key.clone(), |s: &mut DemoState| {
+            if s.dialog_open {
+                s.dialog_open = false;
+                s.last = "barrier".to_string();
+                true
+            } else {
+                false
+            }
+        });
+        ctx.bind_button(CANCEL_ID, key.clone(), |s: &mut DemoState| {
+            s.dialog_open = false;
+            s.last = "cancel".to_string();
+            true
+        });
+        ctx.bind_button(DELETE_ID, key.clone(), |s: &mut DemoState| {
+            s.dialog_open = false;
+            s.last = "delete".to_string();
+            true
+        });
+        ctx.bind_back(key.clone(), |s: &mut DemoState| {
+            if s.dialog_open {
+                s.dialog_open = false;
+                s.last = "back".to_string();
+                true
+            } else {
+                false
+            }
+        });
+        ctx.bind_button(TOAST_ID, key.clone(), |s: &mut DemoState| {
+            s.toast_open = true;
+            true
+        });
+        ctx.bind_button(UNDO_ID, key.clone(), |s: &mut DemoState| {
+            s.toast_open = false;
+            s.last = "undo".to_string();
+            true
+        });
+
+        let base = Column::new()
+            .spacing(8)
+            .child(
+                Button::new("Open dialog")
+                    .id(OPEN_ID)
+                    .variant_with_theme(theme, ComponentVariant::Secondary)
+                    .build_with_context(ctx),
+            )
+            .child(
+                Button::new("Show toast")
+                    .id(TOAST_ID)
+                    .variant_with_theme(theme, ComponentVariant::Secondary)
+                    .build_with_context(ctx),
+            )
+            .child(
+                Alert::new("Heads up")
+                    .severity(AlertSeverity::Warning)
+                    .title("Warning")
+                    .themed_with(theme)
+                    .build(ctx),
+            )
+            .build();
+
+        let mut views = Vec::new();
+        if dialog_open {
+            views.push(
+                Dialog::new()
+                    .title("Delete draft?")
+                    .icon(IconGlyph::Warning)
+                    .content(
+                        Text::new("This draft will be permanently deleted.")
+                            .style(theme.typography.body)
+                            .color(theme.colors.on_surface)
+                            .build(),
+                    )
+                    .actions(vec![
+                        DialogAction::new("Cancel", CANCEL_ID),
+                        DialogAction::new("Delete", DELETE_ID)
+                            .variant(ComponentVariant::Danger),
+                    ])
+                    .themed_with(theme)
+                    .overlay(ctx),
+            );
+        }
+        if toast_open {
+            views.push(
+                Toast::new("Message sent")
+                    .icon(IconGlyph::Check)
+                    .action("Undo", UNDO_ID)
+                    .themed_with(theme)
+                    .overlay(ctx),
+            );
+        }
+        overlay_host(base, &viewport, views, BARRIER_ID)
+    }
+}
+
+fn config(width: usize, height: usize) -> AppConfig {
+    format!("width = {width}\nheight = {height}\ntheme = light\nfont = roboto\nbackend = cpu")
+        .parse()
+        .unwrap()
+}
+
+fn runtime(width: usize, height: usize) -> Runtime<OverlayApp> {
+    Runtime::new(config(width, height), OverlayApp).unwrap()
+}
+
+fn activate<A: Application>(rt: &mut Runtime<A>, label: &str) -> bool {
+    let node = rt
+        .semantics_tree()
+        .iter()
+        .filter(|node| node.label.as_deref() == Some(label))
+        .find(|node| node.button_id.is_some())
+        .or_else(|| {
+            rt.semantics_tree()
+                .iter()
+                .find(|node| node.label.as_deref() == Some(label))
+        })
+        .unwrap_or_else(|| panic!("missing node {label}"))
+        .clone();
+    let result = rt.perform_semantics_action(node.id, SemanticsAction::Activate);
+    rt.flush().unwrap();
+    rt.render().unwrap();
+    result
+}
+
+fn state(rt: &Runtime<OverlayApp>) -> &DemoState {
+    rt.widget_state::<DemoState>(&WidgetKey::new("overlay-test", "demo"))
+        .expect("demo state")
+}
+
+#[test]
+fn dialog_opens_closes_by_action_and_barrier() {
+    let mut rt = runtime(480, 800);
+    assert!(activate(&mut rt, "Open dialog"));
+    assert!(state(&rt).dialog_open);
+    assert!(
+        rt.semantics_tree()
+            .iter()
+            .any(|node| node.role == AccessibilityRole::Dialog),
+        "dialog role present while open"
+    );
+    assert!(activate(&mut rt, "Delete"));
+    assert!(!state(&rt).dialog_open);
+    assert_eq!(state(&rt).last, "delete");
+
+    // Barrier tap (top-right corner, outside the panel).
+    assert!(activate(&mut rt, "Open dialog"));
+    assert!(rt.pointer_down(470, 10));
+    rt.pointer_up(470, 10);
+    rt.flush().unwrap();
+    rt.render().unwrap();
+    assert!(!state(&rt).dialog_open, "barrier tap dismisses");
+    assert_eq!(state(&rt).last, "barrier");
+}
+
+#[test]
+fn dialog_repositions_on_resize_and_actions_still_hit() {
+    let mut rt = runtime(480, 800);
+    assert!(activate(&mut rt, "Open dialog"));
+    let portrait = rt
+        .semantics_tree()
+        .iter()
+        .find(|node| node.role == AccessibilityRole::Dialog)
+        .expect("dialog node")
+        .bounds;
+    assert!(portrait.2 <= 480.0, "panel fits portrait width: {portrait:?}");
+
+    // Rotate to a short landscape viewport with the dialog open.
+    rt.dispatch(Event::Resize {
+        width: 840,
+        height: 360,
+        density: 2.75,
+    })
+    .unwrap();
+    rt.render().unwrap();
+    let landscape = rt
+        .semantics_tree()
+        .iter()
+        .find(|node| node.role == AccessibilityRole::Dialog)
+        .expect("dialog node after resize")
+        .bounds;
+    assert!(
+        landscape.0 >= 0.0 && landscape.1 >= 0.0 && landscape.0 + landscape.2 <= 840.0 && landscape.1 + landscape.3 <= 360.0,
+        "panel repositioned inside landscape viewport: {landscape:?}"
+    );
+    // Hit areas are fresh: the action still activates at
+    // its post-resize bounds.
+    assert!(activate(&mut rt, "Cancel"));
+    assert!(!state(&rt).dialog_open);
+    assert_eq!(state(&rt).last, "cancel");
+}
+
+#[test]
+fn toast_action_dismisses() {
+    let mut rt = runtime(480, 800);
+    assert!(activate(&mut rt, "Show toast"));
+    assert!(state(&rt).toast_open);
+    assert!(activate(&mut rt, "Undo"));
+    assert!(!state(&rt).toast_open);
+    assert_eq!(state(&rt).last, "undo");
+}
+
+#[test]
+fn circular_progress_and_skeleton_paint() {
+    // Determinate arc paints the progress color.
+    let mut frame = Frame::new(48, 48, Color(255, 255, 255)).expect("frame");
+    let view = CircularProgress::determinate(0.75)
+        .size(48)
+        .progress_color(Color(30, 100, 220))
+        .build();
+    frame.render(&view).expect("render circular");
+    assert!(
+        frame.pixels().contains(&Color(30, 100, 220)),
+        "determinate arc painted its progress color"
+    );
+
+    // Skeleton paints a non-background block.
+    let mut frame = Frame::new(120, 32, Color(255, 255, 255)).expect("frame");
+    let mut store = kairux::widgets::StateStore::default();
+    let mut ctx = BuildContext::new(&mut store);
+    let view = Skeleton::new(WidgetKey::new("overlay-test", "sk"))
+        .width(120)
+        .height(32)
+        .radius(4)
+        .color(Color(200, 200, 200))
+        .build(&mut ctx);
+    frame.render(&view).expect("render skeleton");
+    assert!(
+        frame.pixels().iter().any(|&p| p != Color(255, 255, 255)),
+        "skeleton block painted"
+    );
+}

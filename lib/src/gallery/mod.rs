@@ -20,6 +20,7 @@ mod layout;
 mod lists;
 mod material_screen;
 mod nav_overlays;
+mod overlays_data;
 mod performance_lab;
 mod reactive;
 mod registry;
@@ -66,10 +67,11 @@ pub enum GalleryScreen {
     ReactiveServices,
     AccessibilityInteraction,
     Forms,
+    OverlaysData,
 }
 
 impl GalleryScreen {
-    pub const ALL: [GalleryScreen; 21] = [
+    pub const ALL: [GalleryScreen; 22] = [
         GalleryScreen::Overview,
         GalleryScreen::Typography,
         GalleryScreen::Layout,
@@ -91,10 +93,11 @@ impl GalleryScreen {
         GalleryScreen::ReactiveServices,
         GalleryScreen::AccessibilityInteraction,
         GalleryScreen::Forms,
+        GalleryScreen::OverlaysData,
     ];
 
     /// Categorías navegables desde Overview (sin Overview misma).
-    pub const NAVIGABLE: [GalleryScreen; 20] = [
+    pub const NAVIGABLE: [GalleryScreen; 21] = [
         GalleryScreen::Typography,
         GalleryScreen::Layout,
         GalleryScreen::BasicComponents,
@@ -115,6 +118,7 @@ impl GalleryScreen {
         GalleryScreen::ReactiveServices,
         GalleryScreen::AccessibilityInteraction,
         GalleryScreen::Forms,
+        GalleryScreen::OverlaysData,
     ];
 
     pub fn title(self) -> &'static str {
@@ -140,6 +144,7 @@ impl GalleryScreen {
             Self::ReactiveServices => "Reactive State & Services",
             Self::AccessibilityInteraction => "Accessibility & Interaction",
             Self::Forms => "Forms & Input",
+            Self::OverlaysData => "Overlays & Data",
         }
     }
 
@@ -387,6 +392,12 @@ impl GalleryApp {
                 theme,
                 GalleryScreen::Forms,
                 forms::build(self, theme, ctx),
+            ),
+            GalleryScreen::OverlaysData => self.with_header(
+                content_width,
+                theme,
+                GalleryScreen::OverlaysData,
+                overlays_data::build(self, theme, ctx),
             ),
         }
     }
