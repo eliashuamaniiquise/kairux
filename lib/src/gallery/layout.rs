@@ -19,15 +19,24 @@ struct TransformDemoState {
     scale: Signal<f32>,
 }
 
-/// Phase 07H.2 diagnostics demo state (buttons 1700..).
+/// Phase 07H.2 diagnostics demo state (buttons 1700..);
+/// M09.2 adds per-family overlay bits, the live-tree
+/// capture toggle, and the selected node path.
 struct LayoutDiagState {
-    inspector: bool,
+    mask: u8,
+    tree_on: bool,
+    selected_path: Option<Vec<usize>>,
 }
 
 impl LayoutDiagState {
     fn new() -> Self {
-        Self { inspector: false }
+        Self {
+            mask: 0,
+            tree_on: false,
+            selected_path: None,
+        }
     }
+
 }
 
 fn diag_key() -> WidgetKey {
@@ -98,21 +107,80 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     // Phase 07H.2 diagnostics: the toggle claims the
     // inspector config for the frame built from this
     // build (debug builds only; release ignores it).
-    let inspector_on = {
+    let snapshot_cache = ctx.inspector_snapshot().cloned();
+    let (inspector_mask, tree_on, selected_path) = {
         let key = diag_key();
         let state = ctx.state::<LayoutDiagState>(&key, LayoutDiagState::new);
-        state.inspector
+        if let (Some(path), Some(snapshot)) = (&state.selected_path, &snapshot_cache)
+            && !snapshot.nodes.iter().any(|node| &node.path == path)
+        {
+            // Selected node was removed/rebuilt: clear the
+            // stale selection instead of retaining it.
+            state.selected_path = None;
+        }
+        (
+            state.mask,
+            state.tree_on,
+            state.selected_path.clone(),
+        )
     };
+    let inspector_on = inspector_mask != 0;
     ctx.bind_button(ButtonId(1701), diag_key(), |state: &mut LayoutDiagState| {
-        state.inspector = !state.inspector;
+        state.mask = if state.mask == 0 { 0xFF } else { 0 };
         true
     });
-    ctx.set_layout_debug_config(if inspector_on {
-        LayoutDebugConfig::full()
-    } else {
-        LayoutDebugConfig::none()
+    for (index, bit) in [1u8, 2, 4, 8, 16, 32, 64, 128].iter().enumerate() {
+        let bit = *bit;
+        ctx.bind_button(
+            ButtonId(1740 + index as u64),
+            diag_key(),
+            move |state: &mut LayoutDiagState| {
+                state.mask ^= bit;
+                true
+            },
+        );
+    }
+    ctx.bind_button(ButtonId(1748), diag_key(), |state: &mut LayoutDiagState| {
+        state.tree_on = !state.tree_on;
+        true
     });
-    let overflow_count = ctx.diagnostics().overflow_reports;
+    ctx.bind_button(ButtonId(1749), diag_key(), |state: &mut LayoutDiagState| {
+        if let Some(path) = &mut state.selected_path
+            && path.len() > 1
+        {
+            path.pop();
+            true
+        } else {
+            false
+        }
+    });
+    ctx.set_layout_debug_config(LayoutDebugConfig {
+        overflow: inspector_mask & 1 != 0,
+        bounds: inspector_mask & 2 != 0,
+        padding: inspector_mask & 4 != 0,
+        safe_area: inspector_mask & 8 != 0,
+        hit_regions: inspector_mask & 16 != 0,
+        constraints: inspector_mask & 32 != 0,
+        baselines: inspector_mask & 64 != 0,
+        damage: inspector_mask & 128 != 0,
+    });
+    ctx.set_inspector_enabled(tree_on);
+    let overflow_reports = ctx.overflow_reports().to_vec();
+    let overflow_count = overflow_reports.len();
+    if let Some(snapshot) = &snapshot_cache {
+        for (index, node) in snapshot.nodes.iter().take(40).enumerate() {
+            let path = node.path.clone();
+            ctx.bind_button(
+                ButtonId(1750 + index as u64),
+                diag_key(),
+                move |state: &mut LayoutDiagState| {
+                    state.selected_path = Some(path.clone());
+                    true
+                },
+            );
+        }
+    }
+    let _ = inspector_on;
 
     let column_row = Column::new()
         .spacing(6)
@@ -306,31 +374,133 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .child(Text::new(label).color(ink))
             .build()
     };
-    let inspector_demo = Column::new()
-        .spacing(6)
+    let flag_labels = [
+        (1740u64, 1u8, "Overflow"),
+        (1741, 2, "Bounds"),
+        (1742, 4, "Padding"),
+        (1743, 8, "SafeArea"),
+        (1744, 16, "Hit"),
+        (1745, 32, "Constraints"),
+        (1746, 64, "Baselines"),
+        (1747, 128, "Damage"),
+    ];
+    let mut inspector_column = Column::new().spacing(6);
+    inspector_column = inspector_column
         .child(
             Button::new(if inspector_on {
-                "Inspector de layout: ON"
+                "Inspector de layout: ON (todo)"
             } else {
-                "Inspector de layout: OFF"
+                "Inspector de layout: OFF (todo)"
             })
             .id(ButtonId(1701)),
         )
+        .child(responsive_row(
+            ctx,
+            flag_labels
+                .iter()
+                .map(|(id, bit, label)| {
+                    let on = inspector_mask & bit != 0;
+                    Button::new(format!("{label}: {}", if on { "ON" } else { "OFF" }))
+                        .id(ButtonId(*id))
+                        .build()
+                })
+                .collect(),
+        ))
         .child(wrapped_text(
             theme,
             format!(
-                "Con el inspector activo (solo compilaciones debug) los desbordes muestran franjas amarillas/negras y se reportan aqui: {overflow_count} reporte(s) en el ultimo frame."
+                "Con el inspector activo (solo compilaciones debug) los desbordes muestran franjas amarillas/negras. Reportes del ultimo frame: {overflow_count}."
             ),
-        ))
-        .child(responsive_row(
-            ctx,
-            vec![
-                overflow_box(OverflowPolicy::Visible, "Visible"),
-                overflow_box(OverflowPolicy::Clip, "Clip"),
-                overflow_box(OverflowPolicy::Allow, "Allow"),
-            ],
-        ))
-        .build();
+        ));
+    for report in overflow_reports.iter().take(6) {
+        inspector_column = inspector_column.child(wrapped_text(
+            theme,
+            format!(
+                "overflow {} {:?} +{}px alloc {:?} medido {:?} path {:?}",
+                report.kind, report.axis, report.amount, report.allocated, report.measured,
+                report.path
+            ),
+        ));
+    }
+    inspector_column = inspector_column.child(responsive_row(
+        ctx,
+        vec![
+            overflow_box(OverflowPolicy::Visible, "Visible"),
+            overflow_box(OverflowPolicy::Clip, "Clip"),
+            overflow_box(OverflowPolicy::Allow, "Allow"),
+        ],
+    ));
+    // Live tree panel (M09.2): snapshot from the previous
+    // applied frame, redacted; click a row to inspect it.
+    inspector_column = inspector_column
+        .child(
+            Button::new(if tree_on {
+                "Árbol vivo: capturando"
+            } else {
+                "Árbol vivo: capturar snapshot"
+            })
+            .id(ButtonId(1748)),
+        )
+        .child(Button::new("Seleccionar padre").id(ButtonId(1749)));
+    if tree_on {
+        match &snapshot_cache {
+            Some(snapshot) => {
+                inspector_column = inspector_column.child(wrapped_text(
+                    theme,
+                    format!(
+                        "Snapshot frame {} · {} nodos{} (textos redactados: solo longitudes)",
+                        snapshot.frame_id,
+                        snapshot.nodes.len(),
+                        if snapshot.truncated { " (truncado)" } else { "" }
+                    ),
+                ));
+                for (index, node) in snapshot.nodes.iter().take(40).enumerate() {
+                    let indent = "  ".repeat(node.path.len());
+                    let marker = if node.focused { " [foco]" } else { "" };
+                    let selected = selected_path.as_ref() == Some(&node.path);
+                    inspector_column = inspector_column.child(
+                        Button::new(format!(
+                            "{indent}{} #{}{marker}",
+                            node.kind, node.id
+                        ))
+                        .id(ButtonId(1750 + index as u64))
+                        .selected(selected)
+                        .build(),
+                    );
+                }
+                if let Some(selected) =
+                    selected_path.as_ref().and_then(|path| {
+                        snapshot.nodes.iter().find(|node| &node.path == path)
+                    })
+                {
+                    inspector_column = inspector_column.child(wrapped_text(
+                        theme,
+                        format!(
+                            "Seleccionado #{} {} · lógico {:?} · físico {:?} · medido {:?} · constraints {:?} · overflow {:?} · hit {:?} · profundidad foco {:?} · rol {:?} · texto {} chars",
+                            selected.id,
+                            selected.kind,
+                            selected.logical_bounds,
+                            selected.physical_bounds,
+                            selected.measured,
+                            selected.constraints,
+                            selected.overflow,
+                            selected.hit_bounds,
+                            selected.overlay_depth,
+                            selected.semantics_role,
+                            selected.text_len.unwrap_or(0),
+                        ),
+                    ));
+                }
+            }
+            None => {
+                inspector_column = inspector_column.child(wrapped_text(
+                    theme,
+                    "Sin snapshot todavía: se captura en el próximo frame aplicado.",
+                ));
+            }
+        }
+    }
+    let inspector_demo = inspector_column.build();
 
     let safe_demo = responsive_row(
         ctx,

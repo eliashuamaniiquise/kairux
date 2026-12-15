@@ -52,6 +52,11 @@ pub(super) struct Compositor<'list> {
     /// always empty in release).
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(super) overflow_reports: &'list mut Vec<OverflowReport>,
+    /// Inspector capture accumulator (M09.2); `None` when
+    /// inspection is disabled. Capture only ever runs in
+    /// debug builds (see `capture_inspector`).
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    pub(super) inspector: Option<&'list mut crate::widgets::inspector::RawCapture>,
     /// This frame's damage rects `(x0, y0, x1, y1)` logical,
     /// for the damage inspector overlay.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
@@ -225,6 +230,11 @@ impl<'list> Compositor<'list> {
             }
             _ => to_device,
         };
+        // Inspector capture (M09.2) at paint entry: covers
+        // every laid-out node, including clip-culled ones
+        // the walk is about to skip below.
+        #[cfg(debug_assertions)]
+        self.capture_inspector(layout, x, y, clip, to_device, path);
         let intersected = clip.intersect(x, y, layout.width, layout.height);
         // Under a non-identity transform the layout-space rect
         // may be disjoint from the layout clip while its device
@@ -928,7 +938,7 @@ impl<'list> Compositor<'list> {
 
     #[cfg(debug_assertions)]
     fn push_debug_path(&self, path: &mut Vec<usize>, index: usize) {
-        if self.debug_config.overflow {
+        if self.debug_config.overflow || self.inspector.is_some() {
             path.push(index);
         }
     }
@@ -938,7 +948,7 @@ impl<'list> Compositor<'list> {
 
     #[cfg(debug_assertions)]
     fn pop_debug_path(&self, path: &mut Vec<usize>) {
-        if self.debug_config.overflow {
+        if self.debug_config.overflow || self.inspector.is_some() {
             path.pop();
         }
     }
@@ -979,6 +989,139 @@ impl<'list> Compositor<'list> {
                 );
             }
         }
+    }
+
+    /// Captures one node into the inspector snapshot
+    /// (M09.2, debug builds only): records measured vs
+    /// allocated geometry, actual constraints, transform,
+    /// effective clip and overflow amounts from the live
+    /// layout pass. Text payloads are reduced to lengths
+    /// here; raw widget keys stay crate-internal for the
+    /// Runtime-boundary conversion.
+    #[cfg(debug_assertions)]
+    fn capture_inspector(
+        &mut self,
+        layout: &Layout<'_>,
+        x: i128,
+        y: i128,
+        clip: Clip,
+        to_device: crate::core::Transform2D,
+        path: &[usize],
+    ) {
+        use crate::widgets::inspector::{
+            InspectorConstraints, InspectorTransform, RawInspectorNode,
+            presented_aabb,
+        };
+        let Some(capture) = self.inspector.as_deref_mut() else {
+            return;
+        };
+        if capture.is_full() {
+            capture.mark_truncated();
+            return;
+        }
+        let view = layout.view;
+        let (kind, scroll_id, transform, text_len) = match &view.content {
+            Content::Image(..) => ("Image", None, None, None),
+            Content::Stack(flow, _) => (
+                match flow {
+                    crate::core::Flow::Overlay => "StackOverlay",
+                    _ => "Stack",
+                },
+                None,
+                None,
+                None,
+            ),
+            Content::Transform {
+                transform,
+                origin,
+                ..
+            } => {
+                let (origin_kind, origin_xy) = match origin {
+                    crate::core::TransformOrigin::TopLeft => (0u8, (0.0, 0.0)),
+                    crate::core::TransformOrigin::Center => (1u8, (0.5, 0.5)),
+                    crate::core::TransformOrigin::BottomRight => (2u8, (1.0, 1.0)),
+                    crate::core::TransformOrigin::Fractional { x, y } => (3u8, (*x, *y)),
+                    crate::core::TransformOrigin::Point { x, y } => (4u8, (*x, *y)),
+                };
+                (
+                    "Transform",
+                    None,
+                    Some(InspectorTransform {
+                        a: transform.a,
+                        b: transform.b,
+                        c: transform.c,
+                        d: transform.d,
+                        e: transform.e,
+                        f: transform.f,
+                        origin_kind,
+                        origin_xy,
+                    }),
+                    None,
+                )
+            }
+            Content::Scroll { id, .. } => ("Scroll", Some(*id), None, None),
+            Content::Box { .. } => ("Box", None, None, None),
+            Content::Typography { value, .. } => {
+                ("Typography", None, None, Some(value.chars().count()))
+            }
+            Content::Reveal(..) => ("Reveal", None, None, None),
+            Content::TextField { text, .. } => {
+                ("TextField", None, None, Some(text.chars().count()))
+            }
+            Content::Custom(..) => ("Custom", None, None, None),
+            Content::SafeArea { .. } => ("SafeArea", None, None, None),
+        };
+        let (sem_role, label_len, value_len, widget_key) = match &view.semantics {
+            Some(desc) => (
+                Some(desc.role),
+                desc.label.as_ref().map(|label| label.chars().count()),
+                desc.value.as_ref().and_then(|value| match value {
+                    crate::widgets::SemanticsValue::Text(text) => {
+                        Some(text.chars().count())
+                    }
+                    _ => None,
+                }),
+                desc.widget_key.clone(),
+            ),
+            None => (None, None, None, None),
+        };
+        let logical = (x as f32, y as f32, layout.width as f32, layout.height as f32);
+        let suppressed = view.overflow_policy == crate::OverflowPolicy::Allow;
+        let overflow = if suppressed {
+            [0, 0, 0, 0]
+        } else {
+            let (left, top, right, bottom) = overflow_amounts(layout);
+            [left, top, right, bottom]
+        };
+        capture.push(RawInspectorNode {
+            path: path.to_vec(),
+            kind,
+            button_id: view.button.or(view.callback_button),
+            scroll_id,
+            widget_key,
+            logical,
+            presented: presented_aabb(to_device, logical),
+            measured: (layout.measured_width, layout.measured_height),
+            constraints: view
+                .layout_builder_key
+                .as_ref()
+                .map(|_| InspectorConstraints::from(layout.local_constraints)),
+            transform,
+            clip: (
+                clip.left as f32,
+                clip.top as f32,
+                clip.right as f32,
+                clip.bottom as f32,
+            ),
+            overflow,
+            semantics_role: sem_role,
+            label_len,
+            value_len,
+            text_len,
+            retained_keys: view.retained_boundaries.clone(),
+            has_gesture_detector: !view.gesture_detectors.is_empty(),
+            has_layout_builder: view.layout_builder_key.is_some(),
+        });
     }
 
     /// Per-node inspector overlays (Phase 07H.2), drawn

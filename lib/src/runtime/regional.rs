@@ -426,6 +426,8 @@ impl<A: Application> Runtime<A> {
         ctx.set_diagnostics(shared.diagnostics.clone());
         ctx.set_scroll_offsets(shared.scroll_offsets.clone());
         ctx.set_focused_snapshot(shared.focused.clone());
+        ctx.set_inspector_snapshot_cache(self.last_inspector_snapshot.clone());
+        ctx.set_overflow_reports(self.frame.overflow_reports().to_vec());
         ctx.set_pointer_snapshot(
             shared.hovered,
             shared.pressed,
@@ -668,6 +670,10 @@ impl<A: Application> Runtime<A> {
             .retain(|identity| !(pre_live.contains(identity) && observed_now.contains(identity)));
 
         self.rebuilt_boundaries += 1;
+        if let Some(enabled) = outcome.inspector_enabled {
+            self.frame.set_inspector_enabled(enabled);
+        }
+        self.refresh_inspector_snapshot();
         Ok(elapsed)
     }
 }

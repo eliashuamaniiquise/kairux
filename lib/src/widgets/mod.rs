@@ -141,6 +141,8 @@ pub fn text(value: impl Into<String>, style: TextStyle, color: Color) -> View {
 }
 
 mod align;
+pub mod inspector;
+pub use inspector::{InspectorConstraints, InspectorNode, InspectorSnapshot, InspectorTransform};
 mod animation;
 mod checkbox;
 mod appbar;

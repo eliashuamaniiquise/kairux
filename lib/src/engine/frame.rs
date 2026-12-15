@@ -572,6 +572,11 @@ pub struct Frame {
     /// Overflow reports of the last render (debug builds
     /// with the overflow inspector on; empty otherwise).
     overflow_reports: Vec<OverflowReport>,
+    /// Inspector capture state (M09.2): explicit opt-in,
+    /// bounded node limit, latest raw snapshot.
+    inspector_enabled: bool,
+    inspector_limit: usize,
+    inspector_raw: Option<crate::widgets::inspector::RawInspectorSnapshot>,
     /// Previous render's reports, for once-per distinct
     /// change logging (never per-frame spam).
     last_overflow_reports: Vec<OverflowReport>,
@@ -737,6 +742,9 @@ impl Frame {
             layout_debug: LayoutDebugConfig::default(),
             safe_insets: crate::widgets::WindowInsets::ZERO,
             overflow_reports: Vec::new(),
+            inspector_enabled: false,
+            inspector_limit: 4096,
+            inspector_raw: None,
             last_overflow_reports: Vec::new(),
         })
     }
@@ -783,6 +791,31 @@ impl Frame {
     /// overflow inspector enabled; empty otherwise.
     pub fn overflow_reports(&self) -> &[OverflowReport] {
         &self.overflow_reports
+    }
+
+    /// Enables inspector capture for subsequent frames
+    /// (debug builds only; stored but inert in release).
+    pub(crate) fn set_inspector_enabled(&mut self, enabled: bool) {
+        self.inspector_enabled = enabled;
+        if enabled {
+            // Force the next frame to compose (and thus
+            // capture) instead of reusing the previous one.
+            self.prev_paint_key = None;
+        } else {
+            self.inspector_raw = None;
+        }
+    }
+
+    pub(crate) fn set_inspector_limit(&mut self, limit: usize) {
+        self.inspector_limit = limit.max(1);
+    }
+
+    pub(crate) fn inspector_enabled(&self) -> bool {
+        self.inspector_enabled
+    }
+
+    pub(crate) fn inspector_raw(&self) -> Option<&crate::widgets::inspector::RawInspectorSnapshot> {
+        self.inspector_raw.as_ref()
     }
 
     /// Measures `root` at the frame size (no painting)
@@ -1200,6 +1233,14 @@ impl Frame {
         list.push(DrawCommand::Clear(self.backend.background_color()));
         list.push(DrawCommand::PushClip(clip));
         let composition_started = Instant::now();
+        #[cfg(debug_assertions)]
+        let mut inspector_capture = if self.inspector_enabled {
+            Some(crate::widgets::inspector::RawCapture::new(self.inspector_limit))
+        } else {
+            None
+        };
+        #[cfg(not(debug_assertions))]
+        let mut inspector_capture: Option<crate::widgets::inspector::RawCapture> = None;
         {
             let mut compositor = Compositor {
                 semantics_ordinals: HashMap::new(),
@@ -1213,12 +1254,20 @@ impl Frame {
                 pressed: self.pressed,
                 debug_config: self.layout_debug,
                 overflow_reports: &mut self.overflow_reports,
+                inspector: inspector_capture.as_mut(),
                 damage: &damage_rects,
             };
             let mut debug_path: Vec<usize> = Vec::new();
             compositor.paint(&layout, 0, 0, clip, crate::core::Transform2D::IDENTITY, false, &mut debug_path);
             #[cfg(debug_assertions)]
             compositor.debug_root_overlays();
+        }
+        if self.inspector_enabled {
+            if let Some(capture) = inspector_capture {
+                self.inspector_raw = Some(capture.finish(frame_id));
+            }
+        } else {
+            self.inspector_raw = None;
         }
         list.push(DrawCommand::PopClip);
         let composition_duration = composition_started.elapsed();

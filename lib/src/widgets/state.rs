@@ -256,6 +256,8 @@ pub(crate) struct BuildOutcome {
     /// Focus requests queued by this build (M08.5),
     /// applied after the destination registry installs.
     pub(crate) focus_requests: Vec<WidgetKey>,
+    /// Inspector enable claim from this build (M09.2).
+    pub(crate) inspector_enabled: Option<bool>,
     pub(crate) inserted: Vec<WidgetKey>,
     pub(crate) bindings: Vec<ButtonBinding>,
     pub(crate) pointer_bindings: Vec<PointerBinding>,
@@ -965,6 +967,13 @@ pub struct BuildContext<'store> {
     retained_scope_suffixes: Vec<String>,
     /// Focus requests queued for commit application.
     focus_requests: Vec<WidgetKey>,
+    /// Inspector enable claim for this build (M09.2).
+    inspector_claim: Option<bool>,
+    /// Last converted inspector snapshot installed for
+    /// this build (M09.2).
+    inspector_snapshot: Option<std::sync::Arc<crate::widgets::InspectorSnapshot>>,
+    /// Previous frame's overflow reports (M09.2).
+    overflow_reports: Vec<crate::OverflowReport>,
     /// Root theme of this build (installed by the Runtime
     /// from `AppConfig`, or by `set_theme` in manual
     /// previews). Default for ephemeral contexts: light.
@@ -1087,6 +1096,9 @@ impl<'store> BuildContext<'store> {
             diagnostics: DiagnosticsInfo::default(),
             retained_scope_suffixes: Vec::new(),
             focus_requests: Vec::new(),
+            inspector_claim: None,
+            inspector_snapshot: None,
+            overflow_reports: Vec::new(),
             staged: HashMap::new(),
             present: HashSet::new(),
             retained: HashSet::new(),
@@ -1277,6 +1289,35 @@ impl<'store> BuildContext<'store> {
         if !self.focus_requests.contains(key) {
             self.focus_requests.push(key.clone());
         }
+    }
+
+    /// Claims inspector capture enablement for this build
+    /// (M09.2): applied at commit to the frame; capture
+    /// itself runs in debug builds only.
+    pub fn set_inspector_enabled(&mut self, enabled: bool) {
+        self.inspector_claim = Some(enabled);
+    }
+
+    /// Last converted inspector snapshot, if capture ran
+    /// on a previous frame (M09.2).
+    pub fn inspector_snapshot(&self) -> Option<&crate::widgets::InspectorSnapshot> {
+        self.inspector_snapshot.as_deref()
+    }
+
+    pub(crate) fn set_inspector_snapshot_cache(
+        &mut self,
+        snapshot: Option<std::sync::Arc<crate::widgets::InspectorSnapshot>>,
+    ) {
+        self.inspector_snapshot = snapshot;
+    }
+
+    /// Previous frame's structured overflow reports.
+    pub fn overflow_reports(&self) -> &[crate::OverflowReport] {
+        &self.overflow_reports
+    }
+
+    pub(crate) fn set_overflow_reports(&mut self, reports: Vec<crate::OverflowReport>) {
+        self.overflow_reports = reports;
     }
 
     /// Retains a key without claiming it. Virtual lists use this for visited rows
@@ -2217,6 +2258,7 @@ impl<'store> BuildContext<'store> {
             retained: retained_all,
             retention_scope_suffixes: std::mem::take(&mut self.retained_scope_suffixes),
             focus_requests: std::mem::take(&mut self.focus_requests),
+            inspector_enabled: self.inspector_claim,
             inserted,
             bindings: std::mem::take(&mut self.bindings),
             pointer_bindings: std::mem::take(&mut self.pointer_bindings),

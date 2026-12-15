@@ -645,3 +645,87 @@ fn measure_preservation_depths() {
         assert!(runtime.frame_wait(after).is_none(), "idle scheduling after restore");
     }
 }
+
+// --- Inspector cost workload (M09.2) ------------------------------------------
+
+struct InspectorMeasureApp {
+    count: usize,
+    flip: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Application for InspectorMeasureApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let alt = self.flip.load(std::sync::atomic::Ordering::SeqCst);
+        let bg = if alt { Color(30, 80, 200) } else { Color(200, 30, 30) };
+        let mut column = Column::new().spacing(0);
+        for _ in 0..self.count {
+            column = column.child(SizedBox::new().size(100, 10).background(bg).build());
+        }
+        let _ = theme;
+        column.build()
+    }
+}
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_inspector_cost() {
+    use kairux::LayoutDebugConfig;
+
+    for count in [100usize, 1_000, 5_000] {
+        for state in ["disabled", "enabled", "overlays"] {
+            if state == "overlays" && !cfg!(debug_assertions) {
+                eprintln!("MEASURE inspector count={count} state=overlays compiled-out-release");
+                continue;
+            }
+            let flip = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut runtime = Runtime::new(
+                config(),
+                InspectorMeasureApp {
+                    count,
+                    flip: flip.clone(),
+                },
+            )
+            .unwrap();
+            match state {
+                "enabled" => runtime.set_inspector_enabled(true),
+                "overlays" => {
+                    runtime.set_inspector_enabled(true);
+                    runtime.set_layout_debug_config(LayoutDebugConfig::full());
+                }
+                _ => {}
+            }
+            runtime.render().unwrap();
+            let mut times = Vec::new();
+            let mut convert = Duration::ZERO;
+            for _ in 0..20 {
+                flip.store(
+                    !flip.load(std::sync::atomic::Ordering::SeqCst),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                let started = Instant::now();
+                runtime.render().unwrap();
+                times.push(started.elapsed());
+                if state != "disabled" {
+                    let t = Instant::now();
+                    let _ = runtime.inspector_snapshot();
+                    convert += t.elapsed();
+                }
+            }
+            times.sort();
+            let nodes = runtime
+                .inspector_snapshot()
+                .map(|s| s.nodes.len())
+                .unwrap_or(0);
+            let est_bytes = runtime.inspector_snapshot().map_or(0, |s| {
+                s.nodes.iter().map(|n| 200 + n.path.len() * 8).sum::<usize>()
+            });
+            eprintln!(
+                "MEASURE inspector count={count} state={state} p50={:?} p95={:?} convert_total={convert:?} nodes={nodes} truncated={} limit={} est_bytes~{est_bytes}",
+                times[10],
+                times[18],
+                runtime.inspector_snapshot().map(|s| s.truncated).unwrap_or(false),
+                runtime.inspector_snapshot().map(|s| s.node_limit).unwrap_or(0),
+            );
+        }
+    }
+}

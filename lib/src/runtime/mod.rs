@@ -416,6 +416,8 @@ pub struct Runtime<A: Application> {
     /// (M08.5), replaced on root commits and unioned on
     /// regional commits.
     route_retention_suffixes: Vec<String>,
+    /// Last converted inspector snapshot (M09.2).
+    last_inspector_snapshot: Option<std::sync::Arc<crate::widgets::InspectorSnapshot>>,
     /// Retained regions whose claimed animations changed
     /// on the last tick (M08.2): consumed by the regional
     /// planner as explicit rebuild targets when no
@@ -626,6 +628,10 @@ struct BuildShared {
     >,
     /// Focused widget key snapshot for this build.
     focused: Option<WidgetKey>,
+    /// Last inspector snapshot for build contexts (M09.2).
+    inspector_snapshot: Option<std::sync::Arc<crate::widgets::InspectorSnapshot>>,
+    /// Previous frame overflow reports for builds.
+    overflow_reports: Vec<crate::OverflowReport>,
 }
 
 fn build_with_store<A: Application>(
@@ -646,6 +652,8 @@ fn build_with_store<A: Application>(
     ctx.set_scroll_offsets(shared.scroll_offsets.clone());
     ctx.set_painted_rects(shared.painted_rects.clone());
     ctx.set_focused_snapshot(shared.focused.clone());
+    ctx.set_inspector_snapshot_cache(shared.inspector_snapshot.clone());
+    ctx.set_overflow_reports(shared.overflow_reports.clone());
     ctx.set_pointer_snapshot(
         shared.hovered,
         shared.pressed,
@@ -1217,6 +1225,101 @@ impl<A: Application> Runtime<A> {
         viewport
     }
 
+    /// Enables inspector capture for subsequent frames
+    /// (M09.2; capture runs in debug builds only).
+    pub fn set_inspector_enabled(&mut self, enabled: bool) {
+        self.frame.set_inspector_enabled(enabled);
+        if !enabled {
+            self.last_inspector_snapshot = None;
+        }
+    }
+
+    /// Sets the inspector node limit for future captures.
+    pub fn set_inspector_node_limit(&mut self, limit: usize) {
+        self.frame.set_inspector_limit(limit);
+    }
+
+    /// Latest converted inspector snapshot, if capture
+    /// ran on an applied frame (M09.2). Converts on
+    /// demand from the frame's raw capture so it always
+    /// reflects the most recently composed frame.
+    pub fn inspector_snapshot(&self) -> Option<std::sync::Arc<crate::widgets::InspectorSnapshot>> {
+        if !self.frame.inspector_enabled() {
+            return None;
+        }
+        let raw = self.frame.inspector_raw()?.clone();
+        let mut retained_keys: Vec<WidgetKey> =
+            self.retained_regions.keys().cloned().collect();
+        retained_keys.sort_by(|a, b| {
+            a.scope()
+                .cmp(b.scope())
+                .then_with(|| a.name().cmp(b.name()))
+        });
+        let focus_infos: Vec<crate::widgets::inspector::InspectorFocusInfo<'_>> = self
+            .focus
+            .destinations()
+            .iter()
+            .map(|d| crate::widgets::inspector::InspectorFocusInfo {
+                key: &d.key,
+                button_id: d.button_id,
+                overlay_depth: d.overlay_depth,
+            })
+            .collect();
+        let hit_rects = self.frame.button_rects_snapshot();
+        Some(std::sync::Arc::new(
+            crate::widgets::inspector::convert_inspector_snapshot(
+                raw,
+                self.frame.density(),
+                &focus_infos,
+                self.focus.focused(),
+                &hit_rects,
+                &retained_keys,
+            ),
+        ))
+    }
+
+    /// Rebuilds the public inspector snapshot from the
+    /// frame's raw capture joined with focus, hit-test
+    /// and retained-boundary registries (M09.2).
+    pub(crate) fn refresh_inspector_snapshot(&mut self) {
+        if !self.frame.inspector_enabled() {
+            self.last_inspector_snapshot = None;
+            return;
+        }
+        let Some(raw) = self.frame.inspector_raw().cloned() else {
+            return;
+        };
+        let mut retained_keys: Vec<WidgetKey> =
+            self.retained_regions.keys().cloned().collect();
+        retained_keys.sort_by(|a, b| {
+            a.scope()
+                .cmp(b.scope())
+                .then_with(|| a.name().cmp(b.name()))
+        });
+        let focus_infos: Vec<crate::widgets::inspector::InspectorFocusInfo<'_>> = self
+            .focus
+            .destinations()
+            .iter()
+            .map(|d| crate::widgets::inspector::InspectorFocusInfo {
+                key: &d.key,
+                button_id: d.button_id,
+                overlay_depth: d.overlay_depth,
+            })
+            .collect();
+        let hit_rects = self.frame.button_rects_snapshot();
+        let focused = self.focus.focused().cloned();
+        self.last_inspector_snapshot = Some(std::sync::Arc::new(
+            crate::widgets::inspector::convert_inspector_snapshot(
+                raw,
+                self.frame.density(),
+                &focus_infos,
+                focused.as_ref(),
+                &hit_rects,
+                &retained_keys,
+            ),
+        ));
+    }
+
     /// Reduced motion currently in effect (Phase 07G):
     /// host override when set, else the theme tokens.
     pub fn reduced_motion(&self) -> bool {
@@ -1460,6 +1563,8 @@ impl<A: Application> Runtime<A> {
                     scroll_offsets: scroll_offsets.clone(),
                     painted_rects: painted_rects.clone(),
                     focused,
+                    inspector_snapshot: self.last_inspector_snapshot.clone(),
+                    overflow_reports: self.frame.overflow_reports().to_vec(),
                 }
             );
             self.last_build_duration = build_started.elapsed();
@@ -1593,6 +1698,7 @@ impl<A: Application> Runtime<A> {
         let has_layout_builders = !outcome.layout_builders.is_empty();
         let (retained_paths, _) = self.root.retained_paths();
         let retention_suffixes = outcome.retention_scope_suffixes.clone();
+        let inspector_enabled = outcome.inspector_enabled;
         let focus_requests = outcome.focus_requests.clone();
         store.retain_present(&outcome.retained, &retention_suffixes);
         store.commit_events(outcome.events);
@@ -1642,6 +1748,10 @@ impl<A: Application> Runtime<A> {
         for request in &focus_requests {
             let _ = self.request_focus(request);
         }
+        if let Some(enabled) = inspector_enabled {
+            self.frame.set_inspector_enabled(enabled);
+        }
+        self.refresh_inspector_snapshot();
         self.builder_constraints = staged_constraints;
         self.builder_unconverged_warned = staged_unconverged_warned;
         self.store = store;

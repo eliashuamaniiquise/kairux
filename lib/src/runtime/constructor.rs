@@ -275,6 +275,8 @@ impl<A: Application> Runtime<A> {
             scroll_offsets: scroll_offsets.clone(),
             painted_rects: painted_rects.clone(),
             focused: None,
+            inspector_snapshot: None,
+            overflow_reports: Vec::new(),
         };
         let mut built = build_with_store(
             &application,
@@ -363,7 +365,7 @@ impl<A: Application> Runtime<A> {
         }
         let mut scheduler = FrameScheduler::default();
         scheduler.note_frame(Instant::now());
-        Ok(Self {
+        let mut runtime = Self {
             config,
             last_interaction_warnings: 0,
             has_registered_overlays,
@@ -379,6 +381,7 @@ impl<A: Application> Runtime<A> {
             signal_subscriptions: outcome.signal_subscriptions,
             retained_regions,
             route_retention_suffixes,
+            last_inspector_snapshot: None,
             pending_animation_regions: Vec::new(),
             retained_paths,
             dependency_owners,
@@ -463,7 +466,12 @@ impl<A: Application> Runtime<A> {
             ime_session: 1,
             ime_target_generation: 0,
             ime_last_editor: None,
-        })
+        };
+        if let Some(enabled) = outcome.inspector_enabled {
+            runtime.frame.set_inspector_enabled(enabled);
+        }
+        runtime.refresh_inspector_snapshot();
+        Ok(runtime)
     }
 
     /// Creates a runtime using `Application::config`.
