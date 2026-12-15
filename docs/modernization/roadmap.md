@@ -1518,6 +1518,32 @@ acceptance remains pending explicit owner authorization.
 
 ## M08 — Animation & Navigation
 
+WIN-01 (platform correction, coordinated with M08.0 and
+not deferred to M10): the Windows host now translates
+native keyboard input — WM_KEYDOWN/UP, WM_SYSKEYDOWN/UP,
+WM_CHAR (UTF-16, surrogate pairs, dead keys via the OS,
+AltGr), WM_SETFOCUS/KILLFOCUS, narrow IME result commits
+(GCS_RESULTSTR; composition display deferred) — into the
+shared Runtime contract, with a single host-provided
+clipboard (`CF_UNICODETEXT`) behind the Runtime's
+Ctrl+C/X/V resolution. Physical Windows acceptance is
+pending the owner procedure in `platforms/windows/README.md`;
+cross-compilation alone is not acceptance. The
+distribution pin (`d181655` in release.toml) is unchanged:
+applications on the pinned revision do not contain this
+correction and need a post-WIN-01 revision after
+publication (separate owner-approved update).
+
+M08.0 (architecture planning, completed): inventories
+and the unified navigation/motion contract live in
+`docs/modernization/navigation-motion-contract.md`. The
+Navigator stack, Back chain, overlay host and animation
+scheduler are complete cores; screen-switching
+consolidation, reduced-motion unification,
+paint-only invalidation, `motion::Transition` removal
+(API-30) and gesture-driven transitions are sequenced
+as M08.1-M08.5. No M08.1 implementation was started.
+
 Goal: one transition vocabulary on the M04 runtime.
 Findings: API-07 (four transition concepts), API-30 (`motion::Transition`
 deprecation/removal coordinated with keyboard_scroll + gallery),
