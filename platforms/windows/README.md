@@ -8,6 +8,18 @@ Linux (`x86_64-pc-windows-gnu`) verifies the code but is
 **not** physical Windows acceptance. This procedure is
 for the Windows user with a real keyboard.
 
+Status as of M10.1: physical acceptance is **pending** —
+no Windows hardware or MSVC toolchain was available to
+the framework session. GNU and gnullvm compile-checks
+and the pure `windows_input` unit tests pass on Linux;
+`WM_CHAR` surrogate handling is verified by those unit
+tests only and is **not** evidence of complete
+`WM_UNICHAR` handling (see limitations). The GDI mirror
+presentation (`StretchDIBits` from the CPU-readable
+buffer) is the existing path; there is no Windows
+swapchain presentation, unlike the Linux Vulkan/Xlib
+native path.
+
 ## Build and run
 
 On Windows (MSVC toolchain) or cross-built from Linux:
@@ -53,6 +65,19 @@ single-line; the project form Description is multiline).
    lands in the previously focused field; no stuck
    modifiers (Shift/Ctrl state follows the physical
    keys on the next press).
+9. **DPI and resizing.** Drag the window edges and move
+   it between monitors with different scaling: rendering
+   stays undistorted, pointer hit areas track the cursor,
+   and text entry still lands correctly after each resize.
+10. **Select / Dialog by keyboard.** Open a Select field
+    and a Dialog with the keyboard path the dashboard
+    offers (focus, Enter/Space/arrows as documented for
+    the control), navigate options, confirm and cancel;
+    Escape dismisses the dialog and focus returns to the
+    invoking control.
+11. **Launch and closure.** The app launches to its first
+    window without console errors, and closing the window
+    (and Alt+F4) exits the process cleanly with no hang.
 
 ## Known limitations (explicit)
 
@@ -75,7 +100,7 @@ single-line; the project form Description is multiline).
 ## Distribution note
 
 Applications built against the pinned distribution
-revision (`d181655`, see `release.toml`) do **not**
+revision (`ea7d4db…`, see `release.toml`) do **not**
 contain this correction. A Windows application needs a
 framework revision containing WIN-01 (post-`0fd3ff1`)
 after publication; the pin update is a separate

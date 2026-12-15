@@ -27,6 +27,16 @@ physical validation.
 
 ### Windows (Win32 host, `platforms/windows/`)
 
+M10.1 status: physical acceptance remains **pending** (no Windows
+hardware or MSVC toolchain in the validation environment; see the
+M10.1 note in `platforms/windows/README.md`). GNU/gnullvm
+compile-checks and the pure `windows_input` unit tests pass;
+the GDI mirror presentation (`StretchDIBits` from the CPU-readable
+buffer) is the existing path and is distinct from the Linux
+Vulkan/Xlib native swapchain path — offscreen no-readback bench
+timings are not native-presentation measurements. A Windows
+swapchain is future source-level work, not part of M10.1.
+
 | Capability | Status | Evidence |
 |---|---|---|
 | Window + message loop, GDI `StretchDIBits` presentation | Implemented; **cross-compiled (GNU), not physically validated** | `mod.rs`; no MSVC target installed locally |
