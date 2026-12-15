@@ -2936,14 +2936,11 @@ fn dy_candidates(prev: &[DrawCommand], cur: &[DrawCommand]) -> Vec<i128> {
                 C::FillRoundedRect { rect: pr, .. },
                 C::FillRoundedRect { rect: cr, .. },
             ) => Some(cr.y - pr.y),
-            (
-                C::DrawShadow {
-                    rect: pr, ..
-                },
-                C::DrawShadow {
-                    rect: cr, ..
-                },
-            ) => Some(cr.y - pr.y),
+            // DrawShadow rects are excluded as dy sources: the
+            // compositor rounds their translation, which would
+            // fabricate an integer candidate for fractional
+            // content shifts. Shadows still match under a dy
+            // derived from fill/text/image/path evidence.
             (
                 C::DrawText {
                     y: py,
@@ -3020,6 +3017,58 @@ fn dy_candidates(prev: &[DrawCommand], cur: &[DrawCommand]) -> Vec<i128> {
         }
     }
     out
+}
+
+/// Exact union area of logical rects clamped to the
+/// viewport (coordinate-compression sweep; rect counts here
+/// are command-scale, so the O(n^2) strip scan is bounded
+/// and cheap relative to rasterization).
+fn union_area(rects: &[DamageRectF], vw: f64, vh: f64) -> f64 {
+    let clamped: Vec<DamageRectF> = rects
+        .iter()
+        .map(|r| (r.0.max(0.0).min(vw), r.1.max(0.0).min(vh), r.2.max(0.0).min(vw), r.3.max(0.0).min(vh)))
+        .filter(|r| r.2 > r.0 && r.3 > r.1)
+        .collect();
+    if clamped.is_empty() {
+        return 0.0;
+    }
+    let mut xs: Vec<f64> = Vec::with_capacity(clamped.len() * 2);
+    for r in &clamped {
+        xs.push(r.0);
+        xs.push(r.2);
+    }
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    xs.dedup();
+    let mut area = 0.0f64;
+    for pair in xs.windows(2) {
+        let (x0, x1) = (pair[0], pair[1]);
+        if x1 <= x0 {
+            continue;
+        }
+        let mut ys: Vec<(f64, f64)> = clamped
+            .iter()
+            .filter(|r| r.0 <= x0 && r.2 >= x1)
+            .map(|r| (r.1, r.3))
+            .collect();
+        if ys.is_empty() {
+            continue;
+        }
+        ys.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let (mut cur0, mut cur1) = ys[0];
+        let mut covered = 0.0;
+        for &(y0, y1) in &ys[1..] {
+            if y0 > cur1 {
+                covered += cur1 - cur0;
+                cur0 = y0;
+                cur1 = y1;
+            } else if y1 > cur1 {
+                cur1 = y1;
+            }
+        }
+        covered += cur1 - cur0;
+        area += (x1 - x0) * covered;
+    }
+    area
 }
 
 /// Scroll-blit plan (KPA-II.4B): when `cur` is `prev`
@@ -3165,20 +3214,20 @@ fn scroll_blit_plan(
         if !ok {
             continue;
         }
-        // Profitability: total damage (strips + unmatched
-        // bounds, clamped to the viewport, overlaps counted
-        // twice) must stay below half the viewport; otherwise
-        // the ordinary plans are cheaper than blit + replay.
-        let strip_area = dy.unsigned_abs() as f64 * vw;
-        let extra_area: f64 = extra
-            .iter()
-            .map(|b| {
-                let w = (b.2.min(vw) - b.0.max(0.0)).max(0.0);
-                let h = (b.3.min(vh) - b.1.max(0.0)).max(0.0);
-                w * h
-            })
-            .sum();
-        if strip_area + extra_area >= 0.5 * vw * vh {
+        // Profitability: union of damage (strips + unmatched
+        // bounds, clamped to the viewport) must stay below
+        // half the viewport; otherwise the ordinary plans are
+        // cheaper than blit + replay. Union (not summed rect
+        // areas) so overlapping entering/leaving bounds do
+        // not double-count (KPA-II.8).
+        let strip = if dy > 0 {
+            (0.0, 0.0, vw, dy as f64)
+        } else {
+            (0.0, vh + dy as f64, vw, vh)
+        };
+        let mut damage_rects: Vec<DamageRectF> = vec![strip];
+        damage_rects.extend(extra.iter().copied());
+        if union_area(&damage_rects, vw, vh) >= 0.5 * vw * vh {
             continue;
         }
         if ok {
@@ -3187,4 +3236,21 @@ fn scroll_blit_plan(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod union_area_tests {
+    use super::union_area;
+
+    #[test]
+    fn union_area_does_not_double_count_overlaps() {
+        // Two 50x50 squares overlapping in a 25x25 corner:
+        // union = 2500 + 2500 - 625 = 4375 (sum would be 5000).
+        let rects = [(0.0, 0.0, 50.0, 50.0), (25.0, 25.0, 75.0, 75.0)];
+        assert_eq!(union_area(&rects, 480.0, 800.0), 4375.0);
+        // Clamping to the viewport.
+        let outside = [(-10.0, -10.0, 100.0, 100.0)];
+        assert_eq!(union_area(&outside, 480.0, 800.0), 10_000.0);
+        assert_eq!(union_area(&[], 480.0, 800.0), 0.0);
+    }
 }

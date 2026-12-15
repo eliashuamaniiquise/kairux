@@ -24,6 +24,9 @@ struct LabsState {
     prim_count: usize,
     fractional: bool,
     fixed_header: bool,
+    virtualized: bool,
+    paint_alt: bool,
+    layout_alt: bool,
     root_counter: u32,
     regional_signal: Signal<u32>,
     show_states: bool,
@@ -39,6 +42,9 @@ impl Default for LabsState {
             prim_count: 1000,
             fractional: false,
             fixed_header: false,
+            virtualized: false,
+            paint_alt: false,
+            layout_alt: false,
             root_counter: 0,
             regional_signal: Signal::new(0),
             show_states: false,
@@ -218,8 +224,10 @@ fn scroll_lab(
         s.fixed_header = !s.fixed_header;
         true
     });
-    let d = ctx.diagnostics();
-
+    ctx.bind_button(ButtonId(2205), key.clone(), move |s: &mut LabsState| {
+        s.virtualized = !s.virtualized;
+        true
+    });
     let mut cards = Column::new().spacing(10);
     for n in 0..30 {
         let content = Column::new()
@@ -263,17 +271,42 @@ fn scroll_lab(
                 .build(),
         );
     }
-    list_col = list_col.child(
-        crate::widgets::SizedBox::new()
-            .height(200)
-            .child(
-                crate::widgets::ScrollView::new(ScrollId(2101))
-                    .controller(state.controller.clone())
-                    .child(cards.build()),
+    if state.virtualized {
+        let ink = theme.colors.on_surface;
+        let muted = theme.colors.on_surface_variant;
+        list_col = list_col.child(
+            crate::widgets::VirtualList::new(
+                WidgetKey::new("gallery-labs", "virtual"),
+                ScrollId(2102),
             )
-            .build(),
-    );
+            .item_count(10_000)
+            .item_height(56)
+            .height(200)
+            .overscan(2)
+            .item_builder(move |index, _ctx| {
+                Row::new()
+                    .spacing(8)
+                    .child(Text::new(format!("Virtual item {index}")).color(ink))
+                    .child(crate::widgets::Spacer::new())
+                    .child(Text::new(format!("{}%", (index * 7) % 100)).color(muted))
+                    .build()
+            })
+            .build(ctx),
+        );
+    } else {
+        list_col = list_col.child(
+            crate::widgets::SizedBox::new()
+                .height(200)
+                .child(
+                    crate::widgets::ScrollView::new(ScrollId(2101))
+                        .controller(state.controller.clone())
+                        .child(cards.build()),
+                )
+                .build(),
+        );
+    }
 
+    let d = ctx.diagnostics();
     let mut col = Column::new().spacing(4);
     for (label, value) in [
         ("Scroll-blit applied", if d.scroll_blit { "yes".into() } else { "no".into() }),
@@ -324,6 +357,14 @@ fn scroll_lab(
                         "Fixed header: OFF"
                     })
                     .id(ButtonId(2204)),
+                )
+                .child(
+                    Button::new(if state.virtualized {
+                        "Virtualized: ON (drag it)"
+                    } else {
+                        "Virtualized: OFF"
+                    })
+                    .id(ButtonId(2205)),
                 )
                 .build(),
         )
@@ -524,6 +565,14 @@ fn runtime_lab(
         // regionally against the retained region below.
         false
     });
+    ctx.bind_button(ButtonId(2403), key.clone(), move |s: &mut LabsState| {
+        s.paint_alt = !s.paint_alt;
+        true
+    });
+    ctx.bind_button(ButtonId(2404), key.clone(), move |s: &mut LabsState| {
+        s.layout_alt = !s.layout_alt;
+        true
+    });
     let regional_signal = state.regional_signal.clone();
     let ink = theme.colors.on_surface;
     let region = ctx.retained("labs-regional", move |ctx| {
@@ -568,7 +617,29 @@ fn runtime_lab(
     ] {
         col = col.child(row(theme, label, value));
     }
+    let demo_color = if state.paint_alt {
+        crate::Color(180, 40, 40)
+    } else {
+        theme.colors.primary
+    };
+    let demo = crate::widgets::Container::new()
+        .child(
+            Text::new("Localized demo (color/padding below)")
+                .color(demo_color)
+                .wrap(crate::TextWrap::Word)
+                .build(),
+        )
+        .background(theme.colors.primary_container)
+        .rounded(12)
+        .padding(if state.layout_alt { 24 } else { 8 })
+        .build();
     col = col
+        .child(row(theme, "Executed plan (last)", d.executed_plan.clone()))
+        .child(row(
+            theme,
+            "Damage area % (last)",
+            format!("{:.1}", d.damage_area_percent),
+        ))
         .child(
             Row::new()
                 .spacing(6)
@@ -576,6 +647,14 @@ fn runtime_lab(
                 .child(Button::new("Regional update").id(ButtonId(2402)))
                 .build(),
         )
+        .child(
+            Row::new()
+                .spacing(6)
+                .child(Button::new("Paint-only change").id(ButtonId(2403)))
+                .child(Button::new("Layout change").id(ButtonId(2404)))
+                .build(),
+        )
+        .child(demo)
         .child(region);
     section(
         theme,

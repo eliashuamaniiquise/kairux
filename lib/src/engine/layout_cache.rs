@@ -192,20 +192,24 @@ pub(crate) struct LayoutCache {
     pub(crate) misses: u64,
 }
 
-/// Retention bounds for skeletons (KPA-01B): entry count and
-/// estimated bytes, oldest-first batch eviction. The former
-/// clear-all at 1024 entries thrashed on trees larger than
-/// the cap (a 10k-row tree re-measured everything every
-/// frame, ~53 ms). Hybrid bounds: wide trees are entry-bound,
-/// deep trees are byte-bound (their skeletons duplicate
-/// descendant structure per level until skeleton sharing
-/// lands in KPA-03 — measured ~60 MB at depth 1000, which
-/// the byte cap tolerates but bounds).
+/// Retention bounds for skeletons (KPA-01B, raised in
+/// KPA-II.8): entry count and estimated bytes, oldest-first
+/// batch eviction. The former clear-all at 1024 entries
+/// thrashed on trees larger than the cap (a 10k-row tree
+/// re-measured everything every frame, ~53 ms). The 16384
+/// entry cap still thrashed on ~30k-node wide trees (each
+/// eviction walks the skeleton graph allocating a HashSet),
+/// while the 64 MB byte bound already limits real memory —
+/// so the entry cap is now a loose safety bound and bytes
+/// are the binding constraint. Deep trees are byte-bound
+/// (their skeletons duplicate descendant structure per
+/// level until skeleton sharing landed in KPA-03 — measured
+/// ~60 MB at depth 1000, tolerable under the byte cap).
 /// (KPA-03B: bytes include skeletons retained only through
 /// parent references after their direct entry was evicted —
 /// see `LayoutCache::detached` — so the byte bound covers
 /// every reachable allocation.)
-const MAX_ENTRIES: usize = 16384;
+const MAX_ENTRIES: usize = 262_144;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 impl LayoutCache {
