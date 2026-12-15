@@ -330,7 +330,8 @@ impl<A: Application> Runtime<A> {
             .unwrap_or_default();
         let has_layout_builders = !outcome.layout_builders.is_empty();
         let (retained_paths, _) = root.retained_paths();
-        store.retain_present(&outcome.retained);
+        let route_retention_suffixes = outcome.retention_scope_suffixes.clone();
+        store.retain_present(&outcome.retained, &route_retention_suffixes);
         store.commit_events(outcome.events);
         for (scroll_id, delta) in &outcome.scroll_adjustments {
             let current = frame.scroll_state(*scroll_id).position;
@@ -345,7 +346,10 @@ impl<A: Application> Runtime<A> {
         }
         frame.render(&root).map_err(io::Error::other)?;
         let mut focus = focus::FocusManager::new();
-        focus.apply_registry(outcome.destinations);
+        focus.apply_registry(outcome.destinations.clone());
+        for request in &outcome.focus_requests {
+            let _ = focus.request(request);
+        }
         let mut scheduler = FrameScheduler::default();
         scheduler.note_frame(Instant::now());
         Ok(Self {
@@ -363,6 +367,7 @@ impl<A: Application> Runtime<A> {
             services,
             signal_subscriptions: outcome.signal_subscriptions,
             retained_regions,
+            route_retention_suffixes,
             pending_animation_regions: Vec::new(),
             retained_paths,
             dependency_owners,

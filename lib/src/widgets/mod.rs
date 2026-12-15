@@ -221,8 +221,9 @@ pub use expandable::ExpandableTile;
 pub use gallery::{GALLERY_COUNTER_IDS, GALLERY_TILE_ID, component_gallery};
 pub use list_tile::ListTile;
 pub use navigation::{
-    NavKind, NavTransition, Navigator, SWIPE_COMMIT_MIN_PROGRESS, SWIPE_COMMIT_PROGRESS,
-    SWIPE_COMMIT_VELOCITY, SwipeBackHandle, bind_navigator_back, swipe_back_detector,
+    NavKind, NavTransition, Navigator, RoutePreservation, SWIPE_COMMIT_MIN_PROGRESS,
+    SWIPE_COMMIT_PROGRESS, SWIPE_COMMIT_VELOCITY, SwipeBackHandle, bind_navigator_back,
+    route_key, swipe_back_detector,
 };
 pub use overlay::{
     OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, overlay_host,

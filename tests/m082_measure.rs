@@ -31,6 +31,7 @@ enum Mode {
 
 #[derive(Clone)]
 struct DiagSnap {
+    retained_states: u64,
     root: u64,
     regional: u64,
     layout_hits: u64,
@@ -62,6 +63,7 @@ fn mode_name(mode: Mode) -> &'static str {
 fn record_snap(ctx: &BuildContext, snaps: &Arc<Mutex<Vec<DiagSnap>>>) {
     let d = ctx.diagnostics();
     snaps.lock().unwrap().push(DiagSnap {
+        retained_states: d.retained_states as u64,
         root: d.root_build_executions,
         regional: d.regional_build_executions,
         layout_hits: d.layout_cache_hits,
@@ -527,5 +529,119 @@ fn measure_swipe_scrub() {
                 last.draw_commands,
             );
         }
+    }
+}
+
+// --- Route preservation workload (M08.5) --------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum PreserveScreen {
+    Root,
+    Detail,
+}
+
+struct PreserveMeasureState {
+    nav: kairux::widgets::Navigator<PreserveScreen>,
+}
+
+struct PreserveMeasureApp {
+    preservation: kairux::widgets::RoutePreservation,
+    snaps: Arc<Mutex<Vec<DiagSnap>>>,
+}
+
+impl Application for PreserveMeasureApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        use kairux::widgets::{Checkbox, route_key};
+        record_snap(ctx, &self.snaps);
+        let skey = WidgetKey::new("m082-preserve", "state");
+        let (entry, ids) = {
+            let state = ctx.state::<PreserveMeasureState>(&skey, || PreserveMeasureState {
+                nav: kairux::widgets::Navigator::new(PreserveScreen::Root),
+            });
+            (state.nav.current_entry_id(), state.nav.entry_ids().to_vec())
+        };
+        self.preservation.prepare(ctx, entry, &ids);
+        ctx.bind_button(ButtonId(10), skey.clone(), |s: &mut PreserveMeasureState| {
+            s.nav.push(PreserveScreen::Detail);
+            true
+        });
+        ctx.bind_button(ButtonId(13), skey.clone(), |s: &mut PreserveMeasureState| {
+            s.nav.pop_to_root();
+            true
+        });
+        Column::new()
+            .spacing(8)
+            .child(Button::new("Push").id(ButtonId(10)))
+            .child(Button::new("To root").id(ButtonId(13)))
+            .child(
+                Checkbox::new(route_key(entry, &WidgetKey::new("m082-preserve", "check")), ButtonId(14))
+                    .label("Entry check")
+                    .build(ctx),
+            )
+            .child(Text::new("Root").color(theme.colors.on_surface))
+            .build()
+    }
+}
+
+fn rss_kb_measure() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status.lines().find_map(|line| {
+        line.strip_prefix("VmRSS:")
+            .and_then(|rest| rest.trim().trim_end_matches(" kB").parse().ok())
+    })
+}
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_preservation_depths() {
+    for depth in [1usize, 10, 50] {
+        let snaps = Arc::new(Mutex::new(Vec::new()));
+        let mut runtime = Runtime::new(
+            config(),
+            PreserveMeasureApp {
+                preservation: kairux::widgets::RoutePreservation::new(64, Vec::new()),
+                snaps: snaps.clone(),
+            },
+        )
+        .unwrap();
+        runtime.render().unwrap();
+        let activate = |runtime: &mut Runtime<PreserveMeasureApp>, label: &str| {
+            let node = runtime
+                .semantics_tree()
+                .iter()
+                .find(|n| n.label.as_deref() == Some(label) && n.button_id.is_some())
+                .unwrap_or_else(|| panic!("missing {label}"))
+                .clone();
+            let (x, y, w, h) = node.bounds;
+            assert!(runtime.pointer_down((x + w / 2.0) as usize, (y + h / 2.0) as usize));
+            runtime.pointer_up((x + w / 2.0) as usize, (y + h / 2.0) as usize);
+        };
+        // Toggle the root entry's checkbox, then deepen.
+        activate(&mut runtime, "Entry check");
+        for _ in 0..depth {
+            activate(&mut runtime, "Push");
+            runtime.render().unwrap();
+        }
+        let nodes_deep = runtime.semantics_tree().len();
+        let started = Instant::now();
+        activate(&mut runtime, "To root");
+        runtime.render().unwrap();
+        let restore = started.elapsed();
+        let nodes_back = runtime.semantics_tree().len();
+        let last = snaps.lock().unwrap().last().cloned();
+        let root_delta_note = last.as_ref().map_or(0, |s| s.retained_states);
+        eprintln!(
+            "MEASURE preserve depth={depth} restore={restore:?} semantics_deep={nodes_deep} semantics_back={nodes_back} rss_kb={:?} retained_states_at_back={root_delta_note}",
+            rss_kb_measure()
+        );
+        let after = Instant::now() + Duration::from_millis(33);
+        runtime.tick(after).unwrap();
+        assert!(runtime.frame_wait(after).is_none(), "idle scheduling after restore");
     }
 }

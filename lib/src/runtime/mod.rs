@@ -412,6 +412,10 @@ pub struct Runtime<A: Application> {
     /// Retained component boundaries and lifecycle metadata (M04.3,
     /// ADR-008). Not a second visual tree: paths index into `root`.
     retained_regions: std::collections::HashMap<WidgetKey, RetainedRegion>,
+    /// Scope suffixes retaining offstage route state
+    /// (M08.5), replaced on root commits and unioned on
+    /// regional commits.
+    route_retention_suffixes: Vec<String>,
     /// Retained regions whose claimed animations changed
     /// on the last tick (M08.2): consumed by the regional
     /// planner as explicit rebuild targets when no
@@ -1588,7 +1592,9 @@ impl<A: Application> Runtime<A> {
             .unwrap_or_default();
         let has_layout_builders = !outcome.layout_builders.is_empty();
         let (retained_paths, _) = self.root.retained_paths();
-        store.retain_present(&outcome.retained);
+        let retention_suffixes = outcome.retention_scope_suffixes.clone();
+        let focus_requests = outcome.focus_requests.clone();
+        store.retain_present(&outcome.retained, &retention_suffixes);
         store.commit_events(outcome.events);
         for (scroll_id, delta) in &outcome.scroll_adjustments {
             let current = self.frame.scroll_state(*scroll_id).position;
@@ -1632,6 +1638,10 @@ impl<A: Application> Runtime<A> {
             self.frame.set_layout_debug(config);
         }
         self.focus = staged_focus;
+        self.route_retention_suffixes = retention_suffixes;
+        for request in &focus_requests {
+            let _ = self.request_focus(request);
+        }
         self.builder_constraints = staged_constraints;
         self.builder_unconverged_warned = staged_unconverged_warned;
         self.store = store;

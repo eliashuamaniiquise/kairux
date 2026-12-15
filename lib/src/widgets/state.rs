@@ -159,9 +159,22 @@ impl StateStore {
             .and_then(|state| state.downcast_ref::<S>())
     }
 
-    /// Releases state absent from the committed claim and retention sets.
-    pub(crate) fn retain_present(&mut self, present: &HashSet<WidgetKey>) {
-        self.entries.retain(|key, _| present.contains(key));
+    /// Releases state absent from the committed claim and
+    /// retention sets. Keys whose scope ends with a
+    /// retained suffix survive too (route preservation,
+    /// M08.5: offstage entries keep their scoped claims
+    /// without being rebuilt).
+    pub(crate) fn retain_present(
+        &mut self,
+        present: &HashSet<WidgetKey>,
+        scope_suffixes: &[String],
+    ) {
+        self.entries.retain(|key, _| {
+            present.contains(key)
+                || scope_suffixes
+                    .iter()
+                    .any(|suffix| key.scope().ends_with(suffix.as_str()))
+        });
     }
 
     pub(crate) fn rollback_insertions(&mut self, keys: Vec<WidgetKey>) {
@@ -238,6 +251,11 @@ pub(crate) struct RegisteredOverlay {
 pub(crate) struct BuildOutcome {
     pub(crate) events: component::EventAllocator,
     pub(crate) retained: HashSet<WidgetKey>,
+    /// Scope suffixes whose state survives GC (M08.5).
+    pub(crate) retention_scope_suffixes: Vec<String>,
+    /// Focus requests queued by this build (M08.5),
+    /// applied after the destination registry installs.
+    pub(crate) focus_requests: Vec<WidgetKey>,
     pub(crate) inserted: Vec<WidgetKey>,
     pub(crate) bindings: Vec<ButtonBinding>,
     pub(crate) pointer_bindings: Vec<PointerBinding>,
@@ -925,6 +943,10 @@ pub struct BuildContext<'store> {
     callbacks: HashMap<WidgetKey, ButtonId>,
     issued: u64,
     diagnostics: DiagnosticsInfo,
+    /// Scope suffixes registered for retention (M08.5).
+    retained_scope_suffixes: Vec<String>,
+    /// Focus requests queued for commit application.
+    focus_requests: Vec<WidgetKey>,
     /// Root theme of this build (installed by the Runtime
     /// from `AppConfig`, or by `set_theme` in manual
     /// previews). Default for ephemeral contexts: light.
@@ -1045,6 +1067,8 @@ impl<'store> BuildContext<'store> {
             scroll_offsets: std::collections::HashMap::new(),
             painted_rects: std::sync::Arc::new(std::collections::HashMap::new()),
             diagnostics: DiagnosticsInfo::default(),
+            retained_scope_suffixes: Vec::new(),
+            focus_requests: Vec::new(),
             staged: HashMap::new(),
             present: HashSet::new(),
             retained: HashSet::new(),
@@ -1215,6 +1239,26 @@ impl<'store> BuildContext<'store> {
     /// maximum during painting.
     pub fn scroll_offset(&self, id: crate::ScrollId) -> usize {
         self.scroll_offsets.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Retains every key whose scope ends with `suffix`
+    /// without claiming them (M08.5 route preservation:
+    /// offstage entries keep their scoped state while
+    /// only the active route builds).
+    pub fn retain_scope_suffix(&mut self, suffix: &str) {
+        if !self.retained_scope_suffixes.iter().any(|s| s == suffix) {
+            self.retained_scope_suffixes.push(suffix.to_string());
+        }
+    }
+
+    /// Queues a focus request to apply after this build's
+    /// destination registry installs (M08.5 restoration).
+    /// Requests for destinations absent from the new
+    /// registry are dropped by the usual validation.
+    pub fn request_focus(&mut self, key: &WidgetKey) {
+        if !self.focus_requests.contains(key) {
+            self.focus_requests.push(key.clone());
+        }
     }
 
     /// Retains a key without claiming it. Virtual lists use this for visited rows
@@ -2153,6 +2197,8 @@ impl<'store> BuildContext<'store> {
             interaction_warnings: self.interaction_warnings.get(),
             events,
             retained: retained_all,
+            retention_scope_suffixes: std::mem::take(&mut self.retained_scope_suffixes),
+            focus_requests: std::mem::take(&mut self.focus_requests),
             inserted,
             bindings: std::mem::take(&mut self.bindings),
             pointer_bindings: std::mem::take(&mut self.pointer_bindings),

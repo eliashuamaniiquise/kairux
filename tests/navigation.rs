@@ -1322,3 +1322,468 @@ fn swipe_scrub_invalidation_follows_retained_ownership() {
         }
     }
 }
+
+// --- Route-state preservation (M08.5) ----------------------------------------
+
+#[test]
+fn navigator_entry_identity_is_unique_per_entry() {
+    let mut nav: Navigator<Screen> = Navigator::new(Screen::Home);
+    let root = nav.current_entry_id();
+    nav.push(Screen::Detail("x".to_string()));
+    let first = nav.current_entry_id();
+    nav.push(Screen::Detail("x".to_string()));
+    let second = nav.current_entry_id();
+    assert_ne!(root, first);
+    assert_ne!(first, second, "equal route values still get distinct identities");
+    assert_eq!(nav.entry_ids().len(), 3);
+    assert_eq!(nav.entry_ids()[0], root);
+
+    nav.pop();
+    assert_eq!(nav.current_entry_id(), first, "identity survives pop of the newer entry");
+
+    nav.replace(Screen::Settings);
+    assert_ne!(nav.current_entry_id(), first, "replace mints a fresh identity");
+    let replaced = nav.current_entry_id();
+
+    nav.push(Screen::Detail("y".to_string()));
+    nav.pop_to_root();
+    assert_eq!(nav.current_entry_id(), root);
+    assert_eq!(nav.entry_ids(), &[root]);
+    let _ = replaced;
+
+    // Clone carries identities (snapshot coherence).
+    let mut other: Navigator<Screen, String> = Navigator::new(Screen::Home);
+    other.push(Screen::Settings);
+    let cloned = other.clone();
+    assert_eq!(cloned.entry_ids(), other.entry_ids());
+}
+
+struct PreserveState {
+    nav: Navigator<Screen, String>,
+    hide_field: bool,
+    shrink: bool,
+    target: Option<Screen>,
+    target_entry: Option<u64>,
+    last_view: std::sync::Arc<std::sync::Mutex<Option<View>>>,
+}
+
+struct PreserveApp {
+    preservation: kairux::widgets::RoutePreservation,
+    handle: kairux::widgets::SwipeBackHandle,
+    scroll_snaps: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+const P_FIELD: ButtonId = ButtonId(930);
+const P_CHECK: ButtonId = ButtonId(931);
+const P_DCHECK: ButtonId = ButtonId(932);
+const P_SCROLL: kairux::ScrollId = kairux::ScrollId(77);
+
+impl Application for PreserveApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        use kairux::widgets::{
+            AnimationSpec, Checkbox, Curve, SwitchTransition, TextField, VerticalScroll,
+            swipe_back_detector, transition_pair,
+        };
+        let viewport = ctx.viewport();
+        let skey = key("preserve-state");
+        let handle = self.handle.clone();
+        let (current, current_entry, entry_ids, hide_field, shrink, target, target_entry, previous, last_view_arc) = {
+            let state = ctx.state::<PreserveState>(&skey, || PreserveState {
+                nav: Navigator::new(Screen::Home),
+                hide_field: false,
+                shrink: false,
+                target: None,
+                target_entry: None,
+                last_view: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            });
+            if handle.take_decision() == Some(true) {
+                state.nav.pop();
+            }
+            let previous = state.nav.history().iter().rev().nth(1).cloned();
+            let progress = handle.progress_signal().get();
+            let settling = progress > 0.0 && progress < 1.0;
+            if handle.is_active() {
+                if state.target.is_none() {
+                    state.target = previous.clone();
+                    state.target_entry =
+                        state.nav.entry_ids().iter().rev().nth(1).copied();
+                }
+            } else if !settling {
+                state.target = None;
+                state.target_entry = None;
+            }
+            (
+                state.nav.current().clone(),
+                state.nav.current_entry_id(),
+                state.nav.entry_ids().to_vec(),
+                state.hide_field,
+                state.shrink,
+                state.target.clone(),
+                state.target_entry,
+                previous.clone(),
+                state.last_view.clone(),
+            )
+        };
+        self.preservation.prepare(ctx, current_entry, &entry_ids);
+        self.scroll_snaps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(ctx.scroll_offset(P_SCROLL));
+
+        ctx.bind_button(ButtonId(10), skey.clone(), |s: &mut PreserveState| {
+            s.nav.push(Screen::Detail("d".to_string()));
+            true
+        });
+        ctx.bind_button(ButtonId(13), skey.clone(), |s: &mut PreserveState| {
+            s.nav.pop();
+            true
+        });
+        ctx.bind_button(ButtonId(14), skey.clone(), |s: &mut PreserveState| {
+            s.hide_field = !s.hide_field;
+            true
+        });
+        ctx.bind_button(ButtonId(15), skey.clone(), |s: &mut PreserveState| {
+            s.shrink = !s.shrink;
+            true
+        });
+        ctx.bind_button(ButtonId(16), skey.clone(), |s: &mut PreserveState| {
+            s.nav.pop_to_root();
+            true
+        });
+
+        let panel_for = |ctx: &mut BuildContext, screen: &Screen, entry: u64| match screen {
+            Screen::Home => {
+                let items = if shrink { 5 } else { 40 };
+                let mut column = Column::new().spacing(4);
+                if !hide_field {
+                    column = column.child(
+                        TextField::new(
+                            kairux::widgets::route_key(entry, &key("pfield")),
+                            P_FIELD,
+                        )
+                        .placeholder("Field")
+                        .build(ctx),
+                    );
+                }
+                column = column
+                    .child(
+                        Checkbox::new(
+                            kairux::widgets::route_key(entry, &key("pcheck")),
+                            P_CHECK,
+                        )
+                        .label("Check")
+                        .build(ctx),
+                    )
+                    .child(
+                        SizedBox::new()
+                            .height(120)
+                            .child(
+                                VerticalScroll::new(P_SCROLL).child(
+                                    Column::new().spacing(0).children((0..items).map(|i| {
+                                        SizedBox::new()
+                                            .height(20)
+                                            .child(
+                                                Text::new(format!("Item {i}"))
+                                                    .color(theme.colors.on_surface)
+                                                    .build(),
+                                            )
+                                            .build()
+                                    })),
+                                ),
+                            )
+                            .build(),
+                    );
+                column.build()
+            }
+            Screen::Detail(_) => Column::new()
+                .spacing(4)
+                .child(Text::new("DetailScreen").color(theme.colors.on_surface))
+                .child(
+                    Checkbox::new(
+                        kairux::widgets::route_key(entry, &key("dcheck")),
+                        P_DCHECK,
+                    )
+                    .label("DCheck")
+                    .build(ctx),
+                )
+                .build(),
+            Screen::Settings => Text::new("SettingsScreen")
+                .color(theme.colors.on_surface)
+                .build(),
+        };
+
+        let spec = AnimationSpec::new(std::time::Duration::from_millis(1000), Curve::Linear);
+        let controller = ctx.animation(&key("preserve-ctl"), spec);
+        let _observed = ctx.observe(handle.progress_signal());
+        let progress = controller.progress();
+        let outgoing = last_view_arc
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let previewing = target.is_some()
+            && outgoing.is_some()
+            && (handle.is_active()
+                || (controller.is_active() && progress > 0.0 && progress < 1.0));
+        let panel = panel_for(ctx, &current, current_entry);
+        let rendered = if previewing {
+            transition_pair(
+                SwitchTransition::SlideBack,
+                spec,
+                progress,
+                outgoing.expect("checked above"),
+                panel_for(
+                    ctx,
+                    target.as_ref().expect("checked above"),
+                    target_entry.unwrap_or(current_entry),
+                ),
+            )
+        } else {
+            *last_view_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(panel.clone());
+            panel
+        };
+        let rendered = if previous.is_some() || previewing {
+            swipe_back_detector(
+                key("preserve-det"),
+                controller.clone(),
+                viewport.available_width(),
+                handle.clone(),
+                rendered,
+            )
+            .build(ctx)
+        } else {
+            rendered
+        };
+
+        Column::new()
+            .spacing(8)
+            .child(Button::new("Push").id(ButtonId(10)))
+            .child(Button::new("Pop").id(ButtonId(13)))
+            .child(Button::new("Hide field").id(ButtonId(14)))
+            .child(Button::new("Shrink").id(ButtonId(15)))
+            .child(Button::new("To root").id(ButtonId(16)))
+            .child(rendered)
+            .build()
+    }
+}
+
+fn preserve_label_present(runtime: &Runtime<PreserveApp>, label: &str) -> bool {
+    runtime
+        .semantics_tree()
+        .iter()
+        .any(|node| node.label.as_deref() == Some(label))
+}
+
+fn preserve_runtime(max_preserved: usize) -> (Runtime<PreserveApp>, kairux::widgets::SwipeBackHandle, std::sync::Arc<std::sync::Mutex<Vec<usize>>>) {
+    let handle = kairux::widgets::SwipeBackHandle::new();
+    let scroll_snaps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let runtime = Runtime::new(
+        config(480, 800),
+        PreserveApp {
+            preservation: kairux::widgets::RoutePreservation::new(max_preserved, vec![P_SCROLL]),
+            handle: handle.clone(),
+            scroll_snaps: scroll_snaps.clone(),
+        },
+    )
+    .unwrap();
+    (runtime, handle, scroll_snaps)
+}
+
+fn preserve_scoped(runtime: &Runtime<PreserveApp>, entry: u64, name: &str) -> WidgetKey {
+    let _ = runtime;
+    kairux::widgets::route_key(entry, &key(name))
+}
+
+fn preserve_home_entry(runtime: &Runtime<PreserveApp>) -> u64 {
+    runtime
+        .widget_state::<PreserveState>(&key("preserve-state"))
+        .expect("preserve state")
+        .nav
+        .current_entry_id()
+}
+
+fn preserve_type(runtime: &mut Runtime<PreserveApp>, text: &str) {
+    runtime
+        .dispatch(Event::TextInput(text.to_string()))
+        .unwrap();
+    runtime.render().unwrap();
+}
+
+#[test]
+fn preservation_restores_text_check_scroll_and_focus() {
+    let (mut runtime, _handle, scroll_snaps) = preserve_runtime(4);
+    runtime.render().unwrap();
+    let home_entry = preserve_home_entry(&runtime);
+    let field_key = preserve_scoped(&runtime, home_entry, "pfield");
+    let check_key = preserve_scoped(&runtime, home_entry, "pcheck");
+
+    click(&mut runtime, P_FIELD);
+    preserve_type(&mut runtime, "hola");
+    assert_eq!(runtime.focused_widget(), Some(&field_key), "field focused after typing");
+    click(&mut runtime, P_CHECK);
+    assert_eq!(runtime.widget_state::<bool>(&check_key), Some(&true));
+    let focus_before_push = runtime.focused_widget().cloned();
+
+    // Scroll the home list down.
+    let item = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("Item 2"))
+        .expect("scroll item")
+        .clone();
+    let (x, y, w, h) = item.bounds;
+    runtime
+        .dispatch(Event::Scroll {
+            x: (x + w / 2.0) as usize,
+            y: (y + h / 2.0) as usize,
+            delta: 200,
+            horizontal_delta: 0,
+        })
+        .unwrap();
+    runtime.render().unwrap();
+
+    click(&mut runtime, ButtonId(10)); // Push Detail (rebuild records the offset)
+    let scrolled = *scroll_snaps.lock().unwrap().last().expect("offset recorded");
+    assert!(scrolled > 0, "list scrolled before push: {scrolled}");
+    assert!(preserve_label_present(&runtime, "DetailScreen"));
+    assert!(
+        !preserve_label_present(&runtime, "Item 0"),
+        "offstage Home contributes no semantics"
+    );
+    assert!(runtime.focused_widget() != Some(&field_key), "offstage focus inactive");
+    click(&mut runtime, ButtonId(13)); // Pop back Home
+    let restored_text = runtime
+        .widget_state::<kairux::widgets::TextFieldState>(&field_key)
+        .map(|state| state.controller().text().to_string());
+    assert_eq!(restored_text.as_deref(), Some("hola"), "text preserved");
+    assert_eq!(runtime.widget_state::<bool>(&check_key), Some(&true), "check preserved");
+    let restored_offset = *scroll_snaps.lock().unwrap().last().expect("offset recorded");
+    assert_eq!(restored_offset, scrolled, "scroll offset restored");
+    assert_eq!(
+        runtime.focused_widget(),
+        focus_before_push.as_ref(),
+        "focus restored to the pre-push destination"
+    );
+}
+
+#[test]
+fn repeated_route_values_have_independent_state() {
+    let (mut runtime, _handle, _snaps) = preserve_runtime(4);
+    runtime.render().unwrap();
+    click(&mut runtime, ButtonId(10)); // Detail entry A
+    let entry_a = preserve_home_entry(&runtime);
+    click(&mut runtime, P_DCHECK);
+    let key_a = preserve_scoped(&runtime, entry_a, "dcheck");
+    assert_eq!(runtime.widget_state::<bool>(&key_a), Some(&true));
+
+    click(&mut runtime, ButtonId(10)); // Detail entry B (same route value)
+    let entry_b = preserve_home_entry(&runtime);
+    assert_ne!(entry_a, entry_b);
+    let key_b = preserve_scoped(&runtime, entry_b, "dcheck");
+    assert_ne!(runtime.widget_state::<bool>(&key_b), Some(&true), "entry B starts unchecked");
+
+    click(&mut runtime, P_DCHECK); // check B too, then pop to A
+    click(&mut runtime, ButtonId(13));
+    assert_eq!(
+        runtime.widget_state::<bool>(&key_a),
+        Some(&true),
+        "entry A state preserved independently"
+    );
+}
+
+#[test]
+fn preservation_bound_reclaims_evicted_entries() {
+    // Bound 1: with a deep stack the home entry falls out
+    // of the preserved window and its state is reclaimed.
+    let (mut runtime, _handle, _snaps) = preserve_runtime(1);
+    runtime.render().unwrap();
+    let home_entry = preserve_home_entry(&runtime);
+    let field_key = preserve_scoped(&runtime, home_entry, "pfield");
+    click(&mut runtime, P_FIELD);
+    preserve_type(&mut runtime, "deep");
+    for _ in 0..3 {
+        click(&mut runtime, ButtonId(10));
+    }
+    runtime.render().unwrap();
+    assert!(
+        runtime
+            .widget_state::<kairux::widgets::TextFieldState>(&field_key)
+            .is_none(),
+        "evicted beyond the bound: state reclaimed while deep"
+    );
+    click(&mut runtime, ButtonId(16)); // To root
+    let text = runtime
+        .widget_state::<kairux::widgets::TextFieldState>(&field_key)
+        .map(|state| state.controller().text().to_string());
+    assert_eq!(text.as_deref(), Some(""), "evicted entry restarts empty");
+
+    // Bound 4: same depth keeps home state.
+    let (mut runtime, _handle, _snaps) = preserve_runtime(4);
+    runtime.render().unwrap();
+    let home_entry = preserve_home_entry(&runtime);
+    let field_key = preserve_scoped(&runtime, home_entry, "pfield");
+    click(&mut runtime, P_FIELD);
+    preserve_type(&mut runtime, "deep");
+    for _ in 0..3 {
+        click(&mut runtime, ButtonId(10));
+    }
+    click(&mut runtime, ButtonId(16));
+    let text = runtime
+        .widget_state::<kairux::widgets::TextFieldState>(&field_key)
+        .map(|state| state.controller().text().to_string());
+    assert_eq!(text.as_deref(), Some("deep"), "within bound: preserved");
+}
+
+#[test]
+fn scroll_restore_clamps_and_focus_fallback_is_safe() {
+    let (mut runtime, _handle, scroll_snaps) = preserve_runtime(4);
+    runtime.render().unwrap();
+    let home_entry = preserve_home_entry(&runtime);
+    let field_key = preserve_scoped(&runtime, home_entry, "pfield");
+    click(&mut runtime, P_FIELD);
+    preserve_type(&mut runtime, "x");
+
+    let item = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("Item 2"))
+        .expect("scroll item")
+        .clone();
+    let (x, y, w, h) = item.bounds;
+    runtime
+        .dispatch(Event::Scroll {
+            x: (x + w / 2.0) as usize,
+            y: (y + h / 2.0) as usize,
+            delta: 400,
+            horizontal_delta: 0,
+        })
+        .unwrap();
+    runtime.render().unwrap();
+    click(&mut runtime, ButtonId(15)); // Shrink (rebuild records the offset)
+    let scrolled = *scroll_snaps.lock().unwrap().last().expect("offset");
+    assert!(scrolled > 100);
+
+    click(&mut runtime, ButtonId(10)); // Detail (home already shrunk above)
+    click(&mut runtime, ButtonId(14)); // Hide the home field
+    runtime
+        .dispatch(Event::Resize {
+            width: 393,
+            height: 840,
+            density: 2.75,
+        })
+        .unwrap();
+    runtime.render().unwrap();
+    click(&mut runtime, ButtonId(13)); // Pop home (field hidden, list shrunk)
+
+    let restored = *scroll_snaps.lock().unwrap().last().expect("offset");
+    assert!(restored < scrolled, "restored offset clamped: {restored} < {scrolled}");
+    assert_eq!(runtime.focused_widget(), None, "removed destination: safe focus fallback");
+    let _ = field_key;
+}

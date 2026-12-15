@@ -17,11 +17,11 @@ use crate::widgets::{
     AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
     AnimatedTranslation, AnimationController, AnimationSpec, BuildContext, Button, Column,
     Container, Curve, Custom, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack,
-    OverlayView, Row, SwitchTransition, SwipeBackHandle, Text, Tween, Widget, WidgetKey,
-    bind_navigator_back, overlay_host_animated, reveal, sized_box, swipe_back_detector,
-    transition_pair,
+    Checkbox, OverlayView, RoutePreservation, Row, SizedBox, SwitchTransition, SwipeBackHandle,
+    Text, TextField, Tween, VerticalScroll, Widget, WidgetKey, bind_navigator_back,
+    overlay_host_animated, reveal, route_key, sized_box, swipe_back_detector, transition_pair,
 };
-use crate::{ButtonId, Color, CustomPaint, View};
+use crate::{ButtonId, Color, CustomPaint, ScrollId, View};
 
 const BARRIER_ID: ButtonId = ButtonId(1399);
 const DEMO_KEY: &str = "gallery-anim";
@@ -48,7 +48,9 @@ struct AnimDemoState {
     transition_cycle: u32,
     nav: Navigator<DemoScreen>,
     swipe: SwipeBackHandle,
+    preservation: RoutePreservation,
     swipe_target: Option<DemoScreen>,
+    swipe_target_entry: Option<u64>,
     swipe_last_view: std::sync::Arc<Mutex<Option<View>>>,
     overlays: OverlayStack<DemoOverlay>,
     manual: Mutex<Option<AnimationController>>,
@@ -67,7 +69,9 @@ impl AnimDemoState {
             transition_cycle: 0,
             nav: Navigator::new(DemoScreen::Root),
             swipe: SwipeBackHandle::new(),
+            preservation: RoutePreservation::new(4, vec![ScrollId(97)]),
             swipe_target: None,
+            swipe_target_entry: None,
             swipe_last_view: std::sync::Arc::new(Mutex::new(None)),
             overlays: OverlayStack::new(),
             manual: Mutex::new(None),
@@ -191,6 +195,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         nav_transition,
         nav_previous,
         swipe_target,
+        swipe_target_entry,
+        current_entry,
+        entry_ids,
+        preservation,
         swipe_handle,
         swipe_last_view,
         overlay_snapshot,
@@ -240,11 +248,17 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         if state.swipe.is_active() {
             if state.swipe_target.is_none() {
                 state.swipe_target = previous.clone();
+                state.swipe_target_entry = state.nav.entry_ids().iter().rev().nth(1).copied();
             }
         } else if !settling {
             state.swipe_target = None;
+            state.swipe_target_entry = None;
         }
         let swipe_target = state.swipe_target.clone();
+        let swipe_target_entry = state.swipe_target_entry;
+        let current_entry = state.nav.current_entry_id();
+        let entry_ids = state.nav.entry_ids().to_vec();
+        let preservation = state.preservation.clone();
         let swipe_handle = state.swipe.clone();
         let swipe_last_view = state.swipe_last_view.clone();
         let (_, nav_transition) = state.nav.transition_token();
@@ -272,11 +286,19 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             nav_transition,
             previous,
             swipe_target,
+            swipe_target_entry,
+            current_entry,
+            entry_ids,
+            preservation,
             swipe_handle,
             swipe_last_view,
             snapshot,
         )
     };
+
+    // Route-state preservation (M08.5): snapshot/restore
+    // around entry switches and retain offstage scopes.
+    preservation.prepare(ctx, current_entry, &entry_ids);
 
     // Bindings (1300..=1399 belong to this screen).
     let toggle = |ctx: &mut BuildContext, id: u64, f: fn(&mut AnimDemoState)| {
@@ -493,15 +515,64 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     // outgoing snapshot sliding toward the previous
     // screen without touching history; the pop lands in
     // the snapshot block above when the gesture commits.
-    let panel_for = |screen: DemoScreen| match screen {
+    let panel_for = |ctx: &mut BuildContext, screen: &DemoScreen, entry: u64| match screen {
         DemoScreen::Root => Container::new()
-            .child(wrapped_text(theme, "Pantalla Root"))
+            .child(
+                Column::new()
+                    .spacing(8)
+                    .child(wrapped_text(theme, "Pantalla Root (preserva campo, marca y scroll)"))
+                    .child(
+                        TextField::new(
+                            route_key(entry, &WidgetKey::new(DEMO_KEY, "root-field")),
+                            ButtonId(1320),
+                        )
+                        .placeholder("Escribe algo")
+                        .build(ctx),
+                    )
+                    .child(
+                        Checkbox::new(
+                            route_key(entry, &WidgetKey::new(DEMO_KEY, "root-check")),
+                            ButtonId(1321),
+                        )
+                        .label("Recordar marca")
+                        .build(ctx),
+                    )
+                    .child(
+                        SizedBox::new()
+                            .height(110)
+                            .child(
+                                VerticalScroll::new(ScrollId(97)).child(
+                                    Column::new().spacing(2).children(
+                                        (0..30).map(|i| {
+                                            Text::new(format!("Item {i}"))
+                                                .color(theme.colors.on_surface)
+                                                .build()
+                                        }),
+                                    ),
+                                ),
+                            ),
+                    )
+                    .build(),
+            )
             .background(theme.colors.primary_container)
             .rounded(12)
             .padding(16)
             .build(),
         DemoScreen::Detail => Container::new()
-            .child(wrapped_text(theme, "Pantalla Detail"))
+            .child(
+                Column::new()
+                    .spacing(8)
+                    .child(wrapped_text(theme, "Pantalla Detail"))
+                    .child(
+                        Checkbox::new(
+                            route_key(entry, &WidgetKey::new(DEMO_KEY, "detail-check")),
+                            ButtonId(1322),
+                        )
+                        .label("Marca de Detail")
+                        .build(ctx),
+                    )
+                    .build(),
+            )
             .background(theme.colors.secondary_container)
             .rounded(12)
             .padding(16)
@@ -513,7 +584,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .padding(16)
             .build(),
     };
-    let nav_panel = panel_for(nav_current.clone());
+    let nav_panel = panel_for(ctx, &nav_current, current_entry);
     let swipe_spec = AnimationSpec::new(Duration::from_millis(450), Curve::EaseInOut);
     let swipe_controller = ctx.animation(&WidgetKey::new(DEMO_KEY, "swipe-ctl"), swipe_spec);
     let _scrub_progress = ctx.observe(swipe_handle.progress_signal());
@@ -532,7 +603,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             swipe_spec,
             scrub_progress,
             outgoing_snapshot.expect("checked above"),
-            panel_for(swipe_target.clone().expect("checked above")),
+            panel_for(
+                ctx,
+                swipe_target.as_ref().expect("checked above"),
+                swipe_target_entry.unwrap_or(current_entry),
+            ),
         )
     } else {
         *swipe_last_view

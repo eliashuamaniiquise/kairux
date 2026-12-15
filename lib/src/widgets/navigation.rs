@@ -68,6 +68,12 @@ pub struct NavTransition<S> {
 
 pub struct Navigator<S, R = ()> {
     stack: Vec<S>,
+    /// Stable identity per stack entry (M08.5), aligned
+    /// with `stack`: two entries holding equal route
+    /// values still own distinct ids, so scoped state
+    /// never leaks between them.
+    entry_ids: Vec<u64>,
+    next_entry_id: u64,
     result: Mutex<Option<R>>,
     transition: Mutex<Option<NavTransition<S>>>,
     /// Monotonic operations counter backing
@@ -85,6 +91,8 @@ where
     fn clone(&self) -> Self {
         Self {
             stack: self.stack.clone(),
+            entry_ids: self.entry_ids.clone(),
+            next_entry_id: self.next_entry_id,
             result: Mutex::new(self.lock_result().clone()),
             transition: Mutex::new(self.lock_transition().clone()),
             transition_seq: Mutex::new(*self.lock_seq()),
@@ -97,6 +105,8 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
     pub fn new(root: S) -> Self {
         Self {
             stack: vec![root],
+            entry_ids: vec![0],
+            next_entry_id: 1,
             result: Mutex::new(None),
             transition: Mutex::new(None),
             transition_seq: Mutex::new(0),
@@ -185,11 +195,33 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
         self.stack.len() > 1
     }
 
-    /// Pushes a screen on top.
+    fn fresh_entry_id(&mut self) -> u64 {
+        let id = self.next_entry_id;
+        self.next_entry_id = self.next_entry_id.wrapping_add(1);
+        id
+    }
+
+    /// Pushes a screen on top with a fresh entry identity.
     pub fn push(&mut self, screen: S) {
         let from = self.current().clone();
         self.record(NavKind::Push, from, screen.clone());
         self.stack.push(screen);
+        let id = self.fresh_entry_id();
+        self.entry_ids.push(id);
+    }
+
+    /// Stable identity of the active entry.
+    pub fn current_entry_id(&self) -> u64 {
+        *self
+            .entry_ids
+            .last()
+            .expect("navigator stack is never empty (root cannot be popped)")
+    }
+
+    /// Stable identities of every entry, root first —
+    /// aligned with [`Navigator::history`].
+    pub fn entry_ids(&self) -> &[u64] {
+        &self.entry_ids
     }
 
     /// Replaces the active screen without changing depth.
@@ -199,8 +231,16 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
             if let Some(top) = self.stack.last_mut() {
                 *top = screen;
             }
+            // A replaced entry is a new identity: the old
+            // entry's preserved state is reclaimed.
+            let id = self.fresh_entry_id();
+            if let Some(slot) = self.entry_ids.last_mut() {
+                *slot = id;
+            }
         } else {
             self.stack.push(screen);
+            let id = self.fresh_entry_id();
+            self.entry_ids.push(id);
         }
     }
 
@@ -210,6 +250,7 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
     pub fn pop(&mut self) -> Option<S> {
         if self.can_pop() {
             let popped = self.stack.pop().expect("can_pop checked");
+            self.entry_ids.pop();
             self.record(NavKind::Pop, popped.clone(), self.current().clone());
             Some(popped)
         } else {
@@ -244,6 +285,7 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
             self.record(NavKind::Pop, from, self.stack[index].clone());
         }
         self.stack.truncate(index + 1);
+        self.entry_ids.truncate(index + 1);
         true
     }
 
@@ -256,6 +298,7 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
             self.record(NavKind::Pop, from, self.stack[0].clone());
         }
         self.stack.truncate(1);
+        self.entry_ids.truncate(1);
         popped
     }
 
@@ -502,4 +545,119 @@ pub fn swipe_back_detector(
             cancel_controller.reverse();
         })
         .child(child)
+}
+
+/// Scoped widget key for one navigation entry (M08.5):
+/// `base` under scope `"<base>#route/<entry>/"`, so two
+/// entries holding equal route values claim disjoint
+/// state, and the suffix `RoutePreservation` registers
+/// for retention matches exactly this entry.
+pub fn route_key(entry: u64, key: &WidgetKey) -> WidgetKey {
+    WidgetKey::new(
+        format!("{}#route/{entry}/", key.scope()),
+        key.name().to_string(),
+    )
+}
+
+#[derive(Default)]
+struct SavedRoute {
+    scroll: std::collections::HashMap<crate::ScrollId, usize>,
+    focus: Option<WidgetKey>,
+}
+
+struct PreservationInner {
+    last_entry: Option<u64>,
+    saved: std::collections::HashMap<u64, SavedRoute>,
+}
+
+/// Opt-in route-state preservation (M08.5): call
+/// [`RoutePreservation::prepare`] at the start of every
+/// build that renders the navigator's current route.
+/// Offstage entries keep their entry-scoped claims
+/// (see [`route_key`]) without being built — no hit
+/// areas, focus destinations, accessibility nodes,
+/// layout or draw work — while the active entry saves
+/// scroll/focus snapshots on switch-away and restores
+/// them (clamped by the frame, validated by the focus
+/// registry) on return. Retention is bounded: only the
+/// `max_preserved` most recent offstage entries retain
+/// their scoped state; older entries are reclaimed by
+/// the usual StateStore GC. When an offstage route
+/// receives a reactive update it simply stays stale
+/// until it becomes active again (no offstage rebuilds).
+#[derive(Clone)]
+pub struct RoutePreservation {
+    max_preserved: usize,
+    scroll_ids: Vec<crate::ScrollId>,
+    inner: std::sync::Arc<std::sync::Mutex<PreservationInner>>,
+}
+
+impl RoutePreservation {
+    pub fn new(max_preserved: usize, scroll_ids: Vec<crate::ScrollId>) -> Self {
+        Self {
+            max_preserved,
+            scroll_ids,
+            inner: std::sync::Arc::new(std::sync::Mutex::new(PreservationInner {
+                last_entry: None,
+                saved: std::collections::HashMap::new(),
+            })),
+        }
+    }
+
+    /// Per-build entry point: snapshots the outgoing
+    /// entry on switch, restores the incoming one, prunes
+    /// snapshots of removed entries, and registers
+    /// retention suffixes for preserved offstage entries.
+    /// Returns the current entry id (for `route_key`).
+    pub fn prepare(
+        &self,
+        ctx: &mut BuildContext,
+        current_entry: u64,
+        entry_ids: &[u64],
+    ) -> u64 {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.last_entry != Some(current_entry) {
+            if let Some(previous) = inner.last_entry {
+                let mut saved = SavedRoute {
+                    focus: ctx.focused_widget().cloned(),
+                    ..SavedRoute::default()
+                };
+                for id in &self.scroll_ids {
+                    saved.scroll.insert(*id, ctx.scroll_offset(*id));
+                }
+                inner.saved.insert(previous, saved);
+            }
+            if let Some(saved) = inner.saved.get(&current_entry) {
+                for (id, offset) in &saved.scroll {
+                    let delta = *offset as i64 - ctx.scroll_offset(*id) as i64;
+                    if delta != 0 {
+                        ctx.queue_scroll_adjustment(*id, (0.0, delta as f32));
+                    }
+                }
+                if let Some(focus) = &saved.focus {
+                    ctx.request_focus(focus);
+                }
+            }
+            inner.last_entry = Some(current_entry);
+        }
+        // Reclaim snapshots of entries that left history.
+        inner.saved.retain(|id, _| entry_ids.contains(id));
+        // Bound: keep snapshots of the current entry plus
+        // the most recent `max_preserved` offstage entries.
+        let offstage: Vec<u64> = entry_ids.iter().copied().filter(|id| *id != current_entry).collect();
+        let keep_from = offstage.len().saturating_sub(self.max_preserved);
+        let kept: std::collections::HashSet<u64> = offstage[keep_from..]
+            .iter()
+            .copied()
+            .chain(std::iter::once(current_entry))
+            .collect();
+        inner.saved.retain(|id, _| kept.contains(id));
+        for id in &offstage[keep_from..] {
+            ctx.retain_scope_suffix(&format!("#route/{id}/"));
+        }
+        current_entry
+    }
 }

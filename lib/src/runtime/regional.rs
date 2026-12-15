@@ -536,7 +536,12 @@ impl<A: Application> Runtime<A> {
         for set in outcome.claimed_by_owner.values() {
             new_claims.extend(set.iter().cloned());
         }
-        store.retain_present(&new_claims);
+        for suffix in &outcome.retention_scope_suffixes {
+            if !self.route_retention_suffixes.contains(suffix) {
+                self.route_retention_suffixes.push(suffix.clone());
+            }
+        }
+        store.retain_present(&new_claims, &self.route_retention_suffixes);
         for (scroll_id, delta) in &outcome.scroll_adjustments {
             let current = self.frame.scroll_state(*scroll_id).position;
             self.frame.set_scroll_position(
