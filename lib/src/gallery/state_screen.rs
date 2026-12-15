@@ -25,25 +25,25 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .stretch()
         .child(section(
             theme,
-            "Contadores locales",
-            "Cada contador es un CounterWidget con WidgetKey propia: el estado sigue a la clave, no a la posición.",
+            "Local counters",
+            "Each counter is a CounterWidget with its own WidgetKey: state follows the key, not the position.",
             counters,
         ))
         .child(section(
             theme,
-            "Controles de identidad",
-            "Reordenar invierte el orden sin intercambiar contadores; eliminar libera el estado; restaurar lo reinicializa.",
+            "Identity controls",
+            "Reordering reverses the order without swapping counters; removing frees state; restoring reinitializes it.",
             Row::new()
                 .spacing(8)
-                .child(Button::new("Reordenar").id(ButtonId(71)))
-                .child(Button::new("Eliminar c").id(ButtonId(72)))
-                .child(Button::new("Restaurar c").id(ButtonId(73))),
+                .child(Button::new("Reorder").id(ButtonId(71)))
+                .child(Button::new("Remove c").id(ButtonId(72)))
+                .child(Button::new("Restore c").id(ButtonId(73))),
         ))
         .child(section(
             theme,
-            "Diagnóstico de estado",
-            "Estados retenidos ahora mismo en el almacén del Runtime (sale de esta construcción).",
-            Text::new(format!("Estados locales retenidos tras esta construcción: {retained}"))
+            "State diagnostics",
+            "States currently retained in the Runtime store (from this build).",
+            Text::new(format!("Local states retained after this build: {retained}"))
                 .color(theme.colors.on_surface)
                 .wrap(crate::TextWrap::Word),
         ))

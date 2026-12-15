@@ -1,8 +1,8 @@
-//! Fase 8.4: componentes básicos reutilizables.
+//! Phase 8.4: reusable basic components.
 //!
-//! Cada componente se verifica contra su composición funcional
-//! equivalente cuando existe, con píxeles y geometría reales a
-//! densidades 1, 2 y 2.75.
+//! Each component is checked against its equivalent functional
+//! composition when one exists, with real pixels and geometry at
+//! densities 1, 2, and 2.75.
 
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
@@ -71,10 +71,10 @@ fn card_matches_functional_composition() {
         assert_eq!(
             render(&functional, 60, 50, density).pixels(),
             render(&declarative, 60, 50, density).pixels(),
-            "densidad {density}"
+            "density {density}"
         );
     }
-    // Sin fondo por defecto: transparente (ningún píxel RED).
+    // No default background: transparent (no RED pixel).
     let plain = Card::new().child(Text::new("X").color(INK)).build();
     assert_eq!(intrinsic(&plain), intrinsic(&container(text("X", INK))));
 }
@@ -87,8 +87,8 @@ fn card_constraints_clamp_size() {
         .background(RED)
         .build();
     let (w, h) = intrinsic(&card);
-    assert!(w <= 30, "ancho clampeado: {w}");
-    assert!(h <= 12, "alto clampeado: {h}");
+    assert!(w <= 30, "clamped width: {w}");
+    assert!(h <= 12, "clamped height: {h}");
 }
 
 #[test]
@@ -102,14 +102,14 @@ fn appbar_trailing_glues_right_and_height_applies() {
         .build();
     let bar = Column::new().stretch().child(bar).build();
     let frame = render(&bar, 120, 70, 1.0);
-    // Fondo de la barra presente; badge a la derecha.
+    // Bar background present; badge at the right.
     assert!(pixel(&frame, 120, 2, 2) == BLUE || first_pixel(&frame, 120, 70, BLUE).is_some());
     let badge_at = first_pixel(&frame, 120, 70, RED).expect("badge visible");
     assert!(
         badge_at.0 >= 100,
-        "trailing pegado a la derecha: {badge_at:?}"
+        "trailing glued to the right: {badge_at:?}"
     );
-    // Título a la izquierda (hay tinta clara en la zona izquierda).
+    // Title at the left (light ink in the left zone).
     let title_ink = (0..60).any(|x| (0..70).any(|y| pixel(&frame, 120, x, y) == INK));
     assert!(title_ink);
 }
@@ -121,23 +121,26 @@ fn appbar_without_title_spacer_separates_extremes() {
         .trailing(Badge::count(1).background(RED))
         .background(BLUE)
         .build();
-    // En un padre con ancho definido (root 120) el trailing va a la derecha.
+    // In a parent with defined width (root 120) trailing goes right.
     let frame = render(&bar, 120, 30, 1.0);
-    let at = first_pixel(&frame, 120, 30, RED).expect("badge visible sin título");
-    assert!(at.0 > 90, "sin título el Spacer separa extremos: {at:?}");
+    let at = first_pixel(&frame, 120, 30, RED).expect("badge visible without title");
+    assert!(
+        at.0 > 90,
+        "without a title the Spacer separates the extremes: {at:?}"
+    );
 }
 
 #[test]
 fn list_tile_slots_optional_and_id_clicks() {
-    // Solo título.
+    // Title only.
     let only_title = ListTile::new().title(Text::new("Solo").color(INK)).build();
     assert!(intrinsic(&only_title).0 > 0);
 
-    // Sin slots: no pánico, solo padding.
+    // No slots: no panic, padding only.
     let empty = ListTile::new().build();
-    assert_eq!(intrinsic(&empty), (16, 16), "padding por defecto 8+8");
+    assert_eq!(intrinsic(&empty), (16, 16), "default padding 8+8");
 
-    // Con leading + subtitle + trailing.
+    // With leading + subtitle + trailing.
     let full = ListTile::new()
         .leading(Avatar::new("AB").size(20).background(RED))
         .title(Text::new("Titulo").color(INK))
@@ -147,7 +150,7 @@ fn list_tile_slots_optional_and_id_clicks() {
         .build();
     assert!(first_pixel(&render(&full, 160, 60, 1.0), 160, 60, GREEN).is_some());
 
-    // Id opcional: toda la fila clicable con el sistema existente.
+    // Optional id: whole row clickable via the existing system.
     let clickable = Column::new()
         .stretch()
         .child(
@@ -158,7 +161,7 @@ fn list_tile_slots_optional_and_id_clicks() {
         )
         .build();
     let mut frame = render(&clickable, 80, 40, 1.0);
-    let (x, y) = first_pixel(&frame, 80, 40, RED).expect("fondo de la fila visible");
+    let (x, y) = first_pixel(&frame, 80, 40, RED).expect("row background visible");
     frame.pointer_down(x, y);
     assert_eq!(frame.pointer_up(x, y), Some(ButtonId(5)));
 }
@@ -194,7 +197,7 @@ fn list_tile_matches_functional_at_densities() {
         let different = a.iter().zip(&b).filter(|(x, y)| x != y).count();
         assert_eq!(
             different, 0,
-            "densidad {density}: {different} píxeles distintos"
+            "density {density}: {different} different pixels"
         );
     }
     let _ = container;
@@ -218,12 +221,12 @@ fn divider_horizontal_and_vertical() {
         .child(Text::new("B").color(INK))
         .build();
     let frame = render(&horizontal, 40, 60, 1.0);
-    let (x, y) = first_pixel(&frame, 40, 60, RED).expect("línea horizontal visible");
-    assert_eq!(x, 0, "la línea abarca todo el ancho asignado");
+    let (x, y) = first_pixel(&frame, 40, 60, RED).expect("horizontal line visible");
+    assert_eq!(x, 0, "the line spans the full assigned width");
     let rows: Vec<usize> = (0..60)
         .filter(|&row_y| (0..40).any(|col_x| pixel(&frame, 40, col_x, row_y) == RED))
         .collect();
-    assert_eq!(rows.len(), 2, "grosor 2 en píxeles lógicos: {rows:?}");
+    assert_eq!(rows.len(), 2, "thickness 2 in logical pixels: {rows:?}");
     let _ = y;
 
     let vertical = Row::new()
@@ -236,20 +239,20 @@ fn divider_horizontal_and_vertical() {
     let cols: Vec<usize> = (0..60)
         .filter(|&col_x| (0..40).any(|row_y| pixel(&frame, 60, col_x, row_y) == RED))
         .collect();
-    assert_eq!(cols.len(), 3, "grosor vertical 3: {cols:?}");
+    assert_eq!(cols.len(), 3, "vertical thickness 3: {cols:?}");
 
-    // Margen: la línea se interioriza.
+    // Margin: the line is inset.
     let with_margin = Column::new()
         .stretch()
         .child(Divider::new().color(RED).margin(4))
         .build();
     let frame = render(&with_margin, 40, 20, 1.0);
-    let (mx, _my) = first_pixel(&frame, 40, 20, RED).expect("línea con margen visible");
+    let (mx, _my) = first_pixel(&frame, 40, 20, RED).expect("line with margin visible");
     assert_eq!(mx, 4);
 }
 
 fn filled_width(frame: &Frame, width: usize, height: usize, color: Color) -> usize {
-    // Primera fila que contenga el color de progreso:anchura del tramo.
+    // First row containing the progress color: width of the filled span.
     for y in 0..height {
         let mut min_x = None;
         let mut max_x = 0usize;
@@ -298,11 +301,11 @@ fn progress_values_and_normalization() {
         let tolerance = 2usize;
         assert!(
             filled.abs_diff(expected_pct) <= tolerance,
-            "valor {value}: relleno {filled} ≈ {expected_pct}"
+            "value {value}: filled {filled} ≈ {expected_pct}"
         );
     }
 
-    // NaN se comporta como 0 (sin relleno, pista visible).
+    // NaN behaves as 0 (no fill, track visible).
     let nan_scene = Column::new()
         .stretch()
         .child(
@@ -322,7 +325,7 @@ fn chip_and_badge_defaults_and_custom_content() {
     let frame = render(&chip, 80, 30, 1.0);
     assert!(
         first_pixel(&frame, 80, 30, Color(224, 224, 228)).is_some(),
-        "fondo por defecto del chip"
+        "chip default background"
     );
 
     let custom = Chip::new("ignorada")
@@ -336,7 +339,7 @@ fn chip_and_badge_defaults_and_custom_content() {
     let frame = render(&badge, 60, 30, 1.0);
     assert!(
         first_pixel(&frame, 60, 30, RED).is_some(),
-        "badge rojo por defecto"
+        "default red badge"
     );
 }
 
@@ -345,8 +348,8 @@ fn avatar_default_size_circle_and_custom_child() {
     let avatar = Avatar::new("AB").background(RED).build();
     assert_eq!(intrinsic(&avatar), (40, 40));
     let frame = render(&avatar, 40, 40, 1.0);
-    assert_eq!(pixel(&frame, 40, 0, 0), CLEAR, "esquina fuera del círculo");
-    assert_eq!(pixel(&frame, 40, 20, 2), RED, "borde superior interior");
+    assert_eq!(pixel(&frame, 40, 0, 0), CLEAR, "corner outside the circle");
+    assert_eq!(pixel(&frame, 40, 20, 2), RED, "inner top edge");
 
     let small = Avatar::new("Z").size(16).background(BLUE).build();
     assert_eq!(intrinsic(&small), (16, 16));
@@ -403,7 +406,7 @@ fn material_conveniences_match_builders_with_theme_colors() {
     );
 }
 
-// --- Galería integrada con Runtime ---
+// --- Gallery integrated with Runtime ---
 
 struct GalleryApp {
     tile_clicks: u32,
@@ -446,7 +449,7 @@ fn click_in_gallery(runtime: &mut Runtime<GalleryApp>, id: ButtonId) {
             }
         }
     }
-    panic!("botón {id:?} no encontrado en la galería");
+    panic!("button {id:?} not found in the gallery");
 }
 
 #[test]
@@ -455,11 +458,7 @@ fn gallery_counters_tile_and_scroll_work_together() {
         .parse()
         .unwrap();
     let mut runtime = Runtime::new(config, GalleryApp { tile_clicks: 0 }).unwrap();
-    assert_eq!(
-        runtime.local_state_len(),
-        3,
-        "tres contadores de la galería"
-    );
+    assert_eq!(runtime.local_state_len(), 3, "three gallery counters");
 
     click_in_gallery(&mut runtime, GALLERY_COUNTER_IDS[0]);
     click_in_gallery(&mut runtime, GALLERY_COUNTER_IDS[0]);
@@ -490,11 +489,11 @@ fn gallery_renders_at_fractional_densities() {
         let frame = render(&gallery, 200, 400, density);
         assert!(
             frame.pixels().contains(&theme.colors.primary),
-            "progreso primario visible a densidad {density}"
+            "primary progress visible at density {density}"
         );
         assert!(
             frame.pixels().contains(&INK),
-            "texto visible a densidad {density}"
+            "text visible at density {density}"
         );
     }
     let _ = (row([]), column([]), Spacer::new());

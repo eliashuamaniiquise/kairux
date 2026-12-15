@@ -37,7 +37,7 @@ pub(super) fn build(
             Card::new()
                 .themed(ctx.theme())
                 .child(
-                    Button::new("Botón con tema derivado")
+                    Button::new("Button with derived theme")
                         .id(ButtonId(737))
                         .variant_with_theme(ctx.theme(), ComponentVariant::Primary),
                 )
@@ -50,8 +50,8 @@ pub(super) fn build(
         .stretch()
         .child(section(
             theme,
-            "Variantes",
-            "Primary, Secondary, Ghost y Danger resueltos desde los roles y tokens del tema.",
+            "Variants",
+            "Primary, Secondary, Ghost, and Danger resolved from theme roles and tokens.",
             Column::new()
                 .spacing(8)
                 .child(variant_button(theme, 700, "Primary", ComponentVariant::Primary))
@@ -61,30 +61,30 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
-            "Estados visuales",
-            "Seleccionado, enfocado, presionado, hover (simulado) y deshabilitado: el deshabilitado no responde.",
+            "Visual states",
+            "Selected, focused, pressed, hover (simulated), and disabled: disabled does not respond.",
             Column::new()
                 .spacing(8)
                 .child(
-                    Button::new("Seleccionado")
+                    Button::new("Selected")
                         .id(ButtonId(710))
                         .variant_with_theme(theme, ComponentVariant::Secondary)
                         .state(ControlState::new().selected(true)),
                 )
                 .child(
-                    Button::new("Enfocado")
+                    Button::new("Focused")
                         .id(ButtonId(711))
                         .variant_with_theme(theme, ComponentVariant::Primary)
                         .state(ControlState::new().focused(true)),
                 )
                 .child(
-                    Button::new("Presionado / Hover")
+                    Button::new("Pressed / Hover")
                         .id(ButtonId(712))
                         .variant_with_theme(theme, ComponentVariant::Primary)
                         .state(ControlState::new().pressed(true).hovered(true)),
                 )
                 .child(
-                    Button::new("Deshabilitado")
+                    Button::new("Disabled")
                         .id(ButtonId(713))
                         .variant_with_theme(theme, ComponentVariant::Primary)
                         .enabled(false),
@@ -92,9 +92,9 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
-            "Precedencia",
-            "Estilo de componente (naranja, radio 2) por debajo de la variante; los modificadores directos ganan (verde azulado, padding 20).",
-            Button::new("Explícito gana")
+            "Precedence",
+            "Component style (orange, radius 2) below the variant; direct modifiers win (teal, padding 20).",
+            Button::new("Explicit wins")
                 .id(ButtonId(720))
                 .variant_with_theme(theme, ComponentVariant::Primary)
                 .control_style(
@@ -107,12 +107,12 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
-            "Templates de botón",
-            "Mismo comportamiento, estructura distinta: apilado con avatar y badge, y una closure personalizada.",
+            "Button templates",
+            "Same behavior, different structure: stacked with avatar and badge, plus a custom closure.",
             Column::new()
                 .spacing(8)
                 .child(
-                    Button::new("Apilado")
+                    Button::new("Stacked")
                         .id(ButtonId(730))
                         .variant_with_theme(theme, ComponentVariant::Secondary)
                         .leading(Avatar::new("A").size(28))
@@ -120,7 +120,7 @@ pub(super) fn build(
                         .template(StackedButtonTemplate),
                 )
                 .child(
-                    Button::new("Closure personalizada")
+                    Button::new("Custom closure")
                         .id(ButtonId(731))
                         .variant_with_theme(theme, ComponentVariant::Ghost)
                         .trailing(Text::new("»").color(theme.colors.primary))
@@ -144,14 +144,14 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
-            "Templates de tarjeta y lista",
-            "La tarjeta añade una barra lateral; la fila mueve el trailing bajo el subtítulo. El clic se conserva.",
+            "Card and list templates",
+            "The card adds a side bar; the row moves trailing below the subtitle. Click still works.",
             Column::new()
                 .spacing(8)
                 .child(
                     Card::new()
                         .themed(theme)
-                        .child(Text::new("Tarjeta con template").color(theme.colors.on_surface))
+                        .child(Text::new("Card with template").color(theme.colors.on_surface))
                         .template(|child: View, _style: &ResolvedStyle| {
                             Row::new()
                                 .spacing(8)
@@ -165,8 +165,8 @@ pub(super) fn build(
                         .id(ButtonId(733))
                         .themed(theme)
                         .leading(Avatar::new("L").size(32))
-                        .title(Text::new("Fila con template").color(theme.colors.on_surface))
-                        .subtitle(Text::new("El trailing baja bajo el subtítulo").color(theme.colors.on_surface_variant))
+                        .title(Text::new("Row with template").color(theme.colors.on_surface))
+                        .subtitle(Text::new("Trailing moves below the subtitle").color(theme.colors.on_surface_variant))
                         .trailing(Badge::count(7))
                         .template(|parts: ListTileParts, _style: &ResolvedStyle| {
                             let mut column = Column::new().spacing(4);
@@ -189,13 +189,13 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
-            "Checkbox, Switch y TextField con tema",
-            "Con .themed() leen el tema del contexto; el template del checkbox pone la etiqueta debajo.",
+            "Themed Checkbox, Switch, and TextField",
+            "With .themed() they read the context theme; the checkbox template puts the label below.",
             Column::new()
                 .spacing(10)
                 .child(
                     Checkbox::new(WidgetKey::new("gallery-styles", "check"), ButtonId(734))
-                        .label("Acepto los términos")
+                        .label("I accept the terms")
                         .themed()
                         .template(|parts: ToggleParts, _style: &ResolvedStyle| {
                             let mut column = Column::new()
@@ -211,18 +211,18 @@ pub(super) fn build(
                 )
                 .child(
                     Switch::new(WidgetKey::new("gallery-styles", "switch"), ButtonId(735))
-                        .label("Tema del contexto")
+                        .label("Context theme")
                         .initial(true)
                         .themed()
                         .build(ctx),
                 )
                 .child(
                     TextField::new(WidgetKey::new("gallery-styles", "field"), ButtonId(736))
-                        .initial("Hola")
-                        .placeholder("Escribe aquí")
-                        .label(Text::new("Nombre").color(theme.colors.on_surface))
+                        .initial("Hello")
+                        .placeholder("Type here")
+                        .label(Text::new("Name").color(theme.colors.on_surface))
                         .helper(
-                            Text::new("El foco y el IME siguen llegando al campo")
+                            Text::new("Focus and IME still reach the field")
                                 .style(theme.typography.supporting)
                                 .color(theme.colors.on_surface_variant),
                         )
@@ -234,8 +234,8 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
-            "Contexto de tema y dimensiones mínimas",
-            "Un subárbol derivado no muta el tema padre; la tarjeta fija un mínimo de 220×64.",
+            "Theme context and minimum sizes",
+            "A derived subtree does not mutate the parent theme; the card sets a 220×64 minimum.",
             Column::new()
                 .spacing(8)
                 .child(derived_demo)
@@ -243,7 +243,7 @@ pub(super) fn build(
                     Card::new()
                         .themed(theme)
                         .control_style(ComponentStyle::new().min_width(220).min_height(64))
-                        .child(Text::new("Mínimo 220×64").color(theme.colors.on_surface)),
+                        .child(Text::new("Minimum 220×64").color(theme.colors.on_surface)),
                 ),
         ))
         .build()

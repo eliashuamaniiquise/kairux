@@ -18,7 +18,7 @@ fn button_for(name: &str) -> ButtonId {
 pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let ink = theme.colors.on_surface;
 
-    // Destinos principales (orden vivo en app.focus_order).
+    // Main destinations (live order in app.focus_order).
     let mut boxes = Column::new().spacing(8);
     for key in &app.focus_order {
         boxes = boxes.child(
@@ -28,8 +28,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child(
                     Row::new()
                         .spacing(8)
-                        .child(Text::new(format!("Destino {}", key.name())).color(ink))
-                        .child(Button::new("Tocar").id(button_for(key.name()))),
+                        .child(Text::new(format!("Destination {}", key.name())).color(ink))
+                        .child(Button::new("Tap").id(button_for(key.name()))),
                 )
                 .build(ctx),
         );
@@ -37,7 +37,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     let disabled = Focusable::new(WidgetKey::new("focus", "off"))
         .enabled(false)
         .padding(10)
-        .child(Text::new("Deshabilitado").color(theme.colors.on_surface_variant))
+        .child(Text::new("Disabled").color(theme.colors.on_surface_variant))
         .build(ctx);
 
     let virtual_rows = VirtualList::new(WidgetKey::new("gallery-focus", "list"), ScrollId(80))
@@ -55,8 +55,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .child(
                 Row::new()
                     .spacing(8)
-                    .child(Text::new(format!("Fila {index}")).color(ink))
-                    .child(Button::new("Tocar").id(ButtonId(700_000 + index as u64))),
+                    .child(Text::new(format!("Row {index}")).color(ink))
+                    .child(Button::new("Tap").id(ButtonId(700_000 + index as u64))),
             )
             .build(ctx)
         })
@@ -64,7 +64,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
 
     let focused_text = match ctx.focused_widget() {
         Some(key) => format!("{}:{}", key.scope(), key.name()),
-        None => "ninguno".to_string(),
+        None => "none".to_string(),
     };
     let destinations = ctx.focus_destination_count();
     let (window_focused, last, _lifecycle, _invalidation) = {
@@ -83,14 +83,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
 
     let field_a_key = WidgetKey::new("focus", "field-a");
     let field_a = TextField::new(field_a_key.clone(), ButtonId(901))
-        .initial("Hola, Kairux")
-        .placeholder("Escribe aquí")
+        .initial("Hello, Kairux")
+        .placeholder("Type here")
         .build(ctx);
     ctx.bind_button(
         ButtonId(911),
         field_a_key.clone(),
         |s: &mut TextFieldState| {
-            s.note_action("insertar á (botón)");
+            s.note_action("insert á (button)");
             s.controller_mut().insert_text("á")
         },
     );
@@ -98,7 +98,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ButtonId(912),
         field_a_key.clone(),
         |s: &mut TextFieldState| {
-            s.note_action("borrar atrás (botón)");
+            s.note_action("delete backward (button)");
             s.controller_mut().delete_backward()
         },
     );
@@ -106,14 +106,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ButtonId(913),
         field_a_key.clone(),
         |s: &mut TextFieldState| {
-            s.note_action("seleccionar todo (botón)");
+            s.note_action("select all (button)");
             s.controller_mut().select_all()
         },
     );
-    // Diagnóstico en vivo del campo A (valores del estado real,
-    // leídos tras construirlo en esta misma pasada).
+    // Live diagnostics for field A (real state values,
+    // read right after building it in this same pass).
     let (field_a_diag, ime_diag) = {
-        // peek_state: el campo ya reclamó su estado al construirse.
+        // peek_state: the field already claimed its state when built.
         let s = ctx.peek_state::<TextFieldState>(&field_a_key);
         let (text, ime) = match s {
             Some(s) => {
@@ -126,12 +126,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         r.end,
                         c.composing_text().unwrap_or("")
                     ),
-                    None => "ninguna".to_string(),
+                    None => "none".to_string(),
                 };
                 let sel_utf16 = c.selection_utf16();
                 (
                     format!(
-                        "Cursor UTF-8: {} · Selección: {}..{} · UTF-16: {}..{} · Escalares: {} · Último: {}",
+                        "UTF-8 cursor: {} · Selection: {}..{} · UTF-16: {}..{} · Scalars: {} · Last: {}",
                         c.cursor(),
                         c.selection().start(),
                         c.selection().end(),
@@ -140,10 +140,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         crate::editing::scalar_count(c.text()),
                         s.last_action().unwrap_or("—")
                     ),
-                    format!("Composición: {} · len_utf16: {}", comp_text, c.len_utf16()),
+                    format!("Composition: {} · len_utf16: {}", comp_text, c.len_utf16()),
                 )
             }
-            None => ("Cursor UTF-8: —".to_string(), "Composición: —".to_string()),
+            None => ("UTF-8 cursor: —".to_string(), "Composition: —".to_string()),
         };
         (
             Text::new(text)
@@ -155,10 +155,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         )
     };
     #[cfg(target_os = "linux")]
-    let keyboard_support = "Teclado físico: X11/XIM activo en esta sesión Linux";
+    let keyboard_support = "Physical keyboard: X11/XIM active in this Linux session";
     #[cfg(not(target_os = "linux"))]
-    let keyboard_support =
-        "Teclado físico: sin entrada nativa en esta plataforma (usa los botones)";
+    let keyboard_support = "Physical keyboard: no native input on this platform (use the buttons)";
     let keyboard_support = Text::new(keyboard_support)
         .color(theme.colors.on_surface_variant)
         .wrap(crate::TextWrap::Word);
@@ -168,53 +167,53 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .stretch()
         .child(section(
             theme,
-            "Tres destinos enfocables",
-            "Toca el botón de un destino para darle el foco (borde/fondo). Reordenar no transfiere el foco: sigue a la clave.",
+            "Three focusable destinations",
+            "Tap a destination's button to focus it (border/background). Reordering does not transfer focus: it follows the key.",
             Column::new().spacing(8).child(boxes).child(disabled),
         ))
         .child(section(
             theme,
-            "Controles de foco",
-            "Siguiente/Anterior recorren en orden de registro sin circular; Limpiar libera.",
+            "Focus controls",
+            "Next/Previous traverse in registration order without wrapping; Clear releases.",
             responsive_row(
                 ctx,
                 vec![
-                    Button::new("Siguiente").id(ButtonId(401)).build(),
-                    Button::new("Anterior").id(ButtonId(402)).build(),
-                    Button::new("Limpiar").id(ButtonId(403)).build(),
+                    Button::new("Next").id(ButtonId(401)).build(),
+                    Button::new("Previous").id(ButtonId(402)).build(),
+                    Button::new("Clear").id(ButtonId(403)).build(),
                 ],
             ),
         ))
         .child(section(
             theme,
-            "Reordenar, eliminar y restaurar",
-            "Eliminar A con el foco en A lo libera (sin transferir). Restaurar lo reinicializa sin foco.",
+            "Reorder, remove, and restore",
+            "Removing A while A has focus releases it (no transfer). Restoring reinitializes it unfocused.",
             responsive_row(
                 ctx,
                 vec![
-                    Button::new("Reordenar").id(ButtonId(404)).build(),
-                    Button::new("Eliminar A").id(ButtonId(405)).build(),
-                    Button::new("Restaurar A").id(ButtonId(406)).build(),
+                    Button::new("Reorder").id(ButtonId(404)).build(),
+                    Button::new("Remove A").id(ButtonId(405)).build(),
+                    Button::new("Restore A").id(ButtonId(406)).build(),
                 ],
             ),
         ))
         .child(section(
             theme,
-            "Foco dentro de VirtualList",
-            "Enfoca una fila, desplázala fuera de la ventana construida: el foco lógico se libera al reconstruir.",
+            "Focus inside VirtualList",
+            "Focus a row, scroll it out of the built window: logical focus is released on rebuild.",
             virtual_rows,
         ))
         .child(section(
             theme,
             "Text Editing Controller",
-            "Dos editores independientes con estado local; los botones son una entrada (el teclado físico escribe en los TextField de abajo).",
+            "Two independent editors with local state; the buttons are one input (the physical keyboard writes to the TextFields below).",
             Column::new()
                 .spacing(12)
                 .child(
                     Focusable::new(WidgetKey::new("focus", "editor-a"))
                         .button_id(ButtonId(801))
                         .padding(8)
-                        .child(editor_demo(theme, ctx, WidgetKey::new("editors", "a"), 801, "Hola"))
+                        .child(editor_demo(theme, ctx, WidgetKey::new("editors", "a"), 801, "Hello"))
                         .build(ctx),
                 )
                 .child(editor_demo(theme, ctx, WidgetKey::new("editors", "b"), 821, "Ábaco")),
@@ -222,7 +221,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .child(section(
             theme,
             "TextField",
-            "Campo real: toca para enfocar y posicionar el cursor; en Linux escribe con el teclado (Tab/Shift+Tab recorren, Escape libera el foco). Los botones validan el controlador sin teclado.",
+            "Real field: tap to focus and place the cursor; on Linux type with the keyboard (Tab/Shift+Tab traverse, Escape releases focus). The buttons exercise the controller without a keyboard.",
             Column::new()
                 .spacing(8)
                 .child(
@@ -233,13 +232,13 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                             Row::new()
                                 .spacing(8)
                                 .child(
-                                    Button::new("Insertar á").id(ButtonId(911)),
+                                    Button::new("Insert á").id(ButtonId(911)),
                                 )
                                 .child(
-                                    Button::new("Borrar atrás").id(ButtonId(912)),
+                                    Button::new("Delete backward").id(ButtonId(912)),
                                 )
                                 .child(
-                                    Button::new("Seleccionar todo").id(ButtonId(913)),
+                                    Button::new("Select all").id(ButtonId(913)),
                                 ),
                         )
                         .child(field_a_diag)
@@ -248,24 +247,24 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 )
                 .child(
                     TextField::new(WidgetKey::new("focus", "field-b"), ButtonId(902))
-                        .placeholder("Campo vacío con placeholder")
+                        .placeholder("Empty field with placeholder")
                         .build(ctx),
                 )
                 .child(
                     TextField::new(WidgetKey::new("focus", "field-accents"), ButtonId(906))
                         .initial("Canción: áéíóú ñ")
-                        .placeholder("Escribe con acentos")
+                        .placeholder("Type with accents")
                         .build(ctx),
                 )
                 .child(
                     TextField::new(WidgetKey::new("focus", "field-off"), ButtonId(903))
-                        .initial("Deshabilitado")
+                        .initial("Disabled")
                         .enabled(false)
                         .build(ctx),
                 )
                 .child(
                     TextField::new(WidgetKey::new("focus", "field-ro"), ButtonId(904))
-                        .initial("Solo lectura")
+                        .initial("Read-only")
                         .readonly(true)
                         .build(ctx),
                 )
@@ -277,15 +276,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                                 WidgetKey::new("focus", "field-long"),
                                 ButtonId(905),
                             )
-                            .initial("Un texto largo que debe desplazarse horizontalmente al editarlo")
+                            .initial("A long text that must scroll horizontally when edited")
                             .build(ctx),
                         ),
                 ),
         ))
         .child(section(
             theme,
-            "TextField en VirtualList",
-            "Cada fila visible es un campo editable con identidad propia.",
+            "TextField in VirtualList",
+            "Each visible row is an editable field with its own identity.",
             VirtualList::new(WidgetKey::new("gallery-focus", "fields"), ScrollId(81))
                 .item_count(20)
                 .item_height(40)
@@ -296,23 +295,23 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         WidgetKey::new("gallery-focus-fields", format!("item-{index}")),
                         ButtonId(950 + index as u64),
                     )
-                    .initial(format!("Fila {index}"))
+                    .initial(format!("Row {index}"))
                     .build(ctx)
                 })
                 .build(ctx),
         ))
         .child(section(
             theme,
-            "Diagnóstico de foco",
-            "Valores reales del Focus Manager en esta construcción.",
+            "Focus diagnostics",
+            "Real Focus Manager values from this build.",
             Column::new()
                 .spacing(4)
-                .child(Text::new(format!("Enfocado: {focused_text}")).color(ink))
-                .child(Text::new(format!("Destinos registrados: {destinations}")).color(ink))
-                .child(Text::new(format!("Última transición: {last}")).color(ink))
+                .child(Text::new(format!("Focused: {focused_text}")).color(ink))
+                .child(Text::new(format!("Registered destinations: {destinations}")).color(ink))
+                .child(Text::new(format!("Last transition: {last}")).color(ink))
                 .child(Text::new(format!(
-                    "Foco de ventana: {}",
-                    if window_focused { "sí" } else { "no" }
+                    "Window focus: {}",
+                    if window_focused { "yes" } else { "no" }
                 )).color(ink)),
         ))
         .build()
@@ -331,12 +330,12 @@ fn editor_demo(
             TextEditingController::with_text(initial.to_string())
         });
         let shown = if c.is_empty() {
-            "(vacío)".to_string()
+            "(empty)".to_string()
         } else {
             c.text().to_string()
         };
         let stats = format!(
-            "bytes={} escalares={} utf16={} cursor={} sel={}..{}",
+            "bytes={} scalars={} utf16={} cursor={} sel={}..{}",
             c.len_bytes(),
             scalar_count(c.text()),
             utf16_len(c.text()),
@@ -373,22 +372,22 @@ fn editor_demo(
         .child(responsive_row(
             ctx,
             vec![
-                Button::new("Insertar ñ").id(id(0)).build(),
-                Button::new("Insertar á").id(id(1)).build(),
+                Button::new("Insert ñ").id(id(0)).build(),
+                Button::new("Insert á").id(id(1)).build(),
                 Button::new("<").id(id(2)).build(),
                 Button::new(">").id(id(3)).build(),
-                Button::new("Inicio").id(id(4)).build(),
-                Button::new("Fin").id(id(5)).build(),
+                Button::new("Start").id(id(4)).build(),
+                Button::new("End").id(id(5)).build(),
             ],
         ))
         .child(responsive_row(
             ctx,
             vec![
-                Button::new("Seleccionar todo").id(id(6)).build(),
-                Button::new("Borrar atrás").id(id(7)).build(),
-                Button::new("Borrar adelante").id(id(8)).build(),
-                Button::new("Limpiar").id(id(9)).build(),
-                Button::new("Sustituir sel.").id(id(10)).build(),
+                Button::new("Select all").id(id(6)).build(),
+                Button::new("Delete backward").id(id(7)).build(),
+                Button::new("Delete forward").id(id(8)).build(),
+                Button::new("Clear").id(id(9)).build(),
+                Button::new("Replace sel.").id(id(10)).build(),
             ],
         ))
         .build()

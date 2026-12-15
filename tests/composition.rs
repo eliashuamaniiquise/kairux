@@ -17,9 +17,9 @@ fn nested_components_keep_intrinsic_size_and_clip_to_the_frame() {
     .gap(2)
     .padding(1);
 
-    // Con el motor tipográfico actual el árbol intrínseco mide
-    // (28, 38): primera tarjeta x1..=12, separación x13..=14 y
-    // segunda tarjeta x15..=26.
+    // With the current typographic engine the intrinsic tree measures
+    // (28, 38): first card x1..=12, gap x13..=14, and
+    // second card x15..=26.
     let mut frame = Frame::new(28, 38, CLEAR).unwrap();
     assert_eq!(frame.intrinsic_size(&root).unwrap(), (28, 38));
     frame.render(&root).unwrap();
@@ -68,13 +68,13 @@ fn scaled_text_reserves_its_rendered_size_in_layout() {
     const INK: Color = Color(255, 255, 255);
     const CLEAR: Color = Color(0, 0, 0);
     let root = row([text_scaled("A", INK, 2), button(NEXT, text("B", INK))]).gap(1);
-    // text_scaled(., 2) es Roboto a 28 px: el layout reserva
-    // (37, 33) y el botón ocupa x20..=36, y0..=24.
+    // text_scaled(., 2) is Roboto at 28 px: layout reserves
+    // (37, 33) and the button occupies x20..=36, y0..=24.
     let mut frame = Frame::new(37, 33, CLEAR).unwrap();
     assert_eq!(frame.intrinsic_size(&root).unwrap(), (37, 33));
     frame.render(&root).unwrap();
 
-    // La «A» escalada pinta tinta en la zona izquierda (x < 19).
+    // The scaled «A» paints ink in the left zone (x < 19).
     assert!(
         (0..33).any(|y| (0..19).any(|x| frame.pixels()[y * 37 + x] == INK)),
         "scaled glyph should paint full-coverage ink"
@@ -103,10 +103,10 @@ fn weighted_layout_reflows_nested_buttons_when_the_surface_changes() {
     assert_eq!(frame.intrinsic_size(&root).unwrap(), (20, 35));
     frame.render(&root).unwrap();
 
-    // Sobran 7 píxeles de ancho: el primer botón recibe 2 y el
-    // segundo 5. La fila de controles ocupa y18..=34; en 27 px el
-    // primero llega a x11, la separación es x12 y el segundo
-    // empieza en x13.
+    // 7 pixels of width are left over: the first button gets 2 and the
+    // second 5. The controls row occupies y18..=34; at 27 px the
+    // first reaches x11, the gap is x12, and the second
+    // starts at x13.
     frame.pointer_down(6, 26);
     assert_eq!(frame.pointer_up(6, 26), Some(FIRST));
     frame.pointer_down(12, 26);
@@ -123,8 +123,8 @@ fn weighted_layout_reflows_nested_buttons_when_the_surface_changes() {
     frame.render(&root).unwrap();
     assert_eq!(frame.pointer_up(4, 10), None);
 
-    // Al tamaño intrínseco no sobra ancho: primero x0..=9,
-    // separación x10 y segundo x11..=19.
+    // At intrinsic size no width is left over: first x0..=9,
+    // gap x10, and second x11..=19.
     frame.pointer_down(4, 26);
     assert_eq!(frame.pointer_up(9, 34), Some(FIRST));
     frame.pointer_down(11, 26);
@@ -147,10 +147,10 @@ fn responsive_buttons_stack_only_when_the_row_no_longer_fits() {
     .stretch();
     let root = column([actions]).padding(2).stretch();
     // Intrinsic probe is unbounded (LAY-02/M03): the row
-    // fits, so intrinsic is the row size (38, 23). En 40 px
-    // de ancho los botones caben en fila (primero x2..=14,
-    // segundo x17..=37, ambos y2..=20); al reducir a 26 px
-    // se apilan.
+    // fits, so intrinsic is the row size (38, 23). At 40 px
+    // wide the buttons fit in a row (first x2..=14,
+    // second x17..=37, both y2..=20); shrinking to 26 px
+    // stacks them.
     let mut frame = Frame::new(40, 44, CLEAR).unwrap();
     assert_eq!(frame.intrinsic_size(&root).unwrap(), (38, 23));
     frame.render(&root).unwrap();
@@ -200,9 +200,9 @@ fn vertical_scroll_clips_pixels_and_hit_areas_and_preserves_offset_on_render() {
         .flex(1),
         button(FOOTER, text("E", INK)).padding(0),
     ]);
-    // Con texto a 14 px el contenido scrollable (B, C y el botón
-    // D) mide más que el viewport y43.. en un frame de 24x60:
-    // cabecera A arriba, viewport en y18..=42 y pie fijo abajo.
+    // With 14 px text the scrollable content (B, C, and button
+    // D) measures more than the viewport past y43 in a 24x60 frame:
+    // header A on top, viewport at y18..=42, and fixed footer below.
     let mut frame = Frame::new(24, 60, CLEAR).unwrap();
     frame.render(&root).unwrap();
 
@@ -214,10 +214,10 @@ fn vertical_scroll_clips_pixels_and_hit_areas_and_preserves_offset_on_render() {
     assert_eq!(frame.pixels()[31 * 24 + 4], ACTION);
     assert_eq!(frame.pixels()[42 * 24], ACTION);
     assert_ne!(frame.pixels()[43 * 24 + 4], ACTION);
-    // Segundo desplazamiento hasta el máximo y tercero sin efecto.
+    // Second scroll to the maximum and a third with no effect.
     assert!(frame.scroll_vertical(0, 20, 20));
     assert!(!frame.scroll_vertical(0, 20, 20));
-    // El scroll invalida las áreas de clic hasta recomponer.
+    // Scroll invalidates click areas until recomposed.
     frame.render(&root).unwrap();
 
     frame.pointer_down(4, 30);
@@ -228,8 +228,8 @@ fn vertical_scroll_clips_pixels_and_hit_areas_and_preserves_offset_on_render() {
     frame.pointer_down(4, 30);
     assert_eq!(frame.pointer_up(4, 30), Some(SCROLLED));
 
-    // Al crecer el alto, el viewport ya contiene todo el
-    // contenido: el offset se ajusta a cero y no hay scroll.
+    // As height grows, the viewport already contains all the
+    // content: the offset clamps to zero and there is no scroll.
     frame.resize(24, 100).unwrap();
     frame.render(&root).unwrap();
     assert!(!frame.scroll_vertical(0, 20, -20));
@@ -377,7 +377,7 @@ fn density_changes_coverage_without_changing_button_geometry() {
 fn text_defaults_to_roboto_and_supports_widget_and_theme_overrides() {
     use kairux::{FontFamily, FontWeight, TextStyle, material::MaterialTheme, widgets::Text};
 
-    // Equivalente al antiguo rol Heading: 32 px en negrita.
+    // Equivalent to the old Heading role: 32 px bold.
     let heading = TextStyle::new(32.0).weight(FontWeight::Bold);
 
     let mut frame = Frame::new(250, 70, Color(255, 255, 255)).unwrap();
@@ -395,9 +395,9 @@ fn text_defaults_to_roboto_and_supports_widget_and_theme_overrides() {
         .unwrap();
     assert_eq!(frame.pixels(), default);
 
-    // Solo Roboto está integrada: una familia personalizada sin
-    // fuente registrada resuelve por el respaldo explícito del
-    // FontManager a la familia predeterminada (Roboto).
+    // Only Roboto is built in: a custom family with no
+    // registered font resolves via the FontManager's explicit
+    // fallback to the default family (Roboto).
     let theme = MaterialTheme::light().with_font_family(FontFamily::custom("Sin fuente"));
     frame
         .render(&theme.styled_text("Asistencia", heading, theme.colors.on_surface))
@@ -447,9 +447,9 @@ fn material_scaffold_paints_a_surface_and_leaves_the_body_below_the_app_bar() {
 
 #[test]
 fn core_types_are_the_public_root_types() {
-    // La fachada de la raíz y `kairux::core` nombran los mismos
-    // tipos: construir con las rutas del núcleo y pintar con las
-    // de la raíz (y viceversa) es intercambiable.
+    // The root facade and `kairux::core` name the same
+    // types: building with core paths and painting with root
+    // paths (and vice versa) is interchangeable.
     use kairux::core::{Color as CoreColor, View as CoreView, column as core_column};
 
     let ink: Color = CoreColor(255, 255, 255);
@@ -466,8 +466,8 @@ fn core_types_are_the_public_root_types() {
 
 #[test]
 fn engine_frame_is_the_public_root_frame() {
-    // La ruta pública original (`kairux::Frame`) y la del motor
-    // (`kairux::engine::Frame`) nombran el mismo tipo.
+    // The original public path (`kairux::Frame`) and the engine's
+    // (`kairux::engine::Frame`) name the same type.
     use kairux::engine::Frame as EngineFrame;
 
     let view = text("A", Color(255, 255, 255));
@@ -498,7 +498,7 @@ fn fractional_density_shares_edges_without_gaps() {
     ]);
     frame.render(&view).unwrap();
 
-    // Borde compartido en round(10 × 2.75) = 28: sin hueco ni solape.
+    // Shared edge at round(10 × 2.75) = 28: no gap or overlap.
     let pixel = |x: usize, y: usize| frame.pixels()[y * 165 + x];
     assert_eq!(pixel(27, 10), RED);
     assert_eq!(pixel(28, 10), BLUE);
@@ -523,7 +523,7 @@ fn fractional_density_physical_resize_keeps_hit_testing_logical() {
         "full-coverage text ink must paint at fractional density"
     );
 
-    // Coordenadas de interacción: lógicas, como a densidad 1.
+    // Interaction coordinates: logical, as at density 1.
     frame.pointer_down(5, 5);
     assert_eq!(frame.pointer_up(5, 5), Some(ID));
     frame.pointer_down(79, 47);
@@ -536,7 +536,7 @@ fn physical_phone_surface_at_275_density_renders_and_hits() {
 
     const ID: ButtonId = ButtonId(4);
     let mut frame = Frame::new(10, 10, Color(255, 255, 255)).unwrap();
-    // Panel físico del teléfono de pruebas: 1080×2400 a 2.75×.
+    // Physical test-phone panel: 1080×2400 at 2.75×.
     frame
         .resize_physical_with_density(1080, 2400, 2.75)
         .unwrap();
@@ -547,7 +547,7 @@ fn physical_phone_surface_at_275_density_renders_and_hits() {
     frame.render(&view).unwrap();
     assert!(frame.pixels().contains(&Color(16, 36, 24)));
 
-    // Hit-testing en coordenadas lógicas a densidad fraccionaria.
+    // Hit-testing in logical coordinates at fractional density.
     frame.pointer_down(10, 10);
     assert_eq!(frame.pointer_up(10, 10), Some(ID));
 }
@@ -556,9 +556,9 @@ fn physical_phone_surface_at_275_density_renders_and_hits() {
 fn full_frame_fill_at_non_divisible_physical_size_does_not_overflow() {
     use kairux::widgets::sized_box;
 
-    // 2400 físicos a 2.75 son 873 lógicos; escalar el clip
-    // lógico redondea el borde inferior a 2401: debe recortarse
-    // a la superficie física en vez de escribir fuera del búfer.
+    // 2400 physical pixels at 2.75 are 873 logical ones; scaling the logical
+    // clip rounds the bottom edge to 2401: it must be clipped
+    // to the physical surface instead of writing outside the buffer.
     let mut frame = Frame::new(10, 10, Color(255, 255, 255)).unwrap();
     frame
         .resize_physical_with_density(1080, 2400, 2.75)
@@ -599,9 +599,9 @@ fn measurement_matches_manager_layout_and_painting() {
     );
     assert_eq!(frame.intrinsic_size(&view).unwrap(), expected);
 
-    // Pintar en una superficie exactamente del tamaño medido
-    // produce los mismos píxeles que pintar en una mayor: la
-    // medición no recorta ni desplaza el pintado.
+    // Painting on a surface exactly the measured size
+    // produces the same pixels as painting on a larger one: the
+    // measurement neither clips nor shifts the painting.
     frame.render(&view).unwrap();
     let big = frame.pixels().to_vec();
     frame.resize(expected.0, expected.1).unwrap();
@@ -629,12 +629,12 @@ fn multiline_and_accented_text_render_with_new_engine() {
         .filter(|&y| (0..220).any(|x| frame.pixels()[y * 220 + x] != Color(255, 255, 255)))
         .collect();
     assert!(!ink_rows.is_empty());
-    // Hay tinta en la primera línea y también bajo la mitad.
+    // There is ink on the first line and also below the middle.
     assert!(ink_rows.iter().any(|&y| y < height / 2));
     assert!(ink_rows.iter().any(|&y| y >= height / 2));
 
-    // La ñ compuesta es más alta que la n sencilla y ambas
-    // resuelven glifo a través del FontManager del frame.
+    // The composed ñ is taller than plain n and both
+    // resolve a glyph through the frame's FontManager.
     let fonts = frame.typography_mut();
     let font_id = fonts
         .resolve(&FontFamily::Roboto, &TextStyle::new(24.0))
@@ -699,8 +699,8 @@ fn text_is_clipped_to_frame_and_container_bounds() {
         Color(0, 0, 0),
     );
     frame.render(&view).unwrap();
-    // No hay escritura fuera del búfer y sí tinta recortada en
-    // los bordes derecho e inferior.
+    // No writes outside the buffer, and ink is clipped at
+    // the right and bottom edges.
     assert!(frame.pixels().iter().any(|&c| c != Color(255, 255, 255)));
     assert!((0..14).any(|y| frame.pixels()[y * 24 + 23] != Color(255, 255, 255)));
     assert!((0..24).any(|x| frame.pixels()[13 * 24 + x] != Color(255, 255, 255)));
@@ -725,7 +725,7 @@ fn glyph_cache_persists_between_frames() {
     assert!(second.hits > first.hits);
     assert_eq!(second.entries, first.entries);
 
-    // Redimensionar tampoco vacía la caché.
+    // Resizing does not empty the cache either.
     frame.resize(120, 50).unwrap();
     frame.render(&view).unwrap();
     let third = frame.typography().cache_stats();
@@ -791,10 +791,10 @@ fn subpixel_phase_is_applied_once_when_painting() {
     let mut frame = Frame::new(W, H, Color(255, 255, 255)).unwrap();
     frame.render(&view).unwrap();
 
-    // Oráculo independiente: misma composición que el motor,
-    // dibujando en la posición entera cuantizada con la fase ya
-    // horneada en la máscara. Si el frame sumara la fracción
-    // otra vez, los píxeles no coincidirían.
+    // Independent oracle: same composition as the engine,
+    // drawing at the quantized integer position with the phase
+    // already baked into the mask. If the frame added the fraction
+    // again, the pixels would not match.
     let mut expected = vec![Color(255, 255, 255); W * H];
     {
         let fonts = frame.typography_mut();
@@ -859,8 +859,8 @@ fn typography_inside_button_paints_and_hits() {
     let mut frame = Frame::new(160, 60, Color(255, 255, 255)).unwrap();
     frame.render(&view).unwrap();
 
-    // Hay tinta del texto sobre el fondo del botón y el
-    // interior responde al clic.
+    // There is text ink over the button background and the
+    // interior answers clicks.
     assert!(
         frame
             .pixels()

@@ -24,23 +24,23 @@ const WARM: Color = [255, 190, 90];
 const DARK_TEXT: Color = [25, 30, 38];
 const LIGHT_PANEL: Color = [232, 235, 238];
 
-/// Modo de colocación de cada glifo dentro de la página.
+/// Placement mode of each glyph within the page.
 ///
-/// `Subpixel` es el camino integrado: el glifo se rasteriza con
-/// `position.offset` y se dibuja en la posicion entera
-/// `position.x`/`position.y` mas el bearing. La fraccion ya esta
-/// dentro de la cobertura, asi que sumarla otra vez desplaza el
-/// glifo dos veces.
+/// `Subpixel` is the built-in path: the glyph is rasterized with
+/// `position.offset` and drawn at the integer position
+/// `position.x`/`position.y` plus the bearing. The fraction is already
+/// inside the coverage, so adding it again shifts the
+/// glyph twice.
 ///
-/// `Integer` rasteriza con fase cero y redondea la posicion del
-/// layout al pixel entero mas cercano.
+/// `Integer` rasterizes with zero phase and rounds the layout
+/// position to the nearest whole pixel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Positioning {
     Integer,
     Subpixel,
 }
 
-/// Tiempo y volumen de rasterizacion medidos durante el dibujo.
+/// Rasterization time and volume measured while drawing.
 #[derive(Debug, Default)]
 struct Perf {
     glyph_time: Duration,
@@ -88,9 +88,9 @@ impl Canvas {
         }
     }
 
-    /// Dibuja un layout ya compuesto respetando la fase subpixel
-    /// cuantizada de cada glifo y el tamano fisico del layout
-    /// (logico x densidad). La gamma la aporta el FontManager.
+    /// Draws an already-composed layout honoring each glyph's quantized
+    /// subpixel phase and the layout's physical size
+    /// (logical x density). Gamma comes from the FontManager.
     fn draw_managed(
         &mut self,
         manager: &mut FontManager,
@@ -167,8 +167,8 @@ impl Canvas {
         Ok(managed)
     }
 
-    /// Etiqueta de seccion dibujada con el propio motor.
-    /// Devuelve la altura logica consumida.
+    /// Section label drawn with the engine itself.
+    /// Returns the logical height consumed.
     fn label(
         &mut self,
         manager: &mut FontManager,
@@ -219,7 +219,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cursor: i32 = 24;
 
     // ---------------------------------------------------------
-    // Calidad de rasterizacion: mismo texto, mismo tamano.
+    // Rasterization quality: same text, same size.
     // ---------------------------------------------------------
     cursor += canvas.label(&mut manager, "Raster quality - same text and size (32 px)", x, cursor, &mut perf)?;
     cursor += 4;
@@ -273,7 +273,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ---------------------------------------------------------
-    // Tamanos logicos 10..64 con calidad fija.
+    // Logical sizes 10..64 at fixed quality.
     // ---------------------------------------------------------
     manager.set_quality(RasterQuality::Balanced);
     manager.set_hinting_config(HintingConfig::new(HintingMode::None))?;
@@ -301,8 +301,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ---------------------------------------------------------
-    // Posicionamiento entero frente a subpixel.
-    // Mismo layout: solo cambia la cuantizacion del origen.
+    // Integer positioning versus subpixel.
+    // Same layout: only the origin quantization changes.
     // ---------------------------------------------------------
     manager.set_quality(RasterQuality::High);
 
@@ -337,8 +337,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cursor += managed.layout.height.ceil() as i32 + 8;
 
     // ---------------------------------------------------------
-    // Composicion sRGB frente a lineal, sobre los mismos
-    // glifos: la gamma no forma parte de la clave de cache.
+    // sRGB versus linear compositing, over the same
+    // glyphs: gamma is not part of the cache key.
     // ---------------------------------------------------------
     cursor += canvas.label(&mut manager, "Compositing gamma - same glyphs, same coverage", x, cursor, &mut perf)?;
     cursor += 4;
@@ -374,7 +374,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // ---------------------------------------------------------
-    // Hinting geometrico activado y desactivado a 12 px.
+    // Geometric hinting on and off at 12 px.
     // ---------------------------------------------------------
     cursor += canvas.label(&mut manager, "Hinting at 12 px - same advance, geometry snapped", x, cursor, &mut perf)?;
     cursor += 4;
@@ -406,7 +406,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     manager.set_hinting_config(HintingConfig::new(HintingMode::None))?;
 
     // ---------------------------------------------------------
-    // Kerning activado y desactivado.
+    // Kerning on and off.
     // ---------------------------------------------------------
     cursor += canvas.label(&mut manager, "Kerning on/off at 40 px - watch the total width", x, cursor, &mut perf)?;
     cursor += 4;
@@ -433,7 +433,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ---------------------------------------------------------
-    // Caracteres acentuados y pesos tipograficos.
+    // Accented characters and typographic weights.
     // ---------------------------------------------------------
     cursor += canvas.label(&mut manager, "Accented characters", x, cursor, &mut perf)?;
     cursor += 2;
@@ -483,7 +483,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ---------------------------------------------------------
-    // Fondos claro y oscuro con el mismo texto.
+    // Light and dark backgrounds with the same text.
     // ---------------------------------------------------------
     cursor += canvas.label(&mut manager, "Backgrounds - same text and size (32 px)", x, cursor, &mut perf)?;
     cursor += 4;
@@ -525,9 +525,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ---------------------------------------------------------
-    // Densidad fisica 1x y 2x: mismo tamano logico (16 px).
-    // La densidad multiplica el tamano fisico rasterizado;
-    // el ancho logico se conserva.
+    // Physical density 1x and 2x: same logical size (16 px).
+    // Density multiplies the rasterized physical size;
+    // logical width is preserved.
     // ---------------------------------------------------------
     cursor += canvas.label(&mut manager, "Density - same logical size (16 px), different physical pixels", x, cursor, &mut perf)?;
     cursor += 4;

@@ -1,5 +1,5 @@
-//! Fase 8.7.1: Focus Manager — identidad, registro, traversal,
-//! lifecycle, VirtualList y captura independiente.
+//! Phase 8.7.1: Focus Manager — identity, registration, traversal,
+//! lifecycle, VirtualList, and independent capture.
 
 use kairux::app::{AppConfig, Application};
 use kairux::gallery::{GalleryApp, GalleryScreen};
@@ -34,7 +34,7 @@ fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize,
             }
         }
     }
-    panic!("botón {id:?} no encontrado");
+    panic!("button {id:?} not found");
 }
 
 fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
@@ -44,7 +44,7 @@ fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
     runtime.render().unwrap();
 }
 
-/// Tres destinos A/B/C (C deshabilitado en algunas variantes vía flag).
+/// Three destinations A/B/C (C disabled in some variants via flag).
 struct FocusApp {
     include_c: bool,
     remove_a: bool,
@@ -133,12 +133,12 @@ fn request_transfer_clear_and_traversal() {
     assert_eq!(
         runtime.focus_destination_count(),
         4,
-        "a, b, c y off registrados"
+        "a, b, c, and off registered"
     );
 
     assert!(runtime.request_focus(&key("a")).unwrap());
     assert_eq!(focused_name(&runtime).as_deref(), Some("a"));
-    // Repetida: sin cambio ni invalidación.
+    // Repeated: no change or invalidation.
     assert!(!runtime.request_focus(&key("a")).unwrap());
     assert_eq!(
         runtime.pending_invalidation(),
@@ -146,12 +146,12 @@ fn request_transfer_clear_and_traversal() {
     );
     runtime.flush().unwrap();
 
-    // Siguiente salta al próximo habilitado; al final se detiene (sin circular).
+    // Next skips to the next enabled one; at the end it stops (no wrap).
     assert!(runtime.focus_next().unwrap());
     assert_eq!(focused_name(&runtime).as_deref(), Some("b"));
     assert!(runtime.focus_next().unwrap());
     assert_eq!(focused_name(&runtime).as_deref(), Some("c"));
-    assert!(!runtime.focus_next().unwrap(), "sin circular al final");
+    assert!(!runtime.focus_next().unwrap(), "no wrapping at the end");
     assert_eq!(focused_name(&runtime).as_deref(), Some("c"));
 
     assert!(runtime.focus_previous().unwrap());
@@ -160,7 +160,7 @@ fn request_transfer_clear_and_traversal() {
     assert!(runtime.clear_focus().unwrap());
     assert_eq!(runtime.focused_widget(), None);
     assert!(!runtime.clear_focus().unwrap());
-    // Desde ninguno: Next va al primero, Previous al último habilitado.
+    // From none: Next goes to the first, Previous to the last enabled.
     assert!(runtime.focus_next().unwrap());
     assert_eq!(focused_name(&runtime).as_deref(), Some("a"));
     runtime.clear_focus().unwrap();
@@ -189,12 +189,12 @@ fn pointer_on_associated_button_requests_focus() {
     let mut runtime = Runtime::new(config(), FocusApp::default()).unwrap();
     click(&mut runtime, ButtonId(412));
     assert_eq!(focused_name(&runtime).as_deref(), Some("b"));
-    // Apariencia real: el borde de enfocado (azul primario) está pintado.
+    // Real appearance: the focused border (primary blue) is painted.
     assert!(
         runtime.frame().pixels().contains(&PRIMARY),
-        "el destino enfocado se pinta distinto"
+        "the focused destination paints differently"
     );
-    // PointerCancel no libera el foco lógico.
+    // PointerCancel does not release logical focus.
     let (x, y) = find_point(&mut runtime, ButtonId(411));
     runtime.pointer_down(x, y);
     runtime.pointer_cancel();
@@ -216,7 +216,7 @@ fn removal_clears_focus_without_transfer_and_reinsertion_is_clean() {
     assert_eq!(
         runtime.focused_widget(),
         None,
-        "al desaparecer el destino, el foco se libera (sin transferir)"
+        "when the destination disappears, focus is released (no transfer)"
     );
 
     runtime
@@ -229,7 +229,7 @@ fn removal_clears_focus_without_transfer_and_reinsertion_is_clean() {
     assert_eq!(
         runtime.focused_widget(),
         None,
-        "reinsertar no restaura foco solo"
+        "reinserting does not restore focus by itself"
     );
     assert!(runtime.request_focus(&key("a")).unwrap());
 }
@@ -247,7 +247,7 @@ fn reorder_follows_key_not_position() {
         .unwrap();
     runtime.flush().unwrap();
     assert_eq!(focused_name(&runtime).as_deref(), Some("b"));
-    // El orden de traversal ahora es c, b, a.
+    // Traversal order is now c, b, a.
     assert!(runtime.focus_next().unwrap());
     assert_eq!(focused_name(&runtime).as_deref(), Some("a"));
 }
@@ -258,10 +258,10 @@ fn suspension_preserves_logical_focus_and_blocks_requests() {
     runtime.request_focus(&key("b")).unwrap();
     runtime.flush().unwrap();
     runtime.pause().unwrap();
-    assert_eq!(focused_name(&runtime).as_deref(), Some("b"), "conservado");
+    assert_eq!(focused_name(&runtime).as_deref(), Some("b"), "kept");
     assert!(
         !runtime.request_focus(&key("a")).unwrap(),
-        "suspendido: no-op"
+        "suspended: no-op"
     );
     assert!(!runtime.focus_next().unwrap());
     runtime.resume().unwrap();
@@ -311,12 +311,12 @@ fn failed_build_keeps_previous_registry_and_focus() {
     assert_eq!(
         runtime.focused_widget().map(|k| k.name()),
         Some("a"),
-        "el registro anterior y el foco se conservan tras el fallo"
+        "the previous registry and focus survive the failure"
     );
     assert_eq!(runtime.focus_destination_count(), 1);
 }
 
-// --- VirtualList + foco ---
+// --- VirtualList + focus ---
 
 struct VirtualFocusApp;
 
@@ -363,7 +363,7 @@ fn focus_clears_when_row_leaves_built_window_but_state_retains() {
     assert!(runtime.request_focus(&row0).unwrap());
     runtime.flush().unwrap();
 
-    // Incrementar el contador de la fila 0 (botón 710000).
+    // Increment row 0's counter (button 710000).
     click(&mut runtime, ButtonId(710_000));
     assert_eq!(
         runtime
@@ -372,7 +372,7 @@ fn focus_clears_when_row_leaves_built_window_but_state_retains() {
         Some(1)
     );
 
-    // Desplazar lejos: la fila sale de la ventana construida.
+    // Scroll far away: the row leaves the built window.
     runtime
         .dispatch(Event::Scroll {
             x: 20,
@@ -385,18 +385,18 @@ fn focus_clears_when_row_leaves_built_window_but_state_retains() {
     assert_eq!(
         runtime.focused_widget(),
         None,
-        "fuera de la ventana construida el foco lógico se libera"
+        "outside the built window logical focus is released"
     );
-    // El estado sigue retenido (Bounded retiene fuera de ventana).
+    // State stays retained (Bounded retains off-window).
     assert_eq!(
         runtime
             .widget_state::<CounterState>(&WidgetKey::new("v-rows", "item-0"))
             .map(|s| s.count()),
         Some(1),
-        "retención ≠ montado: el estado persiste, el foco no"
+        "retained ≠ mounted: state persists, focus does not"
     );
 
-    // Volver arriba: el foco NO se restaura solo.
+    // Scroll back up: focus is NOT restored by itself.
     runtime
         .dispatch(Event::Scroll {
             x: 20,
@@ -409,7 +409,7 @@ fn focus_clears_when_row_leaves_built_window_but_state_retains() {
     assert_eq!(runtime.focused_widget(), None);
     assert!(
         runtime.request_focus(&row0).unwrap(),
-        "sí puede restaurarse explícitamente"
+        "it can be restored explicitly"
     );
 }
 
@@ -455,16 +455,13 @@ fn slider_capture_is_independent_from_focus() {
     assert_eq!(
         focused_name(&runtime).as_deref(),
         Some("a"),
-        "el arrastre no mueve el foco"
+        "dragging does not move focus"
     );
     let slider_now = runtime
         .widget_state::<SliderState>(&key("slider"))
         .map(|s| s.value())
         .unwrap_or(f32::NAN);
-    assert!(
-        slider_now >= 95.0,
-        "arrastre al extremo derecho: {slider_now}"
-    );
+    assert!(slider_now >= 95.0, "drag to the far right: {slider_now}");
     runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
@@ -489,14 +486,14 @@ fn gallery_focus_screen_navigates_real_focus() {
     assert_eq!(runtime.application().screen(), GalleryScreen::FocusInput);
     assert!(runtime.focus_destination_count() >= 4);
 
-    click(&mut runtime, ButtonId(401)); // Siguiente (vía take_focus_command)
+    click(&mut runtime, ButtonId(401)); // Next (via take_focus_command)
     assert!(
         runtime.focused_widget().is_some(),
-        "Siguiente enfoca el primer destino"
+        "Next focuses the first destination"
     );
     let first = runtime.focused_widget().cloned();
-    click(&mut runtime, ButtonId(402)); // Anterior: vuelve / no cambia si es el primero
-    click(&mut runtime, ButtonId(403)); // Limpiar
+    click(&mut runtime, ButtonId(402)); // Previous: goes back / no change if first
+    click(&mut runtime, ButtonId(403)); // Clear
     assert_eq!(runtime.focused_widget(), None);
     let _ = first;
 

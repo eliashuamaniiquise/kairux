@@ -1,5 +1,5 @@
-//! Fase 8.6: listas virtuales — construcción perezosa real,
-//! persistencia fuera del viewport e identidad por elemento.
+//! Phase 8.6: virtual lists — real lazy construction,
+//! persistence off-viewport, and identity by item.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -87,15 +87,15 @@ fn scroll_to<A: Application>(runtime: &mut Runtime<A>, delta: isize) {
 
 #[test]
 fn visible_range_math_is_bounded_and_saturating() {
-    // offset 0: visibles 0..5 + overscan 2
+    // offset 0: visible 0..5 + overscan 2
     assert_eq!(visible_range(0, 40, 200, 2, 100_000), (0, 7));
-    // offset en el medio
+    // offset in the middle
     assert_eq!(visible_range(4000, 40, 200, 2, 100_000), (98, 107));
-    // offset desbordado: clamp al total
+    // overflowing offset: clamp to total
     assert_eq!(visible_range(usize::MAX, 40, 200, 2, 100), (93, 100));
-    // sin elementos
+    // no items
     assert_eq!(visible_range(500, 40, 200, 2, 0), (0, 0));
-    // alto de fila 0 tratado como 1
+    // row height 0 treated as 1
     assert_eq!(visible_range(10, 0, 100, 0, 1000).0, 10);
 }
 
@@ -106,7 +106,7 @@ fn builds_only_visible_rows_plus_overscan() {
     assert_eq!(
         built.borrow().as_slice(),
         &[0, 1, 2, 3, 4, 5, 6],
-        "viewport 200/40 = 5 visibles + 2 overscan"
+        "viewport 200/40 = 5 visible + 2 overscan"
     );
 
     built.borrow_mut().clear();
@@ -114,15 +114,15 @@ fn builds_only_visible_rows_plus_overscan() {
     assert_eq!(
         built.borrow().as_slice(),
         &[98, 99, 100, 101, 102, 103, 104, 105, 106],
-        "la ventana se repuebla al desplazar"
+        "the window repopulates when scrolling"
     );
 
-    // Salto al final: nunca fuera de rango ni todo el conjunto.
+    // Jump to the end: never out of range nor the whole set.
     built.borrow_mut().clear();
     scroll_to(&mut runtime, 10_000_000);
     let log = built.borrow();
     assert!(!log.is_empty() && *log.last().unwrap() < 100_000);
-    assert!(log.len() <= 9, "ventana acotada en el extremo: {log:?}");
+    assert!(log.len() <= 9, "window bounded at the end: {log:?}");
 }
 
 #[test]
@@ -178,13 +178,13 @@ fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize,
             }
         }
     }
-    panic!("botón {id:?} no encontrado");
+    panic!("button {id:?} not found");
 }
 
 fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
     let (x, y) = find_point(runtime, id);
     runtime.pointer_down(x, y);
-    assert!(runtime.pointer_up(x, y), "click en {id:?}");
+    assert!(runtime.pointer_up(x, y), "click on {id:?}");
     runtime.render().unwrap();
 }
 
@@ -198,7 +198,7 @@ fn counter_of(runtime: &Runtime<PersistApp>, index: usize) -> Option<u32> {
 fn row_state_persists_off_viewport_by_stable_key() {
     let mut runtime = Runtime::new(config(), PersistApp).unwrap();
 
-    // Incrementar el contador de la fila 0 dos veces (visible).
+    // Increment row 0's counter twice (visible).
     for _ in 0..2 {
         let (x, y) = find_point(&mut runtime, ButtonId(500_000));
         runtime.pointer_down(x, y);
@@ -211,19 +211,15 @@ fn row_state_persists_off_viewport_by_stable_key() {
         .map(|s| s.retained_count());
     assert!(
         retained0.unwrap_or(0) >= 1,
-        "la fila visitada queda retenida"
+        "the visited row stays retained"
     );
 
-    // Desplazar lejos: la fila 0 sale del viewport…
+    // Scroll far away: row 0 leaves the viewport…
     scroll_to(&mut runtime, 20_000);
-    // …pero su estado sigue retenido (no liberado por la GC).
-    assert_eq!(
-        counter_of(&runtime, 0),
-        Some(2),
-        "persiste fuera del viewport"
-    );
+    // …but its state stays retained (not freed by the GC).
+    assert_eq!(counter_of(&runtime, 0), Some(2), "persists off-viewport");
 
-    // Volver arriba: el contador sigue en 2.
+    // Back to the top: the counter is still 2.
     scroll_to(&mut runtime, -20_000);
     assert_eq!(counter_of(&runtime, 0), Some(2));
     assert_eq!(counter_of(&runtime, 1), Some(0));
@@ -238,7 +234,7 @@ fn virtual_list_renders_at_fractional_density() {
     frame.render(runtime.root()).unwrap();
     assert!(
         frame.pixels().contains(&INK),
-        "filas visibles pintadas a 2.75"
+        "visible rows painted at 2.75"
     );
 }
 
@@ -248,20 +244,20 @@ fn gallery_lists_screen_builds_with_retained_rows() {
         .parse()
         .unwrap();
     let runtime = Runtime::new(config, GalleryApp::with_screen(GalleryScreen::Lists)).unwrap();
-    // La lista de persistencia retiene las filas contador visitadas.
+    // The persistence list retains visited counter rows.
     let retained = runtime
         .widget_state::<VirtualListState>(&WidgetKey::new("gallery-lists", "persist"))
         .map(|s| s.retained_count())
         .unwrap_or(0);
-    assert!(retained >= 3, "primeras filas retenidas: {retained}");
+    assert!(retained >= 3, "first rows retained: {retained}");
     assert!(runtime.local_state_len() >= 1);
     assert!(
         runtime.frame().pixels().contains(&INK),
-        "la pantalla Lists pinta filas"
+        "the Lists screen paints rows"
     );
 }
 
-// --- Fase 8.6.1: estabilización ---
+// --- Phase 8.6.1: stabilization ---
 
 use kairux::widgets::{Slider, SliderState, StateRetention};
 
@@ -331,14 +327,10 @@ fn retention_visible_only_frees_offscreen_rows() {
     assert_eq!(
         ret_counter(&runtime, 0),
         None,
-        "VisibleOnly: al salir de la ventana se libera"
+        "VisibleOnly: freed when leaving the window"
     );
     scroll_to(&mut runtime, -4000);
-    assert_eq!(
-        ret_counter(&runtime, 0),
-        Some(0),
-        "al volver se reinicializa"
-    );
+    assert_eq!(ret_counter(&runtime, 0), Some(0), "reinitialized on return");
 }
 
 #[test]
@@ -350,21 +342,21 @@ fn retention_bounded_evicts_lru_but_protects_window() {
         },
     )
     .unwrap();
-    // Click en la fila 0 para darle estado.
+    // Click row 0 to give it state.
     let (x, y) = find_point(&mut runtime, ButtonId(500_000));
     runtime.pointer_down(x, y);
     assert!(runtime.pointer_up(x, y));
     runtime.render().unwrap();
     assert_eq!(ret_counter(&runtime, 0), Some(1));
 
-    // Recorrer muchas ventanas distintas.
+    // Traverse many different windows.
     for _ in 0..10 {
         scroll_to(&mut runtime, 2400);
     }
     let retained = retained_count(&runtime);
-    // Fuera de ventana <= 2 + reclamadas en la ventana actual (<= 9 con overscan).
-    assert!(retained <= 2 + 9, "retención acotada: {retained}");
-    // La fila visible actual se puede seguir usando.
+    // Off-window <= 2 + claimed in the current window (<= 9 with overscan).
+    assert!(retained <= 2 + 9, "bounded retention: {retained}");
+    // The currently visible row can still be used.
     let visible_first = runtime
         .widget_state::<VirtualListState>(&WidgetKey::new("v", "main"))
         .map(|s| s.last_offset() / 48)
@@ -389,12 +381,12 @@ fn retention_bounded_zero_still_protects_current_window() {
     runtime.pointer_down(x, y);
     assert!(runtime.pointer_up(x, y));
     runtime.render().unwrap();
-    assert_eq!(ret_counter(&runtime, 0), Some(1), "visible: protegida");
+    assert_eq!(ret_counter(&runtime, 0), Some(1), "visible: protected");
     scroll_to(&mut runtime, 4000);
     assert_eq!(
         ret_counter(&runtime, 0),
         None,
-        "Bounded(0): fuera se libera"
+        "Bounded(0): freed off-window"
     );
 }
 
@@ -434,22 +426,22 @@ impl Application for ShrinkApp {
 #[test]
 fn shrinking_item_count_clamps_window_without_blank_screen() {
     let mut runtime = Runtime::new(config(), ShrinkApp { count: 100_000 }).unwrap();
-    // Ir cerca del final y reducir a 10: la ventana debe
-    // corresponder al offset válido (últimas páginas), no vacía.
+    // Go near the end and shrink to 10: the window must
+    // match the valid offset (last pages), not be empty.
     scroll_to(&mut runtime, 3_999_000);
     click(&mut runtime, ButtonId(90));
     let state = runtime
         .widget_state::<VirtualListState>(&WidgetKey::new("v", "shrink"))
-        .expect("estado de la lista");
-    assert_eq!(state.last_window().1, 10, "ventana hasta el nuevo final");
+        .expect("list state");
+    assert_eq!(state.last_window().1, 10, "window to the new end");
     assert!(
         state.last_window().0 <= 5,
-        "la ventana incluye el final visible: {:?}",
+        "the window includes the visible end: {:?}",
         state.last_window()
     );
     assert!(
         state.last_offset() <= 200,
-        "offset clampeado: {}",
+        "clamped offset: {}",
         state.last_offset()
     );
 }
@@ -510,7 +502,7 @@ fn capture_is_not_transferred_when_row_identity_changes() {
         },
     )
     .unwrap();
-    // Down sobre el slider de la fila 0 (dato 10, botón 800) y arrastre.
+    // Down on row 0's slider (item 10, button 800) and drag.
     let (x, y) = find_point(&mut runtime, ButtonId(800));
     runtime
         .dispatch(Event::PointerDown {
@@ -536,9 +528,9 @@ fn capture_is_not_transferred_when_row_identity_changes() {
         })
         .unwrap();
     let dragged = capture_slider(&runtime, 10).unwrap();
-    assert!(dragged > 90.0, "arrastre al final: {dragged}");
+    assert!(dragged > 90.0, "drag to the end: {dragged}");
 
-    // Reordenar durante la captura: el botón 800 pasa a ser del dato 20.
+    // Reorder during capture: button 800 now belongs to item 20.
     runtime
         .update(|app| {
             app.order.reverse();
@@ -547,7 +539,7 @@ fn capture_is_not_transferred_when_row_identity_changes() {
         .unwrap();
     runtime.flush().unwrap();
 
-    // El Move posterior NO debe mutar el slider del dato 20.
+    // The later Move must NOT mutate item 20's slider.
     runtime
         .dispatch(Event::PointerMove {
             button: kairux::runtime::PointerButton::Primary,
@@ -559,11 +551,7 @@ fn capture_is_not_transferred_when_row_identity_changes() {
             y,
         })
         .unwrap();
-    assert_eq!(
-        capture_slider(&runtime, 20),
-        Some(20.0),
-        "sin transferencia"
-    );
+    assert_eq!(capture_slider(&runtime, 20), Some(20.0), "no transfer");
     assert_eq!(capture_slider(&runtime, 10), Some(dragged));
     runtime
         .dispatch(Event::PointerUp {
@@ -576,7 +564,7 @@ fn capture_is_not_transferred_when_row_identity_changes() {
             y,
         })
         .unwrap();
-    assert_eq!(runtime.pressed_button(), None, "captura cancelada/liberada");
+    assert_eq!(runtime.pressed_button(), None, "capture cancelled/released");
 }
 
 #[test]
@@ -621,10 +609,10 @@ fn pause_during_capture_releases_without_transfer() {
 fn scroll_within_built_window_skips_rebuild() {
     let (app, built) = LazyApp::new(1000);
     let mut runtime = Runtime::new(config(), app).unwrap();
-    // Ventana inicial (0,7): scroll +40 la cambia a (0,8) -> rebuild.
+    // Initial window (0,7): scroll +40 changes it to (0,8) -> rebuild.
     scroll_to(&mut runtime, 40);
     built.borrow_mut().clear();
-    // Scroll -10 (offset 30): ventana sigue (0,8) -> sin rebuild.
+    // Scroll -10 (offset 30): window stays (0,8) -> no rebuild.
     let outcome = runtime
         .dispatch(Event::Scroll {
             x: 20,
@@ -633,15 +621,15 @@ fn scroll_within_built_window_skips_rebuild() {
             horizontal_delta: 0,
         })
         .unwrap();
-    assert!(outcome.render_needed, "repinta con el nuevo offset");
-    assert!(!outcome.rebuilt, "misma ventana: no reconstruye");
+    assert!(outcome.render_needed, "repaints with the new offset");
+    assert!(!outcome.rebuilt, "same window: no rebuild");
     assert!(
         built.borrow().is_empty(),
-        "sin construcción de filas: {:?}",
+        "no row construction: {:?}",
         built.borrow()
     );
     runtime.render().unwrap();
-    // Cruzar el borde sí reconstruye.
+    // Crossing the edge does rebuild.
     built.borrow_mut().clear();
     let outcome = runtime
         .dispatch(Event::Scroll {

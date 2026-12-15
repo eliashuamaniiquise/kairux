@@ -13,31 +13,31 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         2,
         2,
     )
-    .expect("muestra RGB de 2 × 2");
+    .expect("2 × 2 RGB sample");
     Column::new()
         .spacing(16)
         .stretch()
         .child(section(
             theme,
-            "Imagen RGB",
-            "Recorte redondeado con opacidad completa y al 50 %.",
+            "RGB image",
+            "Rounded crop at full opacity and at 50%.",
             Row::new().spacing(8)
                 .child(sample.cover(118, 48).build().rounded(10))
                 .child(sample.cover(118, 48).opacity(128).build().rounded(10)),
         ))
         .child(section(
             theme,
-            "Galería completa (8.4)",
-            "La misma composición que en Android: AppBar, Card, ListTile, Divider, Chip, Badge, Avatar y progreso.",
+            "Full gallery (8.4)",
+            "The same composition as on Android: AppBar, Card, ListTile, Divider, Chip, Badge, Avatar, and progress.",
             component_gallery(theme, ctx),
         ))
         .child(section(
             theme,
-            "AppBar con acciones",
-            "Leading y trailing reales: botón con identidad en trailing.",
+            "AppBar with actions",
+            "Real leading and trailing: identified button in trailing.",
             AppBar::new()
-                .leading(Button::new("Menú").id(ButtonId(65)))
-                .title(Text::new("Barra de la app").color(theme.colors.on_surface))
+                .leading(Button::new("Menu").id(ButtonId(65)))
+                .title(Text::new("App bar").color(theme.colors.on_surface))
                 .trailing(Badge::count(5))
                 .height(44)
                 .background(theme.colors.elevated)
@@ -46,8 +46,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Avatar de iniciales",
-            "Tamaños 24, 40 y 56; sin imágenes.",
+            "Initials avatar",
+            "Sizes 24, 40, and 56; no images.",
             Row::new()
                 .spacing(10)
                 .cross_alignment(crate::CrossAxisAlignment::Center)
@@ -57,21 +57,21 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Divider vertical y Card con borde",
-            "Divider en una fila estirada y tarjeta con outline.",
+            "Vertical divider and bordered Card",
+            "Divider in a stretched row and outlined card.",
             Row::new()
                 .spacing(10)
                 .stretch()
-                .child(Text::new("izq").color(theme.colors.on_surface))
+                .child(Text::new("left").color(theme.colors.on_surface))
                 .child(Divider::vertical().color(Color(200, 30, 30)).thickness(2))
-                .child(Text::new("der").color(theme.colors.on_surface)),
+                .child(Text::new("right").color(theme.colors.on_surface)),
         ))
         .child(section(
             theme,
-            "Card con restricciones",
-            "Ancho máximo 180 y borde visible.",
+            "Constrained Card",
+            "Maximum width 180 and visible border.",
             Card::new()
-                .child(Text::new("Tarjeta acotada").color(theme.colors.on_surface))
+                .child(Text::new("Bounded card").color(theme.colors.on_surface))
                 .background(theme.colors.elevated)
                 .outline(theme.colors.primary)
                 .rounded(10)
@@ -81,12 +81,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Chip con contenido",
-            "Chip con texto y chip con contenido arbitrario.",
+            "Chip with content",
+            "Chip with text and chip with arbitrary content.",
             Row::new()
                 .spacing(8)
-                .child(Chip::new("Etiqueta"))
-                .child(Chip::new("").child(Badge::new("con badge"))),
+                .child(Chip::new("Label"))
+                .child(Chip::new("").child(Badge::new("with badge"))),
         ))
         .build()
 }

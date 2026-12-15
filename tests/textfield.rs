@@ -1,4 +1,4 @@
-//! Fase 8.7.3: TextField, geometría tipográfica y eventos de edición.
+//! Phase 8.7.3: TextField, typographic geometry, and editing events.
 
 use std::time::{Duration, Instant};
 
@@ -46,7 +46,7 @@ fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize,
             }
         }
     }
-    panic!("botón {id:?} no encontrado");
+    panic!("button {id:?} not found");
 }
 
 fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
@@ -131,34 +131,34 @@ fn geometry_cursor_positions_and_hit_roundtrip() {
     let text = "Wiñ ítems";
     let geometry = layout_geometry(&fonts, &FontFamily::default(), text, &style).unwrap();
     assert!(geometry.width() > 0.0);
-    // Roundtrip exacto en todas las fronteras distinguibles.
+    // Exact roundtrip at every distinguishable boundary.
     for (offset, _) in text.char_indices() {
         let x = geometry.cursor_x(offset);
-        assert_eq!(geometry.hit_test(x), offset, "offset {offset} en x={x}");
+        assert_eq!(geometry.hit_test(x), offset, "offset {offset} at x={x}");
     }
     assert_eq!(geometry.hit_test(geometry.cursor_x(text.len())), text.len());
     assert_eq!(
         geometry.hit_test(-50.0),
         0,
-        "antes del inicio: primer offset"
+        "before the start: first offset"
     );
     assert_eq!(
         geometry.hit_test(10_000.0),
         text.len(),
-        "después del final: último offset"
+        "after the end: last offset"
     );
 
-    // Roboto proporcional: 'W' es mucho más ancha que 'i'.
+    // Proportional Roboto: 'W' is much wider than 'i'.
     let wide = layout_geometry(&fonts, &FontFamily::default(), "WWWW", &style).unwrap();
     let narrow = layout_geometry(&fonts, &FontFamily::default(), "iiii", &style).unwrap();
     assert!(
         wide.width() > narrow.width() * 2.0,
-        "proporcional real: {} vs {}",
+        "real proportions: {} vs {}",
         wide.width(),
         narrow.width()
     );
 
-    // Kerning: el par AV ocupa menos que la suma de avances sueltos.
+    // Kerning: the AV pair takes less than the sum of separate advances.
     let av = layout_geometry(&fonts, &FontFamily::default(), "AV", &style).unwrap();
     let a = layout_geometry(&fonts, &FontFamily::default(), "A", &style).unwrap();
     let v = layout_geometry(&fonts, &FontFamily::default(), "V", &style).unwrap();
@@ -170,13 +170,13 @@ fn geometry_cursor_positions_and_hit_roundtrip() {
         v.width()
     );
 
-    // Vacío: geometría en cero sin pánico.
+    // Empty: zero geometry without panic.
     let empty = layout_geometry(&fonts, &FontFamily::default(), "", &style).unwrap();
     assert_eq!(empty.cursor_x(0), 0.0);
     assert_eq!(empty.hit_test(30.0), 0);
 }
 
-// --- Integración Runtime + foco + eventos ---
+// --- Runtime + focus + events integration ---
 
 #[test]
 fn tap_focuses_and_positions_cursor() {
@@ -186,10 +186,10 @@ fn tap_focuses_and_positions_cursor() {
     assert_eq!(runtime.focused_widget(), Some(&key("main")));
     assert!(
         !cursor_color_xs(&runtime).is_empty(),
-        "el cursor enfocado se pinta"
+        "the focused cursor paints"
     );
 
-    // Tap cerca del inicio: el cursor salta a la primera frontera.
+    // Tap near the start: the cursor jumps to the first boundary.
     let (fx, fy) = find_point(&mut runtime, ButtonId(901));
     runtime.pointer_down(fx, fy);
     let (_id, rect) = runtime.frame().pressed_area().unwrap();
@@ -223,14 +223,14 @@ fn tap_focuses_and_positions_cursor() {
         .unwrap();
     assert!(
         cursor <= 2,
-        "tap al inicio deja el cursor al principio: {cursor}"
+        "tap at the start leaves the cursor at the beginning: {cursor}"
     );
 }
 
 #[test]
 fn focused_cursor_and_selection_do_not_fill_the_field() {
-    // Regresión 8.7.3: paint_surface (radio 0, color sólido)
-    // rellenaba todo el clip; el cursor de 1 px inundaba el campo.
+    // Regression 8.7.3: paint_surface (radius 0, solid color)
+    // filled the whole clip; the 1 px cursor flooded the field.
     let mut runtime = Runtime::new(config(), FieldApp::default()).unwrap();
     click_field(&mut runtime, ButtonId(901));
     let (fx, fy) = find_point(&mut runtime, ButtonId(901));
@@ -240,28 +240,28 @@ fn focused_cursor_and_selection_do_not_fill_the_field() {
     runtime.render().unwrap();
 
     let cursor_pixels = count_color(&runtime, CURSOR);
-    assert!(cursor_pixels > 0, "cursor visible con foco");
+    assert!(cursor_pixels > 0, "cursor visible with focus");
     assert!(
         cursor_pixels <= rect.3,
-        "cursor de ~1 px de ancho ({} px para alto {}), no el campo entero",
+        "~1 px wide cursor ({} px for height {}), not the whole field",
         cursor_pixels,
         rect.3
     );
     let (w, _) = runtime.dimensions();
     let right_edge = runtime.frame().pixels()[(rect.1 + rect.3 / 2) * w + rect.0 + rect.2 - 1];
-    assert_ne!(right_edge, CURSOR, "fondo intacto en el borde derecho");
+    assert_ne!(right_edge, CURSOR, "background intact at the right edge");
     assert_ne!(right_edge, SELECTION_BG);
 
-    // Seleccionar todo: fondo solo bajo el texto y texto visible.
+    // Select all: background only under the text, text visible.
     runtime
         .dispatch(Event::EditCommand(EditCommand::SelectAll))
         .unwrap();
     runtime.render().unwrap();
     let selection_pixels = count_color(&runtime, SELECTION_BG);
-    assert!(selection_pixels > 0, "hay selección pintada");
+    assert!(selection_pixels > 0, "selection painted");
     assert!(
         selection_pixels < rect.2 * rect.3,
-        "la selección no cubre todo el campo: {selection_pixels} de {}",
+        "the selection does not cover the whole field: {selection_pixels} of {}",
         rect.2 * rect.3
     );
     let dark_pixels = runtime
@@ -270,22 +270,19 @@ fn focused_cursor_and_selection_do_not_fill_the_field() {
         .iter()
         .filter(|p| p.0 < 80 && p.1 < 80 && p.2 < 80)
         .count();
-    assert!(
-        dark_pixels > 0,
-        "el texto se sigue viendo sobre la selección"
-    );
+    assert!(dark_pixels > 0, "the text stays visible over the selection");
 }
 
 #[test]
 fn text_input_and_commands_route_only_with_focus_and_window() {
     let mut runtime = Runtime::new(config(), FieldApp::default()).unwrap();
-    // Sin foco: rechazado sin efecto.
+    // No focus: rejected with no effect.
     let outcome = runtime.dispatch(Event::TextInput("á".to_string())).unwrap();
     assert_eq!(outcome, kairux::runtime::EventOutcome::default());
     assert_eq!(field_text(&runtime), "Hola");
 
     click_field(&mut runtime, ButtonId(901));
-    // El tap dejó el cursor al inicio; llevarlo al final para append.
+    // The tap left the cursor at the start; move it to the end to append.
     runtime
         .dispatch(Event::EditCommand(EditCommand::MoveEnd))
         .unwrap();
@@ -295,13 +292,13 @@ fn text_input_and_commands_route_only_with_focus_and_window() {
     assert_eq!(field_text(&runtime), "Holaáé");
     runtime.render().unwrap();
 
-    // Sin foco de ventana: rechazado.
+    // No window focus: rejected.
     runtime.set_window_focused(false);
     runtime.dispatch(Event::TextInput("x".to_string())).unwrap();
     assert_eq!(field_text(&runtime), "Holaáé");
     runtime.set_window_focused(true);
 
-    // Comandos reales.
+    // Real commands.
     runtime
         .dispatch(Event::EditCommand(EditCommand::Backspace))
         .unwrap();
@@ -315,7 +312,7 @@ fn text_input_and_commands_route_only_with_focus_and_window() {
     assert_eq!(
         field_text(&runtime),
         "Nuevo",
-        "insertar sustituye la selección"
+        "insert replaces the selection"
     );
     runtime
         .dispatch(Event::EditCommand(EditCommand::MoveStart))
@@ -378,11 +375,8 @@ fn drag_selects_and_does_not_click_other_buttons() {
         .widget_state::<TextFieldState>(&key("main"))
         .map(|s| s.controller().selected_text().to_string())
         .unwrap_or_default();
-    assert!(
-        selected.len() >= 3,
-        "el arrastre selecciona texto: {selected:?}"
-    );
-    // El otro botón no recibió click durante el arrastre.
+    assert!(selected.len() >= 3, "drag selects text: {selected:?}");
+    // The other button got no click during the drag.
     assert_eq!(runtime.pressed_button(), None);
 }
 
@@ -402,7 +396,7 @@ fn disabled_field_neither_focuses_nor_edits() {
     ));
     runtime.dispatch(Event::TextInput("x".to_string())).unwrap();
     assert_eq!(field_text(&runtime), "Hola");
-    assert!(cursor_color_xs(&runtime).is_empty(), "sin cursor visible");
+    assert!(cursor_color_xs(&runtime).is_empty(), "no visible cursor");
 }
 
 #[test]
@@ -418,12 +412,12 @@ fn readonly_field_focuses_and_selects_but_rejects_mutation() {
     click_field(&mut runtime, ButtonId(901));
     assert_eq!(runtime.focused_widget(), Some(&key("main")));
     runtime.dispatch(Event::TextInput("x".to_string())).unwrap();
-    assert_eq!(field_text(&runtime), "Hola", "sin mutación en solo lectura");
+    assert_eq!(field_text(&runtime), "Hola", "no mutation in read-only");
     runtime
         .dispatch(Event::EditCommand(EditCommand::Backspace))
         .unwrap();
     assert_eq!(field_text(&runtime), "Hola");
-    // Pero mover el cursor sí funciona.
+    // But moving the cursor does work.
     runtime
         .dispatch(Event::EditCommand(EditCommand::MoveStart))
         .unwrap();
@@ -460,19 +454,19 @@ fn horizontal_scroll_keeps_cursor_visible_and_resize_keeps_clipping() {
     let xs = cursor_color_xs(&runtime);
     assert!(
         !xs.is_empty(),
-        "cursor visible con texto desplazado (cursor al final)"
+        "cursor visible with scrolled text (cursor at end)"
     );
     assert!(
         xs.iter().all(|&x| x < 90),
-        "el cursor queda dentro del campo (90px): {xs:?}"
+        "the cursor stays inside the field (90px): {xs:?}"
     );
 
-    // Al inicio de nuevo: el cursor vuelve a la izquierda visible.
+    // Back to the start: the cursor returns to the visible left.
     runtime
         .dispatch(Event::EditCommand(EditCommand::MoveStart))
         .unwrap();
     runtime.render().unwrap();
-    // cursor_color_xs es para FieldApp; recalcular aquí sobre el frame.
+    // cursor_color_xs is for FieldApp; recompute here over the frame.
     let (w, h) = runtime.dimensions();
     let pixels = runtime.frame().pixels();
     let mut min_x = usize::MAX;
@@ -483,12 +477,9 @@ fn horizontal_scroll_keeps_cursor_visible_and_resize_keeps_clipping() {
             }
         }
     }
-    assert!(
-        min_x < 24,
-        "cursor a la izquierda tras MoveStart: x={min_x}"
-    );
+    assert!(min_x < 24, "cursor at the left after MoveStart: x={min_x}");
 
-    // Resize más ancho: sigue sin desbordar (clipping al nuevo viewport).
+    // Wider resize: still no overflow (clipping to the new viewport).
     runtime.resize(300, 300).unwrap();
     runtime.render().unwrap();
     assert_eq!(runtime.frame().dimensions(), (300, 300));
@@ -506,7 +497,7 @@ fn suspension_preserves_editor_and_focus() {
     assert_eq!(field_text(&runtime), "Hola!");
     assert_eq!(runtime.focused_widget(), Some(&key("main")));
     runtime.dispatch(Event::TextInput("x".to_string())).unwrap();
-    assert_eq!(field_text(&runtime), "Hola!", "suspendido: sin edición");
+    assert_eq!(field_text(&runtime), "Hola!", "suspended: no editing");
     runtime.resume().unwrap();
     runtime.dispatch(Event::TextInput("?".to_string())).unwrap();
     assert_eq!(field_text(&runtime), "Hola!?");
@@ -562,11 +553,11 @@ fn gallery_textfields_are_real_and_independent() {
     let (x, y) = find_point(&mut runtime, ButtonId(901));
     assert!(runtime.scroll_vertical(x, y, -110));
     runtime.render().unwrap();
-    // El campo A (901) se enfoca con su tap y acepta la inserción por evento.
+    // Field A (901) focuses with its tap and accepts event insertion.
     click(&mut runtime, ButtonId(901));
     assert_eq!(runtime.focused_widget().map(|k| k.name()), Some("field-a"));
-    // Simula el recorte del viewport por el teclado. El campo completo
-    // estaba por debajo del nuevo borde antes de desplazar el scroll.
+    // Simulates keyboard viewport clipping. The full field
+    // was below the new edge before scrolling.
     let (field_x, field_top) = find_point(&mut runtime, ButtonId(901));
     let field_height = (field_top..runtime.dimensions().1)
         .take_while(|&y| {
@@ -598,12 +589,12 @@ fn gallery_textfields_are_real_and_independent() {
         .widget_state::<TextFieldState>(&WidgetKey::new("focus", "field-a"))
         .map(|s| s.controller().text().to_string())
         .unwrap_or_default();
-    assert!(text_a.contains('á'), "editor A de la galería: {text_a}");
+    assert!(text_a.contains('á'), "gallery editor A: {text_a}");
     let text_b = runtime
         .widget_state::<TextFieldState>(&WidgetKey::new("focus", "field-b"))
         .map(|s| s.controller().text().to_string())
         .unwrap_or_default();
-    assert!(text_b.is_empty(), "editor B intacto: {text_b}");
+    assert!(text_b.is_empty(), "editor B intact: {text_b}");
     let closed = opened + Duration::from_millis(500);
     runtime.resize(640, 1100).unwrap();
     runtime.rebuild_for_keyboard(false, closed).unwrap();
@@ -612,7 +603,7 @@ fn gallery_textfields_are_real_and_independent() {
     let intermediate = runtime.frame().scroll_offset(ScrollId(50));
     assert!(
         offset < intermediate && intermediate < from,
-        "restauración: original={offset}, intermedio={intermediate}, inicio={from}"
+        "restoration: original={offset}, intermediate={intermediate}, start={from}"
     );
     runtime.tick(closed + Duration::from_millis(250)).unwrap();
     assert_eq!(runtime.frame().scroll_offset(ScrollId(50)), offset);
@@ -626,9 +617,9 @@ fn gallery_textfields_are_real_and_independent() {
 
 #[test]
 fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
-    // Auditoría 8.7.4 §12: un arrastre que nace sobre el campo lo
-    // captura el campo (selección por proyección x); la rueda
-    // sobre el campo sí desplaza la región exterior (ruta Linux).
+    // Audit 8.7.4 §12: a drag born on the field is
+    // captured by the field (selection by x projection); the wheel
+    // over the field does scroll the outer region (Linux path).
     struct ScrollApp;
     impl Application for ScrollApp {
         fn build(&self, theme: &MaterialTheme) -> View {
@@ -700,7 +691,7 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
     assert_eq!(
         offset_of(&runtime),
         0,
-        "el arrastre vertical capturado por el campo no desplaza el scroll exterior"
+        "vertical drag captured by the field does not scroll the outer region"
     );
     let state = runtime
         .widget_state::<TextFieldState>(&key("scrolled"))
@@ -709,11 +700,11 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
     assert_eq!(
         state.controller().selection().start(),
         state.controller().selection().end(),
-        "misma x ⇒ selección colapsada por proyección"
+        "same x ⇒ selection collapsed by projection"
     );
     assert_eq!(runtime.focused_widget(), Some(&key("scrolled")));
 
-    // Cancelar un gesto a mitad no pierde el foco lógico.
+    // Cancelling a gesture mid-way keeps logical focus.
     runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
@@ -733,7 +724,7 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
         .unwrap();
     assert_eq!(runtime.focused_widget(), Some(&key("scrolled")));
 
-    // La rueda sobre el campo sí desplaza la región exterior.
+    // The wheel over the field does scroll the outer region.
     runtime
         .dispatch(Event::Scroll {
             x: rect.0 + rect.2 / 2,
@@ -745,7 +736,7 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
     runtime.render().unwrap();
     assert!(
         offset_of(&runtime) > 0,
-        "la rueda desplaza el VerticalScroll: {}",
+        "the wheel scrolls the VerticalScroll: {}",
         offset_of(&runtime)
     );
 }

@@ -122,7 +122,7 @@ fn frame_and_glyph_cache_persist_between_renders() {
     assert_eq!(second.entries, first.entries);
     let _ = pixels;
 
-    // Resize tampoco crea un FontManager nuevo ni vacía la caché.
+    // Resize neither creates a new FontManager nor empties the cache.
     runtime.resize(120, 90).unwrap();
     runtime.render().unwrap();
     let third = runtime.frame().typography().cache_stats();
@@ -135,7 +135,7 @@ fn pointer_up_applies_click_rebuilds_and_reports_repaint() {
     let mut runtime = counter_runtime();
     let before = runtime.frame().pixels().to_vec();
 
-    // El botón ocupa la zona baja (tras el texto y el gap).
+    // The button occupies the lower zone (after the text and gap).
     assert!(runtime.pointer_down(20, 35));
     assert_eq!(runtime.pressed_button(), Some(INCREMENT));
     assert!(runtime.pointer_up(20, 35), "a completed press must repaint");
@@ -149,7 +149,7 @@ fn pointer_up_applies_click_rebuilds_and_reports_repaint() {
         "Clics: 0 -> Clics: 1 must change the painting"
     );
 
-    // Una liberación sin pulsación previa no aplica ningún click.
+    // A release with no prior press applies no click.
     assert!(!runtime.pointer_up(20, 35));
     assert_eq!(runtime.application().count, 1);
 }
@@ -253,7 +253,7 @@ impl Application for FailingConfigApp {
     fn config(&self) -> std::io::Result<AppConfig> {
         Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "boom de configuración",
+            "configuration boom",
         ))
     }
 
@@ -307,7 +307,7 @@ fn dispatch_complete_click_rebuilds_once_and_never_renders_itself() {
     runtime.render().unwrap();
     assert_ne!(runtime.frame().pixels(), before);
 
-    // Liberar de nuevo sin pulsación: nada cambia ni se reconstruye.
+    // Releasing again with no press: nothing changes or rebuilds.
     let again = runtime.dispatch(primary_up(20, 35)).unwrap();
     assert_eq!(again, EventOutcome::new(false, false));
     assert_eq!(runtime.application().count, 1);
@@ -321,8 +321,8 @@ fn dispatch_release_outside_repaints_without_click_or_rebuild() {
     runtime.dispatch(primary_down(20, 35)).unwrap();
     let up = runtime.dispatch(primary_up(0, 0)).unwrap();
 
-    // render_needed (el estado presionado se limpia) sin click:
-    // render y reconstrucción son cosas distintas.
+    // render_needed (pressed state clears) with no click:
+    // render and rebuild are different things.
     assert_eq!(up, EventOutcome::new(true, false));
     assert_eq!(runtime.application().count, 0);
 
@@ -338,7 +338,7 @@ fn dispatch_release_outside_repaints_without_click_or_rebuild() {
 fn dispatch_cancel_and_inactive_events() {
     let mut runtime = counter_runtime();
 
-    // Sin interacción activa no hay nada que repintar ni reconstruir.
+    // With no active interaction there is nothing to repaint or rebuild.
     assert_eq!(
         runtime
             .dispatch(Event::PointerCancel {
@@ -409,7 +409,7 @@ fn dispatch_scroll_inside_and_outside_the_viewport() {
     runtime.render().unwrap();
     assert_eq!(runtime.frame().pixels()[31 * 24 + 4], ACTION);
 
-    // Hasta el máximo y después sin efecto.
+    // To the maximum and then no effect.
     assert!(
         runtime
             .dispatch(Event::Scroll {
@@ -473,7 +473,7 @@ fn dispatch_resize_density_and_invalid_values() {
     );
     assert_eq!(runtime.pixel_dimensions(), (240, 180));
 
-    // 3.0 ya es una densidad fraccionaria válida; 0.0 no.
+    // 3.0 is already a valid fractional density; 0.0 is not.
     let Err(error) = runtime.dispatch(Event::Resize {
         width: 120,
         height: 90,
@@ -518,9 +518,9 @@ fn invalidation_starts_empty_and_flush_without_work_is_noop() {
 fn multiple_repaints_coalesce_into_a_single_render() {
     let mut runtime = counter_runtime();
 
-    // Coste en hits de exactamente un render (con cambio de
-    // contenido: los frames idénticos se reutilizan sin
-    // ejecutar desde 06C).
+    // Hit cost of exactly one render (with content
+    // change: identical frames are reused without
+    // executing since 06C).
     runtime.application_mut().count += 1;
     let before = runtime.frame().typography().cache_stats().hits;
     runtime.rebuild().unwrap();
@@ -558,7 +558,7 @@ fn multiple_invalidations_coalesce_into_one_rebuild_and_render() {
     runtime.render().unwrap();
     let one_render = runtime.frame().typography().cache_stats().hits - before;
 
-    // Paint y Rebuild en cualquier orden conservan Rebuild.
+    // Paint and Rebuild in any order keep Rebuild.
     runtime.request_redraw();
     runtime.invalidate();
     runtime.request_redraw();
@@ -601,11 +601,11 @@ fn state_changes_drive_invalidation_only_when_they_change() {
     )
     .unwrap();
 
-    // Mismo valor: State::set devuelve false y no se invalida.
+    // Same value: State::set returns false and does not invalidate.
     assert!(!runtime.update(|app| app.counter.set(0)).unwrap());
     assert_eq!(runtime.pending_invalidation(), Invalidation::None);
 
-    // Cambio real: se solicita Rebuild y flush lo aplica una vez.
+    // Real change: Rebuild is requested and flush applies it once.
     assert!(runtime.update(|app| app.counter.set(7)).unwrap());
     assert_eq!(runtime.pending_invalidation(), Invalidation::Rebuild);
     runtime.flush().unwrap();
@@ -725,10 +725,10 @@ fn dispatch_click_satisfies_pending_rebuild_without_rebuilding_again() {
         builds,
         "flush must not rebuild again"
     );
-    // Solicitudes totales (hits+misses) de un render: el dígito
-    // nuevo es miss en este primer render, el resto hits.
-    // (Si el árbol ya era el último ejecutado, el flush lo
-    // reutiliza sin ejecutar: también es "exactly once".)
+    // Total requests (hits+misses) of one render: the new
+    // digit is a miss on this first render, the rest hits.
+    // (If the tree was already the last executed one, flush
+    // reuses it without executing: also "exactly once".)
     let after = runtime.frame().typography().cache_stats();
     let delta = (after.hits - before.hits) + (after.misses - before.misses);
     assert!(
@@ -768,7 +768,7 @@ fn lifecycle_starts_active_and_transitions_are_idempotent() {
         "terminate callback exactly once"
     );
 
-    // Terminated es final: nada lo reactiva ni aplica trabajo.
+    // Terminated is final: nothing reactivates it or applies work.
     assert_eq!(
         runtime.pause().unwrap_err().kind(),
         std::io::ErrorKind::InvalidInput
@@ -799,7 +799,7 @@ fn lifecycle_starts_active_and_transitions_are_idempotent() {
         "closure must not run when terminated"
     );
     assert_eq!(runtime.lifecycle_state(), LifecycleState::Terminated);
-    // Los recursos siguen vivos en el runtime terminado.
+    // Resources stay alive in the terminated runtime.
     assert_eq!(runtime.dimensions(), (160, 90));
     assert!(!runtime.frame().pixels().is_empty());
     assert!(runtime.frame().typography().cache_stats().entries > 0);
@@ -815,7 +815,7 @@ fn pause_cancels_the_press_and_blocks_input_and_render() {
     runtime.pause().unwrap();
     assert_eq!(runtime.pressed_button(), None, "pause cancels the press");
 
-    // Métodos directos e dispatch ignoran la entrada suspendida.
+    // Direct methods and dispatch ignore suspended input.
     assert!(!runtime.pointer_down(20, 35));
     assert!(!runtime.pointer_up(20, 35));
     assert!(!runtime.scroll_vertical(0, 20, 5));
@@ -829,7 +829,7 @@ fn pause_cancels_the_press_and_blocks_input_and_render() {
     );
     assert_eq!(runtime.application().count, 0);
 
-    // flush suspendido es no-op; render/rebuild explícitos son error.
+    // Suspended flush is a no-op; explicit render/rebuild are errors.
     let hits = runtime.frame().typography().cache_stats().hits;
     runtime.flush().unwrap();
     assert_eq!(runtime.frame().typography().cache_stats().hits, hits);
@@ -927,12 +927,12 @@ fn lifecycle_events_dispatch_like_the_methods() {
     assert_eq!(runtime.pressed_button(), None, "suspend cancels the press");
     assert_eq!(runtime.application().pauses.get(), 1);
 
-    // Resumed sin trabajo pendiente no pide render.
+    // Resumed with no pending work requests no render.
     let resumed = runtime.dispatch(Event::Resumed).unwrap();
     assert_eq!(resumed, EventOutcome::new(false, false));
     assert_eq!(runtime.application().resumes.get(), 1);
 
-    // Con trabajo pendiente, Resumed lo anuncia para flush.
+    // With pending work, Resumed announces it for flush.
     runtime.pause().unwrap();
     runtime.invalidate();
     let resumed = runtime.dispatch(Event::Resumed).unwrap();
@@ -1043,7 +1043,7 @@ fn tick_advances_transition_and_stops_without_extra_frames() {
     assert!(up.rebuilt);
     runtime.render().unwrap();
 
-    // Primer tick: referencia temporal, descubre la animación.
+    // First tick: time reference, discovers the animation.
     let first = runtime.tick(base).unwrap();
     assert!(first.needs_next_frame);
     assert!(!first.rendered);
@@ -1129,7 +1129,7 @@ fn dispatch_resize_fractional_density_and_legacy_rejection() {
     let mut runtime = counter_runtime();
     let logical = runtime.intrinsic_size().unwrap();
 
-    // El método entero heredado sigue aceptando solo 1|2.
+    // The legacy integer method still accepts only 1|2.
     assert!(runtime.resize_with_density(160, 90, 3).is_err());
     assert_eq!(runtime.dimensions(), (160, 90));
     assert_eq!(runtime.pixel_dimensions(), (160, 90));
@@ -1146,7 +1146,7 @@ fn dispatch_resize_fractional_density_and_legacy_rejection() {
     assert_eq!(runtime.pixel_dimensions(), (440, 248)); // 90*2.75=247.5 -> 248
     assert_eq!(runtime.intrinsic_size().unwrap(), logical);
 
-    // Repetir la misma densidad fraccionaria no es un cambio.
+    // Repeating the same fractional density is not a change.
     let again = runtime
         .dispatch(Event::Resize {
             width: 160,
@@ -1171,7 +1171,7 @@ fn config_errors_propagate_from_application() {
     let Err(error) = Runtime::from_application(FailingConfigApp) else {
         panic!("failing config must propagate");
     };
-    assert!(error.to_string().contains("boom de configuración"));
+    assert!(error.to_string().contains("configuration boom"));
 }
 
 #[test]

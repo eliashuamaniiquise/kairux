@@ -1,9 +1,9 @@
-//! Fase 8.4.1: cobertura de la Widget Gallery.
+//! Phase 8.4.1: Widget Gallery coverage.
 //!
-//! La cobertura se comprueba por inventario declarado: el set
-//! esperado vive en este test y debe coincidir exactamente con
-//! `GALLERY_REGISTRY` (Rust no ofrece reflexión sobre la API).
-//! Cada categoría además se renderiza y se navega de verdad.
+//! Coverage is checked by declared inventory: the expected
+//! set lives in this test and must match `GALLERY_REGISTRY`
+//! exactly (Rust offers no reflection over the API).
+//! Each category is also really rendered and navigated.
 
 use std::collections::HashSet;
 
@@ -20,8 +20,8 @@ const CLEAR: Color = Color(0, 0, 0);
 fn registry_matches_expected_inventory_exactly() {
     let expected: HashSet<&str> = [
         "Text",
-        "widgets::text (función)",
-        "typography (función)",
+        "widgets::text (function)",
+        "typography (function)",
         "FontFamily",
         "MaterialTheme.typography",
         "Column",
@@ -47,9 +47,9 @@ fn registry_matches_expected_inventory_exactly() {
         "OverflowReport",
         "MainAxisAlignment",
         "CrossAxisAlignment",
-        "column/row (funciones)",
-        "sized_box/container/expanded (funciones)",
-        "center (función)",
+        "column/row (functions)",
+        "sized_box/container/expanded (functions)",
+        "center (function)",
         "Card",
         "AppBar",
         "ListTile",
@@ -60,7 +60,7 @@ fn registry_matches_expected_inventory_exactly() {
         "Image",
         "LinearProgressIndicator",
         "Button",
-        "button (función)",
+        "button (function)",
         "State (app)",
         "Checkbox",
         "Switch",
@@ -69,14 +69,14 @@ fn registry_matches_expected_inventory_exactly() {
         "ExpandableTile",
         "Slider",
         "VerticalScroll",
-        "vertical_scroll (función)",
+        "vertical_scroll (function)",
         "CounterWidget",
         "StatefulWidget",
         "WidgetKey",
         "BuildContext",
         "Transition",
         "Reveal",
-        "reveal (función)",
+        "reveal (function)",
         "AnimationController",
         "AnimationSpec",
         "Curve",
@@ -97,7 +97,7 @@ fn registry_matches_expected_inventory_exactly() {
         "Ellipse",
         "RoundedRect",
         "Path",
-        "Bézier",
+        "Bezier",
         "Transform2D",
         "Alpha Blending",
         "Linear Gradient",
@@ -207,7 +207,7 @@ fn registry_matches_expected_inventory_exactly() {
     assert_eq!(
         actual.len(),
         GALLERY_REGISTRY.len(),
-        "nombres duplicados en el registro"
+        "duplicate names in the registry"
     );
     assert_eq!(actual, expected);
     for entry in GALLERY_REGISTRY {
@@ -216,7 +216,7 @@ fn registry_matches_expected_inventory_exactly() {
                 .iter()
                 .any(|s| s.title() == entry.category)
                 || entry.category == "Material",
-            "categoría desconocida en el registro: {}",
+            "unknown category in the registry: {}",
             entry.category
         );
     }
@@ -234,7 +234,7 @@ fn render_app(screen: GalleryScreen) -> Vec<Color> {
             .pixels()
             .iter()
             .any(|&c| c != theme_surface(&runtime)),
-        "la pantalla {screen:?} debe pintar contenido"
+        "screen {screen:?} must paint content"
     );
     runtime.frame().pixels().to_vec()
 }
@@ -252,7 +252,7 @@ fn every_category_renders_nonblank() {
         distinct.dedup();
         assert!(
             distinct.len() >= 4,
-            "la pantalla {screen:?} debe tener variedad visual ({} colores)",
+            "screen {screen:?} must have visual variety ({} colors)",
             distinct.len()
         );
     }
@@ -264,13 +264,13 @@ fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
         for x in 0..width {
             runtime.pointer_down(x, y);
             if runtime.pressed_button() == Some(id) {
-                assert!(runtime.pointer_up(x, y), "click en {id:?}");
+                assert!(runtime.pointer_up(x, y), "click on {id:?}");
                 runtime.render().unwrap();
                 return;
             }
         }
     }
-    panic!("botón {id:?} no encontrado");
+    panic!("button {id:?} not found");
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn navigation_and_state_identity_flow() {
     let mut runtime = Runtime::new(config, GalleryApp::new()).unwrap();
     assert_eq!(runtime.application().screen(), GalleryScreen::Overview);
 
-    // Ir a State & Identity y mover el contador a.
+    // Go to State & Identity and bump counter a.
     click(&mut runtime, GalleryScreen::StateIdentity.nav_id());
     assert_eq!(runtime.application().screen(), GalleryScreen::StateIdentity);
     click(&mut runtime, ButtonId(51));
@@ -294,7 +294,7 @@ fn navigation_and_state_identity_flow() {
         Some(2)
     );
 
-    // Reordenar conserva el contador en su clave.
+    // Reordering keeps the counter on its key.
     click(&mut runtime, ButtonId(71));
     assert_eq!(
         runtime
@@ -303,7 +303,7 @@ fn navigation_and_state_identity_flow() {
         Some(2)
     );
 
-    // Eliminar c libera su estado; restaurar lo reinicializa.
+    // Removing c frees its state; restoring reinitializes it.
     click(&mut runtime, ButtonId(72));
     assert_eq!(
         runtime.widget_state::<CounterState>(&kairux::WidgetKey::new("gallery-state", "c")),
@@ -317,7 +317,7 @@ fn navigation_and_state_identity_flow() {
         Some(0)
     );
 
-    // Volver a Overview.
+    // Back to Overview.
     click(&mut runtime, NAV_BACK_ID);
     assert_eq!(runtime.application().screen(), GalleryScreen::Overview);
 }
@@ -329,7 +329,7 @@ fn animation_screen_advances_and_rests() {
         .unwrap();
     let mut runtime =
         Runtime::new(config, GalleryApp::with_screen(GalleryScreen::Animation)).unwrap();
-    click(&mut runtime, ButtonId(81)); // Iniciar (1000 ms)
+    click(&mut runtime, ButtonId(81)); // Start (1000 ms)
     let mut now = std::time::Instant::now();
     let mut finished_at = None;
     for _ in 0..20 {
@@ -340,7 +340,7 @@ fn animation_screen_advances_and_rests() {
             break;
         }
     }
-    assert!(finished_at.is_some(), "la animación debe terminar");
+    assert!(finished_at.is_some(), "the animation must finish");
     assert!(!runtime.application().is_animating());
     runtime.render().unwrap();
     let theme = MaterialTheme::light();
@@ -354,8 +354,8 @@ fn overview_shows_version_and_registry_count() {
     let root: View = app.build(&theme);
     let mut frame = Frame::new(640, 900, CLEAR).unwrap();
     frame.render(&root).unwrap();
-    // El título v0.1.0 y el conteo forman parte del texto pintado:
-    // se verifica indirectamente por variedad y por el registro.
+    // The v0.1.0 title and the count are part of the painted text:
+    // verified indirectly by variety and by the registry.
     assert!(kairux::gallery::registry_len() >= 40);
     assert!(frame.pixels().contains(&theme.colors.primary));
 }

@@ -22,9 +22,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     };
 
     let toggle_label = if app.dark {
-        "Tema oscuro (toca para claro)"
+        "Dark theme (tap for light)"
     } else {
-        "Tema claro (toca para oscuro)"
+        "Light theme (tap for dark)"
     };
 
     Column::new()
@@ -32,14 +32,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .stretch()
         .child(section(
             theme,
-            "Tema",
-            "MaterialTheme claro/oscuro del esquema, construido al vuelo: toda la galería se recolorea.",
+            "Theme",
+            "Light/dark MaterialTheme from the scheme, built on the fly: the whole gallery recolors.",
             Button::new(toggle_label).id(ButtonId(91)),
         ))
         .child(section(
             theme,
-            "Roles de color",
-            "ColorScheme completo del tema vigente.",
+            "Color roles",
+            "Full ColorScheme of the active theme.",
             Column::new()
                 .spacing(4)
                 .child(swatch("surface", colors.surface))
@@ -57,23 +57,23 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Modo de tema (M07.1)",
-            "Light/Dark explicitos nunca son anulados por el sistema; System sigue la apariencia del anfitrión (en escritorio, KAIRUX_SYSTEM_THEME).",
+            "Theme mode (M07.1)",
+            "Explicit Light/Dark are never overridden by the system; System follows the host appearance (on desktop, KAIRUX_SYSTEM_THEME).",
             Column::new()
                 .spacing(8)
                 .child(
                     Row::new()
                         .spacing(8)
-                        .child(Button::new("Claro").id(ButtonId(93)))
-                        .child(Button::new("Oscuro").id(ButtonId(94)))
-                        .child(Button::new("Sistema").id(ButtonId(95))),
+                        .child(Button::new("Light").id(ButtonId(93)))
+                        .child(Button::new("Dark").id(ButtonId(94)))
+                        .child(Button::new("System").id(ButtonId(95))),
                 )
-                .child(Text::new(format!("Modo vigente: {:?}", app.theme_mode)).color(theme.colors.on_surface)),
+                .child(Text::new(format!("Active mode: {:?}", app.theme_mode)).color(theme.colors.on_surface)),
         ))
         .child(section(
             theme,
-            "Tokens de diseño",
-            "Escalas logicas del tema vigente (spacing/shape/componente).",
+            "Design tokens",
+            "Logical scales of the active theme (spacing/shape/component).",
             Column::new()
                 .spacing(4)
                 .child(Text::new(format!(
@@ -94,17 +94,17 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     theme.tokens.shape.large
                 )).color(theme.colors.on_surface))
                 .child(Text::new(format!(
-                    "elevacion tarjeta={} dialogo={}",
+                    "elevation card={} dialog={}",
                     theme.tokens.elevation.card,
                     theme.tokens.elevation.dialog
                 )).color(theme.colors.on_surface))
                 .child(Text::new(format!(
-                    "componente boton={:.0} tarjeta={:.0}",
+                    "component button={:.0} card={:.0}",
                     theme.tokens.component.button_padding,
                     theme.tokens.component.card_padding
                 )).color(theme.colors.on_surface))
                 .child(Text::new(format!(
-                    "entrada={:.0} tactil={:.0} avatar={:.0}",
+                    "input={:.0} touch={:.0} avatar={:.0}",
                     theme.tokens.component.input_padding,
                     theme.tokens.component.touch_target,
                     theme.tokens.component.avatar_size
@@ -112,41 +112,41 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Override acotado",
-            "Un tema derivado (acento propio) aplicado solo a esta fila; el resto conserva el tema vigente.",
+            "Scoped override",
+            "A derived theme (own accent) applied only to this row; the rest keeps the active theme.",
             Column::new()
                 .spacing(8)
                 .child(theme.card(Text::new("Normal").color(theme.colors.on_surface).build()))
                 .child(
                     crate::widgets::Card::new()
                         .themed(&theme.clone().with_accent(Color(120, 80, 200)))
-                        .child(Text::new("Derivado").color(theme.colors.on_surface).build())
+                        .child(Text::new("Derived").color(theme.colors.on_surface).build())
                         .build(),
                 )
                 .child(
-                    Button::new("Derivado")
+                    Button::new("Derived")
                         .themed(&theme.clone().with_accent(Color(120, 80, 200)))
                         .id(ButtonId(96)),
                 ),
         ))
         .child(section(
             theme,
-            "Estados de control",
-            "Enabled, disabled, selected y focused resueltos desde el tema.",
+            "Control states",
+            "Enabled, disabled, selected, and focused resolved from the theme.",
             Column::new()
                 .spacing(8)
                 .child(
                     Row::new()
                         .spacing(8)
                         .child(Button::new("Normal").id(ButtonId(97)))
-                        .child(Button::new("Desactivado").enabled(false).id(ButtonId(98))),
+                        .child(Button::new("Disabled").enabled(false).id(ButtonId(98))),
                 )
                 .child(
                     Row::new()
                         .spacing(8)
-                        .child(Button::new("Seleccionado").selected(true).id(ButtonId(99)))
+                        .child(Button::new("Selected").selected(true).id(ButtonId(99)))
                         .child(
-                            Button::new("Enfocado")
+                            Button::new("Focused")
                                 .state(crate::widgets::ControlState::default().focused(true))
                                 .id(ButtonId(100)),
                         ),
@@ -154,8 +154,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Iconos (M07.2)",
-            "Catálogo inicial sobre la grilla de 24 unidades; el color se resuelve del tema vigente.",
+            "Icons (M07.2)",
+            "Starter catalog on the 24-unit grid; color resolves from the active theme.",
             Column::new()
                 .spacing(8)
                 .child({
@@ -176,29 +176,29 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .child(section(
             theme,
             "IconButton",
-            "Identidad estable y etiqueta accesible obligatorias; estados del tema vigente.",
+            "Stable identity and accessible label required; states from the active theme.",
             Row::new()
                 .spacing(8)
                 .child_ctx(
                     ctx,
-                    IconButton::new(ButtonId(101), IconGlyph::Search, "Buscar")
-                        .tooltip("Buscar"),
+                    IconButton::new(ButtonId(101), IconGlyph::Search, "Search")
+                        .tooltip("Search"),
                 )
                 .child_ctx(
                     ctx,
-                    IconButton::new(ButtonId(102), IconGlyph::Settings, "Ajustes")
+                    IconButton::new(ButtonId(102), IconGlyph::Settings, "Settings")
                         .enabled(false),
                 )
                 .child_ctx(
                     ctx,
-                    IconButton::new(ButtonId(103), IconGlyph::Moon, "Oscuro")
+                    IconButton::new(ButtonId(103), IconGlyph::Moon, "Dark")
                         .selected(true),
                 ),
         ))
         .child(section(
             theme,
-            "Superficies",
-            "Tonos semánticos del tema y superficies anidadas.",
+            "Surfaces",
+            "Semantic theme tones and nested surfaces.",
             Column::new()
                 .spacing(8)
                 .child(
@@ -209,21 +209,21 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                             Surface::new()
                                 .tone(SurfaceTone::PrimaryContainer)
                                 .padding(8)
-                                .child(Text::new("Primaria").color(theme.colors.on_primary_container)),
+                                .child(Text::new("Primary").color(theme.colors.on_primary_container)),
                         )
                         .child_ctx(
                             ctx,
                             Surface::new()
                                 .tone(SurfaceTone::SecondaryContainer)
                                 .padding(8)
-                                .child(Text::new("Secundaria").color(theme.colors.on_secondary_container)),
+                                .child(Text::new("Secondary").color(theme.colors.on_secondary_container)),
                         ),
                 )
                 .child({
                     let inner = Surface::new()
                         .tone(SurfaceTone::TertiaryContainer)
                         .padding(8)
-                        .child(Text::new("Anidada").color(theme.colors.on_tertiary_container))
+                        .child(Text::new("Nested").color(theme.colors.on_tertiary_container))
                         .build_with_context(ctx);
                     Surface::new()
                         .tone(SurfaceTone::Elevated)
@@ -234,12 +234,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Componentes con tema",
-            "Card, badge, progreso y botón tonal con roles del esquema.",
+            "Themed components",
+            "Card, badge, progress, and tonal button with scheme roles.",
             Column::new()
                 .spacing(8)
-                .child(theme.card(Text::new("Tarjeta Material").color(theme.colors.on_surface).build()))
-                .child(Row::new().spacing(8).child(theme.badge("Tema")).child(theme.filled_tonal_button(ButtonId(92), "Tonal")))
+                .child(theme.card(Text::new("Material card").color(theme.colors.on_surface).build()))
+                .child(Row::new().spacing(8).child(theme.badge("Theme")).child(theme.filled_tonal_button(ButtonId(92), "Tonal")))
                 .child(theme.primary_progress(0.65)),
         ))
         .build()

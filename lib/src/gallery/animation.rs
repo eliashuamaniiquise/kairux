@@ -428,7 +428,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     // Manual + curves visuals from the claimed controllers.
     let manual_width = manual.value(&Tween::new(0.0f32, 200.0)).round().max(0.0) as usize;
     let manual_label = format!(
-        "progreso {:.0}% · {:?}",
+        "progress {:.0}% · {:?}",
         manual.progress() * 100.0,
         manual.status()
     );
@@ -468,15 +468,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     .spacing(8)
                     .padding(16)
                     .child(theme.styled_text(
-                        "Diálogo animado",
+                        "Animated dialog",
                         theme.typography.title,
                         theme.colors.on_surface,
                     ))
                     .child(wrapped_text(
                         theme,
-                        "Al cerrar, la barrera queda sobre el panel: nada de atrás recibe el toque.",
+                        "On close, the barrier stays over the panel: nothing behind receives the tap.",
                     ))
-                    .child(Row::new().spacing(8).child(button(1316, "Cerrar")))
+                    .child(Row::new().spacing(8).child(button(1316, "Close")))
                     .build();
                 let content = Container::new()
                     .child(content)
@@ -490,8 +490,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = Column::new()
                     .spacing(8)
                     .padding(16)
-                    .child(wrapped_text(theme, "BottomSheet animado"))
-                    .child(button(1316, "Cerrar"))
+                    .child(wrapped_text(theme, "Animated bottom sheet"))
+                    .child(button(1316, "Close"))
                     .build();
                 let content = Container::new()
                     .child(content)
@@ -522,14 +522,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     .spacing(8)
                     .child(wrapped_text(
                         theme,
-                        "Pantalla Root (preserva campo, marca y scroll)",
+                        "Root screen (preserves field, check, and scroll)",
                     ))
                     .child(
                         TextField::new(
                             route_key(entry, &WidgetKey::new(DEMO_KEY, "root-field")),
                             ButtonId(1320),
                         )
-                        .placeholder("Escribe algo")
+                        .placeholder("Type something")
                         .build(ctx),
                     )
                     .child(
@@ -537,7 +537,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                             route_key(entry, &WidgetKey::new(DEMO_KEY, "root-check")),
                             ButtonId(1321),
                         )
-                        .label("Recordar marca")
+                        .label("Remember check")
                         .build(ctx),
                     )
                     .child(SizedBox::new().height(110).child(
@@ -559,13 +559,13 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .child(
                 Column::new()
                     .spacing(8)
-                    .child(wrapped_text(theme, "Pantalla Detail"))
+                    .child(wrapped_text(theme, "Detail screen"))
                     .child(
                         Checkbox::new(
                             route_key(entry, &WidgetKey::new(DEMO_KEY, "detail-check")),
                             ButtonId(1322),
                         )
-                        .label("Marca de Detail")
+                        .label("Detail check")
                         .build(ctx),
                     )
                     .build(),
@@ -575,7 +575,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .padding(16)
             .build(),
         DemoScreen::Settings => Container::new()
-            .child(wrapped_text(theme, "Pantalla Settings"))
+            .child(wrapped_text(theme, "Settings screen"))
             .background(theme.colors.tertiary_container)
             .rounded(12)
             .padding(16)
@@ -637,9 +637,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     let value = (reveal_fraction.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     let percent = (reveal_fraction.clamp(0.0, 1.0) * 100.0) as u32;
     let legacy_state = if app.reveal.is_active() {
-        "en curso"
+        "running"
     } else {
-        "detenida (el scheduler reposa)"
+        "stopped (scheduler is resting)"
     };
 
     let base = Column::new()
@@ -647,8 +647,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .stretch()
         .child(section(
             theme,
-            "Reveal con AnimationController (app-owned)",
-            "La barra se revela con el progreso de la transición (tick del scheduler).",
+            "Reveal with AnimationController (app-owned)",
+            "The bar reveals with transition progress (scheduler tick).",
             Column::new()
                 .spacing(6)
                 .stretch()
@@ -660,21 +660,21 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Controles legacy",
-            format!("Estado: {legacy_state} · {percent} %"),
+            "Legacy controls",
+            format!("State: {legacy_state} · {percent} %"),
             responsive_row(
                 ctx,
                 vec![
-                    Button::new("Iniciar").id(ButtonId(81)).build(),
-                    Button::new("Reiniciar").id(ButtonId(82)).build(),
-                    Button::new("Cambiar dirección").id(ButtonId(83)).build(),
+                    Button::new("Start").id(ButtonId(81)).build(),
+                    Button::new("Restart").id(ButtonId(82)).build(),
+                    Button::new("Reverse direction").id(ButtonId(83)).build(),
                 ],
             ),
         ))
         .child(section(
             theme,
-            "Animación declarativa de propiedades",
-            "Cambiar el objetivo a mitad de vuelo continúa desde el valor actual, sin saltos.",
+            "Declarative property animation",
+            "Changing the target mid-flight continues from the current value, with no jumps.",
             Column::new()
                 .spacing(10)
                 .child(
@@ -682,10 +682,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         ctx,
                         vec![
                             button(1300, "Color"),
-                            button(1301, "Opacidad"),
-                            button(1302, "Tamaño"),
+                            button(1301, "Opacity"),
+                            button(1302, "Size"),
                             button(1303, "Padding"),
-                            button(1304, "Traslación"),
+                            button(1304, "Translation"),
                         ],
                     ),
                 )
@@ -700,7 +700,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .padding(14)
                         .rounded(12)
                         .elevation(2)
-                        .child(wrapped_text(theme, "AnimatedContainer: color, padding, radio, elevación"))
+                        .child(wrapped_text(theme, "AnimatedContainer: color, padding, radius, elevation"))
                         .build(ctx),
                 )
                 .child(
@@ -709,7 +709,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .opacity(if opacity_low { 70 } else { 255 })
                         .child(
                             Container::new()
-                                .child(wrapped_text(theme, "AnimatedOpacity (solo paint/capa)"))
+                                .child(wrapped_text(theme, "AnimatedOpacity (paint/layer only)"))
                                 .background(theme.colors.primary)
                                 .rounded(10)
                                 .padding(12)
@@ -764,16 +764,16 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Curvas simultáneas",
-            "Seis controladores a la vez; reproducir reinicia todos. Al terminar, el Runtime reposa.",
+            "Simultaneous curves",
+            "Six controllers at once; play restarts all of them. When finished, the Runtime rests.",
             Column::new()
                 .spacing(8)
-                .child(button(1309, "Reproducir curvas"))
+                .child(button(1309, "Play curves"))
                 .child(curve_bars.build()),
         ))
         .child(section(
             theme,
-            "Controlador manual",
+            "Manual controller",
             format!("Play/Pause/Reverse/Reset/Seek/Cancel · {manual_label}"),
             Column::new()
                 .spacing(8)
@@ -801,18 +801,18 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Escala y rotación (Tween + custom paint)",
-            "Las vistas aún no tienen transform de render: escala/rotación se interpolan como valores y se aplican en el paint.",
+            "Scale and rotation (Tween + custom paint)",
+            "Views do not have a render transform yet: scale/rotation are interpolated as values and applied in paint.",
             Column::new()
                 .spacing(8)
-                .child(button(1310, "Reproducir escala/rotación"))
+                .child(button(1310, "Play scale/rotation"))
                 .child(Custom::from_paint(TransformPaint { angle, scale }).build()),
         ))
         .child(section(
             theme,
-            "Transición de navegación",
+            "Navigation transition",
             format!(
-                "Actual: {} · Historial: {nav_history} · Tipo derivado: {} (la pantalla entrante recibe eventos; la saliente es una foto hasta terminar; desliza a la derecha sobre Detail/Settings para volver atrás)",
+                "Current: {} · History: {nav_history} · Derived type: {} (the incoming screen receives events; the outgoing one is a snapshot until finished; swipe right on Detail/Settings to go back)",
                 screen_label(&nav_current),
                 match nav_transition {
                     SwitchTransition::Fade => "Fade",
@@ -834,29 +834,29 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         ],
                     ),
                 )
-                .child(button(1317, "Cambiar tipo de transición"))
+                .child(button(1317, "Change transition type"))
                 .child(switcher),
         ))
         .child(section(
             theme,
-            "Overlays animados",
-            "Dialog y BottomSheet con entrada/salida; al cerrar, la barrera tapa el panel moribundo.",
+            "Animated overlays",
+            "Dialog and BottomSheet with enter/exit; on close, the barrier covers the dying panel.",
             Column::new()
                 .spacing(8)
                 .child(
                     responsive_row(
                         ctx,
                         vec![
-                            button(1314, "Diálogo"),
+                            button(1314, "Dialog"),
                             button(1315, "BottomSheet"),
-                            button(1316, "Cerrar (animado)"),
+                            button(1316, "Close (animated)"),
                         ],
                     ),
                 ),
         ))
         .child(
             Text::new(
-                "Al terminar la última animación, tick deja de pedir frames: no hay bucle permanente ni renders en reposo.",
+                "When the last animation finishes, tick stops requesting frames: no permanent loop or renders at rest.",
             )
             .color(theme.colors.on_surface_variant)
             .wrap(crate::TextWrap::Word),

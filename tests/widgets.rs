@@ -1,9 +1,9 @@
-//! Fase 8.1: builders declarativos sobre el `View` existente.
+//! Phase 8.1: declarative builders over the existing `View`.
 //!
-//! La propiedad central que se verifica aquí es la equivalencia:
-//! una escena construida con builders produce píxeles idénticos
-//! a la misma escena construida con las funciones funcionales
-//! anteriores, en densidades 1, 2 y 2.75.
+//! The central property checked here is equivalence:
+//! a scene built with builders produces identical pixels
+//! to the same scene built with the earlier functional
+//! functions, at densities 1, 2, and 2.75.
 
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ const ACTION: ButtonId = ButtonId(7);
 const SCROLLED: ButtonId = ButtonId(8);
 const FOOTER: ButtonId = ButtonId(9);
 
-/// Componente personalizado de usuario: solo implementa `Widget`.
+/// User custom component: implements only `Widget`.
 struct Badge {
     label: String,
 }
@@ -75,7 +75,7 @@ fn builder_scene() -> View {
             Row::new()
                 .gap(2)
                 .child(Text::new("A").color(INK))
-                .child(text("B", INK)), // un View ya construido también es Widget
+                .child(text("B", INK)), // an already-built View is also a Widget
         )
         .child(Badge {
             label: "Nuevo".to_string(),
@@ -99,7 +99,7 @@ fn builder_scene_matches_functional_scene_at_all_densities() {
         let declarative = render_pixels(&builder_scene(), (90, 70), density);
         assert_eq!(
             functional, declarative,
-            "escenas equivalentes deben coincidir a densidad {density}"
+            "equivalent scenes must match at density {density}"
         );
     }
 }
@@ -142,7 +142,7 @@ fn children_collection_and_nesting() {
         render_pixels(&functional, (40, 60), 1.0)
     );
 
-    // Anidamiento: columna dentro de contenedor dentro de fila.
+    // Nesting: column inside container inside row.
     let nested = Row::new()
         .child(
             ContainerWidget::new()
@@ -202,7 +202,7 @@ fn button_builder_identity_and_clicks_like_functional_button() {
     let mut frame = Frame::new(30, 30, CLEAR).unwrap();
     frame.render(&root).unwrap();
 
-    // Barrido determinista: algún punto del botón debe completar el click.
+    // Deterministic sweep: some button point must complete the click.
     let mut clicked = None;
     'outer: for y in 0..30 {
         for x in 0..30 {
@@ -213,9 +213,9 @@ fn button_builder_identity_and_clicks_like_functional_button() {
             }
         }
     }
-    let (id, x, y) = clicked.expect("el botón debe recibir un click en algún punto");
+    let (id, x, y) = clicked.expect("the button must receive a click somewhere");
     assert_eq!(id, ACTION);
-    // Liberar en otro punto no completa el click (misma semántica que button()).
+    // Releasing elsewhere does not complete the click (same semantics as button()).
     frame.pointer_down(x, y);
     assert_eq!(frame.pointer_up(0, 29), None);
 }
@@ -230,7 +230,7 @@ fn button_without_id_never_clicks() {
     for y in 0..30 {
         for x in 0..40 {
             frame.pointer_down(x, y);
-            assert_eq!(frame.pointer_up(x, y), None, "sin id asignado no hay click");
+            assert_eq!(frame.pointer_up(x, y), None, "no click without an id");
         }
     }
 }
@@ -253,7 +253,7 @@ fn button_label_style_changes_rendering() {
     );
     assert_ne!(
         plain, styled,
-        "text_style debe alcanzar al motor tipográfico"
+        "text_style must reach the typographic engine"
     );
 }
 
@@ -318,28 +318,28 @@ fn vertical_scroll_builder_clips_scrolls_and_preserves_offset() {
         assert_eq!(
             functional_frame.pixels(),
             builder_frame.pixels(),
-            "antes de desplazar (densidad {density})"
+            "before scrolling (density {density})"
         );
 
-        // Mismos gestos de scroll sobre el viewport en ambas escenas
-        // (dos desplazamientos con render intermedio, como el test de
-        // composición existente: el segundo lleva el botón D a y≈30).
+        // Same scroll gestures over the viewport in both scenes
+        // (two scrolls with an intermediate render, like the existing
+        // composition test: the second brings button D to y≈30).
         for step in 0..2 {
             assert_eq!(
                 functional_frame.scroll_vertical(4, 30, 20),
                 builder_frame.scroll_vertical(4, 30, 20),
-                "scroll {step} (densidad {density})"
+                "scroll {step} (density {density})"
             );
             functional_frame.render(&functional_root).unwrap();
             builder_frame.render(&builder_root).unwrap();
             assert_eq!(
                 functional_frame.pixels(),
                 builder_frame.pixels(),
-                "tras desplazar {step} (densidad {density})"
+                "after scrolling {step} (density {density})"
             );
         }
 
-        // El botón desplazado recibe el click en ambas construcciones.
+        // The scrolled button receives the click in both constructions.
         for frame in [&mut functional_frame, &mut builder_frame] {
             frame.pointer_down(4, 30);
             assert_eq!(frame.pointer_up(4, 30), Some(SCROLLED));
@@ -347,7 +347,7 @@ fn vertical_scroll_builder_clips_scrolls_and_preserves_offset() {
     }
 }
 
-// --- Integración con Runtime, State y Transition (demostración) ---
+// --- Integration with Runtime, State, and Transition (demo) ---
 
 const INCREMENT: ButtonId = ButtonId(1);
 
@@ -416,8 +416,8 @@ fn declarative_demo_clicks_updates_state_and_animates() {
     )
     .unwrap();
 
-    // El botón ocupa la zona baja de la escena (misma geometría que la
-    // versión funcional con filled_tonal_button).
+    // The button occupies the scene's lower zone (same geometry as the
+    // functional version with filled_tonal_button).
     let down = runtime
         .dispatch(Event::PointerDown {
             button: PointerButton::Primary,
@@ -443,10 +443,10 @@ fn declarative_demo_clicks_updates_state_and_animates() {
             y: 35,
         })
         .unwrap();
-    assert!(up.rebuilt, "un click aceptado reconstruye la raíz");
+    assert!(up.rebuilt, "an accepted click rebuilds the root");
     assert_eq!(*runtime.application().count.get(), 1);
 
-    // La animación de revelado avanza con ticks del scheduler hasta el final.
+    // The reveal animation advances with scheduler ticks to the end.
     let mut now = Instant::now();
     for _ in 0..12 {
         now += Duration::from_millis(200);
@@ -457,7 +457,7 @@ fn declarative_demo_clicks_updates_state_and_animates() {
     }
     assert_eq!(runtime.application().transition.value(), u16::MAX);
 
-    // Pausar y reanudar conserva el estado de la aplicación declarativa.
+    // Pausing and resuming preserves the declarative app's state.
     runtime.pause().unwrap();
     runtime.resume().unwrap();
     assert_eq!(*runtime.application().count.get(), 1);
@@ -465,7 +465,7 @@ fn declarative_demo_clicks_updates_state_and_animates() {
 
 #[test]
 fn widget_trait_accepts_views_and_custom_components() {
-    // View suelto, builder y componente personalizado en los mismos hijos.
+    // Bare View, builder, and custom component in the same children.
     let root = Column::new()
         .child(text("Funcional", INK))
         .child(Text::new("Declarativo").color(INK))
@@ -477,7 +477,7 @@ fn widget_trait_accepts_views_and_custom_components() {
     let pixels = render_pixels(&root, (70, 80), 1.0);
     assert!(
         pixels.contains(&ACCENT),
-        "el componente personalizado debe pintar su fondo"
+        "the custom component must paint its background"
     );
-    assert!(pixels.contains(&INK), "los textos deben pintar");
+    assert!(pixels.contains(&INK), "the texts must paint");
 }

@@ -27,7 +27,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         let sample = if name == "display" || name == "headline" {
             "Kairux"
         } else {
-            "Roles de MaterialTheme"
+            "MaterialTheme roles"
         };
         roles = roles.child(styled(name, sample, style, on_surface));
     }
@@ -45,7 +45,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         ("Black 900", FontWeight::Black),
     ] {
         weights = weights.child(
-            Text::new(format!("{name} — Tipografía"))
+            Text::new(format!("{name} — Typography"))
                 .size(20.0)
                 .weight(weight)
                 .color(on_surface),
@@ -57,14 +57,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         .stretch()
         .child(section(
             theme,
-            "Roles MaterialTheme",
-            "Seis roles tipográficos del esquema.",
+            "MaterialTheme roles",
+            "Six typographic roles from the scheme.",
             roles,
         ))
         .child(section(
             theme,
-            "Tamaños",
-            "Tamaño en píxeles lógicos vía Text::size.",
+            "Sizes",
+            "Size in logical pixels via Text::size.",
             Column::new()
                 .spacing(4)
                 .child(Text::new("12 px").size(12.0).color(on_surface))
@@ -75,14 +75,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         ))
         .child(section(
             theme,
-            "Pesos (FontWeight)",
-            "Roboto integrada: el motor elige la fuente más cercana al peso pedido.",
+            "Weights (FontWeight)",
+            "Built-in Roboto: the engine picks the closest font to the requested weight.",
             weights,
         ))
         .child(section(
             theme,
-            "Estilo y anchura",
-            "FontStyle y FontWidth reales del motor tipográfico.",
+            "Style and width",
+            "Real FontStyle and FontWidth from the typographic engine.",
             Column::new()
                 .spacing(4)
                 .child(
@@ -118,46 +118,46 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         ))
         .child(section(
             theme,
-            "Espaciado e interlineado",
-            "Letter spacing e interlineado multilínea.",
+            "Spacing and line height",
+            "Letter spacing and multiline line height.",
             Column::new()
                 .spacing(6)
                 .child(
-                    Text::new("Sin espaciado")
+                    Text::new("No spacing")
                         .letter_spacing(0.0)
                         .color(on_surface),
                 )
                 .child(
-                    Text::new("Espaciado 2")
+                    Text::new("Spacing 2")
                         .letter_spacing(2.0)
                         .color(on_surface),
                 )
                 .child(
-                    Text::new("Espaciado 6")
+                    Text::new("Spacing 6")
                         .letter_spacing(6.0)
                         .color(on_surface),
                 )
                 .child(
-                    Text::new("Línea uno\nLínea dos\nLínea tres")
+                    Text::new("Line one\nLine two\nLine three")
                         .line_height(2.0)
                         .color(on_surface),
                 ),
         ))
         .child(section(
             theme,
-            "Color y familia",
-            "Color libre por texto; Roboto es la familia integrada.",
+            "Color and family",
+            "Free color per text; Roboto is the built-in family.",
             Column::new()
                 .spacing(4)
-                .child(Text::new("Primario").color(theme.colors.primary))
-                .child(Text::new("secundario").color(theme.colors.secondary_container))
-                .child(Text::new("terciario").color(theme.colors.tertiary_container))
-                .child(Text::new("Roboto (única integrada)").color(on_surface)),
+                .child(Text::new("Primary").color(theme.colors.primary))
+                .child(Text::new("secondary").color(theme.colors.secondary_container))
+                .child(Text::new("tertiary").color(theme.colors.tertiary_container))
+                .child(Text::new("Roboto (only built-in)").color(on_surface)),
         ))
         .child(section(
             theme,
-            "Caracteres soportados",
-            "Acentos, signos y dígitos reales de Roboto (sin emojis ni shaping avanzado).",
+            "Supported characters",
+            "Real Roboto accents, signs, and digits (no emoji or advanced shaping).",
             Text::new("ÁÉÍÓÚ áéíóú ñ ¡Hola! ¿Qué tal? 0123456789 +-=()").color(on_surface),
         ))
         .child(section(

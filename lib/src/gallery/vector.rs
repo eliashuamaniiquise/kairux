@@ -100,7 +100,7 @@ impl CustomPaint for VectorDemoPaint {
         );
         canvas.restore();
 
-        // Bézier: control polygon, curve and anchor dots.
+        // Bezier: control polygon, curve and anchor dots.
         canvas.save();
         canvas.translate(Vector::new(190.0, 185.0));
         canvas.draw_ellipse(
@@ -283,7 +283,7 @@ impl CustomPaint for AdvancedPaint {
         canvas.restore();
         canvas.restore();
 
-        // Bézier echo with the bend slider (bottom-center-left).
+        // Bezier echo with the bend slider (bottom-center-left).
         canvas.save();
         canvas.translate(Vector::new(150.0, 225.0));
         let mut curve = Path::new();
@@ -350,38 +350,38 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .child(section(
             theme,
             "Vector Graphics",
-            "Primitivas vectoriales rasterizadas por el motor propio: de comandos DisplayList a píxeles con antialiasing por cobertura.",
+            "Vector primitives rasterized by our own engine: from DisplayList commands to pixels with coverage antialiasing.",
             Custom::from_paint(demo.clone()).build(),
         ))
         .child(section(
             theme,
-            "Controles",
-            "Mueve los sliders: la escena se repinta en vivo con los mismos parámetros.",
+            "Controls",
+            "Move the sliders: the scene repaints live with the same parameters.",
             Column::new()
                 .spacing(10)
                 .stretch()
-                .child(slider(rotation_key, 950, "Rotación (grados)", 0.0, 360.0, 15.0, 20.0, ctx))
-                .child(slider(scale_key, 951, "Escala (%)", 50.0, 150.0, 10.0, 100.0, ctx))
-                .child(slider(stroke_key, 952, "Grosor de trazo", 1.0, 12.0, 1.0, 3.0, ctx))
-                .child(slider(opacity_key, 953, "Opacidad (%)", 10.0, 100.0, 10.0, 90.0, ctx))
-                .child(slider(bend_key, 954, "Curvatura Bézier", -60.0, 60.0, 10.0, 30.0, ctx))
+                .child(slider(rotation_key, 950, "Rotation (degrees)", 0.0, 360.0, 15.0, 20.0, ctx))
+                .child(slider(scale_key, 951, "Scale (%)", 50.0, 150.0, 10.0, 100.0, ctx))
+                .child(slider(stroke_key, 952, "Stroke width", 1.0, 12.0, 1.0, 3.0, ctx))
+                .child(slider(opacity_key, 953, "Opacity (%)", 10.0, 100.0, 10.0, 90.0, ctx))
+                .child(slider(bend_key, 954, "Bezier curvature", -60.0, 60.0, 10.0, 30.0, ctx))
                 .child(
                     Row::new()
                         .spacing(8)
                         .child(theme.filled_tonal_button(
                             crate::ButtonId(955),
-                            format!("Unión: {}", JOIN_LABELS[app.vector_join % 3]),
+                            format!("Join: {}", JOIN_LABELS[app.vector_join % 3]),
                         ))
                         .child(theme.filled_tonal_button(
                             crate::ButtonId(956),
-                            format!("Extremo: {}", CAP_LABELS[app.vector_cap % 3]),
+                            format!("Cap: {}", CAP_LABELS[app.vector_cap % 3]),
                         )),
                 ),
         ))
         .child(section(
             theme,
             "Advanced Graphics",
-            "Composición alfa en una sola pasada por píxel, uniones sin doble mezcla, caps, miter limit, gradientes y clipping rotado exacto.",
+            "Alpha compositing in a single per-pixel pass, joins without double blending, caps, miter limit, gradients, and exact rotated clipping.",
             Custom::from_paint(AdvancedPaint {
                 rotation: demo.rotation,
                 scale: demo.scale,
@@ -394,7 +394,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .build(),
         ))
         .child(
-            Text::new("Todo lo dibujado aquí pasa por DisplayList -> CpuBackend -> Surface (sin GPU).")
+            Text::new("Everything drawn here goes through DisplayList -> CpuBackend -> Surface (no GPU).")
                 .wrap(crate::TextWrap::Word),
         )
         .build()

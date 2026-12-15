@@ -122,11 +122,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     let focused = ctx.is_button_focused(ButtonId(1400));
     let age_ms = ctx.hover_age().as_millis();
 
-    let focus_button = Button::new("Boton enfocable")
+    let focus_button = Button::new("Focusable button")
         .id(ButtonId(1400))
         .themed(theme)
         .build_with_context(ctx);
-    let tooltip_view = Tooltip::new(ButtonId(1400), "Tooltip tras 500 ms de hover")
+    let tooltip_view = Tooltip::new(ButtonId(1400), "Tooltip after 500 ms of hover")
         .child(focus_button)
         .build(ctx);
     let focusable = Focusable::new(WidgetKey::new(DEMO_KEY, "focus1"))
@@ -147,15 +147,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     let inspector_lines = {
         let sample = Column::new()
             .spacing(6)
-            .child(Text::new("Inspector de semantica").heading())
-            .child(Button::new("Boton de ejemplo").id(ButtonId(1490)))
+            .child(Text::new("Semantics inspector").heading())
+            .child(Button::new("Sample button").id(ButtonId(1490)))
             .child_ctx(
                 ctx,
                 Checkbox::new(WidgetKey::new(DEMO_KEY, "sample-check"), ButtonId(1491))
-                    .label("Casilla de ejemplo")
+                    .label("Sample checkbox")
                     .initial(true),
             )
-            .child(Text::new("Texto plano de ejemplo"))
+            .child(Text::new("Sample plain text"))
             .build();
         let mut frame = Frame::new(360, 300, theme.colors.surface).unwrap();
         frame.render(&sample).unwrap();
@@ -164,7 +164,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .iter()
             .map(|node| {
                 format!(
-                    "{:?} · {} · acciones:{}",
+                    "{:?} · {} · actions:{}",
                     node.role,
                     node.label.as_deref().unwrap_or("—"),
                     node.actions.0
@@ -178,9 +178,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .stretch()
         .child(section(
             theme,
-            "Hover, foco y activación automática",
+            "Hover, focus, and automatic activation",
             format!(
-                "hovered: {hovered} · pressed: {pressed} · focused: {focused} · hover {age_ms} ms · activaciones: {activations}. Tab/Shift+Tab recorren el foco; Enter/Espacio activan el control enfocado."
+                "hovered: {hovered} · pressed: {pressed} · focused: {focused} · hover {age_ms} ms · activations: {activations}. Tab/Shift+Tab move focus; Enter/Space activate the focused control."
             ),
             Column::new()
                 .spacing(8)
@@ -189,27 +189,27 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     responsive_row(
                         ctx,
                         vec![
-                            Button::new("Cursor cruz: deja el puntero encima")
+                            Button::new("Crosshair cursor: hover the pointer here")
                                 .id(ButtonId(1401))
                                 .build_with_context(ctx),
-                            button(1407, "Cambiar color motor"),
+                            button(1407, "Change engine color"),
                         ],
                     ),
                 ),
         ))
         .child(section(
             theme,
-            "Fases de puntero (enter/leave/down/move/up)",
-            format!("Última fase registrada: {last_phase}. Solo mouse/stylus generan hover; el tactil nunca inventa hover."),
-            Button::new("Zona de puntero")
+            "Pointer phases (enter/leave/down/move/up)",
+            format!("Last recorded phase: {last_phase}. Only mouse/stylus generate hover; touch never invents hover."),
+            Button::new("Pointer zone")
                 .id(ButtonId(1403))
                 .build(),
         ))
         .child(section(
             theme,
-            "Teclado: slider con flechas y atajos con ámbito",
+            "Keyboard: slider with arrows and scoped shortcuts",
             format!(
-                "Atajos ejecutados: {shortcuts}. Ctrl+S siempre; la x suelta solo funciona si el campo de texto no tiene el foco (los caracteres del campo nunca se interceptan)."
+                "Shortcuts run: {shortcuts}. Ctrl+S always; bare x works only when the text field does not have focus (field characters are never intercepted)."
             ),
             Column::new()
                 .spacing(8)
@@ -219,45 +219,45 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .range(0.0, 100.0)
                         .initial(50.0)
                         .step(5.0)
-                        .semantics_label("Volumen"),
+                        .semantics_label("Volume"),
                 )
-                .child(wrapped_text(theme, "Con el slider enfocado: flechas ajustan, Home/End van a min/max.")),
+                .child(wrapped_text(theme, "With the slider focused: arrows adjust, Home/End go to min/max.")),
         ))
         .child(section(
             theme,
-            "Campo de texto (los atajos no roban caracteres)",
-            "Escribe aqui: la x suelta debe llegar al texto mientras este campo tenga el foco.",
+            "Text field (shortcuts do not steal characters)",
+            "Type here: bare x must reach the text while this field has focus.",
             Column::new().child_ctx(
                 ctx,
                 TextField::new(WidgetKey::new(DEMO_KEY, "field"), ButtonId(1410))
-                    .initial("Hola")
+                    .initial("Hello")
                     .themed()
-                    .semantics_label("Campo de texto"),
+                    .semantics_label("Text field"),
             ),
         ))
         .child(section(
             theme,
-            "Roles accesibles (casilla y switch)",
-            "Ambos registran foco (Tab), se activan con Enter/Espacio y exponen checked en su nodo semantico.",
+            "Accessible roles (checkbox and switch)",
+            "Both take focus (Tab), activate with Enter/Space, and expose checked on their semantics node.",
             Column::new()
                 .spacing(8)
                 .child_ctx(
                     ctx,
                     Checkbox::new(WidgetKey::new(DEMO_KEY, "check"), ButtonId(1404))
-                        .label("Acepto los terminos")
+                        .label("I accept the terms")
                         .themed(),
                 )
                 .child_ctx(
                     ctx,
                     Switch::new(WidgetKey::new(DEMO_KEY, "switch"), ButtonId(1405))
-                        .label("Modo oscuro")
+                        .label("Dark mode")
                         .themed(),
                 ),
         ))
         .child(section(
             theme,
-            "Árbol semántico inspeccionable",
-            "Nodos recolectados al componer una muestra: rol · etiqueta · máscara de acciones.",
+            "Inspectable semantics tree",
+            "Nodes collected while composing a sample: role · label · actions mask.",
             Column::new()
                 .spacing(2)
                 .children(
@@ -271,11 +271,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             theme,
             "Reduced motion",
             format!(
-                "Activado: {reduced}. Con el activado, la caja de abajo alcanza su color final al instante (sin transición decorativa)."
+                "Enabled: {reduced}. When enabled, the box below reaches its final color instantly (no decorative transition)."
             ),
             Column::new()
                 .spacing(8)
-                .child(button(1406, "Alternar reduced motion"))
+                .child(button(1406, "Toggle reduced motion"))
                 .child_ctx(
                     ctx,
                     AnimatedContainer::new(WidgetKey::new(DEMO_KEY, "motion-box"))
@@ -287,14 +287,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         })
                         .padding(12)
                         .rounded(10)
-                        .child(wrapped_text(theme, "Caja animada (o instantanea)")),
+                        .child(wrapped_text(theme, "Animated box (or instant)")),
                 ),
         ))
         .child(
             Container::new()
                 .child(wrapped_text(
                     theme,
-                    "Los cursores son del sistema (nunca dibujados): X11 los aplica de forma nativa; en Android solo hay cursor con mouse/stylus.",
+                    "Cursors come from the system (never drawn): X11 applies them natively; on Android only mouse/stylus have a cursor.",
                 ))
                 .padding(8)
                 .build(),

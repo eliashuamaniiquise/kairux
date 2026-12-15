@@ -125,12 +125,12 @@ pub(super) fn build(
         .stretch()
         .child(section(
             theme,
-            "Métricas del viewport",
-            "Tamaño de ventana, área disponible, orientación, clase e insets desde BuildContext::viewport().",
+            "Viewport metrics",
+            "Window size, available area, orientation, class, and insets from BuildContext::viewport().",
             Column::new()
                 .spacing(4)
                 .child(line(format!(
-                    "Ventana: {:.0}×{:.0} · disponible: {:.0}×{:.0} · densidad {:.2}",
+                    "Window: {:.0}×{:.0} · available: {:.0}×{:.0} · density {:.2}",
                     viewport.logical_width,
                     viewport.logical_height,
                     viewport.available_width(),
@@ -138,12 +138,12 @@ pub(super) fn build(
                     viewport.density
                 )))
                 .child(line(format!(
-                    "Orientación: {:?} · clase automática: {:?}",
+                    "Orientation: {:?} · automatic class: {:?}",
                     viewport.orientation(),
                     auto_class
                 )))
                 .child(line(format!(
-                    "Insets sup/izq/inf/der: {:.0}/{:.0}/{:.0}/{:.0} · teclado visible: {} (oclusión {:.0})",
+                    "Insets: {:.0}/{:.0}/{:.0}/{:.0} · keyboard: {} · occlusion {:.0}",
                     viewport.insets.top,
                     viewport.insets.left,
                     viewport.insets.bottom,
@@ -154,8 +154,8 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
-            "Distribución adaptable",
-            "La misma construcción cambia de columna a filas según la clase; forzable con los botones (800-803).",
+            "Adaptive distribution",
+            "The same build switches from column to rows by class; force it with the buttons (800-803).",
             Column::new()
                 .spacing(8)
                 .child(
@@ -163,9 +163,9 @@ pub(super) fn build(
                         ctx,
                         vec![
                             mode_button(800, "Auto"),
-                            mode_button(801, "Compacto"),
-                            mode_button(802, "Medio"),
-                            mode_button(803, "Expandido"),
+                            mode_button(801, "Compact"),
+                            mode_button(802, "Medium"),
+                            mode_button(803, "Expanded"),
                         ],
                     ),
                 )
@@ -173,15 +173,15 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
-            "Palabras largas",
-            "Una URL sin espacios se parte por caracteres dentro de 220px; el texto normal envuelve por palabras.",
+            "Long words",
+            "A URL without spaces breaks by characters within 220px; normal text wraps by words.",
             SizedBox::new()
                 .width(220)
                 .child(
                     Column::new()
                         .spacing(6)
                         .child(
-                            Text::new("https://kairux.dev/una/ruta/larguisima/para/probar")
+                            Text::new("https://kairux.dev/a/very/long/path/to/test")
                                 .style(theme.typography.body)
                                 .color(theme.colors.on_surface)
                                 .font_family(theme.typography.family.clone())
@@ -189,7 +189,7 @@ pub(super) fn build(
                         )
                         .child(
                             Text::new(
-                                "Y un párrafo normal que envuelve por palabras en el mismo ancho acotado.",
+                                "And a normal paragraph that wraps by words at the same bounded width.",
                             )
                             .style(theme.typography.body)
                             .color(theme.colors.on_surface_variant)
@@ -200,18 +200,18 @@ pub(super) fn build(
         ))
         .child(section(
             theme,
-            "Teclado e insets",
-            "El campo conserva foco e IME; el panel inferior aplica el inset superior reportado por el host.",
+            "Keyboard and insets",
+            "The field keeps focus and IME; the bottom panel applies the top inset reported by the host.",
             Column::new()
                 .spacing(8)
                 .child(
                     TextField::new(WidgetKey::new("gallery-responsive", "field"), ButtonId(810))
-                        .initial("Hola")
-                        .placeholder("Escribe aquí")
-                        .label(Text::new("Campo adaptable").color(theme.colors.on_surface))
+                        .initial("Hello")
+                        .placeholder("Type here")
+                        .label(Text::new("Adaptive field").color(theme.colors.on_surface))
                         .helper(
                             Text::new(
-                                "Con el teclado abierto, la ventana se encoge y las métricas de arriba cambian.",
+                                "With the keyboard open, the window shrinks and the metrics above change.",
                             )
                             .style(theme.typography.supporting)
                             .color(theme.colors.on_surface_variant)
@@ -226,7 +226,7 @@ pub(super) fn build(
                         .background(theme.colors.primary_container)
                         .rounded(crate::widgets::logical_px(theme.tokens.shape.small))
                         .child(Text::new(format!(
-                            "Inset superior aplicado: {:.0}px",
+                            "Top inset applied: {:.0}px",
                             viewport.insets.top
                         ))),
                 ),

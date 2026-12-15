@@ -1,13 +1,13 @@
-//! Inventario explícito de demostraciones de la galería.
+//! Explicit inventory of gallery demos.
 //!
-//! Rust no ofrece reflexión sobre la API pública, así que la
-//! cobertura se garantiza por declaración: esta lista es el
-//! inventario versionado y `tests/gallery.rs` la compara con su
-//! propio inventario esperado. Todo widget nuevo debe añadir su
-//! entrada aquí y su demostración en la pantalla correspondiente
-//! (regla permanente en `AGENTS.md`).
+//! Rust offers no reflection over the public API, so
+//! coverage is guaranteed by declaration: this list is the
+//! versioned inventory and `tests/gallery.rs` compares it with its
+//! own expected inventory. Every new widget must add its
+//! entry here and its demo on the corresponding screen
+//! (permanent rule in `AGENTS.md`).
 
-/// Una demostración registrada: nombre público y categoría.
+/// A registered demo: public name and category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GalleryEntry {
     pub name: &'static str,
@@ -23,12 +23,12 @@ macro_rules! entry {
     };
 }
 
-/// Inventario completo de widgets/componentes demostrados.
+/// Full inventory of demonstrated widgets/components.
 pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     // Typography
     entry!("Text", "Typography"),
-    entry!("widgets::text (función)", "Typography"),
-    entry!("typography (función)", "Typography"),
+    entry!("widgets::text (function)", "Typography"),
+    entry!("typography (function)", "Typography"),
     entry!("FontFamily", "Typography"),
     entry!("MaterialTheme.typography", "Material"),
     // Layout
@@ -55,9 +55,9 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("OverflowReport", "Layout"),
     entry!("MainAxisAlignment", "Layout"),
     entry!("CrossAxisAlignment", "Layout"),
-    entry!("column/row (funciones)", "Layout"),
-    entry!("sized_box/container/expanded (funciones)", "Layout"),
-    entry!("center (función)", "Layout"),
+    entry!("column/row (functions)", "Layout"),
+    entry!("sized_box/container/expanded (functions)", "Layout"),
+    entry!("center (function)", "Layout"),
     // Basic Components
     entry!("Image", "Basic Components"),
     entry!("Card", "Basic Components"),
@@ -70,7 +70,7 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("LinearProgressIndicator", "Basic Components"),
     // Interactive
     entry!("Button", "Interactive Widgets"),
-    entry!("button (función)", "Interactive Widgets"),
+    entry!("button (function)", "Interactive Widgets"),
     entry!("State (app)", "Interactive Widgets"),
     entry!("Checkbox", "Interactive Widgets"),
     entry!("Switch", "Interactive Widgets"),
@@ -80,7 +80,7 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("Slider", "Interactive Widgets"),
     // Scrolling
     entry!("VerticalScroll", "Scrolling"),
-    entry!("vertical_scroll (función)", "Scrolling"),
+    entry!("vertical_scroll (function)", "Scrolling"),
     entry!("VirtualList", "Lists & Virtualization"),
     entry!("Focusable", "Focus & Input"),
     entry!("TextEditingController", "Focus & Input"),
@@ -96,7 +96,7 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     // Animation
     entry!("Transition", "Animation"),
     entry!("Reveal", "Animation"),
-    entry!("reveal (función)", "Animation"),
+    entry!("reveal (function)", "Animation"),
     // Declarative animations (Phase 07F)
     entry!("AnimationController", "Animation"),
     entry!("AnimationSpec", "Animation"),
@@ -120,7 +120,7 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("Ellipse", "Vector Graphics"),
     entry!("RoundedRect", "Vector Graphics"),
     entry!("Path", "Vector Graphics"),
-    entry!("Bézier", "Vector Graphics"),
+    entry!("Bezier", "Vector Graphics"),
     entry!("Transform2D", "Vector Graphics"),
     entry!("Alpha Blending", "Vector Graphics"),
     entry!("Linear Gradient", "Vector Graphics"),
@@ -230,12 +230,12 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("CircularProgress", "Overlays & Data"),
 ];
 
-/// Número de demostraciones registradas.
+/// Number of registered demos.
 pub fn registry_len() -> usize {
     GALLERY_REGISTRY.len()
 }
 
-/// Cuántas demostraciones hay en una categoría.
+/// How many demos are in a category.
 pub fn registry_count_in(category: &str) -> usize {
     GALLERY_REGISTRY
         .iter()

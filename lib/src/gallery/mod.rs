@@ -1,12 +1,12 @@
-//! Kairux Widget Gallery: aplicación de pruebas compartida
-//! entre el ejemplo de escritorio (crate `widget-gallery` del repo
-//! hermano `kairux-ejemplos`) y el host Android. Vive aquí porque
-//! ambos hosts consumen la misma `Application`; no forma parte del catálogo
-//! de widgets (es su consumidor de demostración permanente).
+//! Kairux Widget Gallery: shared test application
+//! between the desktop example (crate `widget-gallery` in the sibling
+//! repo `kairux-ejemplos`) and the Android host. It lives here because
+//! both hosts consume the same `Application`; it is not part of the widget
+//! catalog (it is their permanent demo consumer).
 //!
-//! Navegación: estado `State<GalleryScreen>` + `ButtonId`s de
-//! navegación, sin routing nuevo. Cada categoría vuelve a la
-//! pantalla principal con el botón Volver (`NAV_BACK_ID`).
+//! Navigation: `State<GalleryScreen>` state + navigation
+//! `ButtonId`s, with no new routing. Each category returns to the
+//! main screen with the Back button (`NAV_BACK_ID`).
 
 mod accessibility;
 mod animation;
@@ -42,10 +42,10 @@ use crate::{ButtonId, Column, ScrollId, State, VerticalScroll, View, widgets};
 
 pub use registry::{GALLERY_REGISTRY, GalleryEntry, registry_count_in, registry_len};
 
-/// Botón Volver común a todas las categorías.
+/// Back button shared by all categories.
 pub const NAV_BACK_ID: ButtonId = ButtonId(1);
 
-/// Categorías de la galería, en el orden de la pantalla principal.
+/// Gallery categories, in main-screen order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GalleryScreen {
     Overview,
@@ -100,7 +100,7 @@ impl GalleryScreen {
         GalleryScreen::EngineLabs,
     ];
 
-    /// Categorías navegables desde Overview (sin Overview misma).
+    /// Categories navigable from Overview (without Overview itself).
     pub const NAVIGABLE: [GalleryScreen; 22] = [
         GalleryScreen::Typography,
         GalleryScreen::Layout,
@@ -154,7 +154,7 @@ impl GalleryScreen {
         }
     }
 
-    /// `ButtonId` del botón de navegación a esta categoría.
+    /// `ButtonId` of the navigation button to this category.
     pub fn nav_id(self) -> ButtonId {
         let index = Self::NAVIGABLE.iter().position(|s| *s == self).unwrap_or(0);
         ButtonId(100 + index as u64)
@@ -168,7 +168,7 @@ impl GalleryScreen {
     }
 }
 
-/// Definición de la aplicación de galería.
+/// Gallery application definition.
 pub struct GalleryApp {
     pub(crate) screen: State<GalleryScreen>,
     pub(crate) dark: bool,
@@ -181,7 +181,7 @@ pub struct GalleryApp {
     /// (M08.3: migrated off `motion::Transition`).
     pub(crate) reveal: AnimationController,
     pub(crate) reveal_duration_ms: u32,
-    /// Cantidad de la lista principal de la galería (Lists).
+    /// Main gallery list count (Lists).
     pub(crate) list_count: usize,
     /// Performance Lab scenario index (performance_lab::LAB_*).
     pub(crate) lab_scenario: State<u32>,
@@ -192,16 +192,16 @@ pub struct GalleryApp {
     /// Performance Lab vector coverage mode (06D):
     /// 0 = Auto, 1 = Gpu, 2 = Hybrid.
     pub(crate) lab_vector_mode: State<u32>,
-    /// Política de retención elegida para la lista persistente.
+    /// Retention policy chosen for the persistent list.
     pub(crate) retention: widgets::StateRetention,
-    /// Ids de datos de la lista persistente (identidad por dato).
+    /// Persistent-list data ids (identity by item).
     pub(crate) persist_ids: Vec<u32>,
     pub(crate) next_persist_id: u32,
-    /// item_keys eliminados pendientes de liberar en el próximo build.
+    /// Removed item_keys pending release on the next build.
     pub(crate) removed_keys: Vec<String>,
-    /// Orden vivo de los destinos de la pantalla de foco.
+    /// Live order of the focus-screen destinations.
     pub(crate) focus_order: Vec<widgets::WidgetKey>,
-    /// Comando de foco pendiente tras un click (401-403).
+    /// Pending focus command after a click (401-403).
     pub(crate) pending_focus: Option<crate::runtime::FocusCommand>,
     /// Join/cap indices chosen in the Vector Graphics demo (955/956).
     pub(crate) vector_join: usize,
@@ -225,13 +225,13 @@ impl GalleryApp {
         Self::with_screen(GalleryScreen::Overview)
     }
 
-    /// Galería abriendo en una categoría concreta (tests/PPM).
+    /// Gallery opening on a specific category (tests/PPM).
     pub fn with_screen(screen: GalleryScreen) -> Self {
         Self {
             screen: State::new(screen),
             dark: false,
             theme_mode: crate::material::ThemeMode::Light,
-            last_event: State::new("Sin eventos todavía".to_string()),
+            last_event: State::new("No events yet".to_string()),
             app_clicks: State::new(0),
             order: vec![
                 widgets::WidgetKey::new("gallery-state", "a"),
@@ -432,7 +432,7 @@ impl GalleryApp {
                 widgets::Row::new()
                     .spacing(12)
                     .cross_alignment(crate::CrossAxisAlignment::Center)
-                    .child(theme.filled_tonal_button(NAV_BACK_ID, "Volver"))
+                    .child(theme.filled_tonal_button(NAV_BACK_ID, "Back"))
                     .child(header_title(theme, screen.title())),
             )
             .child(
@@ -456,7 +456,7 @@ impl GalleryApp {
                 .child(wrapped_text(
                     theme,
                     format!(
-                        "Laboratorio de pruebas · v{} · {} demostraciones registradas",
+                        "Test lab · v{} · {} registered demos",
                         env!("CARGO_PKG_VERSION"),
                         registry_len()
                     ),
@@ -464,7 +464,7 @@ impl GalleryApp {
                 .child(wrapped_text(
                     theme,
                     format!(
-                        "Plataforma: {} · Arquitectura: {}",
+                        "Platform: {} · Architecture: {}",
                         std::env::consts::OS,
                         std::env::consts::ARCH
                     ),
@@ -474,13 +474,13 @@ impl GalleryApp {
                     if d.gpu_available {
                         format!("Renderer: Vulkan ({})", d.gpu_device_name)
                     } else {
-                        "Renderer: software propio (CPU)".to_string()
+                        "Renderer: own software renderer (CPU)".to_string()
                     },
                 ))
                 .child(wrapped_text(
                     theme,
                     format!(
-                        "Densidad: {:.2} · Lógico: {}×{} · Físico: {}×{}",
+                        "Density: {:.2} · Logical: {}×{} · Physical: {}×{}",
                         d.density,
                         d.logical_width,
                         d.logical_height,
@@ -490,7 +490,7 @@ impl GalleryApp {
                 ))
                 .child(wrapped_text(
                     theme,
-                    format!("Último evento: {}", self.last_event.get()),
+                    format!("Latest event: {}", self.last_event.get()),
                 )),
         );
         for screen in GalleryScreen::NAVIGABLE {
@@ -510,7 +510,7 @@ impl GalleryApp {
                 column
                     .child(wrapped_text(
                         theme,
-                        "Toca una categoría para abrir su demostración. Volver regresa aquí.",
+                        "Tap a category to open its demo. Back returns here.",
                     ))
                     .build(),
             ))
@@ -520,9 +520,9 @@ impl GalleryApp {
 
 impl Application for GalleryApp {
     fn config(&self) -> std::io::Result<crate::app::AppConfig> {
-        // Alto suficiente para el índice completo sin recortar
-        // botones de navegación en escritorio (640×420 por defecto
-        // se queda corto); en móvil manda el rectángulo seguro.
+        // Tall enough for the full index without clipping
+        // navigation buttons on desktop (default 640×420
+        // falls short); on mobile the safe rect governs.
         "width = 640\nheight = 900\ntheme = light\nfont = roboto"
             .parse()
             .map_err(std::io::Error::other)
@@ -564,7 +564,7 @@ impl Application for GalleryApp {
     fn on_click(&mut self, id: ButtonId) {
         if id == NAV_BACK_ID {
             self.screen.set(GalleryScreen::Overview);
-            self.note("Volver (overview)");
+            self.note("Back (overview)");
             return;
         }
         if let Some(screen) = GalleryScreen::from_nav_id(id) {
@@ -573,29 +573,29 @@ impl Application for GalleryApp {
             return;
         }
         match id {
-            x if x == widgets::GALLERY_TILE_ID => self.note("ListTile de la galería"),
-            ButtonId(41) => self.note("Botón Primario de la galería"),
-            ButtonId(42) => self.note("Botón Plano de la galería"),
-            ButtonId(61) => self.note("ListTile dentro de scroll"),
-            ButtonId(63) => self.note("ListTile interactivo"),
+            x if x == widgets::GALLERY_TILE_ID => self.note("Gallery ListTile"),
+            ButtonId(41) => self.note("Gallery primary button"),
+            ButtonId(42) => self.note("Gallery flat button"),
+            ButtonId(61) => self.note("ListTile inside scroll"),
+            ButtonId(63) => self.note("Interactive ListTile"),
             ButtonId(64) => {
                 self.app_clicks.update(|v| v + 1);
-                self.note("Contador de la aplicación");
+                self.note("App counter");
             }
             ButtonId(71) => {
                 self.order.reverse();
-                self.note("Reordenar contadores");
+                self.note("Reorder counters");
             }
             ButtonId(72) => {
                 self.order.retain(|key| key.name() != "c");
-                self.note("Eliminar contador c");
+                self.note("Remove counter c");
             }
             ButtonId(73) => {
                 if self.order.iter().all(|key| key.name() != "c") {
                     self.order
                         .push(widgets::WidgetKey::new("gallery-state", "c"));
                 }
-                self.note("Restaurar contador c");
+                self.note("Restore counter c");
             }
             ButtonId(81) => {
                 self.reveal.configure(AnimationSpec::new(
@@ -603,16 +603,16 @@ impl Application for GalleryApp {
                     Curve::EaseInOut,
                 ));
                 self.reveal.play();
-                self.note("Iniciar animación");
+                self.note("Start animation");
             }
             ButtonId(82) => {
                 self.reveal.seek(0.0);
                 self.reveal.play();
-                self.note("Reiniciar animación");
+                self.note("Restart animation");
             }
             ButtonId(83) => {
                 self.reveal.reverse();
-                self.note("Cambiar dirección");
+                self.note("Reverse direction");
             }
             ButtonId(84) => {
                 self.reveal_duration_ms = 400;
@@ -620,7 +620,7 @@ impl Application for GalleryApp {
                     std::time::Duration::from_millis(400),
                     Curve::EaseInOut,
                 ));
-                self.note("Duración 400 ms");
+                self.note("Duration 400 ms");
             }
             ButtonId(85) => {
                 self.reveal_duration_ms = 1000;
@@ -628,7 +628,7 @@ impl Application for GalleryApp {
                     std::time::Duration::from_millis(1000),
                     Curve::EaseInOut,
                 ));
-                self.note("Duración 1000 ms");
+                self.note("Duration 1000 ms");
             }
             ButtonId(86) => {
                 self.reveal_duration_ms = 2000;
@@ -636,7 +636,7 @@ impl Application for GalleryApp {
                     std::time::Duration::from_millis(2000),
                     Curve::EaseInOut,
                 ));
-                self.note("Duración 2000 ms");
+                self.note("Duration 2000 ms");
             }
             ButtonId(1001) => {
                 self.lab_scenario.set(performance_lab::LAB_STATIC);
@@ -720,15 +720,15 @@ impl Application for GalleryApp {
             }
             ButtonId(955) => {
                 self.vector_join = (self.vector_join + 1) % 3;
-                self.note("Unión de trazo");
+                self.note("Stroke join");
             }
             ButtonId(956) => {
                 self.vector_cap = (self.vector_cap + 1) % 3;
-                self.note("Extremo de trazo");
+                self.note("Stroke cap");
             }
             ButtonId(963) => {
                 self.layer_blend = (self.layer_blend + 1) % 7;
-                self.note("Modo de mezcla de capa");
+                self.note("Layer blend mode");
             }
             ButtonId(964) => {
                 self.layer_backdrop = !self.layer_backdrop;
@@ -742,24 +742,24 @@ impl Application for GalleryApp {
                     crate::material::ThemeMode::Light
                 };
                 self.note(if self.dark {
-                    "Tema oscuro"
+                    "Dark theme"
                 } else {
-                    "Tema claro"
+                    "Light theme"
                 });
             }
             ButtonId(93) => {
                 self.theme_mode = crate::material::ThemeMode::Light;
                 self.dark = false;
-                self.note("Modo de tema: claro");
+                self.note("Theme mode: light");
             }
             ButtonId(94) => {
                 self.theme_mode = crate::material::ThemeMode::Dark;
                 self.dark = true;
-                self.note("Modo de tema: oscuro");
+                self.note("Theme mode: dark");
             }
             ButtonId(95) => {
                 self.theme_mode = crate::material::ThemeMode::System;
-                self.note("Modo de tema: sistema");
+                self.note("Theme mode: system");
             }
             ButtonId(700..=739) => {
                 self.app_clicks.update(|v| v + 1);
@@ -767,22 +767,22 @@ impl Application for GalleryApp {
             }
             ButtonId(800) => {
                 self.resp_mode = 0;
-                self.note("Responsive: automático");
+                self.note("Responsive: auto");
             }
             ButtonId(801) => {
                 self.resp_mode = 1;
-                self.note("Responsive: compacto");
+                self.note("Responsive: compact");
             }
             ButtonId(802) => {
                 self.resp_mode = 2;
-                self.note("Responsive: medio");
+                self.note("Responsive: medium");
             }
             ButtonId(803) => {
                 self.resp_mode = 3;
-                self.note("Responsive: expandido");
+                self.note("Responsive: expanded");
             }
             other => {
-                self.note(&format!("botón {other:?}"));
+                self.note(&format!("button {other:?}"));
             }
         }
     }
@@ -855,7 +855,7 @@ pub(super) fn responsive_row(ctx: &BuildContext, children: Vec<View>) -> View {
     }
 }
 
-/// Pequeña ayuda compartida entre pantallas (título + descripción + cuerpo).
+/// Small helper shared across screens (title + description + body).
 pub(super) fn section(
     theme: &MaterialTheme,
     title: impl Into<String>,

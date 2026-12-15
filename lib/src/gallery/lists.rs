@@ -19,7 +19,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             Row::new()
                 .spacing(8)
                 .cross_alignment(crate::CrossAxisAlignment::Center)
-                .child(Text::new(format!("Elemento {index}")).color(ink))
+                .child(Text::new(format!("Element {index}")).color(ink))
                 .child(Spacer::new())
                 .child(Badge::count((index % 97) as u32))
                 .build()
@@ -46,7 +46,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             let id = persist_ids[index];
             Column::new()
                 .spacing(2)
-                .child(Text::new(format!("Dato {id}")).color(ink))
+                .child(Text::new(format!("Item {id}")).color(ink))
                 .child(
                     CounterWidget::new(
                         WidgetKey::new("gallery-lists-persist", format!("item-{id}")),
@@ -73,7 +73,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             )
             .range(0.0, 100.0)
             .initial(((index * 37) % 101) as f32)
-            .label(Text::new(format!("Nivel {index}")).color(ink))
+            .label(Text::new(format!("Level {index}")).color(ink))
             .build(ctx)
         })
         .build(ctx);
@@ -88,7 +88,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 WidgetKey::new("gallery-lists-checks", format!("item-{index}")),
                 ButtonId(600_000 + index as u64),
             )
-            .label(format!("Fila {index}"))
+            .label(format!("Row {index}"))
             .build(ctx)
         })
         .build(ctx);
@@ -98,9 +98,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .stretch()
         .child(section(
             theme,
-            "Cantidad de elementos",
+            "Item count",
             format!(
-                "Lista principal: {} elementos · ventana construida {:?} · offset {}",
+                "Main list: {} items · built window {:?} · offset {}",
                 app.list_count, main_window, main_offset
             ),
             Column::new()
@@ -117,9 +117,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Persistencia por dato (contadores)",
+            "Persistence by item (counters)",
             format!(
-                "La identidad sigue al dato, no al índice. Retenidos: {retained} · ventana {:?} · política {:?}",
+                "Identity follows the item, not the index. Retained: {retained} · window {:?} · policy {:?}",
                 persist_window, app.retention
             ),
             Column::new()
@@ -127,16 +127,16 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child(
                     Row::new()
                         .spacing(8)
-                        .child(Button::new("Insertar").id(ButtonId(351)))
-                        .child(Button::new("Eliminar último").id(ButtonId(352)))
-                        .child(Button::new("Reordenar").id(ButtonId(353))),
+                        .child(Button::new("Insert").id(ButtonId(351)))
+                        .child(Button::new("Remove last").id(ButtonId(352)))
+                        .child(Button::new("Reorder").id(ButtonId(353))),
                 )
                 .child(persist),
         ))
         .child(section(
             theme,
-            "Política de retención",
-            "VisibleOnly libera al salir; KeepVisited retiene todo; Bounded(4) retiene lo visitado con LRU (máx. 4 fuera de ventana).",
+            "Retention policy",
+            "VisibleOnly frees on exit; KeepVisited retains everything; Bounded(4) retains visited items with LRU (max. 4 off-window).",
             Row::new()
                 .spacing(8)
                 .child(Button::new("VisibleOnly").id(ButtonId(341)))
@@ -145,14 +145,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Sliders por fila",
-            "Captura de puntero dentro de filas virtuales: arrastra un thumb.",
+            "Sliders per row",
+            "Pointer capture inside virtual rows: drag a thumb.",
             sliders,
         ))
         .child(section(
             theme,
-            "Checkboxes por fila",
-            "Cada fila visible es un Checkbox con estado local persistente.",
+            "Checkboxes per row",
+            "Each visible row is a Checkbox with persistent local state.",
             checks,
         ))
         .build()

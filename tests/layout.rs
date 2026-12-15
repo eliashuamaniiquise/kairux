@@ -1,8 +1,8 @@
-//! Fase 8.3: geometría del sistema de layout avanzado.
+//! Phase 8.3: geometry of the advanced layout system.
 //!
-//! Todas las reglas trabajan en píxeles lógicos; la densidad se
-//! aplica una sola vez en Engine. Las posiciones se comprueban
-//! sobre píxeles reales y tamaños intrínsecos, no solo compilando.
+//! All rules work in logical pixels; density is
+//! applied once in Engine. Positions are checked
+//! on real pixels and intrinsic sizes, not just by compiling.
 
 use kairux::widgets::{Center, Text, sized_box};
 use kairux::{
@@ -47,7 +47,7 @@ fn colored_box(color: kairux::Color, width: usize, height: usize) -> View {
 #[test]
 fn box_constraints_normalize_and_clamp() {
     let c = BoxConstraints::new(10, Some(4), 0, None);
-    assert_eq!(c.max_width, Some(10), "rango imposible: gana el mínimo");
+    assert_eq!(c.max_width, Some(10), "impossible range: minimum wins");
     assert_eq!(c.clamp_width(3), 10);
     assert_eq!(c.clamp_width(50), 10);
     assert_eq!(c.clamp_height(7), 7);
@@ -80,7 +80,7 @@ fn sized_box_builder_matches_functional_and_measures_exact() {
         render(&functional, 40, 30, 1.0).pixels(),
         render(&declarative, 40, 30, 1.0).pixels()
     );
-    // Eje sin fijar = tamaño del hijo.
+    // Unfixed axis = child size.
     let partial = SizedBox::new()
         .width(33)
         .child(Text::new("A").color(INK))
@@ -120,7 +120,7 @@ fn main_alignment_column_positions() {
             .child(colored_box(BLUE, 6, 4))
             .build()
     };
-    // Frame 20x40; contenido 12 de alto; libre = 28.
+    // Frame 20x40; content 12 tall; free = 28.
     let start = render(&three(MainAxisAlignment::Start), 20, 40, 1.0);
     assert_eq!(pixel(&start, 20, 0, 0), RED);
     assert_eq!(pixel(&start, 20, 0, 39), CLEAR);
@@ -148,7 +148,7 @@ fn row_of_three(alignment: MainAxisAlignment) -> View {
 
 #[test]
 fn main_alignment_row_distributions() {
-    // Frame 30 de ancho; hijos 6+6+6; libre = 12.
+    // Frame 30 wide; children 6+6+6; free = 12.
     let between = render(&row_of_three(MainAxisAlignment::SpaceBetween), 30, 10, 1.0);
     assert_eq!(pixel(&between, 30, 0, 0), RED);
     assert_eq!(pixel(&between, 30, 11, 0), CLEAR);
@@ -173,12 +173,12 @@ fn main_alignment_row_distributions() {
 
 #[test]
 fn main_alignment_edge_cases_odd_single_and_empty() {
-    // Libre impar (31 - 18 = 13): Center deja 6 delante y 7 detrás.
+    // Odd free space (31 - 18 = 13): Center leaves 6 in front and 7 behind.
     let center = render(&row_of_three(MainAxisAlignment::Center), 31, 10, 1.0);
     assert_eq!(pixel(&center, 31, 5, 0), CLEAR);
     assert_eq!(pixel(&center, 31, 6, 0), RED);
 
-    // SpaceBetween con un hijo = Start.
+    // SpaceBetween with one child = Start.
     let single = Row::new()
         .main_alignment(MainAxisAlignment::SpaceBetween)
         .child(colored_box(RED, 6, 4))
@@ -187,7 +187,7 @@ fn main_alignment_edge_cases_odd_single_and_empty() {
     assert_eq!(pixel(&frame, 30, 0, 0), RED);
     assert_eq!(pixel(&frame, 30, 6, 0), CLEAR);
 
-    // SpaceAround con un hijo = Center.
+    // SpaceAround with one child = Center.
     let single_around = Row::new()
         .main_alignment(MainAxisAlignment::SpaceAround)
         .child(colored_box(RED, 6, 4))
@@ -195,7 +195,7 @@ fn main_alignment_edge_cases_odd_single_and_empty() {
     let frame = render(&single_around, 30, 10, 1.0);
     assert_eq!(pixel(&frame, 30, 12, 0), RED);
 
-    // Sin hijos: no pánico, tamaño cero.
+    // No children: no panic, zero size.
     let empty = Column::new()
         .main_alignment(MainAxisAlignment::SpaceEvenly)
         .build();
@@ -226,7 +226,7 @@ fn cross_alignment_positions_and_stretch() {
     assert_eq!(pixel(&stretch, 30, 0, 0), RED);
     assert_eq!(pixel(&stretch, 30, 29, 0), RED);
 
-    // stretch() histórico y CrossAxisAlignment::Stretch coinciden.
+    // Legacy stretch() and CrossAxisAlignment::Stretch coincide.
     let legacy = Column::new()
         .stretch()
         .child(colored_box(RED, 6, 4))
@@ -236,7 +236,7 @@ fn cross_alignment_positions_and_stretch() {
 
 #[test]
 fn flex_distribution_is_deterministic_without_gaps() {
-    // Ancho 31: fijo 5 + flex 1 + flex 1 => 5 + 13 + 13 (residuo al último).
+    // Width 31: fixed 5 + flex 1 + flex 1 => 5 + 13 + 13 (remainder to the last).
     let scene = Row::new()
         .child(colored_box(BLUE, 5, 4))
         .child(Expanded::new(colored_box(RED, 0, 4)))
@@ -249,7 +249,7 @@ fn flex_distribution_is_deterministic_without_gaps() {
     assert_eq!(pixel(&frame, 31, 18, 0), GREEN);
     assert_eq!(pixel(&frame, 31, 30, 0), GREEN);
 
-    // Pesos 1:2 sobre 30: 10 y 20 (secuencial sin pérdidas).
+    // Weights 1:2 over 30: 10 and 20 (sequential, no losses).
     let weighted = Row::new()
         .child(Expanded::new(colored_box(RED, 0, 4)))
         .child(Expanded::new(colored_box(GREEN, 0, 4)).flex(2))
@@ -299,7 +299,7 @@ fn align_positions_child_within_allocated_space() {
     assert_eq!(pixel(&frame, 40, 23, 8), CLEAR);
     assert_eq!(pixel(&frame, 40, 24, 7), CLEAR);
 
-    // Align::center ≡ Center histórico.
+    // Align::center ≡ legacy Center.
     let via_align = Column::new()
         .child(
             SizedBox::new()
@@ -336,7 +336,7 @@ fn padding_widget_matches_functional_padding() {
 
 #[test]
 fn overflow_packs_at_start_and_clips() {
-    // Contenido de 16 en un marco de 10 con Center: libre = 0.
+    // Content of 16 in a frame of 10 with Center: free = 0.
     let scene = Column::new()
         .main_alignment(MainAxisAlignment::Center)
         .child(colored_box(RED, 6, 8))
@@ -347,7 +347,7 @@ fn overflow_packs_at_start_and_clips() {
     assert_eq!(
         pixel(&frame, 20, 0, 9),
         BLUE,
-        "el segundo se recorta al marco"
+        "the second is clipped to the frame"
     );
 }
 
@@ -386,7 +386,7 @@ fn alignment_and_constraints_match_functional_across_densities() {
         assert_eq!(
             render(&functional(), 60, 40, density).pixels(),
             render(&declarative(), 60, 40, density).pixels(),
-            "densidad {density}"
+            "density {density}"
         );
     }
 }
@@ -425,10 +425,10 @@ fn scroll_preserves_offset_across_remove_and_reinsert_same_id() {
     frame.render(&with_scroll()).unwrap();
     let scrolled = frame.pixels().to_vec();
 
-    // La región desaparece una reconstrucción…
+    // The region disappears for one rebuild…
     frame.render(&column([])).unwrap();
-    // …y vuelve con el mismo ScrollId: el offset se conserva
-    // (Engine lo retiene por id, recortado a max_offset).
+    // …and returns with the same ScrollId: the offset is kept
+    // (Engine retains it by id, clamped to max_offset).
     frame.render(&with_scroll()).unwrap();
     assert_eq!(frame.pixels(), scrolled.as_slice());
 }
@@ -453,7 +453,7 @@ fn scroll_with_cross_end_alignment_and_click() {
     frame.render(&scene).unwrap();
     assert!(frame.scroll_vertical(20, 30, 20));
     frame.render(&scene).unwrap();
-    // Buscar el botón por su fondo y clicar ahí (hit-test tras scroll).
+    // Find the button by its background and click there (hit-test after scroll).
     let width = 24usize;
     let mut found = None;
     'scan: for y in 0..60 {
@@ -464,14 +464,14 @@ fn scroll_with_cross_end_alignment_and_click() {
             }
         }
     }
-    let (x, y) = found.expect("el botón desplazado debe ser visible");
+    let (x, y) = found.expect("the scrolled button must be visible");
     frame.pointer_down(x, y);
     assert_eq!(frame.pointer_up(x, y), Some(ButtonId(9)));
 }
 
-/// Escena adaptable: cabecera con Spacer, columna centrada con
-/// restricciones, lista con scroll. El botón de cabecera se pega
-/// al borde derecho a cualquier ancho disponible.
+/// Adaptable scene: header with Spacer, centered column with
+/// constraints, scroll list. The header button glues
+/// to the right edge at any available width.
 fn adaptable_scene() -> View {
     Column::new()
         .stretch()
@@ -496,7 +496,7 @@ fn adaptable_scene() -> View {
 
 #[test]
 fn adaptable_scene_header_button_follows_width() {
-    let button_bg = kairux::Color(90, 224, 190); // fondo por defecto de button()
+    let button_bg = kairux::Color(90, 224, 190); // default button() background
     for width in [120usize, 240, 400] {
         let frame = render(&adaptable_scene(), width, 120, 1.0);
         let mut max_x = 0usize;
@@ -509,19 +509,19 @@ fn adaptable_scene_header_button_follows_width() {
                 }
             }
         }
-        assert!(found, "botón visible a ancho {width}");
+        assert!(found, "button visible at width {width}");
         assert_eq!(
             max_x,
             width - 1,
-            "el Spacer pega el botón al borde derecho a ancho {width}"
+            "the Spacer glues the button to the right edge at width {width}"
         );
     }
 }
 
 #[test]
 fn nested_alignment_inside_scroll_viewport() {
-    // Contenido alineado a la derecha dentro de un scroll: las
-    // cajas quedan a la derecha del viewport.
+    // Content aligned right inside a scroll: the
+    // boxes sit at the viewport's right.
     let scene = Column::new()
         .stretch()
         .child(
@@ -540,7 +540,7 @@ fn nested_alignment_inside_scroll_viewport() {
 
 #[test]
 fn legacy_stretch_and_flex_layouts_unchanged() {
-    // Escena al estilo histórico: flex + stretch sin alineaciones.
+    // Scene in the legacy style: flex + stretch with no alignments.
     let functional = column([
         text("A", INK),
         vertical_scroll(ScrollId(1), column([text("B", INK), text("C", INK)])).flex(1),
@@ -563,7 +563,7 @@ fn legacy_stretch_and_flex_layouts_unchanged() {
     );
 }
 
-// --- Text wrapping (Fase 8.5, Paso 2) ---
+// --- Text wrapping (Phase 8.5, Step 2) ---
 
 fn ink_span(
     frame: &Frame,
@@ -598,21 +598,21 @@ fn wrap_word_breaks_long_text_to_available_width() {
     let long = "una descripcion bastante larga que no cabe en una sola linea";
     let wrapped = Text::new(long).color(INK).wrap(TextWrap::Word).build();
     let frame = render(&wrapped, 60, 80, 1.0);
-    let (min_x, min_y, max_x, max_y) = ink_span(&frame, 60, 80, INK).expect("tinta visible");
-    assert!(max_x < 60, "sin desborde por la derecha: x={max_x}");
+    let (min_x, min_y, max_x, max_y) = ink_span(&frame, 60, 80, INK).expect("visible ink");
+    assert!(max_x < 60, "no overflow on the right: x={max_x}");
     assert!(
         max_y - min_y > 20,
-        "varias líneas: alto {}px",
+        "several lines: height {}px",
         max_y - min_y
     );
     let _ = min_x;
 
-    // Sin wrapping (defecto histórico): una sola línea recortada al marco.
+    // No wrapping (legacy default): a single line clipped to the frame.
     let plain = Text::new(long).color(INK).build();
     let frame = render(&plain, 60, 80, 1.0);
-    let (_, min_y, max_x, max_y) = ink_span(&frame, 60, 80, INK).expect("tinta visible");
-    assert!(max_y - min_y < 20, "una sola línea");
-    assert!(max_x >= 45, "llega hasta el borde (recortado): x={max_x}");
+    let (_, min_y, max_x, max_y) = ink_span(&frame, 60, 80, INK).expect("visible ink");
+    assert!(max_y - min_y < 20, "a single line");
+    assert!(max_x >= 45, "reaches the edge (clipped): x={max_x}");
 }
 
 #[test]
@@ -659,11 +659,11 @@ fn wrap_character_breaks_long_words_and_explicit_newlines() {
         .wrap(TextWrap::Character)
         .build();
     let frame = render(&by_char, 40, 90, 1.0);
-    let (_, min_y, max_x, max_y) = ink_span(&frame, 40, 90, INK).expect("tinta");
+    let (_, min_y, max_x, max_y) = ink_span(&frame, 40, 90, INK).expect("ink");
     assert!(max_x < 40);
     assert!(
         max_y - min_y > 25,
-        "palabra rota en varias líneas: {}",
+        "word broken across lines: {}",
         max_y - min_y
     );
 
@@ -672,10 +672,10 @@ fn wrap_character_breaks_long_words_and_explicit_newlines() {
         .wrap(TextWrap::Word)
         .build();
     let frame = render(&explicit, 120, 90, 1.0);
-    let (_, min_y, _, max_y) = ink_span(&frame, 120, 90, INK).expect("tinta");
+    let (_, min_y, _, max_y) = ink_span(&frame, 120, 90, INK).expect("ink");
     assert!(
         max_y - min_y > 35,
-        "tres líneas explícitas: {}",
+        "three explicit lines: {}",
         max_y - min_y
     );
 }
@@ -683,7 +683,7 @@ fn wrap_character_breaks_long_words_and_explicit_newlines() {
 #[test]
 fn wrap_align_center_and_following_sibling_moves_down() {
     use kairux::TextWrap;
-    // El hermano tras un texto envuelto se coloca bajo todas las líneas.
+    // The sibling after wrapped text goes below all lines.
     let scene = Column::new()
         .child(
             Text::new("texto largo que ocupa varias lineas en este marco estrecho")
@@ -695,23 +695,23 @@ fn wrap_align_center_and_following_sibling_moves_down() {
     let frame = render(&scene, 50, 220, 1.0);
     let red_top = (0..220)
         .find(|&y| (0..50).any(|x| pixel(&frame, 50, x, y) == RED))
-        .expect("caja roja visible");
+        .expect("red box visible");
     assert!(
         red_top > 30,
-        "el hermano baja tras el texto envuelto: y={red_top}"
+        "the sibling drops below the wrapped text: y={red_top}"
     );
 
-    // Alineación centrada de la segunda línea: la tinta no empieza en x=0 en todas.
+    // Centered alignment of the second line: ink does not start at x=0 on all lines.
     let centered = Text::new("una descripcion bastante larga para envolver")
         .color(INK)
         .wrap(TextWrap::Word)
         .align(kairux::TextAlign::Center)
         .build();
     let frame = render(&centered, 60, 80, 1.0);
-    let (min_x, _, _, _) = ink_span(&frame, 60, 80, INK).expect("tinta");
+    let (min_x, _, _, _) = ink_span(&frame, 60, 80, INK).expect("ink");
     assert!(
         min_x <= 2,
-        "la línea más ancha llena el ancho (centrada empieza en ~0): x={min_x}"
+        "the widest line fills the width (centered starts at ~0): x={min_x}"
     );
 }
 
@@ -726,7 +726,7 @@ fn wrap_at_fractional_densities_and_accents() {
         let frame = render(&wrapped, 60, 80, density);
         assert!(
             ink_span(&frame, 60, 80, INK).is_some(),
-            "tinta visible a densidad {density}"
+            "visible ink at density {density}"
         );
     }
 }

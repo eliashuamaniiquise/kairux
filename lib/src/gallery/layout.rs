@@ -345,7 +345,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .child(bx(RED, 16, 12))
                         .child(Expanded::new(bx(GREEN, 0, 12))),
                 )
-                .child(Text::new("anidado").color(ink)),
+                .child(Text::new("nested").color(ink)),
         )
         .background(BLUE)
         .padding(6)
@@ -383,9 +383,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     inspector_column = inspector_column
         .child(
             Button::new(if inspector_on {
-                "Inspector de layout: ON (todo)"
+                "Layout inspector: ON (all)"
             } else {
-                "Inspector de layout: OFF (todo)"
+                "Layout inspector: OFF (all)"
             })
             .id(ButtonId(1701)),
         )
@@ -404,14 +404,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .child(wrapped_text(
             theme,
             format!(
-                "Con el inspector activo (solo compilaciones debug) los desbordes muestran franjas amarillas/negras. Reportes del ultimo frame: {overflow_count}."
+                "With the inspector active (debug builds only) overflows show yellow/black stripes. Last-frame reports: {overflow_count}."
             ),
         ));
     for report in overflow_reports.iter().take(6) {
         inspector_column = inspector_column.child(wrapped_text(
             theme,
             format!(
-                "overflow {} {:?} +{}px alloc {:?} medido {:?} path {:?}",
+                "overflow {} {:?} +{}px alloc {:?} measured {:?} path {:?}",
                 report.kind,
                 report.axis,
                 report.amount,
@@ -434,24 +434,24 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     inspector_column = inspector_column
         .child(
             Button::new(if tree_on {
-                "Árbol vivo: capturando"
+                "Live tree: capturing"
             } else {
-                "Árbol vivo: capturar snapshot"
+                "Live tree: capture snapshot"
             })
             .id(ButtonId(1748)),
         )
-        .child(Button::new("Seleccionar padre").id(ButtonId(1749)));
+        .child(Button::new("Select parent").id(ButtonId(1749)));
     if tree_on {
         match &snapshot_cache {
             Some(snapshot) => {
                 inspector_column = inspector_column.child(wrapped_text(
                     theme,
                     format!(
-                        "Snapshot frame {} · {} nodos{} (textos redactados: solo longitudes)",
+                        "Snapshot frame {} · {} nodes{} (texts redacted: lengths only)",
                         snapshot.frame_id,
                         snapshot.nodes.len(),
                         if snapshot.truncated {
-                            " (truncado)"
+                            " (truncated)"
                         } else {
                             ""
                         }
@@ -459,7 +459,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 ));
                 for (index, node) in snapshot.nodes.iter().take(40).enumerate() {
                     let indent = "  ".repeat(node.path.len());
-                    let marker = if node.focused { " [foco]" } else { "" };
+                    let marker = if node.focused { " [focus]" } else { "" };
                     let selected = selected_path.as_ref() == Some(&node.path);
                     inspector_column = inspector_column.child(
                         Button::new(format!("{indent}{} #{}{marker}", node.kind, node.id))
@@ -475,7 +475,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     inspector_column = inspector_column.child(wrapped_text(
                         theme,
                         format!(
-                            "Seleccionado #{} {} · lógico {:?} · físico {:?} · medido {:?} · constraints {:?} · overflow {:?} · hit {:?} · profundidad foco {:?} · rol {:?} · texto {} chars",
+                            "Selected #{} {} · logical {:?} · physical {:?} · measured {:?} · constraints {:?} · overflow {:?} · hit {:?} · focus depth {:?} · role {:?} · text {} chars",
                             selected.id,
                             selected.kind,
                             selected.logical_bounds,
@@ -494,7 +494,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             None => {
                 inspector_column = inspector_column.child(wrapped_text(
                     theme,
-                    "Sin snapshot todavía: se captura en el próximo frame aplicado.",
+                    "No snapshot yet: it is captured on the next applied frame.",
                 ));
             }
         }
@@ -592,13 +592,13 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             spacing: 8.0,
             padding: 8.0,
             stretch: true,
-            Text("ui! declarativo") { font_size: 20.0, color: ink }
+            Text("Declarative ui!") { font_size: 20.0, color: ink }
             Container {
                 width: Percent(80.0),
                 height: Auto,
                 background: BLUE,
                 padding: 6.0,
-                Text("Percent(80.0) = 80% del ancho") { color: INK }
+                Text("Percent(80.0) = 80% of the width") { color: INK }
             }
             SafeArea {
                 minimum_all: 8.0,
@@ -606,12 +606,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 Text("SafeArea via ui!") { color: ink }
             }
             if inspector_on {
-                Text("Rama if: inspector activo") { color: ink }
+                Text("if branch: inspector active") { color: ink }
             } else {
-                Text("Rama else: inspector inactivo") { color: ink }
+                Text("else branch: inspector inactive") { color: ink }
             }
             for i in 0..3 {
-                Text(format!("fila ui {i}")) { color: ink }
+                Text(format!("ui row {i}")) { color: ink }
             }
             Slider(
                 WidgetKey::new("gallery-layout", "ui-slider"),
@@ -622,9 +622,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 step: 5.0,
             }
             Button(if inspector_on {
-                "Inspector ON (toca para apagar)"
+                "Inspector ON (tap to turn off)"
             } else {
-                "Inspector OFF (toca para encender)"
+                "Inspector OFF (tap to turn on)"
             }) {
                 on_click: ButtonId(1701)
             }
@@ -648,98 +648,98 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .stretch()
         .child(section(
             theme,
-            "Column y Row",
-            "Pilas vertical y horizontal con gap.",
+            "Column and Row",
+            "Vertical and horizontal stacks with gap.",
             column_row,
         ))
         .child(section(
             theme,
-            "Container y Padding",
-            "Un hijo con fondo, u inset uniforme.",
+            "Container and Padding",
+            "A child with background, or a uniform inset.",
             container_padding,
         ))
         .child(section(
             theme,
-            "Center y Align",
-            "Centrado y alineación dentro de cajas asignadas.",
+            "Center and Align",
+            "Centering and alignment inside assigned boxes.",
             align_grid,
         ))
         .child(section(
             theme,
-            "SizedBox y ConstrainedBox",
-            "Tamaños exactos, mínimos y máximos.",
+            "SizedBox and ConstrainedBox",
+            "Exact, minimum, and maximum sizes.",
             sizes,
         ))
         .child(section(
             theme,
-            "Spacer y Expanded (flex)",
-            "Pesos 1:2:3; el residuo va al último flexible.",
+            "Spacer and Expanded (flex)",
+            "Weights 1:2:3; the remainder goes to the last flexible.",
             flex_demo,
         ))
         .child(section(
             theme,
             "MainAxisAlignment",
-            "Seis distribuciones a lo largo del eje principal.",
+            "Six distributions along the main axis.",
             main_alignments,
         ))
         .child(section(
             theme,
             "CrossAxisAlignment",
-            "Posición transversal: Start, Center, End y Stretch.",
+            "Cross-axis position: Start, Center, End, and Stretch.",
             cross_alignments,
         ))
         .child(section(
             theme,
-            "Overflow y clipping",
-            "Contenido mayor que la caja: se recorta a sus límites.",
+            "Overflow and clipping",
+            "Content larger than the box: clipped to its bounds.",
             overflow,
         ))
         .child(section(
             theme,
-            "Composición anidada",
-            "Fila flexible dentro de caja con restricciones.",
+            "Nested composition",
+            "Flexible row inside a constrained box.",
             nested,
         ))
         .child(section(
             theme,
-            "Diagnóstico de overflow (07H.2)",
-            "Franjas en el borde desbordado y politicas Visible/Clip/Allow por nodo.",
+            "Overflow diagnostics (07H.2)",
+            "Stripes at the overflowing edge and Visible/Clip/Allow policies per node.",
             inspector_demo,
         ))
         .child(section(
             theme,
             "SafeArea",
-            "Minimos por lado; los insets no consumidos se aplican una sola vez al anidar.",
+            "Per-side minimums; unconsumed insets apply once when nesting.",
             safe_demo,
         ))
         .child(section(
             theme,
             "LayoutBuilder",
-            "Constraints locales medidos: en caja estrecha apila, en pagina hace fila.",
+            "Measured local constraints: narrow box stacks, page width rows.",
             lb_demo,
         ))
         .child(section(
             theme,
             "Wrap",
-            "Empaque voraz en lineas dentro del ancho disponible.",
+            "Greedy packing into lines within the available width.",
             wrap_demo,
         ))
         .child(section(
             theme,
-            "Stack y Positioned",
-            "Capas solapadas ancladas por bordes sobre la base.",
+            "Stack and Positioned",
+            "Overlapping layers anchored by edges over the base.",
             stack_demo,
         ))
         .child(section(
             theme,
             "Flexible (tight/loose)",
-            "Loose conserva su tamano medido dentro del espacio reservado; tight lo rellena.",
+            "Loose keeps its measured size inside the reserved space; tight fills it.",
             flexible_demo,
         ))
         .child(section(
             theme,
-            "ui! declarativo (M02)",
-            "Length, SafeArea, if/for, Scroll, eventos por id y un Slider con estado escritos con la macro ui!.",
+            "Declarative ui! (M02)",
+            "Length, SafeArea, if/for, Scroll, id events, and a stateful Slider written with the ui! macro.",
             ui_demo,
         ))
         .child(section(

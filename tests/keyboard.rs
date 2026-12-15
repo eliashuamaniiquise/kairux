@@ -1,13 +1,13 @@
-//! Fase 8.7.4: flujo de teclado a nivel Runtime.
+//! Phase 8.7.4: Runtime-level keyboard flow.
 //!
-//! Estas pruebas despachan las `Event` que el adaptador Linux
-//! (`platforms/linux/keyboard.rs`) emite tras traducir Xlib —
-//! es decir, simulan la traducción sin servidor X11. La
-//! recepción real (XIM/XLookupString) se validó aparte en la
-//! fase (sonda C de ABI/comportamiento, inyección de eventos
-//! XSendEvent sobre la galería y procedimiento manual); aquí se
-//! fija el contrato de extremo a extremo: pulsaciones →
-//! TextInput/EditCommand/Focus → estado del editor.
+//! These tests dispatch the `Event`s the Linux adapter
+//! (`platforms/linux/keyboard.rs`) emits after translating Xlib —
+//! i.e. they simulate translation without an X11 server. Real
+//! reception (XIM/XLookupString) was validated separately in the
+//! phase (C ABI/behavior probe, XSendEvent injection
+//! on the gallery, and manual procedure); here we
+//! pin the end-to-end contract: keystrokes →
+//! TextInput/EditCommand/Focus → editor state.
 
 #[path = "common/mod.rs"]
 mod common;
@@ -84,7 +84,7 @@ fn text_of<A: Application>(runtime: &Runtime<A>, name: &str) -> String {
 }
 
 fn type_text<A: Application>(runtime: &mut Runtime<A>, text: &str) {
-    // Un TextInput por pulsación confirmada, como emite el adaptador.
+    // One TextInput per confirmed keystroke, as the adapter emits.
     common::type_text(runtime, text);
     runtime.render().unwrap();
 }
@@ -104,7 +104,7 @@ fn typing_stream_moves_deletes_and_replaces_selection() {
         type_text(&mut runtime, ch);
     }
     assert_eq!(text_of(&runtime, "a"), "Hola");
-    // Chunk multibyte confirmado (p. ej. tras tecla muerta).
+    // Confirmed multibyte chunk (e.g. after a dead key).
     type_text(&mut runtime, "áé");
     assert_eq!(text_of(&runtime, "a"), "Holaáé");
 
@@ -114,28 +114,28 @@ fn typing_stream_moves_deletes_and_replaces_selection() {
     assert_eq!(
         text_of(&runtime, "a"),
         "Holáé",
-        "borra un escalar (la 'a'), no un byte"
+        "deletes one scalar (the 'a'), not one byte"
     );
     command(&mut runtime, EditCommand::Delete);
     assert_eq!(
         text_of(&runtime, "a"),
         "Holé",
-        "Delete borra el escalar siguiente (á)"
+        "Delete deletes the next scalar (á)"
     );
 
-    // Shift+→ ×2 y escribir sustituye la selección.
+    // Shift+→ ×2 then typing replaces the selection.
     command(&mut runtime, EditCommand::MoveStart);
     command(&mut runtime, EditCommand::ExtendSelectionRight);
     command(&mut runtime, EditCommand::ExtendSelectionRight);
     type_text(&mut runtime, "A");
     assert_eq!(text_of(&runtime, "a"), "Alé");
 
-    // Ctrl+A (SelectAll) + escribir: sustituye todo.
+    // Ctrl+A (SelectAll) + typing: replaces everything.
     command(&mut runtime, EditCommand::SelectAll);
     type_text(&mut runtime, "Nuevo");
     assert_eq!(text_of(&runtime, "a"), "Nuevo");
 
-    // El otro campo no se tocó.
+    // The other field was untouched.
     assert_eq!(text_of(&runtime, "b"), "B");
 }
 
@@ -151,7 +151,7 @@ fn shift_home_end_extend_and_delete() {
         .unwrap_or_default();
     assert_eq!(
         selected, "Canción",
-        "Shift+Home desde el final selecciona todo"
+        "Shift+Home from the end selects everything"
     );
     command(&mut runtime, EditCommand::Backspace);
     assert_eq!(text_of(&runtime, "a"), "");
@@ -163,7 +163,7 @@ fn shift_home_end_extend_and_delete() {
     assert_eq!(
         text_of(&runtime, "a"),
         "",
-        "Shift+End + Delete vacía el campo"
+        "Shift+End + Delete empties the field"
     );
 }
 
@@ -181,10 +181,10 @@ fn tab_skips_disabled_and_stops_at_last_escape_clears() {
     assert_eq!(
         text_of(&runtime, "a"),
         "",
-        "la escritura va solo al destino enfocado"
+        "typing goes only to the focused destination"
     );
 
-    // Siguiente: salta el deshabilitado y llega al de solo lectura.
+    // Next: skips the disabled field and reaches the read-only one.
     runtime.dispatch(Event::FocusNext).unwrap();
     runtime.render().unwrap();
     assert_eq!(runtime.focused_widget(), Some(&key("ro")));
@@ -192,21 +192,21 @@ fn tab_skips_disabled_and_stops_at_last_escape_clears() {
     assert_eq!(
         text_of(&runtime, "ro"),
         "Solo",
-        "solo lectura rechaza la inserción"
+        "read-only rejects insertion"
     );
     command(&mut runtime, EditCommand::MoveStart);
 
-    // Último destino: sin circular (política 8.7.1 conservada).
+    // Last destination: no wrapping (8.7.1 policy kept).
     runtime.dispatch(Event::FocusNext).unwrap();
     runtime.render().unwrap();
     assert_eq!(runtime.focused_widget(), Some(&key("ro")));
 
-    // Shift+Tab retrocede saltando el deshabilitado.
+    // Shift+Tab goes back, skipping the disabled field.
     runtime.dispatch(Event::FocusPrevious).unwrap();
     runtime.render().unwrap();
     assert_eq!(runtime.focused_widget(), Some(&key("b")));
 
-    // Escape ⇒ FocusCleared: el texto ya no llega a ningún campo.
+    // Escape ⇒ FocusCleared: text no longer reaches any field.
     runtime.dispatch(Event::FocusCleared).unwrap();
     runtime.render().unwrap();
     assert_eq!(runtime.focused_widget(), None);
@@ -221,7 +221,7 @@ fn keyboard_input_requires_window_focus_and_active_runtime() {
     click_field(&mut runtime, ButtonId(910));
     type_text(&mut runtime, "a");
 
-    // Sin foco de ventana: ni texto ni comandos.
+    // No window focus: neither text nor commands.
     runtime.set_window_focused(false);
     let outcome = runtime.dispatch(Event::TextInput("b".to_string())).unwrap();
     assert_eq!(outcome, kairux::runtime::EventOutcome::default());
@@ -232,7 +232,7 @@ fn keyboard_input_requires_window_focus_and_active_runtime() {
     assert_eq!(text_of(&runtime, "a"), "a");
     runtime.set_window_focused(true);
 
-    // Suspendido: sin edición; el foco lógico se conserva.
+    // Suspended: no editing; logical focus is kept.
     runtime.pause().unwrap();
     runtime.dispatch(Event::TextInput("b".to_string())).unwrap();
     assert_eq!(text_of(&runtime, "a"), "a");
@@ -241,8 +241,8 @@ fn keyboard_input_requires_window_focus_and_active_runtime() {
     type_text(&mut runtime, "b");
     assert_eq!(text_of(&runtime, "a"), "ab");
 
-    // Operación sin efecto (Backspace al inicio) no pide render:
-    // el host Linux no repinta tras una pulsación rechazada.
+    // No-op operation (Backspace at start) requests no render:
+    // the Linux host does not repaint after a rejected keystroke.
     command(&mut runtime, EditCommand::MoveStart);
     let outcome = runtime
         .dispatch(Event::EditCommand(EditCommand::Backspace))

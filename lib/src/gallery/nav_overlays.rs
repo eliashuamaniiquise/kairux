@@ -139,7 +139,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     });
     ctx.bind_button(ButtonId(1104), key.clone(), |state: &mut DemoState| {
         let _ = state.overlays.pop();
-        state.push_snackbar("Guardado");
+        state.push_snackbar("Saved");
         true
     });
     ctx.bind_button(ButtonId(1105), key.clone(), |state: &mut DemoState| {
@@ -161,7 +161,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     });
     ctx.bind_button(ButtonId(1109), key.clone(), |state: &mut DemoState| {
         let _ = state.overlays.pop();
-        state.push_snackbar("Acción A");
+        state.push_snackbar("Action A");
         true
     });
     ctx.bind_button(ButtonId(1111), key.clone(), |state: &mut DemoState| {
@@ -181,18 +181,18 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .child(section(
             theme,
             "Navigator",
-            "Push/pop con resultado tipado; Back y Escape cierran primero overlays y luego la ruta.",
+            "Push/pop with typed result; Back and Escape close overlays first, then the route.",
             Column::new()
                 .spacing(6)
-                .child(wrapped_text(theme, format!("Actual: {current_label}")))
-                .child(wrapped_text(theme, format!("Historial: {history_label}")))
-                .child(wrapped_text(theme, format!("Último resultado: {last_result}")))
+                .child(wrapped_text(theme, format!("Current: {current_label}")))
+                .child(wrapped_text(theme, format!("History: {history_label}")))
+                .child(wrapped_text(theme, format!("Last result: {last_result}")))
                 .child(
                     responsive_row(
                         ctx,
                         vec![
                             button(1100, "Push Detail"),
-                            button(1101, "Pop con resultado"),
+                            button(1101, "Pop with result"),
                             button(1102, "Push Settings"),
                         ],
                     ),
@@ -201,14 +201,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .child(section(
             theme,
             "Overlays",
-            "Diálogo modal con foco atrapado, bottom sheet, popup anclado y snackbar no modal.",
+            "Modal dialog with trapped focus, bottom sheet, anchored popup, and non-modal snackbar.",
             Column::new()
                 .spacing(6)
                 .child(
                     responsive_row(
                         ctx,
                         vec![
-                            button(1103, "Diálogo"),
+                            button(1103, "Dialog"),
                             button(1106, "BottomSheet"),
                             button(1108, "Popup"),
                             button(1111, "Snackbar"),
@@ -217,7 +217,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 )
                 .child(wrapped_text(
                     theme,
-                    "La barrera bloquea el contenido de atrás; tocar fuera cierra. Escape/Back también.",
+                    "The barrier blocks content behind; tapping outside closes. Escape/Back too.",
                 )),
         ))
         .build();
@@ -231,21 +231,21 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .spacing(8)
                         .padding(16)
                         .child(theme.styled_text(
-                            "Diálogo",
+                            "Dialog",
                             theme.typography.title,
                             theme.colors.on_surface,
                         ))
                         .child(
                             TextField::new(WidgetKey::new(DEMO_KEY, "edit"), ButtonId(1120))
-                                .initial("Hola")
+                                .initial("Hello")
                                 .themed()
                                 .build(ctx),
                         )
                         .child(
                             Row::new()
                                 .spacing(8)
-                                .child(button(1104, "Guardar"))
-                                .child(button(1105, "Cancelar")),
+                                .child(button(1104, "Save"))
+                                .child(button(1105, "Cancel")),
                         )
                         .build()
                 });
@@ -260,8 +260,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = Column::new()
                     .spacing(8)
                     .padding(16)
-                    .child(wrapped_text(theme, "BottomSheet de opciones"))
-                    .child(button(1105, "Cerrar"))
+                    .child(wrapped_text(theme, "Options bottom sheet"))
+                    .child(button(1105, "Close"))
                     .build();
                 let content = crate::widgets::Container::new()
                     .child(content)
@@ -274,8 +274,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 let content = Column::new()
                     .spacing(4)
                     .padding(8)
-                    .child(button(1109, "Acción A"))
-                    .child(button(1105, "Cerrar"))
+                    .child(button(1109, "Action A"))
+                    .child(button(1105, "Close"))
                     .build();
                 let content = crate::widgets::Container::new()
                     .child(content)
@@ -291,7 +291,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     .spacing(8)
                     .cross_alignment(crate::CrossAxisAlignment::Center)
                     .child(Text::new(last_result.clone()).color(theme.colors.on_primary))
-                    .child(button(1105, "Cerrar"))
+                    .child(button(1105, "Close"))
                     .build();
                 let content = crate::widgets::Container::new()
                     .child(content)

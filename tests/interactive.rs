@@ -1,4 +1,4 @@
-//! Fase 8.5: componentes interactivos con estado local.
+//! Phase 8.5: interactive components with local state.
 
 use kairux::app::{AppConfig, Application};
 use kairux::gallery::{GalleryApp, GalleryScreen};
@@ -33,13 +33,13 @@ fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize,
             }
         }
     }
-    panic!("botón {id:?} no encontrado");
+    panic!("button {id:?} not found");
 }
 
 fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
     let (x, y) = find_point(runtime, id);
     runtime.pointer_down(x, y);
-    assert!(runtime.pointer_up(x, y), "click en {id:?}");
+    assert!(runtime.pointer_up(x, y), "click on {id:?}");
     runtime.render().unwrap();
 }
 
@@ -115,10 +115,10 @@ fn checkbox_toggles_independently_and_survives_reorder() {
     assert_eq!(runtime.widget_state::<bool>(&key("b")), Some(&false));
     assert!(
         runtime.frame().pixels().contains(&PRIMARY),
-        "indicador marcado visible"
+        "checked indicator visible"
     );
 
-    click(&mut runtime, ButtonId(90)); // reordenar
+    click(&mut runtime, ButtonId(90)); // reorder
     assert_eq!(runtime.widget_state::<bool>(&key("a")), Some(&true));
     assert_eq!(runtime.widget_state::<bool>(&key("b")), Some(&false));
 
@@ -126,7 +126,7 @@ fn checkbox_toggles_independently_and_survives_reorder() {
     assert_eq!(runtime.widget_state::<bool>(&key("a")), Some(&false));
     assert!(
         !runtime.application().clicks.contains(&ButtonId(201)),
-        "el binding consume el click: no llega a on_click"
+        "the binding consumes the click: it never reaches on_click"
     );
 }
 
@@ -136,7 +136,7 @@ fn switch_toggles_and_disabled_controls_never_change() {
     click(&mut runtime, ButtonId(204));
     assert_eq!(runtime.widget_state::<bool>(&key("sw")), Some(&true));
 
-    // El deshabilitado no tiene botón: ningún punto lo pulsa.
+    // The disabled control has no button: no point presses it.
     let (width, height) = runtime.dimensions();
     for y in (0..height).step_by(3) {
         for x in (0..width).step_by(3) {
@@ -147,7 +147,7 @@ fn switch_toggles_and_disabled_controls_never_change() {
     }
     assert_eq!(runtime.widget_state::<bool>(&key("off")), Some(&true));
 
-    // Suspensión: sin mutaciones; al reanudar el estado sigue.
+    // Suspension: no mutations; state survives resume.
     let (x, y) = find_point(&mut runtime, ButtonId(204));
     runtime.pause().unwrap();
     assert!(!runtime.pointer_down(x, y));
@@ -227,7 +227,7 @@ fn radio_group_is_exclusive_and_disabled_is_inert() {
     assert!(up.rebuilt);
     assert_eq!(radio_selected(&runtime).as_deref(), Some("b"));
 
-    // Re-click en la misma opción: sin cambio efectivo ni rebuild.
+    // Re-click on the same option: no effective change or rebuild.
     let (x, y) = find_point(&mut runtime, ButtonId(211));
     runtime
         .dispatch(Event::PointerDown {
@@ -251,9 +251,9 @@ fn radio_group_is_exclusive_and_disabled_is_inert() {
             y,
         })
         .unwrap();
-    assert!(!up.rebuilt, "selección repetida no cambia nada");
+    assert!(!up.rebuilt, "repeated selection changes nothing");
 
-    // La opción deshabilitada (id 212) nunca se pulsa.
+    // The disabled option (id 212) is never pressed.
     let (width, height) = runtime.dimensions();
     for yy in (0..height).step_by(3) {
         for xx in (0..width).step_by(3) {
@@ -263,9 +263,9 @@ fn radio_group_is_exclusive_and_disabled_is_inert() {
         }
     }
 
-    // Eliminar la opción seleccionada: su valor se conserva en
-    // el estado (documentado) y ninguna opción se pinta marcada
-    // hasta reaparecer; al volver, sigue seleccionada.
+    // Removing the selected option: its value is kept in
+    // state (documented) and no option paints checked
+    // until it reappears; on return it stays selected.
     click(&mut runtime, ButtonId(90));
     runtime.render().unwrap();
     assert_eq!(radio_selected(&runtime).as_deref(), Some("b"));
@@ -323,7 +323,7 @@ fn selectable_chips_toggle_independently() {
 #[test]
 fn expandable_tile_reveals_content_and_its_button() {
     let mut runtime = Runtime::new(config(), ChipsApp { clicks: Vec::new() }).unwrap();
-    // Contraído: el botón interior no es pulsable en ningún punto.
+    // Collapsed: the inner button is not pressable anywhere.
     let (width, height) = runtime.dimensions();
     for y in (0..height).step_by(3) {
         for x in (0..width).step_by(3) {
@@ -383,7 +383,7 @@ fn slider_value(runtime: &Runtime<SliderApp>) -> f32 {
 }
 
 fn slider_rect(runtime: &Runtime<SliderApp>) -> (usize, usize, usize, usize) {
-    let (_id, rect) = runtime.frame().pressed_area().expect("área presionada");
+    let (_id, rect) = runtime.frame().pressed_area().expect("pressed area");
     rect
 }
 
@@ -399,7 +399,7 @@ fn slider_tap_drag_clamp_and_release() {
     .unwrap();
     assert_eq!(slider_value(&runtime), 25.0);
 
-    // Down: captura y salto a la posición (snap a 5).
+    // Down: capture and jump to position (snap to 5).
     let (x, y) = find_point(&mut runtime, ButtonId(240));
     runtime
         .dispatch(Event::PointerDown {
@@ -413,8 +413,8 @@ fn slider_tap_drag_clamp_and_release() {
         })
         .unwrap();
     let (rx, _ry, rw, _rh) = slider_rect(&runtime);
-    assert!(rw > 50, "rect del slider: {rw}px");
-    // Move al extremo derecho (incluso fuera del rect): clampa a 100.
+    assert!(rw > 50, "slider rect: {rw}px");
+    // Move to the far right (even outside the rect): clamps to 100.
     let outcome = runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
@@ -428,7 +428,7 @@ fn slider_tap_drag_clamp_and_release() {
         .unwrap();
     assert!(outcome.render_needed);
     assert_eq!(slider_value(&runtime), 100.0);
-    // Move a la izquierda del rect: clampa a 0.
+    // Move left of the rect: clamps to 0.
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
@@ -441,7 +441,7 @@ fn slider_tap_drag_clamp_and_release() {
         })
         .unwrap();
     assert_eq!(slider_value(&runtime), 0.0);
-    // Up: libera sin click (on_click no ve el 240).
+    // Up: releases without click (on_click never sees 240).
     runtime
         .dispatch(Event::PointerUp {
             button: PointerButton::Primary,
@@ -456,9 +456,9 @@ fn slider_tap_drag_clamp_and_release() {
     assert_eq!(runtime.pressed_button(), None);
     assert!(
         !runtime.application().clicks.contains(&ButtonId(240)),
-        "el arrastre del slider no es click"
+        "slider drag is not a click"
     );
-    // Move sin captura: sin efecto.
+    // Move without capture: no effect.
     runtime
         .dispatch(Event::PointerMove {
             button: PointerButton::Primary,
@@ -510,7 +510,7 @@ fn slider_cancel_keeps_last_value_and_releases() {
     let at_half = slider_value(&runtime);
     assert!(
         (45.0..=55.0).contains(&at_half),
-        "valor central ~50: {at_half}"
+        "center value ~50: {at_half}"
     );
     runtime
         .dispatch(Event::PointerCancel {
@@ -521,7 +521,7 @@ fn slider_cancel_keeps_last_value_and_releases() {
     assert_eq!(
         slider_value(&runtime),
         at_half,
-        "cancelar no revierte ni avanza"
+        "cancel neither reverts nor advances"
     );
     assert_eq!(runtime.pressed_button(), None);
 }
@@ -547,10 +547,10 @@ fn slider_disabled_and_initial_normalization() {
     assert_eq!(
         slider_value(&runtime),
         25.0,
-        "deshabilitado: valor inicial intacto"
+        "disabled: initial value intact"
     );
 
-    // Normalización en la primera construcción.
+    // Normalization on first build.
     struct NormApp;
     impl Application for NormApp {
         fn build(&self, theme: &MaterialTheme) -> View {
@@ -590,7 +590,7 @@ fn slider_disabled_and_initial_normalization() {
     };
     assert_eq!(value_of("nan"), Some(10.0));
     assert_eq!(value_of("big"), Some(20.0));
-    assert_eq!(value_of("step"), Some(6.0), "snap de 5 con paso 3 desde 0");
+    assert_eq!(value_of("step"), Some(6.0), "snap to 5 with step 3 from 0");
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn controls_render_at_fractional_densities() {
         runtime.render().unwrap();
         assert!(
             runtime.frame().pixels().contains(&PRIMARY),
-            "thumb/fill visibles a densidad {density}"
+            "thumb/fill visible at density {density}"
         );
     }
 }
@@ -634,8 +634,8 @@ fn gallery_interactive_screen_drives_real_controls() {
         Some(&true)
     );
 
-    // Slider de la galería: está bajo el pliegue; se desplaza
-    // la pantalla (scroll de la categoría) antes de buscarlo.
+    // Gallery slider: it sits below the fold; scroll
+    // the screen (category scroll) before looking for it.
     for _ in 0..3 {
         runtime
             .dispatch(Event::Scroll {

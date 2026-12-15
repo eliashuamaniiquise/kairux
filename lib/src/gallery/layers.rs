@@ -541,26 +541,26 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .stretch()
         .child(section(
             theme,
-            "Opacidad de grupo (Group Opacity)",
-            "Izquierda: opacidad por comando (el solape mezcla dos veces). Derecha: una capa; adentro todo es opaco y el grupo mezcla una sola vez. Incluye una capa anidada.",
+            "Group opacity",
+            "Left: per-command opacity (the overlap blends twice). Right: one layer; inside everything is opaque and the group blends once. Includes a nested layer.",
             Custom::from_paint(GroupPaint { opacity }).build(),
         ))
         .child(section(
             theme,
-            "Controles",
-            "Sigma de desenfoque, opacidad de grupo y desplazamiento de sombra mueven las demos en vivo; los botones ciclan el modo de mezcla y el backdrop blur experimental.",
+            "Controls",
+            "Blur sigma, group opacity, and shadow offset drive the demos live; the buttons cycle blend mode and experimental backdrop blur.",
             Column::new()
                 .spacing(10)
                 .stretch()
-                .child(slider(sigma_key, 960, "Sigma de desenfoque", 0.0, 16.0, 1.0, 6.0, ctx))
-                .child(slider(opacity_key, 961, "Opacidad de grupo (%)", 10.0, 100.0, 5.0, 85.0, ctx))
-                .child(slider(offset_key, 962, "Desplazamiento de sombra", -24.0, 24.0, 2.0, 8.0, ctx))
+                .child(slider(sigma_key, 960, "Blur sigma", 0.0, 16.0, 1.0, 6.0, ctx))
+                .child(slider(opacity_key, 961, "Group opacity (%)", 10.0, 100.0, 5.0, 85.0, ctx))
+                .child(slider(offset_key, 962, "Shadow offset", -24.0, 24.0, 2.0, 8.0, ctx))
                 .child(
                     Row::new()
                         .spacing(8)
                         .child(theme.filled_tonal_button(
                             crate::ButtonId(963),
-                            format!("Mezcla: {}", BLEND_LABELS[app.layer_blend % 7]),
+                            format!("Blend: {}", BLEND_LABELS[app.layer_blend % 7]),
                         ))
                         .child(theme.filled_tonal_button(
                             crate::ButtonId(964),
@@ -570,32 +570,32 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "Modos de mezcla (Blend Modes)",
-            "Círculo grande con el modo elegido (botón Mezcla). Abajo, un círculo por modo sobre el degradado: SourceOver, Source, DestinationOver, SourceIn, DestinationIn, Multiply y Screen, en espacio premultiplicado.",
+            "Blend modes",
+            "Large circle in the chosen mode (Blend button). Below, one circle per mode over the gradient: SourceOver, Source, DestinationOver, SourceIn, DestinationIn, Multiply, and Screen, in premultiplied space.",
             Custom::from_paint(BlendPaint { selected: blend }).build(),
         ))
         .child(section(
             theme,
-            "Desenfoque gaussiano (Gaussian Blur)",
-            "Las mismas formas nítidas a la izquierda y bajo el filtro a la derecha (sigma del slider). Blur separable en canales premultiplicados: sin halos oscuros.",
+            "Gaussian blur",
+            "The same sharp shapes on the left and under the filter on the right (slider sigma). Separable blur on premultiplied channels: no dark halos.",
             Custom::from_paint(BlurPaint { sigma }).build(),
         ))
         .child(section(
             theme,
-            "Sombras avanzadas (Drop Shadows)",
-            "Tarjeta y estrella vectorial con sombra de capa: silueta con color, desplazamiento (slider), spread y desenfoque gaussiano propio.",
+            "Advanced shadows",
+            "Card and vector star with layer shadow: colored silhouette, offset (slider), spread, and own Gaussian blur.",
             Custom::from_paint(ShadowPaint { offset, blur: sigma }).build(),
         ))
         .child(section(
             theme,
-            "Máscaras de opacidad (Opacity Masks)",
-            "Arriba: máscara de degradado que desvanece la banda. Abajo: máscara por path circular sobre el patrón. La máscara multiplica el resultado de la capa una sola vez por píxel.",
+            "Opacity masks",
+            "Top: gradient mask fading the band. Bottom: circular path mask over the pattern. The mask multiplies the layer result once per pixel.",
             Custom::from_paint(MaskPaint).build(),
         ))
         .child(section(
             theme,
             "Backdrop blur experimental",
-            "Tarjeta translúcida sobre la región desenfocada (solo esa región, con su margen). Actívalo/desactívalo con el botón Backdrop y mueve el sigma.",
+            "Translucent card over the blurred region (only that region, with its margin). Toggle it with the Backdrop button and move the sigma.",
             Custom::from_paint(BackdropPaint {
                 sigma,
                 enabled: app.layer_backdrop,
@@ -604,12 +604,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
-            "UI combinada (tarjetas translúcidas)",
-            "Integración: fondo degradado, tarjeta con sombra y opacidad de grupo, acento en modo Multiply anidado y chip con blur — todo por el pipeline propio.",
+            "Combined UI (translucent cards)",
+            "Integration: gradient background, shadowed card with group opacity, Multiply-mode nested accent, and blurred chip — all through our own pipeline.",
             Custom::from_paint(CombinedPaint { sigma, opacity }).build(),
         ))
         .child(
-            Text::new("Todo pasa por DisplayList -> CpuBackend -> superficies premultiplicadas (sin GPU).")
+            Text::new("Everything goes through DisplayList -> CpuBackend -> premultiplied surfaces (no GPU).")
                 .wrap(crate::TextWrap::Word),
         )
         .build()
