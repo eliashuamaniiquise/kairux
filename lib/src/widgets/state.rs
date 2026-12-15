@@ -679,6 +679,8 @@ pub struct DiagnosticsInfo {
     /// GPU execution (timestamps); `None` = unavailable.
     /// Canonical GPU execution metric (M09.1).
     pub gpu_execution_ms: Option<f64>,
+    /// Submission `gpu_execution_ms` belongs to (M09.3).
+    pub gpu_execution_submission: Option<u64>,
     /// Claimed animation controllers (total / active).
     pub animation_registry_total: usize,
     pub animation_registry_active: usize,
@@ -699,6 +701,10 @@ pub struct DiagnosticsInfo {
     pub history_max_ms: f64,
     pub history_jitter_ms: f64,
     pub history_slow_frames: u64,
+    /// Mean retained frame total (ms).
+    pub history_mean_ms: f64,
+    /// Retained samples without GPU timestamps.
+    pub history_gpu_missing: usize,
     /// Retained frame totals (oldest -> newest, ms) for
     /// sparkline rendering in diagnostics screens.
     pub history_totals_ms: Vec<f64>,

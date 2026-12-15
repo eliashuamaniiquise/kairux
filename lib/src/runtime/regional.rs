@@ -439,6 +439,7 @@ impl<A: Application> Runtime<A> {
         ctx.set_scroll_metrics_snapshot(shared.scroll_metrics.clone());
 
         self.regional_build_executions += 1;
+        self.built_since_render = true;
         let started = Instant::now();
         let mut view = ctx.execute_retained(target, &ancestors, &region.factory);
         let mut outcome = ctx.finish(&view).map_err(|_| RegionalFailure::Build)?;

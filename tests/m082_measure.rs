@@ -729,3 +729,58 @@ fn measure_inspector_cost() {
         }
     }
 }
+
+// --- History summary cost (M09.3) ----------------------------------------------
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_history_summary() {
+    let snaps: Arc<Mutex<Vec<DiagSnap>>> = Arc::new(Mutex::new(Vec::new()));
+    let flip = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut runtime = Runtime::new(
+        config(),
+        InspectorMeasureApp {
+            count: 10,
+            flip: flip.clone(),
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    // Fill the 240-sample ring with alternating frames.
+    let base = Instant::now();
+    for i in 0..240 {
+        flip.store(
+            i % 2 == 0,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        runtime.tick(base + Duration::from_millis(33 * (i as u64 + 1))).unwrap();
+    }
+    runtime.render().unwrap();
+    let _ = &snaps;
+
+    // Cached path: repeated exports reuse the generation cache.
+    let started = Instant::now();
+    for _ in 0..200 {
+        let _ = runtime.export_profile_json("bench");
+    }
+    let cached_export = started.elapsed();
+
+    // SIMULATED pre-cache cost: sorting 240 totals + percentiles
+    // per call, replicated locally (the old summarize did this
+    // on every snapshot).
+    let totals: Vec<u64> = (0..240u64).map(|i| 1_000_000 + i * 137_000).collect();
+    let started = Instant::now();
+    for _ in 0..200 {
+        let mut sorted = totals.clone();
+        sorted.sort_unstable();
+        let _ = (
+            sorted[119],
+            sorted[(95 * sorted.len()).div_ceil(100).max(1).min(sorted.len()) - 1],
+            sorted[sorted.len() - 1],
+        );
+    }
+    let simulated_recompute = started.elapsed();
+    eprintln!(
+        "MEASURE history-summary cached_export_200={cached_export:?} simulated_recompute_200={simulated_recompute:?}"
+    );
+}

@@ -3,7 +3,7 @@
 //!
 //! Scenarios draw through the normal View/Canvas pipeline
 //! (no special render path): static primitives, an
-//! animated scene driven by the Gallery transition, text
+//! animated scene driven by the app-owned reveal controller, text
 //! and vector paths, a layers/effects mix, and a virtual
 //! list. Counts are capped (100 / 1000 / 10000) so a
 //! scenario can never lock the device. The overlay reads
@@ -19,6 +19,7 @@ use crate::material::MaterialTheme;
 use crate::widgets::{BuildContext, Column, Custom, Row, Text, VirtualList, Widget, WidgetKey};
 use crate::{ButtonId, Color, CustomPaint, ScrollId, View};
 
+use super::diagnostics::{fmt_ms, fmt_opt_ms};
 use super::{GalleryApp, responsive_row, section};
 
 /// Scenario indices (GalleryApp::lab_scenario).
@@ -321,14 +322,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     ));
 
     if *app.lab_overlay.get() {
-        let gpu_exec = match d.gpu_execution_ms {
-            Some(v) => format!("{v:.3} ms"),
-            None => "— (unavailable)".to_string(),
-        };
-        let acquire = match d.gpu_acquire_ms {
-            Some(v) => format!("{v:.3} ms"),
-            None => "— (mirror mode)".to_string(),
-        };
+        let gpu_exec = fmt_opt_ms(d.gpu_execution_ms, "— (unavailable)");
+        let acquire = fmt_opt_ms(d.gpu_acquire_ms, "— (mirror mode)");
         column = column.child(section(
             theme,
             "Performance overlay",
@@ -361,8 +356,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child(row(
                     "Layout / composition / raster",
                     format!(
-                        "{:.3} / {:.3} / {:.3} ms",
-                        d.layout_ms, d.composition_ms, d.raster_ms
+                        "{} / {} / {}",
+                        fmt_ms(d.layout_ms),
+                        fmt_ms(d.composition_ms),
+                        fmt_ms(d.raster_ms)
                     ),
                 ))
                 .child(row("GPU execution (timestamps)", gpu_exec))
@@ -468,6 +465,51 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         d.frames_executed,
                         d.frames_presented,
                         d.gpu_frames_skipped
+                    ),
+                ))
+                .child(row(
+                    "Build / event (last)",
+                    format!("{} / {}", fmt_ms(d.build_ms), fmt_ms(d.event_ms)),
+                ))
+                .child(row(
+                    "Regional builds (root/regional/fallbacks)",
+                    format!(
+                        "{}/{} ({})",
+                        d.root_build_executions, d.regional_build_executions, d.root_fallbacks
+                    ),
+                ))
+                .child(row(
+                    "Animations registered/active (scheduler)",
+                    format!(
+                        "{}/{} ({})",
+                        d.animation_registry_total,
+                        d.animation_registry_active,
+                        if d.scheduler_animation_active { "active" } else { "idle" }
+                    ),
+                ))
+                .child(row(
+                    "GPU prep/record/fence/readback (CPU ms)",
+                    format!(
+                        "{} / {} / {} / {}",
+                        fmt_ms(d.gpu_prep_ms),
+                        fmt_ms(d.gpu_record_ms),
+                        fmt_ms(d.gpu_fence_wait_ms),
+                        fmt_ms(d.gpu_readback_ms)
+                    ),
+                ))
+                .child(row(
+                    "GPU execution submission",
+                    match d.gpu_execution_submission {
+                        Some(submission) => format!("submission {submission}"),
+                        None => "— (unavailable)".to_string(),
+                    },
+                ))
+                .child(row(
+                    "History mean / GPU samples missing",
+                    format!(
+                        "{} / {}",
+                        fmt_ms(d.history_mean_ms),
+                        d.history_gpu_missing
                     ),
                 ))
                 .child(row(

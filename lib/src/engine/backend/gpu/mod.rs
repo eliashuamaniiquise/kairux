@@ -69,6 +69,9 @@ struct GpuStats {
     fence_wait_duration: Duration,
     readback_duration: Duration,
     gpu_time_ns: u64,
+    /// Submission the current `gpu_time_ns` belongs to
+    /// (0 = no valid read yet; M09.3 attribution).
+    gpu_time_submission: u64,
     readbacks: u64,
     transfer_bytes: u64,
     present_duration: Duration,
@@ -240,6 +243,12 @@ pub(crate) struct GpuBackend {
     swapchain: Option<self::vulkan::swapchain::Swapchain>,
     present_pipeline: Option<GpuPipeline>,
     frame_slots: Vec<FrameSlot>,
+    /// Monotonic submission counter (M09.3): incremented
+    /// per `execute`, stamped onto slots/pools so a
+    /// timestamp read names the submission it measures.
+    next_submission: u64,
+    current_submission: u64,
+    pool_submission: u64,
     frame_index: usize,
     last_present_slot: usize,
     last_image_index: usize,
@@ -498,6 +507,9 @@ impl GpuBackend {
             swapchain: None,
             present_pipeline: None,
             frame_slots: Vec::new(),
+            next_submission: 0,
+            current_submission: 0,
+            pool_submission: 0,
             frame_index: 0,
             last_present_slot: 0,
             last_image_index: 0,
@@ -1035,6 +1047,7 @@ impl RenderBackend for GpuBackend {
         // read reports no measurement, never the previous
         // frame's duration.
         self.stats.gpu_time_ns = 0;
+        self.stats.gpu_time_submission = 0;
         self.stats.pixels_processed = 0;
         self.stats.target_bytes_peak = 0;
     }
@@ -1052,6 +1065,9 @@ impl RenderBackend for GpuBackend {
             self.last_execution_fallback = gpu_error_fallback_eligible(&deferred);
             return Err(gpu_error_to_frame_error(deferred));
         }
+        self.next_submission = self.next_submission.wrapping_add(1).max(1);
+        self.current_submission = self.next_submission;
+        self.pool_submission = self.current_submission;
         let started = Instant::now();
         let result = self.execute_inner(commands, fonts);
         self.last_raster_duration = started.elapsed();
@@ -1168,6 +1184,7 @@ impl RenderBackend for GpuBackend {
             fence_wait_duration: self.stats.fence_wait_duration,
             readback_duration: self.stats.readback_duration,
             gpu_time_ns: self.stats.gpu_time_ns,
+            gpu_time_submission: self.stats.gpu_time_submission,
             readbacks: self.stats.readbacks,
             transfer_bytes: self.stats.transfer_bytes,
             present_duration: self.stats.present_duration,
@@ -7021,7 +7038,9 @@ impl GpuBackend {
             self.stats.fence_wait_duration = fence_started.elapsed();
             let slot_pool = self.frame_slots[slot_idx].query_pool;
             let written = self.frame_slots[slot_idx].queries_written;
-            self.read_timestamps(slot_pool, written);
+            let read_submission = self.frame_slots[slot_idx].submission;
+            self.read_timestamps(slot_pool, written, read_submission);
+            self.frame_slots[slot_idx].submission = self.current_submission;
 
             let prep_started = Instant::now();
             let prepared = self.prepare_vertices(commands, fonts)?;
@@ -7672,7 +7691,8 @@ impl GpuBackend {
             let readback_started = Instant::now();
             self.commands.wait_previous(&self.ctx)?;
             let main_written = self.main_queries_written;
-            self.read_timestamps(self.query_pool, main_written);
+            let pool_submission = self.pool_submission;
+            self.read_timestamps(self.query_pool, main_written, pool_submission);
             self.commands.begin(&self.ctx)?;
             let cmd = self.commands.buffer;
             let lib = &self.ctx.lib;
@@ -7753,7 +7773,8 @@ impl GpuBackend {
                 .wait_previous(&self.ctx)?;
             let slot_pool = self.frame_slots[slot_idx].query_pool;
             let written = self.frame_slots[slot_idx].queries_written;
-            self.read_timestamps(slot_pool, written);
+            let read_submission = self.frame_slots[slot_idx].submission;
+            self.read_timestamps(slot_pool, written, read_submission);
             if self.swapchain_dirty {
                 self.idle();
                 self.recreate_swapchain()?;
@@ -7853,7 +7874,7 @@ impl GpuBackend {
 
     /// Reads GPU timestamps from `pool` (its fence already
     /// waited by the caller). No-op when unavailable.
-    fn read_timestamps(&mut self, pool: VkQueryPool, written: bool) {
+    fn read_timestamps(&mut self, pool: VkQueryPool, written: bool, submission: u64) {
         if pool.is_null() || !written || self.ctx.info.timestamp_period <= 0.0 {
             return;
         }
@@ -7887,6 +7908,7 @@ impl GpuBackend {
                 let delta =
                     (ticks[1] - ticks[0]) as f64 * f64::from(self.ctx.info.timestamp_period);
                 self.stats.gpu_time_ns = delta.round() as u64;
+                self.stats.gpu_time_submission = submission;
             }
             // Per-effect segment durations (labels recorded
             // during the frame that just finished). Only
@@ -7940,6 +7962,8 @@ struct FrameSlot {
     resources: CommandResources,
     acquire_sem: VkSemaphore,
     query_pool: VkQueryPool,
+    /// Submission recorded into this slot (M09.3).
+    submission: u64,
     /// Whether this slot's query pool was reset+written
     /// by a recorded frame (reading unwritten queries is
     /// a validation error, VUID-09401).
@@ -8162,6 +8186,7 @@ fn make_frame_slot(ctx: &VulkanContext) -> GpuResult<FrameSlot> {
         device: ctx.device,
         destroy_semaphore: ctx.lib.destroy_semaphore,
         destroy_query_pool: ctx.lib.destroy_query_pool,
+        submission: 0,
     })
 }
 

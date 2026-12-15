@@ -1,5 +1,20 @@
 use super::GalleryApp;
 use super::section;
+
+/// Shared millisecond formatting for diagnostic surfaces
+/// (M09.3: one representation for common metrics).
+pub(super) fn fmt_ms(value: f64) -> String {
+    format!("{value:.3} ms")
+}
+
+/// Optional-metric formatting: unavailable stays explicit,
+/// never rendered as a real zero measurement.
+pub(super) fn fmt_opt_ms(value: Option<f64>, unavailable: &str) -> String {
+    match value {
+        Some(value) => fmt_ms(value),
+        None => unavailable.to_string(),
+    }
+}
 use crate::View;
 use crate::material::MaterialTheme;
 use crate::widgets::{BuildContext, Column, Text};
@@ -97,7 +112,16 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("API Vulkan", if d.gpu_available { d.gpu_api_version.clone() } else { "—".to_string() }))
                 .child(row("Draw calls GPU", d.gpu_draw_calls.to_string()))
                 .child(row("Memoria GPU", format!("{} B", d.gpu_memory_bytes)))
-                .child(row("Envío GPU (submit)", format!("{:.3} ms", d.gpu_submit_ms)))
+                .child(row("Envío GPU (submit)", fmt_ms(d.gpu_submit_ms)))
+                .child(row("Preparación GPU (prep)", fmt_ms(d.gpu_prep_ms)))
+                .child(row("Grabación GPU (record)", fmt_ms(d.gpu_record_ms)))
+                .child(row("Espera de fence (CPU)", fmt_ms(d.gpu_fence_wait_ms)))
+                .child(row("Readback GPU (CPU)", fmt_ms(d.gpu_readback_ms)))
+                .child(row("Errores GPU (sesión)", d.gpu_errors.to_string()))
+                .child(row("Envío medido (timestamps)", match d.gpu_execution_submission {
+                    Some(submission) => format!("submission {submission}"),
+                    None => "— (no disponible)".to_string(),
+                }))
                 .child(row("Tiempo GPU (timestamps)", format!("{:.3} ms", d.gpu_time_ms)))
                 .child(row("Presentación", if d.gpu_present_mode.is_empty() { "—".to_string() } else { d.gpu_present_mode.clone() }))
                 .child(row("Imágenes de swapchain", d.gpu_swapchain_images.to_string()))
@@ -175,6 +199,24 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &BuildContext)
                 .child(row("Reclamados en esta construcción", ctx.claimed_count().to_string()))
                 .child(row("Plataforma", format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH)))
                 .child(row("Renderer", if d.gpu_available { format!("Vulkan ({})", d.gpu_device_name) } else { "Software propio (CPU, sin GPU)".to_string() })),
+        ))
+        .child(section(
+            theme,
+            "Reconstrucción regional, animación y gestos",
+            "Contadores del planificador regional (RT-22), del registro de animaciones y de la actividad de gestos/scroll del Runtime.",
+            Column::new()
+                .spacing(4)
+                .child(row("Builds raíz / regionales", format!("{}/{}", d.root_build_executions, d.regional_build_executions)))
+                .child(row("Boundaries invalidados/reconstruidos/fusionados", format!("{}/{}/{}", d.invalidated_boundaries, d.rebuilt_boundaries, d.coalesced_rebuild_requests)))
+                .child(row("Fallbacks a raíz", format!("{} ({})", d.root_fallbacks, d.last_root_fallback_reason.clone().unwrap_or_else(|| "—".to_string()))))
+                .child(row("Boundaries retenidos / suscripciones regionales", format!("{} / {}", d.active_retained_factories, d.active_regional_subscriptions)))
+                .child(row("Animaciones registradas / activas", format!("{} / {}", d.animation_registry_total, d.animation_registry_active)))
+                .child(row("Scheduler con deadline de animación", if d.scheduler_animation_active { "sí".to_string() } else { "no".to_string() }))
+                .child(row("Gestos aceptados/rechazados/cancelados", format!("{}/{}/{}", d.accepted_gestures, d.rejected_gestures, d.cancelled_pointer_sequences)))
+                .child(row("Contactos/arenas activos", format!("{} / {}", d.active_pointer_contacts, d.active_gesture_arenas)))
+                .child(row("Actividades de scroll / flings", format!("{} / {}", d.active_scroll_activities, d.fling_executions)))
+                .child(row("Filas virtualizadas construidas (último build)", d.virtualized_items_constructed.to_string()))
+                .child(row("Foco actual", d.focused_widget.clone().unwrap_or_else(|| "—".to_string()))),
         ))
         .child(
             Text::new("Navega o toca un botón para reconstruir y refrescar estos valores.")

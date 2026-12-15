@@ -436,6 +436,9 @@ pub struct Runtime<A: Application> {
     root_build_executions: u64,
     /// Regional factory executions attempted by the planner.
     regional_build_executions: u64,
+    /// A rebuild committed since the last history sample
+    /// (M09.3 build attribution for frame samples).
+    built_since_render: bool,
     /// Boundary requests accepted by the planner (cumulative).
     invalidated_boundaries: u64,
     /// Regional rebuilds committed (cumulative).
@@ -801,7 +804,15 @@ impl<A: Application> Runtime<A> {
         // A completed render reached presentation: native
         // present in finish_frame, or the CPU mirror ready.
         self.frames_presented += 1;
-        self.frame_history.push(self.frame.frame_stats().into());
+        let mut sample: history::FrameSample = self.frame.frame_stats().into();
+        sample.build_ns = if self.built_since_render {
+            self.last_build_duration.as_nanos() as u64
+        } else {
+            0
+        };
+        sample.event_ns = self.last_event_duration.as_nanos() as u64;
+        self.built_since_render = false;
+        self.frame_history.push(sample);
         if self.pending_now() == Invalidation::Paint {
             self.clear_pending(epoch);
         }
@@ -1569,6 +1580,7 @@ impl<A: Application> Runtime<A> {
             );
             self.last_build_duration = build_started.elapsed();
             self.root_build_executions += 1;
+            self.built_since_render = true;
             let patched = built.and_then(|(mut root, mut outcome)| {
                 inserted.append(&mut outcome.inserted);
                 let mut stats = history::ReconStats::default();

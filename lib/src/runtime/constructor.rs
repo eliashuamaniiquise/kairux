@@ -159,6 +159,7 @@ impl<A: Application> Runtime<A> {
                 gpu_execution_ms: frame_stats
                     .gpu_execution_duration
                     .map(|d| d.as_secs_f64() * 1e3),
+                gpu_execution_submission: None,
                 animation_registry_total: 0,
                 animation_registry_active: 0,
                 scheduler_animation_active: false,
@@ -175,6 +176,8 @@ impl<A: Application> Runtime<A> {
                 history_max_ms: 0.0,
                 history_jitter_ms: 0.0,
                 history_slow_frames: 0,
+                history_mean_ms: 0.0,
+                history_gpu_missing: 0,
                 history_totals_ms: Vec::new(),
                 frames_requested: 0,
                 frames_executed: 0,
@@ -389,6 +392,7 @@ impl<A: Application> Runtime<A> {
             has_layout_builders,
             root_build_executions: root_executions,
             regional_build_executions: 0,
+            built_since_render: true,
             invalidated_boundaries: 0,
             rebuilt_boundaries: 0,
             coalesced_rebuild_requests: 0,

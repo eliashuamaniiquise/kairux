@@ -161,6 +161,7 @@ impl<A: Application> Runtime<A> {
             gpu_execution_ms: frame_stats
                 .gpu_execution_duration
                 .map(|d| d.as_secs_f64() * 1e3),
+            gpu_execution_submission: frame_stats.gpu_execution_submission,
             animation_registry_total: self.animation_registry.len(),
             animation_registry_active: self
                 .animation_registry
@@ -181,6 +182,8 @@ impl<A: Application> Runtime<A> {
             history_max_ms: history_summary.max_ns as f64 / 1e6,
             history_jitter_ms: history_summary.jitter_ns as f64 / 1e6,
             history_slow_frames: history_summary.slow_frames,
+            history_mean_ms: history_summary.mean_ns as f64 / 1e6,
+            history_gpu_missing: history_summary.gpu_missing,
             history_totals_ms: self.frame_history.totals_ms(),
             frames_requested: self.frames_requested,
             frames_executed: self.frames_executed,

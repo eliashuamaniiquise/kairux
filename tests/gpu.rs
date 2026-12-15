@@ -1199,10 +1199,16 @@ fn gpu_timestamp_attribution_and_reuse() {
         first.gpu_time_ns > 0,
         "execution availability must agree with the timestamp value: {first:?}"
     );
+    assert_eq!(
+        first.gpu_execution_submission.is_some(),
+        first.gpu_execution_duration.is_some(),
+        "submission association exists iff a duration was measured: {first:?}"
+    );
     gpu.render(&view).expect("GPU re-render");
     let second = gpu.frame_stats();
     if second.reused_frame {
         assert_eq!(second.gpu_execution_duration, None, "reuse attributes no execution");
+        assert_eq!(second.gpu_execution_submission, None, "reuse carries no stale submission");
         assert_eq!(second.gpu_time_ns, 0, "reuse carries no stale timestamp");
     } else {
         assert_eq!(

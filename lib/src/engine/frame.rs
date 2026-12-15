@@ -216,6 +216,9 @@ pub struct FrameStats {
     /// when timestamps are unavailable (CPU backend, mirror
     /// mode without written queries, zero timestamp period).
     pub gpu_execution_duration: Option<Duration>,
+    /// Submission `gpu_execution_duration` belongs to
+    /// (`Some` iff the duration is available; M09.3).
+    pub gpu_execution_submission: Option<u64>,
     /// CPU time inside vkAcquireNextImageKHR (native mode;
     /// `None` in mirror/CPU mode).
     pub gpu_acquire_duration: Option<Duration>,
@@ -332,6 +335,9 @@ pub struct GpuInfo {
     /// GPU execution nanoseconds from timestamp queries
     /// (0 = unavailable on this device/queue).
     pub gpu_time_ns: u64,
+    /// Submission `gpu_time_ns` was measured from
+    /// (0 = no valid read yet; M09.3 attribution).
+    pub gpu_time_submission: u64,
     /// Explicit readbacks performed (backend lifetime).
     pub readbacks: u64,
     /// Bytes transferred GPU->CPU by the last readback.
@@ -1190,6 +1196,7 @@ impl Frame {
             stats.gpu_text_segment_copies_frame = 0;
             stats.gpu_target_bytes_peak = 0;
             stats.gpu_execution_duration = None;
+            stats.gpu_execution_submission = None;
             stats.gpu_acquire_duration = None;
             stats.gpu_present_duration = Duration::ZERO;
             stats.layout_cache_hits = layout_cache_hits;
@@ -1310,6 +1317,7 @@ impl Frame {
             stats.display_list_bytes = list.estimated_bytes();
             stats.gpu_unsupported_count = gpu.unsupported_count + 1;
             stats.gpu_execution_duration = None;
+            stats.gpu_execution_submission = None;
             stats.gpu_time_ns = 0;
             stats.commands_executed = 0;
             stats.reused_frame = false;
@@ -1538,6 +1546,8 @@ impl Frame {
             gpu_target_bytes_peak: gpu.target_bytes_peak,
             gpu_execution_duration: (gpu.gpu_time_ns > 0)
                 .then(|| Duration::from_nanos(gpu.gpu_time_ns)),
+            gpu_execution_submission: (gpu.gpu_time_ns > 0 && gpu.gpu_time_submission > 0)
+                .then_some(gpu.gpu_time_submission),
             gpu_acquire_duration: gpu.acquire_duration,
             gpu_present_duration: gpu.present_duration,
             gpu_frames_skipped: gpu.skipped_frames,

@@ -23,10 +23,19 @@ pub(crate) struct FrameSample {
     pub raster_ns: u64,
     /// `None` when GPU timestamps were unavailable.
     pub gpu_execution_ns: Option<u64>,
+    /// Duration of the build that produced this frame
+    /// (0 when the frame needed no rebuild, e.g. reuse).
+    pub build_ns: u64,
+    /// Duration of the most recently completed event
+    /// dispatch before this render (0 when none ran).
+    pub event_ns: u64,
 }
 
 /// Aggregate statistics over the retained ring.
-#[derive(Clone, Copy, Debug, Default)]
+/// Percentiles use the nearest-rank method (see
+/// [`percentile`]); p99 is only meaningful with at
+/// least ~100 samples.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HistorySummary {
     pub count: usize,
     pub median_ns: u64,
@@ -34,10 +43,14 @@ pub(crate) struct HistorySummary {
     pub p99_ns: u64,
     pub min_ns: u64,
     pub max_ns: u64,
+    /// Arithmetic mean of retained totals.
+    pub mean_ns: u64,
     /// Mean absolute change between successive totals.
     pub jitter_ns: u64,
     /// Frames whose total exceeded 1000/30 ms.
     pub slow_frames: u64,
+    /// Samples without a GPU timestamp measurement.
+    pub gpu_missing: usize,
 }
 
 /// Percentile over a sorted slice (nearest-rank, index
@@ -55,6 +68,12 @@ pub(crate) fn percentile(sorted: &[u64], pct: usize) -> u64 {
 pub(crate) struct FrameHistory {
     samples: VecDeque<FrameSample>,
     capacity: usize,
+    /// Monotonic generation, bumped on every push
+    /// (summary cache key, M09.3).
+    generation: u64,
+    /// Cached `(generation, summary, totals_ms)` —
+    /// recomputed only when the sample set changes.
+    cache: std::sync::Mutex<Option<(u64, HistorySummary, Vec<f64>)>>,
 }
 
 impl Default for FrameHistory {
@@ -68,6 +87,8 @@ impl FrameHistory {
         Self {
             samples: VecDeque::with_capacity(capacity.max(1)),
             capacity: capacity.max(1),
+            generation: 0,
+            cache: std::sync::Mutex::new(None),
         }
     }
 
@@ -76,6 +97,7 @@ impl FrameHistory {
             self.samples.pop_front();
         }
         self.samples.push_back(sample);
+        self.generation = self.generation.wrapping_add(1);
     }
 
     #[allow(dead_code)]
@@ -94,17 +116,43 @@ impl FrameHistory {
     }
 
     /// Total frame times (oldest -> newest), for sparkline
-    /// rendering in diagnostics screens.
+    /// rendering in diagnostics screens. Cached per
+    /// generation (M09.3).
     pub(crate) fn totals_ms(&self) -> Vec<f64> {
-        self.samples
-            .iter()
-            .map(|s| s.total_ns as f64 / 1e6)
-            .collect()
+        self.cached().1.clone()
     }
 
-    pub(crate) fn summarize(&self) -> HistorySummary {
+    /// Cached `(summary, totals)` for the current sample
+    /// generation; recomputed only after a push (M09.3).
+    fn cached(&self) -> (HistorySummary, Vec<f64>) {
+        {
+            let cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((generation, summary, totals)) = cache.as_ref()
+                && *generation == self.generation
+            {
+                return (*summary, totals.clone());
+            }
+        }
+        let (summary, totals) = self.compute_summary();
+        *self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((self.generation, summary, totals.clone()));
+        (summary, totals)
+    }
+
+    fn compute_summary(&self) -> (HistorySummary, Vec<f64>) {
+        let totals: Vec<f64> = self
+            .samples
+            .iter()
+            .map(|s| s.total_ns as f64 / 1e6)
+            .collect();
         if self.samples.is_empty() {
-            return HistorySummary::default();
+            return (HistorySummary::default(), totals);
         }
         let mut sorted: Vec<u64> = self.samples.iter().map(|s| s.total_ns).collect();
         sorted.sort_unstable();
@@ -117,16 +165,32 @@ impl FrameHistory {
             }
             (acc / (self.samples.len() - 1) as u128) as u64
         };
-        HistorySummary {
-            count: self.samples.len(),
-            median_ns: percentile(&sorted, 50),
-            p95_ns: percentile(&sorted, 95),
-            p99_ns: percentile(&sorted, 99),
-            min_ns: sorted.first().copied().unwrap_or(0),
-            max_ns: sorted.last().copied().unwrap_or(0),
-            jitter_ns,
-            slow_frames: sorted.iter().filter(|&&v| v > 33_333_333).count() as u64,
-        }
+        let mean_ns = (sorted.iter().map(|v| *v as u128).sum::<u128>()
+            / sorted.len() as u128) as u64;
+        let gpu_missing = self
+            .samples
+            .iter()
+            .filter(|s| s.gpu_execution_ns.is_none())
+            .count();
+        (
+            HistorySummary {
+                count: self.samples.len(),
+                median_ns: percentile(&sorted, 50),
+                p95_ns: percentile(&sorted, 95),
+                p99_ns: percentile(&sorted, 99),
+                min_ns: sorted.first().copied().unwrap_or(0),
+                max_ns: sorted.last().copied().unwrap_or(0),
+                mean_ns,
+                jitter_ns,
+                slow_frames: sorted.iter().filter(|&&v| v > 33_333_333).count() as u64,
+                gpu_missing,
+            },
+            totals,
+        )
+    }
+
+    pub(crate) fn summarize(&self) -> HistorySummary {
+        self.cached().0
     }
 }
 
@@ -141,8 +205,33 @@ impl From<crate::engine::FrameStats> for FrameSample {
             gpu_execution_ns: stats
                 .gpu_execution_duration
                 .map(|d: Duration| d.as_nanos() as u64),
+            build_ns: 0,
+            event_ns: 0,
         }
     }
+}
+
+/// Export-safe scenario label (M09.3 privacy policy):
+/// safe labels (short ASCII alphanumerics with space,
+/// dash, underscore, dot or colon) pass through escaped;
+/// anything else — including embedded secrets or control
+/// characters — is replaced by an FNV-1a digest token so
+/// caller-supplied text never reaches the export raw.
+fn export_label(scenario: &str) -> String {
+    let safe = !scenario.is_empty()
+        && scenario.len() <= 64
+        && scenario
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | ':'));
+    if safe {
+        return escape_json(scenario);
+    }
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in scenario.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("redacted-{hash:08x}")
 }
 
 #[cfg(test)]
@@ -157,6 +246,8 @@ mod tests {
             composition_ns: 0,
             raster_ns: 0,
             gpu_execution_ns: None,
+            build_ns: 0,
+            event_ns: 0,
         }
     }
 
@@ -199,6 +290,35 @@ mod tests {
         // Values 34..=100 (67 values) plus the extra 40 exceed 33ms.
         assert_eq!(summary.slow_frames, 68);
         assert!(summary.jitter_ns > 0);
+    }
+
+    #[test]
+    fn summary_cache_invalidates_and_reports_mean_and_missing_gpu() {
+        let mut history = FrameHistory::new(4);
+        history.push(sample(10));
+        let first = history.summarize();
+        assert_eq!(first.count, 1);
+        assert_eq!(first.mean_ns, 10_000_000);
+        assert_eq!(first.gpu_missing, 1);
+        // Second call hits the cache: identical summary.
+        assert_eq!(history.summarize(), first);
+        // A push invalidates: totals and missing counts move.
+        let mut second = sample(30);
+        second.gpu_execution_ns = Some(5_000);
+        history.push(second);
+        let updated = history.summarize();
+        assert_eq!(updated.count, 2);
+        assert_eq!(updated.mean_ns, 20_000_000);
+        assert_eq!(updated.gpu_missing, 1);
+        assert_eq!(updated.max_ns, 30_000_000);
+        // Wraparound at capacity keeps only the newest.
+        history.push(sample(50));
+        history.push(sample(70));
+        history.push(sample(90));
+        let wrapped = history.summarize();
+        assert_eq!(wrapped.count, 4);
+        assert_eq!(wrapped.max_ns, 90_000_000);
+        assert_eq!(history.totals_ms().len(), 4);
     }
 
     #[test]
@@ -257,14 +377,21 @@ impl<A: crate::runtime::Application> crate::runtime::Runtime<A> {
                 .map(|v| v.to_string())
                 .unwrap_or_else(|| "null".to_string());
             samples.push_str(&format!(
-                "{{\"frame_id\":{},\"total_ns\":{},\"layout_ns\":{},\"composition_ns\":{},\"raster_ns\":{},\"gpu_execution_ns\":{}}}",
-                s.frame_id, s.total_ns, s.layout_ns, s.composition_ns, s.raster_ns, gpu_ns
+                "{{\"frame_id\":{},\"total_ns\":{},\"layout_ns\":{},\"composition_ns\":{},\"raster_ns\":{},\"gpu_execution_ns\":{},\"build_ns\":{},\"event_ns\":{}}}",
+                s.frame_id,
+                s.total_ns,
+                s.layout_ns,
+                s.composition_ns,
+                s.raster_ns,
+                gpu_ns,
+                s.build_ns,
+                s.event_ns
             ));
         }
         format!(
-            "{{\"kairux_profile_version\":1,\"version\":\"{}\",\"scenario\":\"{}\",\"platform\":\"{}\",\"arch\":\"{}\",\"backend_requested\":\"{}\",\"backend\":\"{}\",\"logical\":[{},{}],\"physical\":[{},{}],\"density\":{},\"history\":{{\"count\":{},\"median_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"min_ns\":{},\"max_ns\":{},\"jitter_ns\":{},\"slow_frames\":{}}},\"frames\":{{\"requested\":{},\"executed\":{},\"presented\":{},\"skipped\":{}}},\"gpu\":{{\"device\":\"{}\",\"api\":\"{}\",\"present_mode\":\"{}\",\"surface_format\":\"{}\",\"surface_transform\":\"{}\",\"memory_bytes\":{},\"memory_peak_bytes\":{}}},\"samples\":[{}]}}",
+            "{{\"kairux_profile_version\":1,\"version\":\"{}\",\"scenario\":\"{}\",\"platform\":\"{}\",\"arch\":\"{}\",\"backend_requested\":\"{}\",\"backend\":\"{}\",\"logical\":[{},{}],\"physical\":[{},{}],\"density\":{},\"history\":{{\"count\":{},\"median_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"min_ns\":{},\"max_ns\":{},\"mean_ns\":{},\"jitter_ns\":{},\"slow_frames\":{},\"gpu_missing\":{}}},\"frames\":{{\"requested\":{},\"executed\":{},\"presented\":{},\"skipped\":{}}},\"gpu\":{{\"device\":\"{}\",\"api\":\"{}\",\"present_mode\":\"{}\",\"surface_format\":\"{}\",\"surface_transform\":\"{}\",\"memory_bytes\":{},\"memory_peak_bytes\":{}}},\"samples\":[{}]}}",
             env!("CARGO_PKG_VERSION"),
-            escape_json(scenario),
+            export_label(scenario),
             std::env::consts::OS,
             std::env::consts::ARCH,
             super::backend_requested_name(self.config().backend_preference()),
@@ -280,8 +407,10 @@ impl<A: crate::runtime::Application> crate::runtime::Runtime<A> {
             summary.p99_ns,
             summary.min_ns,
             summary.max_ns,
+            summary.mean_ns,
             summary.jitter_ns,
             summary.slow_frames,
+            summary.gpu_missing,
             self.frames_requested,
             self.frames_executed,
             self.frames_presented,
@@ -304,16 +433,24 @@ impl<A: crate::runtime::Application> crate::runtime::Runtime<A> {
     /// CSV export of the retained samples (one row per
     /// frame; empty gpu_execution_ns = unavailable).
     pub fn export_profile_csv(&self) -> String {
-        let mut out =
-            String::from("frame_id,total_ns,layout_ns,composition_ns,raster_ns,gpu_execution_ns\n");
+        let mut out = String::from(
+            "frame_id,total_ns,layout_ns,composition_ns,raster_ns,gpu_execution_ns,build_ns,event_ns\n",
+        );
         for s in self.frame_history.iter() {
             let gpu_ns = s
                 .gpu_execution_ns
                 .map(|v| v.to_string())
                 .unwrap_or_default();
             out.push_str(&format!(
-                "{},{},{},{},{},{}\n",
-                s.frame_id, s.total_ns, s.layout_ns, s.composition_ns, s.raster_ns, gpu_ns
+                "{},{},{},{},{},{},{},{}\n",
+                s.frame_id,
+                s.total_ns,
+                s.layout_ns,
+                s.composition_ns,
+                s.raster_ns,
+                gpu_ns,
+                s.build_ns,
+                s.event_ns
             ));
         }
         out
@@ -340,7 +477,13 @@ mod export_tests {
             "device identity redacted in export: {json}"
         );
         assert!(!json.contains("device_name"), "no device_name key in export");
-        assert!(json.contains("lab \\\"quoted\\\" \\\\ test"));
+        // Scenario policy (M09.3): unsafe labels are replaced
+        // by a digest token, never echoed raw; safe labels
+        // pass through escaped.
+        assert!(json.contains("\"scenario\":\"redacted-"), "unsafe scenario redacted: {json}");
+        assert!(!json.contains("quoted"), "raw scenario text must not leak");
+        let safe = runtime.export_profile_json("lab-1 ok");
+        assert!(safe.contains("\"scenario\":\"lab-1 ok\""), "safe label preserved: {safe}");
         assert!(json.contains("\"samples\":[{"));
         let csv = runtime.export_profile_csv();
         assert!(csv.starts_with("frame_id,total_ns,"));
