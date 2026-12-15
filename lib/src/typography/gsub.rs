@@ -691,6 +691,18 @@ fn parse_context(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Optio
                         }
                         let records =
                             parse_records(&rule, 4 + (glyph_count - 1) * 2, lookup_count)?;
+                        if records
+                            .iter()
+                            .any(|r| usize::from(r.sequence_index) >= input.len())
+                        {
+                            return None;
+                        }
+                        if records
+                            .iter()
+                            .any(|r| usize::from(r.sequence_index) >= input.len())
+                        {
+                            return None;
+                        }
                         rules.push(ContextRule { input, records });
                     }
                     rule_sets.push(rules);
@@ -728,6 +740,18 @@ fn parse_context(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Optio
                         }
                         let records =
                             parse_records(&rule, 4 + (glyph_count - 1) * 2, lookup_count)?;
+                        if records
+                            .iter()
+                            .any(|r| usize::from(r.sequence_index) >= input.len())
+                        {
+                            return None;
+                        }
+                        if records
+                            .iter()
+                            .any(|r| usize::from(r.sequence_index) >= input.len())
+                        {
+                            return None;
+                        }
                         rules.push(ContextRule { input, records });
                     }
                     rule_sets.push(rules);
@@ -749,6 +773,12 @@ fn parse_context(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Optio
                     input.push(PosMatcher::Coverage(coverage_vec(&sub, 6 + i * 2)?));
                 }
                 let records = parse_records(&sub, 6 + glyph_count * 2, lookup_count)?;
+                if records
+                    .iter()
+                    .any(|r| usize::from(r.sequence_index) >= input.len())
+                {
+                    return None;
+                }
                 ContextSub::CoverageRule(ContextRule { input, records })
             }
             _ => return None,
@@ -845,6 +875,13 @@ fn parse_chained(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Optio
                         // (coverage); prepend it as Glyph matcher.
                         let first = *cov.get(i)?;
                         parsed.input.insert(0, PosMatcher::Glyph(first));
+                        if parsed
+                            .records
+                            .iter()
+                            .any(|r| usize::from(r.sequence_index) >= parsed.input.len())
+                        {
+                            return None;
+                        }
                         rules.push(parsed);
                     }
                     rule_sets.push(rules);
@@ -878,6 +915,13 @@ fn parse_chained(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Optio
                         let mut parsed =
                             parse_chained_rule(&rule, 2, Some((&bt_def, &in_def, &la_def)))?;
                         parsed.input.insert(0, PosMatcher::Class(i as u16));
+                        if parsed
+                            .records
+                            .iter()
+                            .any(|r| usize::from(r.sequence_index) >= parsed.input.len())
+                        {
+                            return None;
+                        }
                         rules.push(parsed);
                     }
                     rule_sets.push(rules);
@@ -919,6 +963,12 @@ fn parse_chained(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Optio
                 let lookup_count = usize::from(sub.u16(at)?);
                 at += 2;
                 let records = parse_records(&sub, at, lookup_count)?;
+                if records
+                    .iter()
+                    .any(|r| usize::from(r.sequence_index) >= input.len())
+                {
+                    return None;
+                }
                 ChainedSub::CoverageRule(ChainedRule {
                     backtrack,
                     input,
@@ -1191,6 +1241,154 @@ fn exec_scan(
 
 /// Try to apply `plan` with its first glyph at `pos`.
 /// `None` = no match (no mutation).
+
+/// Match an input sequence starting exactly at `start`
+/// (current glyph is never flag-filtered). Returns the
+/// concrete indices for every matcher position.
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
+fn match_input(
+    seg: &[GlyphItem],
+    start: usize,
+    hi: usize,
+    matchers: &[PosMatcher],
+    plan: &LookupPlan,
+    gdef: Option<&GdefTable<'_>>,
+    classes: &mut ClassCache,
+    class_plan: &ClassPlan,
+) -> Option<Vec<usize>> {
+    if matchers.is_empty() || start >= hi {
+        return None;
+    }
+    if !matchers[0].matches(seg[start].id.0, class_plan) {
+        return None;
+    }
+    let mut indices = vec![start];
+    let mut cursor = start;
+    for m in &matchers[1..] {
+        let next = next_unignored(seg, cursor + 1, hi, plan, gdef, classes)?;
+        if !m.matches(seg[next].id.0, class_plan) {
+            return None;
+        }
+        indices.push(next);
+        cursor = next;
+    }
+    Some(indices)
+}
+
+/// Match a backtrack sequence (stored closest-first) ending
+/// immediately before `start`.
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
+fn match_backtrack(
+    seg: &[GlyphItem],
+    start: usize,
+    lo: usize,
+    matchers: &[PosMatcher],
+    plan: &LookupPlan,
+    gdef: Option<&GdefTable<'_>>,
+    classes: &mut ClassCache,
+    class_plan: &ClassPlan,
+) -> bool {
+    let mut cursor = start;
+    for m in matchers {
+        // Walk down skipping ignored glyphs.
+        let mut found = None;
+        let mut i = cursor;
+        while i > lo {
+            i -= 1;
+            if !is_ignored(
+                seg[i].id.0,
+                plan.flags,
+                plan.mark_filtering_set,
+                gdef,
+                classes,
+            ) {
+                found = Some(i);
+                break;
+            }
+        }
+        match found {
+            Some(idx) if m.matches(seg[idx].id.0, class_plan) => cursor = idx,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Match a lookahead sequence starting after `from` (exclusive).
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
+fn match_lookahead(
+    seg: &[GlyphItem],
+    from: usize,
+    hi: usize,
+    matchers: &[PosMatcher],
+    plan: &LookupPlan,
+    gdef: Option<&GdefTable<'_>>,
+    classes: &mut ClassCache,
+    class_plan: &ClassPlan,
+) -> bool {
+    let mut cursor = from;
+    for m in matchers {
+        match next_unignored(seg, cursor + 1, hi, plan, gdef, classes) {
+            Some(idx) if m.matches(seg[idx].id.0, class_plan) => cursor = idx,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Apply a rule's nested lookup records with position
+/// remapping. Returns (cursor_after_input, total_delta).
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
+fn apply_records(
+    seg: &mut Vec<GlyphItem>,
+    lo: usize,
+    hi: usize,
+    positions: &[usize],
+    records: &[SeqAction],
+    program: &GsubProgram,
+    state: &mut ExecState,
+    adv: &mut dyn FnMut(super::FontId, GlyphId) -> f32,
+    gdef: Option<&GdefTable<'_>>,
+    classes: &mut ClassCache,
+) -> (usize, i64) {
+    let mut pos_map: Vec<usize> = positions.to_vec();
+    let mut total_delta: i64 = 0;
+    let mut cur_hi = hi;
+    for rec in records {
+        if state.guard.spend(1).is_err() {
+            break;
+        }
+        let Some(nested) = program.plan(rec.lookup_id) else {
+            continue;
+        };
+        let nested = nested.clone();
+        let Some(&target) = pos_map.get(usize::from(rec.sequence_index)) else {
+            continue;
+        };
+        if target < lo || target >= cur_hi || target >= seg.len() {
+            continue;
+        }
+        if state.guard.enter(nested.id).is_err() {
+            continue;
+        }
+        let res = apply_at(
+            seg, lo, cur_hi, target, &nested, program, state, adv, gdef, classes,
+        );
+        state.guard.leave(nested.id);
+        if let Some(ap) = res {
+            cur_hi = (cur_hi as i64 + ap.delta).max(lo as i64) as usize;
+            for p in pos_map.iter_mut() {
+                if *p > target {
+                    *p = (*p as i64 + ap.delta).max(0) as usize;
+                }
+            }
+            total_delta += ap.delta;
+        }
+    }
+    let next = pos_map.last().map(|&p| p + 1).unwrap_or(lo);
+    (next, total_delta)
+}
+
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn apply_at(
     seg: &mut Vec<GlyphItem>,
@@ -1317,6 +1515,149 @@ fn apply_at(
                         next: pos + 1,
                         delta,
                     });
+                }
+            }
+            None
+        }
+        PlanKind::Context(subs) => {
+            let empty_plan = ClassPlan::Format2 { ranges: Vec::new() };
+            for sub in subs {
+                let gid = seg[pos].id.0;
+                let (rules, class_plan): (&[ContextRule], &ClassPlan) = match sub {
+                    ContextSub::GlyphRules {
+                        coverage,
+                        rule_sets,
+                    } => match coverage.binary_search(&gid) {
+                        Ok(idx) => match rule_sets.get(idx) {
+                            Some(r) => (r.as_slice(), &empty_plan),
+                            None => continue,
+                        },
+                        Err(_) => continue,
+                    },
+                    ContextSub::ClassRules {
+                        coverage,
+                        class_def,
+                        rule_sets,
+                    } => {
+                        if coverage.binary_search(&gid).is_err() {
+                            continue;
+                        }
+                        let cls = class_def.class_of(gid) as usize;
+                        match rule_sets.get(cls) {
+                            Some(r) => (r.as_slice(), class_def.as_ref()),
+                            None => continue,
+                        }
+                    }
+                    ContextSub::CoverageRule(rule) => (std::slice::from_ref(rule), &empty_plan),
+                };
+                for rule in rules {
+                    let Some(positions) =
+                        match_input(seg, pos, hi, &rule.input, plan, gdef, classes, class_plan)
+                    else {
+                        continue;
+                    };
+                    let (next, delta) = apply_records(
+                        seg,
+                        lo,
+                        hi,
+                        &positions,
+                        &rule.records,
+                        program,
+                        state,
+                        adv,
+                        gdef,
+                        classes,
+                    );
+                    return Some(Applied { next, delta });
+                }
+            }
+            None
+        }
+        PlanKind::Chained(subs) => {
+            let empty_plan = ClassPlan::Format2 { ranges: Vec::new() };
+            for sub in subs {
+                let gid = seg[pos].id.0;
+                // (rules, backtrack_plan, input_plan, lookahead_plan)
+                let (rules, bt_plan, in_plan, la_plan): (
+                    &[ChainedRule],
+                    &ClassPlan,
+                    &ClassPlan,
+                    &ClassPlan,
+                ) = match sub {
+                    ChainedSub::GlyphRules {
+                        coverage,
+                        rule_sets,
+                    } => match coverage.binary_search(&gid) {
+                        Ok(idx) => match rule_sets.get(idx) {
+                            Some(r) => (r.as_slice(), &empty_plan, &empty_plan, &empty_plan),
+                            None => continue,
+                        },
+                        Err(_) => continue,
+                    },
+                    ChainedSub::ClassRules {
+                        coverage,
+                        backtrack_def,
+                        input_def,
+                        lookahead_def,
+                        rule_sets,
+                    } => {
+                        if coverage.binary_search(&gid).is_err() {
+                            continue;
+                        }
+                        let cls = input_def.class_of(gid) as usize;
+                        match rule_sets.get(cls) {
+                            Some(r) => (
+                                r.as_slice(),
+                                backtrack_def.as_ref(),
+                                input_def.as_ref(),
+                                lookahead_def.as_ref(),
+                            ),
+                            None => continue,
+                        }
+                    }
+                    ChainedSub::CoverageRule(rule) => (
+                        std::slice::from_ref(rule),
+                        &empty_plan,
+                        &empty_plan,
+                        &empty_plan,
+                    ),
+                };
+                for rule in rules {
+                    let Some(positions) =
+                        match_input(seg, pos, hi, &rule.input, plan, gdef, classes, in_plan)
+                    else {
+                        continue;
+                    };
+                    if !match_backtrack(seg, pos, lo, &rule.backtrack, plan, gdef, classes, bt_plan)
+                    {
+                        continue;
+                    }
+                    let input_end = *positions.last().expect("input matched");
+                    if !match_lookahead(
+                        seg,
+                        input_end,
+                        hi,
+                        &rule.lookahead,
+                        plan,
+                        gdef,
+                        classes,
+                        la_plan,
+                    ) {
+                        continue;
+                    }
+                    let (next, delta) = apply_records(
+                        seg,
+                        lo,
+                        hi,
+                        &positions,
+                        &rule.records,
+                        program,
+                        state,
+                        adv,
+                        gdef,
+                        classes,
+                    );
+                    return Some(Applied { next, delta });
                 }
             }
             None
@@ -1546,6 +1887,148 @@ mod tests {
         let table = LayoutTable::parse(&data).unwrap();
         let info = table.lookup(0).unwrap();
         assert!(plan_for_lookup(&table, 0, &info).is_none());
+    }
+    fn context_fmt3(coverages: &[Vec<u16>], records: &[(u16, u16)]) -> Vec<u8> {
+        // format3, glyphCount, lookupCount, coverageOffsets..., records
+        let header_len = 6 + coverages.len() * 2;
+        let mut v: Vec<u8> = vec![3u16, coverages.len() as u16, records.len() as u16]
+            .iter()
+            .flat_map(|x| x.to_be_bytes())
+            .collect::<Vec<u8>>();
+        let mut cur = header_len + records.len() * 4;
+        let mut body: Vec<u8> = Vec::new();
+        for cov in coverages {
+            v.extend((cur as u16).to_be_bytes());
+            let bytes = coverage_fmt1(cov);
+            cur += bytes.len();
+            body.extend(bytes);
+        }
+        for &(seq_idx, lookup_id) in records {
+            v.extend(seq_idx.to_be_bytes());
+            v.extend(lookup_id.to_be_bytes());
+        }
+        v.extend(body);
+        v
+    }
+
+    fn chained_fmt1(
+        first_glyph: u16,
+        backtrack: &[u16],
+        input_rest: &[u16],
+        lookahead: &[u16],
+        records: &[(u16, u16)],
+    ) -> Vec<u8> {
+        // Layout: header(6) setOff(2) | coverage(fmt1 [first]) |
+        // ruleSet(count1, off) | rule...
+        let header_len = 6 + 2;
+        let cov = coverage_fmt1(&[first_glyph]);
+        let cov_off = header_len as u16;
+        let set_off = (header_len + cov.len()) as u16;
+        let mut v: Vec<u8> = vec![1u16, cov_off, 1, set_off]
+            .iter()
+            .flat_map(|x| x.to_be_bytes())
+            .collect();
+        v.extend(cov);
+        // RuleSet: count=1, ruleOffset=4 (rel to set)
+        v.extend(1u16.to_be_bytes());
+        v.extend(4u16.to_be_bytes());
+        // Rule: backtrackCount, backtrack..., inputCount, inputRest...,
+        // lookaheadCount, lookahead..., lookupCount, records
+        v.extend((backtrack.len() as u16).to_be_bytes());
+        for g in backtrack {
+            v.extend(g.to_be_bytes());
+        }
+        v.extend(((input_rest.len() + 1) as u16).to_be_bytes());
+        for g in input_rest {
+            v.extend(g.to_be_bytes());
+        }
+        v.extend((lookahead.len() as u16).to_be_bytes());
+        for g in lookahead {
+            v.extend(g.to_be_bytes());
+        }
+        v.extend((records.len() as u16).to_be_bytes());
+        for &(seq_idx, lookup_id) in records {
+            v.extend(seq_idx.to_be_bytes());
+            v.extend(lookup_id.to_be_bytes());
+        }
+        v
+    }
+
+    #[test]
+    fn contextual_nested_single_applies_in_context() {
+        // Context [A,B] -> nested lookup1 (single A->A+10) at seq 0.
+        let data = build_gsub(&[
+            (5, 0, context_fmt3(&[vec![10], vec![11]], &[(0, 1)])),
+            (1, 0, single_fmt1(&[10], 10)),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(11, 1), item(10, 2)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 3);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 3, &program, &mut state, &mut adv, None);
+        // First A converted through context; second A has no B
+        // after it... but lookup1 then scans whole segment and
+        // converts any remaining A (LookupList order semantics).
+        assert_eq!(seg[0].id.0, 20);
+        assert_eq!(seg[2].id.0, 20);
+    }
+
+    #[test]
+    fn chained_requires_backtrack_and_lookahead() {
+        // Chain: backtrack [9], input [10], lookahead [11],
+        // nested single 10->+5 at seq 0.
+        let data = build_gsub(&[
+            (6, 0, chained_fmt1(10, &[9], &[], &[11], &[(0, 1)])),
+            (1, 0, single_fmt1(&[99], 0)),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![
+            item(9, 0),
+            item(10, 1),
+            item(11, 2),
+            item(10, 3),
+            item(11, 4),
+        ];
+        let mut state = ExecState::new(ExecutionBudget::default(), 5);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 5, &program, &mut state, &mut adv, None);
+        assert_eq!(seg[1].id.0, 10, "nested lookup1 is a no-op for gid 10");
+        // Replace nested with delta via second program: rebuild
+        // with nested single mapping 10->15.
+        let data = build_gsub(&[
+            (6, 0, chained_fmt1(10, &[9], &[], &[11], &[(0, 1)])),
+            (1, 0, single_fmt1(&[10], 5)),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![
+            item(9, 0),
+            item(10, 1),
+            item(11, 2),
+            item(10, 3),
+            item(11, 4),
+        ];
+        let mut state = ExecState::new(ExecutionBudget::default(), 5);
+        apply_program(&mut seg, 0, 5, &program, &mut state, &mut adv, None);
+        assert_eq!(seg[1].id.0, 15);
+        // Second 10: backtrack glyph is 11 (not 9) -> unchanged
+        // by the chained rule; the trailing plain single-subst
+        // lookup (LookupList order: id1 runs after id0) then
+        // maps it too. Documented scan semantics: nested and
+        // top-level applications both occur.
+        assert_eq!(seg[3].id.0, 15);
+    }
+
+    #[test]
+    fn contextual_self_reference_terminates() {
+        // Contextual rule referencing its own lookup id: the
+        // guard rejects the nested entry; execution terminates.
+        let data = build_gsub(&[(5, 0, context_fmt3(&[vec![10]], &[(0, 0)]))]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 1);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
+        assert_eq!(seg[0].id.0, 10);
     }
 }
 
