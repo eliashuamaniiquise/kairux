@@ -1799,6 +1799,21 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.4B (completed): exact integer scroll reuse in
+production — compositor rounded fills now take the span path
+under pure integral translations (root-caused the 7,761 px /
+Δ40 shadow discrepancy: transformed fills used DrawPath AA),
+and Frame reuses the retained CPU framebuffer via memmove +
+exposed-strip partial replay when command sequences match
+under a pure integral vertical delta (entering/leaving
+repaired through damage, <50 % viewport profitability gate,
+custom/layer/backdrop content excluded). Card fixture:
+raster 2,487 → 20 µs median on blit frames, total
+2,638 → 275 µs, pixel-exact vs fresh full renders over
+repeated/reversing scrolls. Dashboard harness deltas
+(1040 px) exceed the viewport and stay ineligible: no
+integrated gain claimed.
+
 KPA-II.4 (completed, research + isolated prototype): content
 vs position identity mapped (paint-key binding + scroll
 full-damage are the conservative mechanisms; GPU retained

@@ -83,7 +83,22 @@ dominate; semantics/overlay payloads are `Option` boxes in
 places already). Impact: allocation/memory on rebuild-heavy
 workloads. Risk: medium (core type, wide API surface).
 
-### P3. Paint-key binding invalidates reuse on any geometry change; CPU has no layer-content cache — RESEARCHED in KPA-II.4, production integration deferred to KPA-II.4B
+### P3. Paint-key binding invalidates reuse on any geometry change; CPU has no layer-content cache — INTEGRATED in KPA-II.4B (bounded)
+Root cause of the shadow discrepancy was the compositor
+routing transformed rounded fills through DrawPath while
+identity used the span path; KPA-II.4B unifies them under
+pure integral translation (R06.2 contract), after which
+ablations are pixel-exact. Production scroll reuse: previous
+DisplayList retained (moved, budget-gated like paint-key
+retention); two-pointer command equivalence under a pure
+integral vertical delta with entering/leaving commands
+repaired via damage (profitability gate <50 % viewport);
+CPU framebuffer memmove + existing partial replay of the
+exposed strip. Exactness suite covers repeated/reversing
+scrolls, fixed headers (repainted via damage), fractional
+and density gating, resize, and custom-paint fallback.
+Dashboard harness scroll deltas (1040 px > viewport) are
+correctly ineligible: no integrated gain claimed.
 Scroll damage is conservative-full by contract; GPU layer
 retention doesn't apply to non-layer card content. Fixture
 prototype (integer scroll blit + exposed strip): blit+strip
