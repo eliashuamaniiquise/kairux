@@ -1799,6 +1799,18 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.5 (completed): CPU primitive fast paths — axis-aligned
+straight strokes (butt/square) route through filled rects
+(pixel-identical across integral/fractional/translucent/
+clipped/translated cases; linesH raster 2.90 -> 1.92 ms,
+linesV 4.52 -> 4.02 ms @1000). Circles/ellipses retained on
+the general path: analytic span coverage would deliberately
+change antialiasing vs tessellation (owner decision needed,
+not integrated). Strict GPU validation re-run green (20/20
+executed). Dashboard small-displacement protocol: 0 blits —
+matcher profitability rejects (virtualized command streams
+misalign into >viewport damage); reported as actual cause.
+
 KPA-II.4B (completed): exact integer scroll reuse in
 production — compositor rounded fills now take the span path
 under pure integral translations (root-caused the 7,761 px /

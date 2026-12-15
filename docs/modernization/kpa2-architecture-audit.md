@@ -118,7 +118,19 @@ Candidate: research spike on narrower execution planning
 gated on subpixel/backdrop correctness analysis. Impact:
 high on scroll. Risk: high — do not rush.
 
-### P4. Fast-path eligibility stops at rects/rounded-rects
+### P4. Fast-path eligibility stops at rects/rounded-rects — PARTIALLY RESOLVED in KPA-II.5
+Axis-aligned straight strokes (butt/square caps) now route
+through the filled-rectangle path (pixel-identical in all
+probed cases incl. fractional/translucent/clipped/translated;
+linesH raster 2.90 -> 1.92 ms, linesV 4.52 -> 4.02 ms @1000).
+Circles/ellipses stay on the general path: an analytic span
+route would change antialiasing coverage vs the tessellated
+polygon (deliberate visual change, needs owner approval —
+not integrated). Timing attribution note (II.4B): backend
+`raster_duration` on blit frames measures strip replay only;
+the memmove + eligibility + composition live in frame total
+(275 µs median vs 2,451 µs full = 8.9x honest frame figure;
+the 99x raster-only ratio is not a frame claim).
 Circles, strokes and arbitrary paths always tessellate, even
 when integral and axis-aligned. Each primitive needs its own
 equivalence proof (R06.2 pattern) before widening. Impact:
