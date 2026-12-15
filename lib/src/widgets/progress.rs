@@ -1,5 +1,10 @@
-use super::{Expanded, Row, SizedBox, Widget};
-use crate::{Color, View};
+use std::time::Duration;
+
+use super::animation::{AnimationSpec, Curve, Repeat};
+use super::state::BuildContext;
+use super::{Expanded, Row, SizedBox, Widget, WidgetKey};
+use crate::core::{Path, Point};
+use crate::{Color, CustomPaint, Paint, PaintSink, View};
 
 /// Indicador de progreso determinado: pista con relleno
 /// proporcional usando pesos `flex` (relleno ∝ valor, resto ∝
@@ -100,5 +105,182 @@ impl LinearProgressIndicator {
 impl Widget for LinearProgressIndicator {
     fn build(self) -> View {
         LinearProgressIndicator::build(self)
+    }
+}
+
+/// Circular determinate/indeterminate progress (M07.4):
+/// a ring arc painted through the shared vector pipeline.
+/// Determinate arcs sweep from the top by the normalized
+/// value; indeterminate arcs rotate continuously (context
+/// builds drive them through the animation infrastructure,
+/// reduced-motion hosts get a static arc by claiming no
+/// controller). Pure builds of the indeterminate form
+/// render one static arc.
+pub struct CircularProgress {
+    value: Option<f32>,
+    key: Option<WidgetKey>,
+    size: usize,
+    thickness: f32,
+    track_color: Color,
+    progress_color: Color,
+}
+
+impl CircularProgress {
+    pub fn determinate(value: f32) -> Self {
+        Self {
+            value: Some(LinearProgressIndicator::normalized(value)),
+            key: None,
+            size: 40,
+            thickness: 4.0,
+            track_color: Color(220, 220, 220),
+            progress_color: Color(30, 100, 220),
+        }
+    }
+
+    pub fn indeterminate(key: WidgetKey) -> Self {
+        Self {
+            value: None,
+            key: Some(key),
+            size: 40,
+            thickness: 4.0,
+            track_color: Color(220, 220, 220),
+            progress_color: Color(30, 100, 220),
+        }
+    }
+
+    pub fn size(mut self, pixels: usize) -> Self {
+        self.size = pixels.max(4);
+        self
+    }
+
+    /// Ring thickness in logical px (at least 1).
+    pub fn thickness(mut self, pixels: f32) -> Self {
+        if pixels.is_finite() && pixels > 0.0 {
+            self.thickness = pixels;
+        }
+        self
+    }
+
+    pub fn track_color(mut self, color: Color) -> Self {
+        self.track_color = color;
+        self
+    }
+
+    pub fn progress_color(mut self, color: Color) -> Self {
+        self.progress_color = color;
+        self
+    }
+
+    fn paint_view(&self, start_deg: f32, sweep_deg: f32) -> View {
+        super::Custom::from_paint(CirclePaint {
+            size: self.size,
+            thickness: self.thickness,
+            track_color: self.track_color,
+            progress_color: self.progress_color,
+            start_deg,
+            sweep_deg,
+        })
+        .build()
+    }
+
+    pub fn build(self) -> View {
+        match self.value {
+            Some(value) => self.paint_view(-90.0, value * 360.0),
+            // Pure build: one static arc (context builds animate).
+            None => self.paint_view(-90.0, 270.0),
+        }
+    }
+
+    pub fn build_with_context(self, ctx: &mut BuildContext) -> View {
+        if let Some(value) = self.value {
+            return self.paint_view(-90.0, value * 360.0);
+        }
+        let key = self.key.clone().expect("indeterminate has a key");
+        if ctx.diagnostics().reduced_motion {
+            return self.paint_view(-90.0, 270.0);
+        }
+        let anim_key = WidgetKey::new(
+            key.scope().to_string(),
+            format!("{}#circular", key.name()),
+        );
+        let spec = AnimationSpec::repeating(
+            Duration::from_millis(1200),
+            Curve::Linear,
+            Repeat::Loop,
+        );
+        let controller = ctx.animation(&anim_key, spec);
+        controller.play_if_new();
+        let rotation = spec.curve.transform(controller.progress()) * 360.0 - 90.0;
+        self.paint_view(rotation, 270.0)
+    }
+}
+
+impl Widget for CircularProgress {
+    fn build(self) -> View {
+        CircularProgress::build(self)
+    }
+
+    fn build_with_context(self, ctx: &mut BuildContext) -> View {
+        CircularProgress::build_with_context(self, ctx)
+    }
+}
+
+struct CirclePaint {
+    size: usize,
+    thickness: f32,
+    track_color: Color,
+    progress_color: Color,
+    start_deg: f32,
+    sweep_deg: f32,
+}
+
+impl CirclePaint {
+    fn stroke(&self, color: Color) -> Paint {
+        let mut paint = Paint::solid(color);
+        paint.style = crate::PaintStyle::Stroke;
+        paint.stroke_width = self.thickness;
+        paint.cap = crate::StrokeCap::Round;
+        paint.join = crate::StrokeJoin::Round;
+        paint
+    }
+
+    fn arc(&self, center: Point, radius: f32, start_deg: f32, sweep_deg: f32) -> Path {
+        let steps = ((sweep_deg.abs() / 6.0).ceil() as usize).max(1);
+        let mut path = Path::new();
+        for i in 0..=steps {
+            let angle = (start_deg + sweep_deg * i as f32 / steps as f32).to_radians();
+            let point = Point::new(
+                center.x + radius * angle.cos(),
+                center.y + radius * angle.sin(),
+            );
+            if i == 0 {
+                path.move_to(point);
+            } else {
+                path.line_to(point);
+            }
+        }
+        path
+    }
+}
+
+impl CustomPaint for CirclePaint {
+    fn measure(&self) -> (usize, usize) {
+        (self.size, self.size)
+    }
+
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        let size = self.size as f32;
+        let center = Point::new(size / 2.0, size / 2.0);
+        let radius = ((size - self.thickness) / 2.0).max(0.0);
+        canvas.draw_path(
+            &self.arc(center, radius, 0.0, 360.0),
+            &self.stroke(self.track_color),
+        );
+        if self.sweep_deg > 0.0 {
+            canvas.draw_path(
+                &self.arc(center, radius, self.start_deg, self.sweep_deg),
+                &self.stroke(self.progress_color),
+            );
+        }
     }
 }

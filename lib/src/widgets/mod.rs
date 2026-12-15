@@ -155,6 +155,11 @@ mod column;
 mod container;
 mod counter;
 mod custom;
+mod data_table;
+mod feedback;
+mod skeleton;
+mod dialog;
+mod toast;
 mod divider;
 mod expandable;
 mod flex;
@@ -204,6 +209,11 @@ pub use center::{Center, center};
 pub use column::{Column, Row};
 pub use container::Container;
 pub use counter::{CounterState, CounterWidget};
+pub use dialog::{Dialog, DialogAction};
+pub use toast::Toast;
+pub use data_table::{DataColumn, DataTable, DataTableState};
+pub use feedback::{Alert, AlertSeverity, EmptyState};
+pub use skeleton::Skeleton;
 pub use custom::Custom;
 pub use constrained::ConstrainedBox;
 pub use divider::Divider;
@@ -215,7 +225,7 @@ pub use overlay::{
     OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, overlay_host,
     overlay_host_animated,
 };
-pub use progress::LinearProgressIndicator;
+pub use progress::{CircularProgress, LinearProgressIndicator};
 pub use radio::{RadioGroup, RadioState};
 pub use reactive::{Computed, Signal, SignalSource, Subscription};
 pub use responsive::{
