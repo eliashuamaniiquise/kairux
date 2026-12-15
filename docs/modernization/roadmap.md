@@ -1799,6 +1799,14 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KTE.3B (completed): generalized bounded GSUB execution
+(types 1-8 incl. contextual/chained/reverse and extension
+dispatch), script-aware feature selection with LookupList
+ordering, GDEF flag filtering, paragraph-scoped budgets;
+legacy ligature path removed (single authority). Roboto
+ffi/ffl now form single ligature glyphs (documented
+intentional correction). KTE.3C GPOS requirements recorded.
+
 KTE.3A (completed): OpenType Layout foundation —
 borrowed ScriptList/LangSys/FeatureList/LookupList
 parsing with documented selection policy, binary

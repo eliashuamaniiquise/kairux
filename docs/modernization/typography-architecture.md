@@ -649,3 +649,75 @@ ligature + mark positioning (GPOS KTE.3C) and joining
 GPOS execution (KTE.3C) staging: Type 2 pair (exists),
 Type 1 single, Type 8 chained pair, Type 7 contextual,
 then mark attachment using GDEF classes from KTE.3A.
+
+## KTE.3B implemented — generalized GSUB execution
+
+- **`typography/gsub.rs`**: validated owned plans for GSUB
+  types 1 (Single fmt1 delta wrapping / fmt2 map),
+  2 (Multiple, shared cluster span), 3 (Alternate,
+  deterministic index 0), 4 (Ligature with flag-filtered
+  component matching; skipped marks preserved in stream;
+  `components` count recorded on the item for future
+  mark-to-ligature), 5 (Contextual fmt 1/2/3), 6 (Chained
+  fmt 1/2/3 with backtrack/lookahead), 7 (Extension
+  dispatching through the same handlers, incl. contextual
+  inners), 8 (Reverse Chained fmt1, reverse scan).
+  Plans are validated before any mutation; malformed or
+  unsupported lookups are dropped whole (stream intact).
+- **Execution**: in-place over the authoritative
+  `GlyphItem` paragraph stream (no copies per lookup);
+  LookupList order across selected features; nested
+  contextual applications remap positions by delta;
+  advances recomputed with owner-font scale (KMF.5
+  fixtures bit-identical). One paragraph-scoped
+  `ExecState` (KTE.3A guard/budget never reset per
+  lookup; output-growth checked pre-mutation).
+- **Feature policy**: script-aware selection (exact →
+  DFLT, LangSys default + required feature) over the
+  default-on set {abvm, blwm, ccmp, clig, dist, liga,
+  locl, rclt}; legacy union only when a font has no
+  ScriptList. Stylistic features (salt/aalt/…) never run
+  implicitly. Intentional output change vs pre-KTE.3B:
+  longest ligatures now form correctly (Roboto `ffi` →
+  single glyph 473, `ffl` → 474; legacy produced f+fi /
+  f+fl). No golden/bench checksum changes resulted.
+- **Flags/GDEF**: ignore base/ligatures/marks, mark
+  attachment class filter, and mark filtering sets are
+  honored during sequence matching (current glyph never
+  filtered per spec); missing GDEF conservatively
+  filters nothing.
+- **Performance** (release, 5 samples, median; candidate
+  vs pre-KTE.3B tree, identical outputs except the
+  ligature correction above): ASCII short 7.81→10.39ms,
+  ASCII long 35.93→42.45ms, ligature-heavy 22.08→27.72ms,
+  combining 27.0→29.1ms, mixed-fonts 13.18→16.75ms,
+  cached-warm 0.23→0.22ms (2000-layout batches).
+  Generalized scanning costs ~1µs/layout on short text;
+  allocation counts unchanged where measured in KTE.3A.
+- **Gallery**: GSUB execution trace in OpenType
+  Diagnostics (`fi` → [471], ops spent vs budget).
+
+## KTE.3C readiness (GPOS execution, next increment)
+
+Requirements carried from KTE.3B contracts:
+
+- **GSUB survivors**: glyph IDs after substitution,
+  cluster byte spans (shared ranges from Multiple),
+  ligature `components` counts for mark-to-ligature
+  attachment points, and per-glyph owner font/scale.
+- **GPOS types staged**: Type 2 Pair (exists today as
+  kern-only path — migrate onto shared `LayoutTable`
+  selection), Type 1 Single adjustment, Type 8 Chained
+  pair, Type 7 Contextual, Type 3 Cursive, Type 4
+  Mark-to-Base, Type 5 Mark-to-Ligature (needs the
+  component associations above), Type 6 Mark-to-Mark,
+  Type 9 Extension dispatch.
+- **Anchors/units**: anchor coordinates are font units
+  converted with the owner scale (KMF.5 contract);
+  x/y advances and offsets must not double-scale.
+- **Filtering**: reuse KTE.3B flag semantics (GDEF
+  classes, mark sets, attachment classes) for nested
+  and chained matching; RIGHT_TO_LEFT remains cursive-
+  only, never bidi.
+- **Budgets**: same paragraph-scoped `ExecutionBudget`/
+  `LookupGuard` shared across GSUB+GPOS stages.
