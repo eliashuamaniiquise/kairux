@@ -1799,6 +1799,17 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.7 (completed): compact `Content` representation —
+boxed `TextField` payload and u32-packed `Box` lengths take
+`View` from 672 B to 576 B (−14 %) at identical build
+allocation counts (live bytes −14 % on wide-tree probes);
+semantics boxing rejected on allocation evidence. Gallery
+Memory Lab updated (structural size, inspector node count,
+retained-region claims). Native Linux Gallery acceptance:
+launched with CPU and with Vulkan (RADV 610M) presentation,
+navigation exercised natively; Engine Labs screens captured
+from the real Runtime. Dashboard A/B within variance.
+
 KPA-II.6 (completed, structural): Vulkan backend audited
 (device AMD Radeon 610M/RADV for measurements) and decomposed
 mechanically — `creation.rs` (frame slots + object factories)

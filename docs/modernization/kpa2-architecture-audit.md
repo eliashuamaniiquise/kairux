@@ -73,7 +73,16 @@ traversal, or memoized hashes for retained subtrees.
 Impact: every frame. Risk: low (hash values are internal;
 must stay collision-equivalent in behavior).
 
-### P2. `View` is 672 bytes per node (structural)
+### P2. `View` is 672 bytes per node (structural) — REDUCED in KPA-II.7 to 576 B
+`Content::TextField` payload (~168 B, sized the whole enum)
+is now boxed, and `Content::Box` lengths are packed u32
+sentinels (96 -> 24 B): `View` 672 -> 576 B (−14 %) at
+identical allocation counts in build probes (live bytes
+−14 % on wide trees). Boxing the semantics descriptor was
+rejected: +1 allocation per described node outweighs the
+inline saving on text-heavy trees. Field reordering was
+rejected: rustc already packs the struct (measured waste
+<2 %).
 Measured `size_of`: `View` 672 B, `Content` 168 B,
 `DrawCommand` 144 B. Every root rebuild allocates a fresh
 tree of these plus per-node children vectors and strings.
