@@ -94,7 +94,7 @@ vs argless opt-ins mixed (API-28).
 | **Private/diagnostics** (leave root) | `FrameStats` internals, `GpuInfo` detail fields, `DiagnosticsInfo` detail, `LayoutDebugConfig/OverflowReport` (keep types, move tier), `component_gallery`, `CounterWidget`, whole `gallery` module, `motion::Transition`, `state::State<T>`, `render_app` |
 
 Compatibility rule for M01 (ECO-04): old paths keep `pub use` shims for at
-least one cycle; the three template mirrors (cli, web JS, ejemplos) migrate
+least one cycle; the three template mirrors (cli, web JS, examples) migrate
 in the same phase.
 
 ## 6. `ui!` feasibility data (no implementation)

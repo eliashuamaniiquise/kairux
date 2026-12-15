@@ -1,4 +1,4 @@
-//! Roles de color y tipografía inspirados en Material 3.
+//! Color and typography roles inspired by Material 3.
 use crate::{
     Badge, ButtonId, Card, Color, FontFamily, FontWeight, LinearProgressIndicator, TextStyle, View,
     button, widgets::Text,
@@ -227,10 +227,10 @@ pub struct Typography {
 
 impl Default for Typography {
     fn default() -> Self {
-        // Roles heredados de los antiguos atlas, expresados con el
-        // motor actual. Tamaño y multiplicador de línea conservan
-        // las alturas históricas de Roboto (display 58, headline 43,
-        // title 26, body 18, label/supporting 17 px lógicos).
+        // Roles inherited from the former atlases, expressed with
+        // the current engine. Sizes and line multipliers keep the
+        // historical Roboto heights (display 58, headline 43,
+        // title 26, body 18, label/supporting 17 logical px).
         Self {
             family: FontFamily::default(),
             display: TextStyle::new(44.0)
@@ -369,8 +369,8 @@ impl MaterialTheme {
         self.styled_text(value, self.typography.body, self.colors.on_surface)
     }
 
-    /// Tarjeta Material: superficie elevada con radio y padding
-    /// de rol. El fondo lo fija el esquema, no el llamador.
+    /// Material card: elevated surface with role radius and
+    /// padding. The scheme sets the background, not the caller.
     /// Stock light/dark theme for a `ThemeMode` given the
     /// host-reported system appearance, if any (M07.1).
     pub fn for_mode(mode: ThemeMode, system_dark: Option<bool>) -> Self {
@@ -389,7 +389,7 @@ impl MaterialTheme {
             .build()
     }
 
-    /// Progreso lineal con los colores primarios del esquema.
+    /// Linear progress with the scheme's primary colors.
     pub fn primary_progress(&self, value: f32) -> View {
         LinearProgressIndicator::new(value)
             .progress_color(self.colors.primary)
@@ -397,7 +397,7 @@ impl MaterialTheme {
             .build()
     }
 
-    /// Badge de rol secundario del esquema.
+    /// Badge with the scheme's secondary role.
     pub fn badge(&self, label: impl Into<String>) -> View {
         Badge::new(label)
             .background(self.colors.secondary_container)

@@ -2,11 +2,11 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{Align, SizedBox, Text, Widget};
 use crate::{Color, View};
 
-/// Avatar circular básico: iniciales centradas sobre un fondo
-/// redondeado (radio = mitad del tamaño por defecto). Sin
-/// imágenes ni recursos externos: el contenido son las
-/// iniciales que pase el llamador, o un hijo arbitrario con
-/// `.child(w)`. Tamaño por defecto: 40 lógicos.
+/// Basic circular avatar: initials centered on a rounded
+/// background (radius = half the default size). No images
+/// or external resources: the content is the initials passed
+/// by the caller, or an arbitrary child via `.child(w)`.
+/// Default size: 40 logical pixels.
 pub struct Avatar {
     initials: String,
     custom: Option<View>,
@@ -34,7 +34,7 @@ impl Avatar {
         }
     }
 
-    /// Diámetro en píxeles lógicos.
+    /// Diameter in logical pixels.
     pub fn size(mut self, size: usize) -> Self {
         self.size = size.max(1);
         self
@@ -45,7 +45,7 @@ impl Avatar {
         self
     }
 
-    /// Contenido arbitrario centrado; sustituye a las iniciales.
+    /// Arbitrary centered content; replaces the initials.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.custom = Some(child.build());
         self

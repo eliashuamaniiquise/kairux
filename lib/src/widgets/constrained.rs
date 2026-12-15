@@ -29,7 +29,7 @@ impl ConstrainedBox {
         }
     }
 
-    /// Fija el hijo; un segundo `child` lo sustituye.
+    /// Sets the child; a second `child` replaces it.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.child = Some(child.build());
         self

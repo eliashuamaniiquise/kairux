@@ -3,11 +3,11 @@ use super::state::{BuildContext, StatefulWidget};
 use super::{Button, Column, Expanded, Row, Text, Widget, WidgetKey};
 use crate::{ButtonId, Color, View};
 
-/// Fila expandible: encabezado interactivo (botón con el id
-/// dado) y contenido arbitrario que ocupa layout real solo
-/// cuando está expandido (sin `Reveal`: la altura es la del
-/// contenido, los botones internos funcionan y el scroll
-/// exterior lo desplaza como cualquier otro contenido).
+/// Expandable row: interactive header (button with the
+/// given id) and arbitrary content that occupies real
+/// layout only when expanded (no `Reveal`: the height is
+/// the content's, internal buttons work, and outer scroll
+/// moves it like any other content).
 pub struct ExpandableTile {
     key: WidgetKey,
     button_id: ButtonId,

@@ -1,6 +1,6 @@
-//! Galería de componentes básicos compartida entre la demo de
-//! escritorio (tests) y el host Android: una sola composición
-//! para ambos consumidores, sin duplicar la aplicación.
+//! Gallery of basic components shared between the desktop
+//! demo (tests) and the Android host: a single composition
+//! for both consumers, without duplicating the application.
 
 use super::{
     AppBar, Avatar, Badge, BuildContext, Chip, Column, CounterWidget, Divider, ListTile, Row, Text,
@@ -9,14 +9,14 @@ use super::{
 use crate::material::MaterialTheme;
 use crate::{ButtonId, View};
 
-/// ID del `ListTile` clicable de la galería (negocio de la app).
+/// ID of the gallery's clickable `ListTile` (application business).
 pub const GALLERY_TILE_ID: ButtonId = ButtonId(21);
-/// IDs de los contadores locales de la galería: `gallery:a/b/c`.
+/// IDs of the gallery's local counters: `gallery:a/b/c`.
 pub const GALLERY_COUNTER_IDS: [ButtonId; 3] = [ButtonId(31), ButtonId(32), ButtonId(33)];
 
-/// Contenido de la galería (sin scroll propio: el llamador lo
-/// coloca en su superficie). Requiere el contexto para los
-/// `CounterWidget` incluidos.
+/// Gallery content (no scroll of its own: the caller places
+/// it on its surface). Requires the context for the included
+/// `CounterWidget`s.
 pub fn component_gallery(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let colors = &theme.colors;
     let progress_row = |label: &str, value: f32| {

@@ -5,7 +5,7 @@ use super::Widget;
 pub use crate::core::RgbImage;
 
 impl RgbImage {
-    /// Llena una región recortando el excedente desde el centro.
+    /// Fills a region by cropping the excess from the center.
     pub fn cover(self, width: usize, height: usize) -> Image {
         Image {
             image: self,

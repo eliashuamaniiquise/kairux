@@ -28,9 +28,9 @@ pub(super) fn physical_to_logical(value: f32, density: f32) -> usize {
     (value / density).floor() as usize
 }
 
-/// Coordenada física dentro del rectángulo de contenido:
-/// resta el offset y devuelve NaN fuera de él (el traductor la
-/// convierte después en el centinela lógico sin acierto).
+/// Physical coordinate within the content rectangle:
+/// subtracts the offset and returns NaN outside it (the translator
+/// later converts it into the logical no-hit sentinel).
 pub(super) fn content_offset(physical: f32, offset: i32) -> f32 {
     if physical.is_finite() && physical >= offset as f32 {
         physical - offset as f32
@@ -165,14 +165,14 @@ pub(super) fn attach_input_queue<A: kairux::app::Application>(state: &mut HostSt
     if state.input_queue.is_null() {
         return;
     }
-    // SAFETY: looper del hilo actual (glue); el callback recibe
-    // como data este mismo HostState, vivo hasta onDestroy.
+    // SAFETY: looper of the current thread (glue); the callback receives
+    // this same HostState as data, alive until onDestroy.
     let looper = unsafe { ALooper_forThread() };
     if looper.is_null() {
         super::ffi::log_info("sin ALooper en el hilo de la actividad");
         return;
     }
-    // SAFETY: queue/looper válidos durante el callback de creación.
+    // SAFETY: queue/looper valid during the creation callback.
     unsafe {
         AInputQueue_attachLooper(
             state.input_queue,
@@ -190,7 +190,7 @@ pub(super) fn attach_input_queue<A: kairux::app::Application>(_state: &mut HostS
 #[cfg(target_os = "android")]
 pub(super) fn detach_input_queue<A: kairux::app::Application>(state: &mut HostState<A>) {
     if !state.input_queue.is_null() {
-        // SAFETY: la cola sigue viva hasta que este callback retorna.
+        // SAFETY: the queue stays alive until this callback returns.
         unsafe { AInputQueue_detachLooper(state.input_queue) };
         state.input_queue = std::ptr::null_mut();
     }
@@ -199,8 +199,8 @@ pub(super) fn detach_input_queue<A: kairux::app::Application>(state: &mut HostSt
 #[cfg(not(target_os = "android"))]
 pub(super) fn detach_input_queue<A: kairux::app::Application>(_state: &mut HostState<A>) {}
 
-/// Callback del looper para la cola de entrada: drena la cola
-/// hasta agotarla y finaliza cada evento exactamente una vez.
+/// Looper callback for the input queue: drains the queue
+/// until exhausted and finishes each event exactly once.
 #[cfg(target_os = "android")]
 unsafe extern "C" fn input_callback<A: kairux::app::Application>(
     _fd: c_int,
@@ -210,8 +210,8 @@ unsafe extern "C" fn input_callback<A: kairux::app::Application>(
     if data.is_null() {
         return 0;
     }
-    // SAFETY: data es el HostState registrado en attachLooper,
-    // vivo hasta onDestroy (mismo hilo, sin callbacks concurrentes).
+    // SAFETY: data is the HostState registered in attachLooper,
+    // alive until onDestroy (same thread, no concurrent callbacks).
     let state = unsafe { &mut *(data as *mut HostState<A>) };
     let _ = std::panic::catch_unwind(AssertUnwindSafe(|| process_input_queue(state)));
     1
@@ -225,26 +225,26 @@ fn process_input_queue<A: kairux::app::Application>(state: &mut HostState<A>) {
     }
     let mut aggregated: Option<kairux::runtime::EventOutcome> = None;
     loop {
-        // Contrato del header: hasEvents 1 = hay eventos, 0 = no
-        // hay, negativo = error. Se respeta el estado de la cola.
-        // SAFETY: queue es la entregada en onInputQueueCreated y
-        // aún no destruida (este callback corre en su hilo).
+        // Header contract: hasEvents 1 = events present, 0 = none
+        // present, negative = error. Respect the queue state.
+        // SAFETY: queue is the one delivered in onInputQueueCreated and
+        // not yet destroyed (this callback runs on its thread).
         if unsafe { AInputQueue_hasEvents(queue) } <= 0 {
             break;
         }
         let mut event: *mut c_void = std::ptr::null_mut();
-        // SAFETY: ídem; out_event apunta a almacenamiento local.
+        // SAFETY: likewise; out_event points to local storage.
         let rc = unsafe { AInputQueue_getEvent(queue, &mut event) };
-        // Contrato: retorno negativo = sin eventos o error (no
-        // hay evento que procesar ni finalizar). En este NDK un
-        // evento entregado puede venir con rc == 0 y puntero no
-        // nulo: éxito exige rc >= 0 Y puntero no nulo. Sin
-        // finalizarlo el dispatcher espera y llega el ANR.
+        // Contract: negative return = no events or error (no
+        // event to process or finish). In this NDK a
+        // delivered event can arrive with rc == 0 and a non-null
+        // pointer: success requires rc >= 0 AND a non-null pointer. Without
+        // finishing it the dispatcher waits and an ANR ensues.
         if rc < 0 || event.is_null() {
             break;
         }
         let (handled, outcome) = process_one(state, event);
-        // SAFETY: todo evento obtenido se finaliza exactamente una vez.
+        // SAFETY: every obtained event is finished exactly once.
         unsafe { AInputQueue_finishEvent(queue, event, handled as c_int) };
         if let Some(outcome) = outcome {
             let slot = aggregated.get_or_insert_with(Default::default);
@@ -252,10 +252,10 @@ fn process_input_queue<A: kairux::app::Application>(state: &mut HostState<A>) {
             slot.rebuilt |= outcome.rebuilt;
         }
     }
-    // Un único render por drenado (ya aplicado el agregado), más
-    // el tick de descubrimiento de trabajo temporal que un
-    // evento puede haber iniciado (p. ej. la animación de un
-    // click): `after_outcome` concentra ambas cosas y rearma.
+    // A single render per drain (aggregate already applied), plus
+    // the tick that discovers temporal work that an
+    // event may have started (e.g. a click
+    // animation): `after_outcome` combines both and re-arms.
     if let Some(outcome) = aggregated {
         state.after_outcome(outcome);
     }
@@ -313,7 +313,7 @@ fn process_key_event<A: kairux::app::Application>(
     state: &mut HostState<A>,
     event: *mut c_void,
 ) -> (bool, Option<kairux::runtime::EventOutcome>) {
-    // SAFETY: el evento es válido hasta finishEvent (arriba).
+    // SAFETY: the event is valid until finishEvent (above).
     if unsafe { AKeyEvent_getAction(event) } != AKEY_EVENT_ACTION_DOWN {
         return (false, None);
     }
@@ -358,7 +358,7 @@ fn process_one<A: kairux::app::Application>(
     state: &mut HostState<A>,
     event: *mut c_void,
 ) -> (bool, Option<kairux::runtime::EventOutcome>) {
-    // SAFETY: el evento es válido hasta finishEvent (arriba).
+    // SAFETY: the event is valid until finishEvent (above).
     let event_type = unsafe { AInputEvent_getType(event) };
     if event_type == AINPUT_EVENT_TYPE_KEY {
         return process_key_event(state, event);

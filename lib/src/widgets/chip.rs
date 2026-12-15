@@ -2,10 +2,11 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{Text, Widget, container};
 use crate::{Color, TextStyle, View};
 
-/// Etiqueta compacta no interactiva (ver también `SelectableChip`). Fondo gris claro, padding 6 y
-/// radio 12 por defecto; todo es sobreescribible con los
-/// modificadores. El contenido por defecto es la etiqueta de
-/// texto; `.child(w)` lo sustituye.
+/// Non-interactive compact label (see also `SelectableChip`).
+/// Light gray background, padding 6, and radius 12 by
+/// default; everything is overridable with the modifiers.
+/// The default content is the text label; `.child(w)`
+/// replaces it.
 pub struct Chip {
     label: String,
     label_style: TextStyle,
@@ -25,7 +26,7 @@ impl Chip {
         }
     }
 
-    /// Contenido personalizado; sustituye a la etiqueta.
+    /// Custom content; replaces the label.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.custom = Some(child.build());
         self
@@ -61,15 +62,15 @@ impl Widget for Chip {
     }
 }
 
-// --- Chip seleccionable (Fase 8.5) ---
+// --- Selectable chip (Phase 8.5) ---
 
 use super::state::{BuildContext, StatefulWidget};
 use super::{Button, WidgetKey};
 use crate::ButtonId;
 
-/// Chip seleccionable con estado local (`bool` por clave).
-/// Independiente del `Chip` decorativo: este sí tiene binding
-/// (salvo deshabilitado) y estilos seleccionado/no seleccionado.
+/// Selectable chip with local state (`bool` by key).
+/// Independent of the decorative `Chip`: this one does have
+/// a binding (unless disabled) and selected/unselected styles.
 pub struct SelectableChip {
     key: WidgetKey,
     button_id: ButtonId,

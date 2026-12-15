@@ -1,49 +1,50 @@
-//! Lista virtualizada de filas de altura fija.
+//! Virtualized list of fixed-height rows.
 //!
-//! Solo se construyen las filas del viewport visible más
-//! `overscan` a cada lado. El desplazamiento lo sigue
-//! gestionando el `Scroll` de Engine (offset por `ScrollId`,
-//! persistente entre reconstrucciones): al cambiar, el
-//! `Runtime` reconstruye la raíz cuando la región está marcada
-//! como virtualizada y esta construcción repuebla la ventana
-//! — salvo que el nuevo offset siga dentro de la ventana ya
-//! construida, en cuyo caso no reconstruye (ver Runtime).
+//! Only the rows of the visible viewport plus `overscan` on
+//! each side are built. Scrolling is still managed by the
+//! Engine `Scroll` (offset by `ScrollId`, persistent across
+//! rebuilds): when it changes, the `Runtime` rebuilds the
+//! root when the region is marked as virtualized and this
+//! build repopulates the window — unless the new offset is
+//! still within the already-built window, in which case it
+//! does not rebuild (see Runtime).
 //!
-//! # Retención (Fase 8.6.1)
+//! # Retention (Phase 8.6.1)
 //!
-//! Las claves que las filas reclaman al construirse se guardan
-//! en `VirtualListState` con su `item_key` (si el consumidor
-//! aporta `.item_key(..)`) y su último uso. Al terminar cada
-//! construcción se aplica la política `[StateRetention]`:
+//! The keys rows claim when built are stored in
+//! `VirtualListState` with their `item_key` (if the consumer
+//! supplies `.item_key(..)`) and their last use. At the end
+//! of each build the `[StateRetention]` policy is applied:
 //!
-//! - `VisibleOnly`: solo sobrevive el estado de la ventana
-//!   construida en esta pasada; al salir del viewport se libera.
-//! - `KeepVisited` (defecto, compatibilidad 8.6): todo lo
-//!   visitado se retiene mientras la lista viva.
-//! - `Bounded(n)`: como `KeepVisited` pero con máximo `n`
-//!   entradas *fuera* de la ventana construida; el exceso se
-//!   expulsa por LRU (menor `last_used` primero). Nunca se
-//!   expulsan claves reclamadas en esta construcción. Una
-//!   fila expulsada reinicializa su estado al regresar.
+//! - `VisibleOnly`: only the state of the window built in
+//!   this pass survives; it is released when leaving the
+//!   viewport.
+//! - `KeepVisited` (default, 8.6 compatibility): everything
+//!   visited is retained while the list lives.
+//! - `Bounded(n)`: like `KeepVisited` but with at most `n`
+//!   entries *outside* the built window; the excess is
+//!   evicted by LRU (smallest `last_used` first). Keys
+//!   claimed in this build are never evicted. An evicted
+//!   row reinitializes its state when it returns.
 //!
-//! La retención se decide al final de la construcción (con la
-//! ventana ya construida) y se comunica con
-//! `BuildContext::retain`: la GC retiene
-//! `reclamadas ∪ retenidas` de esta pasada, así que la
-//! expulsión libera en esta misma construcción.
+//! Retention is decided at the end of the build (with the
+//! window already built) and communicated with
+//! `BuildContext::retain`: the GC retains
+//! `claimed ∪ retained` from this pass, so eviction frees
+//! state in this same build.
 //!
-//! # Identidad y borrado de registros
+//! # Record identity and deletion
 //!
-//! Separar tres cosas: la identidad de la lista (su
-//! `WidgetKey`), la identidad del registro (`item_key(index)`
-//! si se aporta) y las claves de los componentes de la fila
-//! (las que el builder reclama). Para liberar el estado de
-//! registros eliminados sin recorrer todos los índices, el
-//! consumidor pasa `.removed_item_keys([...])` en la
-//! construcción posterior a la baja: las entradas retenidas
-//! con ese `item_key` se retiran y su estado se libera en esa
-//! misma pasada. Sin `item_key`, la limpieza es por política
-//! (LRU acotada o al desmontar la lista).
+//! Keep three things separate: the list identity (its
+//! `WidgetKey`), the record identity (`item_key(index)` if
+//! supplied), and the row component keys (those the builder
+//! claims). To free the state of removed records without
+//! scanning every index, the consumer passes
+//! `.removed_item_keys([...])` in the build following the
+//! removal: retained entries with that `item_key` are
+//! dropped and their state is freed in that same pass.
+//! Without `item_key`, cleanup is by policy (bounded LRU
+//! or when the list unmounts).
 //!
 //! Viewport height (Phase M03, LAY-16): an explicit
 //! `.height(..)` wins. Without it, a flex-weighted list
@@ -59,18 +60,17 @@ use super::state::{BuildContext, StatefulWidget};
 use super::{Column, SizedBox, WidgetKey, sized_box, vertical_scroll};
 use crate::{ScrollId, View};
 
-/// Política de retención del estado de filas fuera de la
-/// ventana construida.
+/// Retention policy for row state outside the built window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum StateRetention {
-    /// Solo sobrevive la ventana construida en esta pasada.
+    /// Only the window built in this pass survives.
     VisibleOnly,
-    /// Todo lo visitado se retiene mientras viva la lista
-    /// (comportamiento de la Fase 8.6).
+    /// Everything visited is retained while the list lives
+    /// (Phase 8.6 behavior).
     #[default]
     KeepVisited,
-    /// Como `KeepVisited` pero con máximo `n` entradas fuera
-    /// de la ventana; el exceso se expulsa por LRU.
+    /// Like `KeepVisited` but with at most `n` entries outside
+    /// the window; the excess is evicted by LRU.
     Bounded(usize),
 }
 
@@ -81,7 +81,7 @@ struct RetainedEntry {
     last_used: u64,
 }
 
-/// Estado propio de una lista virtual.
+/// Own state of a virtual list.
 #[derive(Debug, Clone, Default)]
 pub struct VirtualListState {
     retained: Vec<RetainedEntry>,
@@ -91,23 +91,23 @@ pub struct VirtualListState {
 }
 
 impl VirtualListState {
-    /// Número de claves de fila retenidas (incluidas las de la
-    /// ventana construida en la última pasada).
+    /// Number of retained row keys (including those of the
+    /// window built in the last pass).
     pub fn retained_count(&self) -> usize {
         self.retained.len()
     }
 
-    /// ¿Se retiene estado para esta clave de fila?
+    /// Is state retained for this row key?
     pub fn retains(&self, key: &WidgetKey) -> bool {
         self.retained.iter().any(|entry| &entry.key == key)
     }
 
-    /// Último intervalo `[first, end)` construido.
+    /// Last built interval `[first, end)`.
     pub fn last_window(&self) -> (usize, usize) {
         self.last_window
     }
 
-    /// Offset aplicado en la última construcción (ya clampeado).
+    /// Offset applied in the last build (already clamped).
     pub fn last_offset(&self) -> usize {
         self.last_offset
     }
@@ -116,7 +116,7 @@ impl VirtualListState {
 type ItemBuilder = Box<dyn FnMut(usize, &mut BuildContext) -> View>;
 type ItemKeyFn = Box<dyn Fn(usize) -> String>;
 
-/// Lista virtual de `item_count` filas de `item_height` lógicos.
+/// Virtual list of `item_count` rows of `item_height` logical pixels.
 pub struct VirtualList {
     key: WidgetKey,
     scroll_id: ScrollId,
@@ -157,7 +157,7 @@ impl VirtualList {
         self
     }
 
-    /// Alto fijo de cada fila en píxeles lógicos (mínimo 1).
+    /// Fixed height of each row in logical pixels (minimum 1).
     pub fn item_height(mut self, height: usize) -> Self {
         self.item_height = height.max(1);
         self
@@ -171,7 +171,7 @@ impl VirtualList {
         self
     }
 
-    /// Filas extra construidas a cada lado del viewport.
+    /// Extra rows built on each side of the viewport.
     pub fn overscan(mut self, overscan: usize) -> Self {
         self.overscan = overscan;
         self
@@ -193,31 +193,31 @@ impl VirtualList {
         self
     }
 
-    /// Política de retención de estados fuera de la ventana.
+    /// Retention policy for states outside the window.
     pub fn retention(mut self, retention: StateRetention) -> Self {
         self.retention = retention;
         self
     }
 
-    /// Identidad estable por registro: se evalúa solo para las
-    /// filas construidas (nunca para los `item_count` índices).
-    /// Permite dar de baja estados con `removed_item_keys`.
+    /// Stable identity per record: evaluated only for built
+    /// rows (never for the `item_count` indices). Allows
+    /// dropping states with `removed_item_keys`.
     pub fn item_key(mut self, f: impl Fn(usize) -> String + 'static) -> Self {
         self.item_key_fn = Some(Box::new(f));
         self
     }
 
-    /// Registros eliminados desde la última construcción: sus
-    /// estados retenidos se retiran en esta pasada. Es un
-    /// contrato explícito del consumidor (sin escanear índices).
+    /// Records removed since the last build: their retained
+    /// states are dropped in this pass. This is an explicit
+    /// consumer contract (no index scanning).
     pub fn removed_item_keys(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.removed_item_keys = keys.into_iter().map(Into::into).collect();
         self
     }
 
-    /// Constructor perezoso de filas: recibe el índice del
-    /// elemento y el contexto (para filas stateful, la clave
-    /// debe ser estable por elemento).
+    /// Lazy row builder: receives the item index and the
+    /// context (for stateful rows, the key must be stable
+    /// per item).
     pub fn item_builder(
         mut self,
         builder: impl FnMut(usize, &mut BuildContext) -> View + 'static,
@@ -228,8 +228,8 @@ impl VirtualList {
 
     box_modifiers!();
 
-    /// Rango `[first, end)` de índices a construir dado un
-    /// offset de scroll (puro, saturante y con clamp al final).
+    /// Range `[first, end)` of indices to build for a given
+    /// scroll offset (pure, saturating, and clamped at the end).
     pub fn visible_range(&self, offset: usize) -> (usize, usize) {
         visible_range(
             offset,
@@ -267,10 +267,10 @@ impl VirtualList {
     fn build_with_height(mut self, ctx: &mut BuildContext, viewport_h: usize) -> View {
         let row_height = self.item_height.max(1);
         let total_height = self.item_count.saturating_mul(row_height);
-        // Offset efectivo: clampeado al rango válido para el
-        // contenido actual (si item_count encogió, el snapshot
-        // puede traer un offset mayor: la ventana se calcula
-        // sobre el offset válido, sin pantalla vacía).
+        // Effective offset: clamped to the valid range for
+        // the current content (if item_count shrank, the
+        // snapshot may carry a larger offset: the window is
+        // computed over the valid offset, with no empty screen).
         let max_offset = total_height.saturating_sub(viewport_h);
         // Anchoring (ADR-021): structural changes above the window
         // shift the effective offset so the anchor item stays put;
@@ -300,8 +300,8 @@ impl VirtualList {
             self.item_count,
         );
 
-        // Construir solo la ventana, absorbiendo las claves
-        // nuevas reclamadas por cada fila.
+        // Build only the window, absorbing the new keys
+        // claimed by each row.
         let mut rows = Vec::with_capacity(end.saturating_sub(first));
         if let Some(mut builder) = self.builder.take() {
             for index in first..end {
@@ -330,8 +330,8 @@ impl VirtualList {
             self.builder = Some(builder);
         }
 
-        // Tocar las retenidas reclamadas en esta pasada y
-        // aplicar la política (protegidas = reclamadas ahora).
+        // Touch retained entries claimed in this pass and
+        // apply the policy (protected = claimed now).
         let claimed: HashSet<WidgetKey> = ctx.claimed_keys().into_iter().collect();
         let removed: HashSet<&str> = self.removed_item_keys.iter().map(String::as_str).collect();
         if let Some(state) = ctx.state_mut_existing::<VirtualListState>(&self.key) {
@@ -361,8 +361,8 @@ impl VirtualList {
             state.last_offset = offset;
         }
 
-        // Registrar la ventana para que el Runtime pueda evitar
-        // reconstruir cuando el offset no la cambia.
+        // Register the window so the Runtime can avoid
+        // rebuilding when the offset does not change it.
         ctx.set_virtual_window(
             self.scroll_id,
             crate::widgets::VirtualWindow {
@@ -374,7 +374,7 @@ impl VirtualList {
                 item_count: self.item_count,
             },
         );
-        // Retener para la GC las entradas que la política conserva.
+        // Retain, for the GC, the entries the policy keeps.
         if let Some(state) = ctx.peek_state::<VirtualListState>(&self.key) {
             let keys: Vec<WidgetKey> = state.retained.iter().map(|e| e.key.clone()).collect();
             for retained_key in &keys {
@@ -429,8 +429,8 @@ fn absorb(
     }
 }
 
-/// Expulsa las entradas fuera de `claimed` más allá de `max_outside`
-/// por LRU (menor `last_used` primero; desempate por orden de inserción).
+/// Evicts entries outside `claimed` beyond `max_outside`
+/// by LRU (smallest `last_used` first; ties broken by insertion order).
 fn evict_lru(retained: &mut Vec<RetainedEntry>, claimed: &HashSet<WidgetKey>, max_outside: usize) {
     let outside: Vec<usize> = retained
         .iter()
@@ -469,8 +469,8 @@ impl StatefulWidget for VirtualList {
     }
 }
 
-/// Ventana construida registrada en el contexto para que el
-/// `Runtime` decida si un desplazamiento necesita reconstruir.
+/// Built window registered in the context so the `Runtime`
+/// can decide whether a scroll needs a rebuild.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VirtualWindow {
     pub first: usize,
@@ -481,7 +481,7 @@ pub struct VirtualWindow {
     pub item_count: usize,
 }
 
-/// Ventana `[first, end)` para un offset dado.
+/// Window `[first, end)` for a given offset.
 pub fn visible_range(
     offset: usize,
     row_height: usize,
@@ -491,7 +491,7 @@ pub fn visible_range(
 ) -> (usize, usize) {
     let row_height = row_height.max(1);
     let viewport_height = viewport_height.max(1);
-    // Clamp al offset máximo válido de esta lista.
+    // Clamp to this list's maximum valid offset.
     let max_offset = item_count
         .saturating_mul(row_height)
         .saturating_sub(viewport_height);

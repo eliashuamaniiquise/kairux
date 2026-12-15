@@ -64,10 +64,10 @@ load-bearing decision), one launch entry name (API-02/11), identity rules
 (API-21/25, UI-05 decision: explicit keys for stateful nodes), diagnostics
 tiering (API-29), deprecate legacy surface (API-31, API-33), restrict
 `content_max_width` (LAY-19). Compatibility shims at old paths for one
-cycle; cli/web/ejemplos templates migrate in the same phase (ECO-04/05).
+cycle; cli/web/examples templates migrate in the same phase (ECO-04/05).
 Findings: API-01…06, API-08…18, API-21, API-25, API-26, API-28, API-29,
 API-31, API-33, API-34, ARQ-03, ECO-04, ECO-05.
-Exit: minimal app compiles with prelude only; ejemplos + cli template +
+Exit: minimal app compiles with prelude only; examples + cli template +
 web mirror build against the new facade; `cargo test` full green.
 
 ## M02 — Declarative UI Compiler (`ui!`) (completed)
@@ -2020,11 +2020,11 @@ refactoring in KPA-II.0.
 Goal: consumers migrate without breakage surprises.
 Findings: ECO-01 (website truthfulness), ECO-02 (remotes/clean trees —
 requires user authorization to create/push), ECO-03 (inventories),
-ECO-06 (Length codemod ~109 ejemplo sites + Gallery), ECO-08 (ejemplos
+ECO-06 (Length codemod ~109 example sites + Gallery), ECO-08 (examples
 coverage for 07E–07H.2 patterns), ECO-09 (version pinning/tags),
 ECO-10/11/12 (doc hygiene, preview pipeline tracked + re-rendered).
 Entry: M01 shims policy; M03 Length ergonomics.
-Exit: cli `new` project, web generator output, all ejemplos, and web
+Exit: cli `new` project, web generator output, all examples, and web
 content build/render against the release facade; recorded framework
 version/rev in generated metadata.
 

@@ -1,30 +1,30 @@
-//! Estado de ciclo de vida de un `Runtime`.
+//! Lifecycle state of a `Runtime`.
 //!
-//! No existe estado `Created`: `Runtime::new` construye la
-//! aplicación, construye la raíz y la renderiza antes de
-//! devolver el runtime, así que el primer estado observable
-//! es siempre `Active`. Un estado que ningún código puede
-//! observar ni en el que nada puede comportarse de forma
-//! distinta sería ficción.
+//! There is no `Created` state: `Runtime::new` builds the
+//! application, builds the root and renders it before
+//! returning the runtime, so the first observable state
+//! is always `Active`. A state that no code can
+//! observe and in which nothing can behave
+//! differently would be fiction.
 //!
-//! La disponibilidad de una superficie nativa (ventana
-//! Android, contexto gráfico) es un concepto distinto y
-//! futuro: aquí no se modela. Perderla no destruirá la
-//! aplicación ni el `FontManager` cuando exista ese host; su
-//! contrato se definirá entonces con un consumidor real.
+//! The availability of a native surface (Android
+//! window, graphics context) is a distinct, future
+//! concept: it is not modelled here. Losing it will not destroy the
+//! application or the `FontManager` when that host exists; its
+//! contract will then be defined with a real consumer.
 
-/// Estado de ejecución de la aplicación dentro del runtime.
+/// Execution state of the application inside the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LifecycleState {
-    /// Ejecutando: procesa eventos, invalida y renderiza.
+    /// Running: processes events, invalidates and renders.
     Active,
-    /// Suspendida: conserva aplicación, raíz, `Frame`,
-    /// `FontManager`, caché e invalidaciones pendientes, pero
-    /// no procesa entrada ni renderiza.
+    /// Suspended: retains the application, root, `Frame`,
+    /// `FontManager`, cache and pending invalidations, but
+    /// processes no input and does not render.
     Suspended,
-    /// Final: no se puede reactivar. Los recursos permanecen
-    /// en propiedad del `Runtime` hasta su `Drop`; terminar
-    /// no es destruir.
+    /// Final: cannot be reactivated. Resources remain
+    /// owned by the `Runtime` until its `Drop`; terminating
+    /// is not destroying.
     Terminated,
 }
 

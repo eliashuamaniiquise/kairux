@@ -1,7 +1,7 @@
 use super::{BuildContext, CtxWidget, Widget};
 use crate::{Content, HorizontalAlignment, VerticalAlignment, View};
 
-/// Centra un hijo dentro del espacio que le asigna su padre.
+/// Centers a child within the space assigned to it by its parent.
 pub struct Center {
     child: View,
 }
@@ -47,7 +47,7 @@ impl Widget for Center {
     }
 }
 
-/// Forma breve de construir un `Center`.
+/// Short form for building a `Center`.
 pub fn center(child: View) -> View {
     Center::new(child).build()
 }

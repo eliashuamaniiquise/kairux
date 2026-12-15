@@ -56,7 +56,7 @@ pub(super) struct ANativeActivity {
     pub(super) obb_path: *const c_char,
 }
 
-/// `ARect` de android/rect.h: cuatro i32 en orden.
+/// `ARect` from android/rect.h: four i32s in order.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ARect {

@@ -2,12 +2,12 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{Align, Expanded, Row, SizedBox, Widget};
 use crate::{VerticalAlignment, View};
 
-/// Barra superior con ranuras opcionales: `leading`, `title`
-/// (expandido, empuja el resto a la derecha) y `trailing`
-/// (normalmente una `Row` de acciones con `Button`s reales).
-/// Sin identificador propio: la interacción vive en los botones
-/// de las acciones. No calcula insets: el host define el área
-/// segura y la barra se dibuja dentro de ella.
+/// Top bar with optional slots: `leading`, `title`
+/// (expanded, pushes the rest to the right), and `trailing`
+/// (normally a `Row` of actions with real `Button`s).
+/// It has no identity of its own: interaction lives in the
+/// action buttons. It does not compute insets: the host
+/// defines the safe area and the bar is drawn inside it.
 pub struct AppBar {
     leading: Option<View>,
     title: Option<View>,
@@ -48,7 +48,7 @@ impl AppBar {
         self
     }
 
-    /// Alto fijo de la barra; el contenido se centra en vertical.
+    /// Fixed height of the bar; the content is centered vertically.
     pub fn height(mut self, height: usize) -> Self {
         self.height = Some(height);
         self
@@ -67,7 +67,7 @@ impl AppBar {
             Some(title) => row = row.child(Expanded::new(title)),
             None => {
                 if self.trailing.is_some() {
-                    // Sin título, un flexible separa extremos.
+                    // Without a title, a flexible spacer separates the ends.
                     row = row.child(super::Spacer::new());
                 }
             }

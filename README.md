@@ -40,8 +40,8 @@ The full sequence, in order:
 cargo install --git https://github.com/kairuxdev/kairux-cli.git
 
 # 2. Create your first app (the first time, the CLI downloads the library on its own)
-kairux new mi-app --id com.ejemplo.mi_app --platforms android,linux
-cd mi-app
+kairux new my-app --id com.example.my_app --platforms android,linux
+cd my-app
 
 # 3. Run it
 kairux run linux       # desktop (hot reload on save)
@@ -129,8 +129,8 @@ The CLI is its own repository (`../kairux-cli`, package
 cargo install --git https://github.com/kairuxdev/kairux-cli.git
 # In development (sibling repos), instead:
 # cargo run --manifest-path ../kairux-cli/Cargo.toml -- --help
-kairux new mi-app --id com.ejemplo.mi_app --platforms android,linux
-cd mi-app
+kairux new my-app --id com.example.my_app --platforms android,linux
+cd my-app
 kairux run android        # development on a physical phone (see below)
 kairux build android      # signed release APK, phone untouched
 kairux run linux          # development on this host

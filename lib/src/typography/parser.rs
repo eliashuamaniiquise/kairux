@@ -3,7 +3,7 @@ use std::fmt;
 
 use super::{Font, GlyphId};
 
-/// Errores durante la interpretación de una fuente.
+/// Errors encountered while parsing a font.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FontParseError {
     InvalidHeader,
@@ -41,7 +41,7 @@ impl fmt::Display for FontParseError {
 
 impl std::error::Error for FontParseError {}
 
-/// Métricas generales expresadas en unidades de fuente.
+/// General metrics expressed in font units.
 #[derive(Debug, Clone, Copy)]
 pub struct FontMetrics {
     pub units_per_em: u16,
@@ -51,21 +51,21 @@ pub struct FontMetrics {
     pub glyph_count: u16,
 }
 
-/// Métricas horizontales sin rasterizar.
+/// Horizontal metrics without rasterization.
 #[derive(Debug, Clone, Copy)]
 pub struct HorizontalMetrics {
     pub advance_width: u16,
     pub left_side_bearing: i16,
 }
 
-/// Registro de una tabla TrueType.
+/// Record of a TrueType table.
 #[derive(Debug, Clone, Copy)]
 struct TableRecord {
     offset: usize,
     length: usize,
 }
 
-/// Lector seguro de datos Big Endian.
+/// Safe big-endian data reader.
 #[derive(Clone, Copy)]
 struct Reader<'a> {
     data: &'a [u8],
@@ -103,7 +103,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Parser de fuentes TrueType.
+/// TrueType font parser.
 #[derive(Clone)]
 pub struct FontParser<'a> {
     reader: Reader<'a>,
@@ -135,7 +135,7 @@ impl<'a> FontParser<'a> {
 
         let version = reader.u32(0)?;
 
-        // TrueType con contornos glyf.
+        // TrueType with glyf outlines.
         if version != 0x0001_0000 {
             return Err(FontParseError::UnsupportedFormat);
         }
@@ -152,7 +152,7 @@ impl<'a> FontParser<'a> {
             let offset = reader.u32(position + 8)? as usize;
             let length = reader.u32(position + 12)? as usize;
 
-            // Verificar que la tabla esté dentro del archivo.
+            // Verify that the table lies within the file.
             reader.bytes(offset, length)?;
 
             // Duplicate tags are malformed (TYP-15): silently
@@ -228,7 +228,7 @@ impl<'a> FontParser<'a> {
         self.kern_cache.clone()
     }
 
-    /// Obtiene el contenido binario de una tabla.
+    /// Returns the binary content of a table.
     pub fn table(&self, tag: [u8; 4]) -> Result<&'a [u8], FontParseError> {
         let record = self
             .tables
@@ -272,7 +272,7 @@ impl<'a> FontParser<'a> {
         self.loca_format = loca_format;
         self.horizontal_metric_count = metric_count;
 
-        // Verificar tablas requeridas.
+        // Verify required tables.
         self.table(*b"cmap")?;
         self.table(*b"glyf")?;
 
@@ -291,12 +291,12 @@ impl<'a> FontParser<'a> {
         &self.metrics
     }
 
-    /// Convierte unidades tipográficas en píxeles.
+    /// Converts typographic units to pixels.
     pub fn scale(&self, font_size: f32) -> f32 {
         font_size / f32::from(self.metrics.units_per_em)
     }
 
-    /// Obtiene las métricas horizontales de un glifo.
+    /// Returns the horizontal metrics of a glyph.
     pub fn horizontal_metrics(&self, glyph: GlyphId) -> Result<HorizontalMetrics, FontParseError> {
         let index = usize::from(glyph.0);
         let count = usize::from(self.horizontal_metric_count);
@@ -320,7 +320,7 @@ impl<'a> FontParser<'a> {
         }
     }
 
-    /// Localiza los datos vectoriales de un glifo.
+    /// Locates the vector data of a glyph.
     pub fn glyph_data(&self, glyph: GlyphId) -> Result<&'a [u8], FontParseError> {
         let index = usize::from(glyph.0);
 
@@ -348,7 +348,7 @@ impl<'a> FontParser<'a> {
         glyf.bytes(start, length)
     }
 
-    /// Busca el identificador correspondiente a un carácter Unicode.
+    /// Finds the identifier corresponding to a Unicode character.
     pub fn glyph_id(&self, character: char) -> Result<Option<GlyphId>, FontParseError> {
         let cmap = Reader::new(self.table(*b"cmap")?);
         let count = usize::from(cmap.u16(2)?);

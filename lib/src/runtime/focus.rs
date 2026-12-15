@@ -1,35 +1,35 @@
-//! Focus Manager: identidad y navegación de destinos enfocables.
+//! Focus Manager: identity and navigation of focusable destinations.
 //!
-//! El gestor pertenece al `Runtime` (no al Engine ni al host):
-//! - Foco **lógico** de un componente (`WidgetKey`), independiente
-//!   del foco de ventana del sistema operativo, del estado
-//!   presionado y de la captura de puntero.
-//! - Registro de destinos de la **última construcción aplicada**:
-//!   `BuildContext::register_focus` los recoge en orden declarativo
-//!   y `finish` los sustituye atómicamente (una construcción
-//!   fallida conserva el registro anterior).
-//! - Tras cada construcción aplicada se valida el foco: si el
-//!   destino enfocado ya no existe (eliminado, desmontado, fuera
-//!   de la ventana construida de una lista virtual) o está
-//!   deshabilitado, el foco se libera y el `Runtime` reconstruye
-//!   una vez más para que la apariencia sea correcta en el mismo
-//!   frame — nunca se transfiere a otro registro que reutilice
-//!   posición o `ButtonId`.
-//! - La suspensión conserva el destino lógico (los hosts no
-//!   despachan entrada estando suspendidos); la terminación lo
-//!   libera y rechaza nuevas solicitudes.
+//! The manager belongs to the `Runtime` (not to the Engine or the host):
+//! - **Logical** focus of a component (`WidgetKey`), independent
+//!   of the operating system's window focus, the pressed
+//!   state and pointer capture.
+//! - Registry of destinations from the **last applied build**:
+//!   `BuildContext::register_focus` collects them in declarative
+//!   order and `finish` replaces them atomically (a failed
+//!   build keeps the previous registry).
+//! - After each applied build, focus is validated: if the
+//!   focused destination no longer exists (removed, unmounted,
+//!   outside the built window of a virtual list) or is
+//!   disabled, focus is released and the `Runtime` rebuilds
+//!   once more so the appearance is correct in the same
+//!   frame — it is never transferred to another registration that reuses
+//!   position or `ButtonId`.
+//! - Suspension retains the logical destination (hosts do not
+//!   dispatch input while suspended); termination
+//!   releases it and rejects new requests.
 
 use super::{Application, LifecycleState, Runtime};
 use crate::ButtonId;
 use crate::widgets::WidgetKey;
 
-/// Destino enfocable registrado durante una construcción.
+/// Focusable destination registered during a build.
 #[derive(Debug, Clone)]
 pub struct FocusDestination {
     pub key: WidgetKey,
     pub enabled: bool,
-    /// Botón asociado: pulsarlo solicita el foco (además de su
-    /// binding propio, si lo tiene).
+    /// Associated button: pressing it requests focus (in addition to its
+    /// own binding, if it has one).
     pub button_id: Option<ButtonId>,
     /// Overlay focus scope depth at registration (Phase 07D;
     /// 0 = base content). Cycling is trapped at the deepest
@@ -37,7 +37,7 @@ pub struct FocusDestination {
     pub overlay_depth: usize,
 }
 
-/// Orden de solicitud ejecutable por la aplicación tras un click.
+/// Command the application can execute to request focus after a click.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FocusCommand {
     Request(WidgetKey),
@@ -46,21 +46,21 @@ pub enum FocusCommand {
     Clear,
 }
 
-/// Última transición de foco aplicada (diagnóstico).
+/// Last applied focus transition (diagnostic).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FocusTransition {
     pub from: Option<WidgetKey>,
     pub to: Option<WidgetKey>,
 }
 
-/// Error de una solicitud de foco.
+/// Error from a focus request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FocusError {
-    /// La clave no está registrada en la última construcción.
+    /// The key is not registered in the last build.
     NotFound(WidgetKey),
-    /// El destino existe pero está deshabilitado.
+    /// The destination exists but is disabled.
     Disabled(WidgetKey),
-    /// El runtime terminó.
+    /// The runtime has terminated.
     Terminated,
 }
 
@@ -70,7 +70,7 @@ impl std::fmt::Display for FocusError {
             Self::NotFound(key) => {
                 write!(
                     f,
-                    "destino de foco inexistente: {}:{}",
+                    "nonexistent focus destination: {}:{}",
                     key.scope(),
                     key.name()
                 )
@@ -78,19 +78,19 @@ impl std::fmt::Display for FocusError {
             Self::Disabled(key) => {
                 write!(
                     f,
-                    "destino de foco deshabilitado: {}:{}",
+                    "disabled focus destination: {}:{}",
                     key.scope(),
                     key.name()
                 )
             }
-            Self::Terminated => write!(f, "runtime terminado: sin foco"),
+            Self::Terminated => write!(f, "runtime terminated: no focus"),
         }
     }
 }
 
 impl std::error::Error for FocusError {}
 
-/// Gestor de foco del runtime.
+/// Runtime focus manager.
 #[derive(Clone, Debug, Default)]
 pub struct FocusManager {
     focused: Option<WidgetKey>,
@@ -100,7 +100,7 @@ pub struct FocusManager {
     /// closes (Phase 07D).
     return_focus: Option<WidgetKey>,
     window_focused: bool,
-    /// Nodo de ventana: por defecto con foco (el host lo ajusta).
+    /// Window node: focused by default (the host adjusts it).
     initialized: bool,
 }
 
@@ -136,8 +136,8 @@ impl FocusManager {
         self.last_transition.as_ref()
     }
 
-    /// Foco de ventana del sistema operativo (informado por el
-    /// host). No altera el foco lógico.
+    /// Operating-system window focus (reported by the
+    /// host). It does not alter logical focus.
     pub fn window_focused(&self) -> bool {
         if self.initialized {
             self.window_focused
@@ -164,9 +164,9 @@ impl FocusManager {
         true
     }
 
-    /// Sustituye el registro por el de la última construcción
-    /// aplicada y valida el foco actual contra él. Devuelve
-    /// `true` si el foco se liberó por validación.
+    /// Replaces the registry with that of the last applied
+    /// build and validates current focus against it. Returns
+    /// `true` if focus was released by validation.
     /// Deepest overlay scope present in the registry
     /// (Phase 07G keyboard/semantics scoping).
     pub(crate) fn max_overlay_depth(&self) -> usize {
@@ -258,8 +258,8 @@ impl FocusManager {
         self.set_focused(None)
     }
 
-    /// Siguiente destino habilitado en orden de registro, sin
-    /// circular: en el último (o sin destinos) devuelve `false`.
+    /// Next enabled destination in registration order, without
+    /// wrapping: at the last one (or with no destinations) it returns `false`.
     pub(super) fn focus_next(&mut self) -> bool {
         let enabled: Vec<&WidgetKey> = self.cycle_keys();
         if enabled.is_empty() {
@@ -280,7 +280,7 @@ impl FocusManager {
         self.set_focused(Some(target))
     }
 
-    /// Anterior destino habilitado, sin circular.
+    /// Previous enabled destination, without wrapping.
     pub(super) fn focus_previous(&mut self) -> bool {
         let enabled: Vec<&WidgetKey> = self.cycle_keys();
         if enabled.is_empty() {
@@ -301,7 +301,7 @@ impl FocusManager {
         self.set_focused(Some(target))
     }
 
-    /// Destino asociado a un botón (para solicitud por puntero).
+    /// Destination associated with a button (for pointer requests).
     /// RT-20: a duplicated `button_id` across destinations is
     /// an app ambiguity; resolution prefers the deepest
     /// overlay scope (modal trap consistency), then the first
@@ -325,9 +325,9 @@ impl FocusManager {
 /// Runtime focus facade (ARQ-02 extraction): logical
 /// focus requests delegating to the `FocusManager`.
 impl<A: Application> Runtime<A> {
-    // --- Focus Manager (ver runtime::focus) ---
+    // --- Focus Manager (see runtime::focus) ---
 
-    /// Destino enfocado actualmente, si lo hay.
+    /// Currently focused destination, if any.
     pub fn focused_widget(&self) -> Option<&WidgetKey> {
         self.focus.focused()
     }
@@ -336,7 +336,7 @@ impl<A: Application> Runtime<A> {
         self.focus.is_focused(key)
     }
 
-    /// Destinos registrados en la última construcción aplicada.
+    /// Destinations registered in the last applied build.
     pub fn focus_destination_count(&self) -> usize {
         self.focus.destination_count()
     }
@@ -345,7 +345,7 @@ impl<A: Application> Runtime<A> {
         self.focus.last_transition()
     }
 
-    /// Foco de ventana informado por el host (no altera el lógico).
+    /// Window focus reported by the host (does not alter logical focus).
     pub fn window_focused(&self) -> bool {
         self.focus.window_focused()
     }
@@ -354,16 +354,16 @@ impl<A: Application> Runtime<A> {
         self.focus.set_window_focused(focused);
     }
 
-    /// Recupera (y limpia) el error del último comando de foco
-    /// ejecutado tras un click vía `pointer_up`.
+    /// Retrieves (and clears) the error from the last focus command
+    /// executed after a click via `pointer_up`.
     pub fn take_focus_error(&mut self) -> Option<FocusError> {
         self.last_focus_error.take()
     }
 
-    /// Solicita el foco para un destino registrado. Suspendido:
-    /// no-op que devuelve `false` (la identidad se conserva y
-    /// podrá solicitarse al reanudar). Sin cambio efectivo no
-    /// invalida.
+    /// Requests focus for a registered destination. Suspended:
+    /// a no-op returning `false` (the identity is retained and
+    /// can be requested again on resume). With no effective change it
+    /// does not invalidate.
     pub fn request_focus(&mut self, key: &WidgetKey) -> Result<bool, FocusError> {
         if self.lifecycle == LifecycleState::Terminated {
             return Err(FocusError::Terminated);
@@ -392,7 +392,7 @@ impl<A: Application> Runtime<A> {
         Ok(changed)
     }
 
-    /// Siguiente destino habilitado (sin circular).
+    /// Next enabled destination (without wrapping).
     pub fn focus_next(&mut self) -> Result<bool, FocusError> {
         if self.lifecycle == LifecycleState::Terminated {
             return Err(FocusError::Terminated);
@@ -407,7 +407,7 @@ impl<A: Application> Runtime<A> {
         Ok(changed)
     }
 
-    /// Anterior destino habilitado (sin circular).
+    /// Previous enabled destination (without wrapping).
     pub fn focus_previous(&mut self) -> Result<bool, FocusError> {
         if self.lifecycle == LifecycleState::Terminated {
             return Err(FocusError::Terminated);

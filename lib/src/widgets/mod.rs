@@ -1,26 +1,28 @@
-//! Vocabulario declarativo sobre el árbol y el layout de Kairux.
+//! Declarative vocabulary over Kairux's tree and layout.
 //!
-//! # Modelo (Fase 8.1)
+//! # Model (Phase 8.1)
 //!
-//! Los widgets son *constructores por valor* que se traducen al
-//! `View`/`Content` existente con `build(self) -> View`: no hay
-//! un segundo árbol persistente, ni reconciliación, ni
-//! `Box<dyn Widget>`. La composición es por ownership: cada
-//! `child(...)` consume el widget hijo (o un `View` ya construido)
-//! y lo mueve al árbol final; el orden de inserción es el orden
-//! de dibujo y de layout. La composición condicional es Rust
-//! ordinario (`if`, iteradores, `Option`): no hacen falta macros.
+//! Widgets are *by-value constructors* that translate to the
+//! existing `View`/`Content` with `build(self) -> View`: there
+//! is no second persistent tree, no reconciliation, and no
+//! `Box<dyn Widget>`. Composition is by ownership: each
+//! `child(...)` consumes the child widget (or an already
+//! built `View`) and moves it into the final tree; insertion
+//! order is draw and layout order. Conditional composition
+//! is ordinary Rust (`if`, iterators, `Option`): no macros
+//! are needed.
 //!
-//! El trait [`Widget`] existe para que `child`/`children` acepten
-//! cualquier widget (incluido `View` mismo y componentes
-//! personalizados del usuario) con despacho estático, sin exigir
-//! conversiones previas. Los constructores funcionales anteriores
-//! (`column`, `button`, `vertical_scroll`, …) se conservan como
-//! API compatible y son exactamente lo que los builders invocan.
+//! The [`Widget`] trait exists so `child`/`children` accept
+//! any widget (including `View` itself and custom user
+//! components) with static dispatch, without requiring
+//! prior conversions. The earlier functional constructors
+//! (`column`, `button`, `vertical_scroll`, …) are kept as
+//! compatible API and are exactly what the builders invoke.
 //!
-//! Los builders aplican sus modificadores en un orden fijo
-//! documentado en `modifiers` —una sola semántica, la de `View`—
-//! y solo exponen propiedades que el motor representa hoy.
+//! Builders apply their modifiers in a fixed order
+//! documented in `modifiers` — a single semantics, that of
+//! `View` — and only expose properties the engine
+//! represents today.
 //!
 //! ```text
 //! Column::new().spacing(16).padding(24)
@@ -31,12 +33,12 @@
 use crate::{Color, Content, HorizontalAlignment, TextStyle, VerticalAlignment, View};
 pub use crate::{button, column, row, row_or_column, vertical_scroll};
 
-/// Un constructor declarativo que se traduce a un `View`.
+/// A declarative constructor that translates to a `View`.
 ///
-/// `build` consume el widget por valor (ownership): no hay
-/// clonaciones ni estado retenido. Un componente personalizado
-/// solo necesita implementar este trait; también puede ser una
-/// función que devuelva `View`, insertable directamente.
+/// `build` consumes the widget by value (ownership): there
+/// is no cloning and no retained state. A custom component
+/// only needs to implement this trait; it can also be a
+/// function returning a `View`, directly insertable.
 pub trait Widget {
     fn build(self) -> View;
 
@@ -53,8 +55,9 @@ pub trait Widget {
     }
 }
 
-/// Un `View` ya construido es un widget trivial: permite mezclar
-/// vistas funcionales y declarativas en los mismos hijos.
+/// An already-built `View` is a trivial widget: it allows
+/// mixing functional and declarative views among the same
+/// children.
 impl Widget for View {
     fn build(self) -> View {
         self
@@ -133,7 +136,7 @@ ctx_widget!(
     Tooltip
 );
 
-/// Texto proporcional con estilo explícito; alias de `crate::typography`.
+/// Proportional text with an explicit style; alias of `crate::typography`.
 pub fn text(value: impl Into<String>, style: TextStyle, color: Color) -> View {
     crate::typography(value, style, color)
 }
@@ -303,12 +306,12 @@ pub use textfield::{
     min_length_validator, required_validator, sanitize, sanitize_for_mode, sanitize_multiline,
 };
 
-/// Contenedor decorable con los modificadores de View.
+/// Decoratable container with the `View` modifiers.
 pub fn container(child: View) -> View {
     column([child]).stretch()
 }
 
-/// Reserva dimensiones opcionales. Con `None`, usa el tamaño del hijo en ese eje.
+/// Reserves optional dimensions. With `None`, uses the child's size on that axis.
 pub fn sized_box(width: Option<usize>, height: Option<usize>, child: Option<View>) -> View {
     View::new(Content::Box {
         child: Box::new(child.unwrap_or_else(|| column([]))),
@@ -323,13 +326,13 @@ pub fn sized_box(width: Option<usize>, height: Option<usize>, child: Option<View
     })
 }
 
-/// Pide una parte del espacio restante del eje principal.
+/// Requests a share of the remaining main-axis space.
 pub fn expanded(child: View) -> View {
     child.flex(1)
 }
 
-/// Revela verticalmente el hijo sin cambiar su ancho medido. Los hermanos se
-/// colocan con la altura revelada y el contenido oculto queda fuera de los clics.
+/// Reveals the child vertically without changing its measured width. Siblings
+/// are laid out with the revealed height and hidden content stays out of clicks.
 pub fn reveal(progress: u16, child: View) -> View {
     View::new(Content::Reveal(progress, Box::new(child)))
 }

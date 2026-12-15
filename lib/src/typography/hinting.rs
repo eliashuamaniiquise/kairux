@@ -1,17 +1,17 @@
-/// Modos de ajuste tipográfico a la cuadrícula física.
+/// Typographic hinting modes for the physical pixel grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum HintingMode {
-    /// Conservar las coordenadas originales.
+    /// Keep the original coordinates.
     None,
 
-    /// Ajustar principalmente el eje vertical.
+    /// Adjust mainly the vertical axis.
     #[default]
     Light,
 
-    /// Permitir ajustes en ambos ejes.
+    /// Allow adjustments on both axes.
     Normal,
 
-    /// Aplicar ajustes más pronunciados.
+    /// Apply stronger adjustments.
     Strong,
 }
 
@@ -32,26 +32,26 @@ impl std::fmt::Display for HintingMode {
     }
 }
 
-/// Eje de aplicación del hinting.
+/// Axis to which hinting is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HintAxis {
     Horizontal,
     Vertical,
 }
 
-/// Configuración del autoajuste geométrico.
+/// Geometric auto-hinting configuration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HintingConfig {
     pub mode: HintingMode,
 
-    /// Tamaño físico máximo para aplicar hinting.
+    /// Maximum physical size at which to apply hinting.
     pub max_size: f32,
 
-    /// Intensidad del ajuste entre 0.0 y 1.0.
+    /// Adjustment intensity between 0.0 and 1.0.
     pub strength: f32,
 
-    /// Distancia máxima permitida para ajustar
-    /// un punto a una zona de alineación.
+    /// Maximum distance allowed when adjusting
+    /// a point to an alignment zone.
     pub alignment_threshold: f32,
 }
 
@@ -113,9 +113,9 @@ impl HintingConfig {
     }
 }
 
-/// Zona geométrica de alineación tipográfica.
+/// Typographic geometric alignment zone.
 ///
-/// Las coordenadas se expresan en píxeles físicos.
+/// Coordinates are expressed in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AlignmentZone {
     pub position: f32,
@@ -131,7 +131,7 @@ impl AlignmentZone {
         Some(Self { position, target })
     }
 
-    /// Crea una zona ajustada al píxel más cercano.
+    /// Creates a zone snapped to the nearest pixel.
     pub fn snapped(position: f32) -> Option<Self> {
         Self::new(position, position.round())
     }
@@ -141,7 +141,7 @@ impl AlignmentZone {
     }
 }
 
-/// Métricas tipográficas físicas.
+/// Physical typographic metrics.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HintMetrics {
     pub ascender: f32,
@@ -165,13 +165,13 @@ impl HintMetrics {
     }
 }
 
-/// Motor de autoajuste geométrico de Kairux.
+/// Kairux geometric auto-hinting engine.
 ///
-/// No ejecuta bytecode TrueType.
+/// It does not execute TrueType bytecode.
 pub struct Hinting;
 
 impl Hinting {
-    /// Ajusta una coordenada al píxel entero más cercano.
+    /// Snaps a coordinate to the nearest whole pixel.
     pub fn snap(value: f32) -> f32 {
         if !value.is_finite() {
             return value;
@@ -180,8 +180,8 @@ impl Hinting {
         value.round()
     }
 
-    /// Ajusta una coordenada a una cuadrícula
-    /// de medio píxel.
+    /// Snaps a coordinate to a half-pixel
+    /// grid.
     pub fn snap_half(value: f32) -> f32 {
         if !value.is_finite() {
             return value;
@@ -190,7 +190,7 @@ impl Hinting {
         (value * 2.0).round() * 0.5
     }
 
-    /// Determina si un eje admite ajustes.
+    /// Determines whether an axis admits adjustments.
     pub fn supports_axis(mode: HintingMode, axis: HintAxis) -> bool {
         match mode {
             HintingMode::None => false,
@@ -201,9 +201,9 @@ impl Hinting {
         }
     }
 
-    /// Intensidad progresiva según el tamaño físico.
+    /// Progressive intensity based on physical size.
     ///
-    /// Reduce el efecto en tamaños grandes.
+    /// Reduces the effect at large sizes.
     pub fn effective_strength(size: f32, config: &HintingConfig) -> f32 {
         if !config.is_enabled(size) {
             return 0.0;
@@ -227,8 +227,8 @@ impl Hinting {
         config.strength * mode_strength * size_factor
     }
 
-    /// Ajusta una coordenada cercana a una zona
-    /// de alineación conocida.
+    /// Adjusts a coordinate close to a known
+    /// alignment zone.
     pub fn align_coordinate(
         value: f32,
         axis: HintAxis,
@@ -270,10 +270,10 @@ impl Hinting {
         value + zone.displacement() * strength
     }
 
-    /// Genera zonas de alineación vertical.
+    /// Generates vertical alignment zones.
     ///
-    /// El sistema de coordenadas TrueType utiliza Y
-    /// positiva hacia arriba.
+    /// The TrueType coordinate system uses positive Y
+    /// upward.
     pub fn vertical_zones(
         ascender: f32,
         descender: f32,
@@ -304,8 +304,8 @@ impl Hinting {
         zones
     }
 
-    /// Ajusta métricas verticales conservando
-    /// el avance horizontal original.
+    /// Adjusts vertical metrics while preserving
+    /// the original horizontal advance.
     pub fn metrics(metrics: HintMetrics, size: f32, config: &HintingConfig) -> HintMetrics {
         if !metrics.is_valid() || !config.is_enabled(size) {
             return metrics;
@@ -324,15 +324,15 @@ impl Hinting {
             descender,
             line_gap: metrics.line_gap,
 
-            // Mantener la precisión del layout y kerning.
+            // Preserve layout and kerning precision.
             advance_x: metrics.advance_x,
         }
     }
 
-    /// Ajusta el grosor de un trazo identificado.
+    /// Adjusts the thickness of an identified stem.
     ///
-    /// El llamador debe determinar previamente
-    /// que el segmento corresponde a un trazo real.
+    /// The caller must determine in advance
+    /// that the segment corresponds to a real stem.
     pub fn stem_width(width: f32, size: f32, config: &HintingConfig) -> f32 {
         if !width.is_finite() || width <= 0.0 || !config.is_enabled(size) {
             return width;

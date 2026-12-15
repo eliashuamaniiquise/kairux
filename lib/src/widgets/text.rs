@@ -4,8 +4,8 @@ use crate::{
     View,
 };
 
-/// Texto proporcional. Empieza con Roboto y el estilo de cuerpo
-/// predeterminado del motor tipográfico (14 px, regular).
+/// Proportional text. Starts with Roboto and the default
+/// body style of the typographic engine (14 px, regular).
 pub struct Text {
     value: String,
     style: TextStyle,
@@ -47,7 +47,7 @@ impl Text {
         self
     }
 
-    /// Tamaño en píxeles lógicos (independiente de la densidad física).
+    /// Size in logical pixels (independent of physical density).
     pub fn size(mut self, size: f32) -> Self {
         self.style.size = size;
         self
@@ -73,21 +73,21 @@ impl Text {
         self
     }
 
-    /// Multiplicador de interlineado sobre el tamaño.
+    /// Line-height multiplier over the size.
     pub fn line_height(mut self, height: f32) -> Self {
         self.style = self.style.line_height(height);
         self
     }
 
-    /// Ajuste de línea al ancho disponible (`Word`/`Character`);
-    /// sin llamar, `None` (comportamiento histórico: una línea).
+    /// Line wrapping to the available width (`Word`/`Character`);
+    /// if not called, `None` (historical behavior: one line).
     pub fn wrap(mut self, wrap: TextWrap) -> Self {
         self.wrap = wrap;
         self
     }
 
-    /// Alineación de cada línea dentro del ancho asignado
-    /// (solo observable con wrapping o ancho asignado mayor).
+    /// Alignment of each line within the assigned width
+    /// (only observable with wrapping or a wider assigned width).
     pub fn align(mut self, align: TextAlign) -> Self {
         self.align = align;
         self
@@ -125,7 +125,7 @@ impl From<Text> for View {
 
 impl Widget for Text {
     fn build(self) -> View {
-        // `Text::build` inherente vía cualificación explícita.
+        // Inherent `Text::build` via explicit qualification.
         Text::build(self)
     }
 }

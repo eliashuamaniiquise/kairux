@@ -1,7 +1,7 @@
-/// Cantidad de posiciones fraccionarias por píxel.
+/// Number of fractional positions per pixel.
 pub const SUBPIXEL_STEPS: u8 = 4;
 
-/// Fase subpíxel cuantizada.
+/// Quantized subpixel phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SubpixelOffset {
     x: u8,
@@ -40,8 +40,8 @@ impl SubpixelOffset {
     }
 }
 
-/// Posición física dividida en una parte entera
-/// y un desplazamiento subpíxel.
+/// Physical position split into an integer part
+/// and a subpixel offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubpixelPosition {
     pub x: i32,
@@ -62,7 +62,7 @@ impl SubpixelPosition {
         })
     }
 
-    /// Cuantiza una coordenada al subpíxel más cercano.
+    /// Quantizes a coordinate to the nearest subpixel.
     fn split(value: f32) -> Option<(i32, u8)> {
         if !value.is_finite() {
             return None;
@@ -83,17 +83,17 @@ impl SubpixelPosition {
         Some((integer as i32, fraction))
     }
 
-    /// Reconstruye la coordenada horizontal cuantizada.
+    /// Reconstructs the quantized horizontal coordinate.
     pub fn physical_x(self) -> f64 {
         f64::from(self.x) + f64::from(self.offset.x())
     }
 
-    /// Reconstruye la coordenada vertical cuantizada.
+    /// Reconstructs the quantized vertical coordinate.
     pub fn physical_y(self) -> f64 {
         f64::from(self.y) + f64::from(self.offset.y())
     }
 
-    /// Convierte coordenadas lógicas en físicas.
+    /// Converts logical coordinates to physical coordinates.
     pub fn from_logical(x: f32, y: f32, density: f32) -> Option<Self> {
         if !density.is_finite() || density <= 0.0 {
             return None;

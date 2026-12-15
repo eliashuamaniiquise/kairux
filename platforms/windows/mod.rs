@@ -132,7 +132,7 @@ unsafe extern "system" fn window_proc(
                 let hdc = BeginPaint(hwnd, &mut paint);
                 if !hdc.is_null() {
                     let bitmap = GetPropW(hwnd, BITMAP_PROPERTY.as_ptr()).cast::<Bitmap>();
-                    // run conserva el bitmap hasta que la ventana elimina la propiedad.
+                    // run keeps the bitmap until the window removes the property.
                     if let Some(bitmap) = bitmap.as_ref() {
                         bitmap.paint(hdc);
                     }
@@ -199,7 +199,7 @@ fn scaled_extent(extent: usize, scale: usize) -> io::Result<i32> {
 }
 
 fn pointer_position(position: LParam, scale: usize) -> (usize, usize) {
-    // Win32 empaqueta X e Y como enteros de 16 bits con signo.
+    // Win32 packs X and Y as signed 16-bit integers.
     let coordinate =
         |signed: i16| usize::try_from(signed).map_or(usize::MAX, |value| value / scale);
     (

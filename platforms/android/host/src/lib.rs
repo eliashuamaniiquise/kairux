@@ -1,19 +1,19 @@
-//! Host gráfico Android de Kairux.
+//! Kairux Android graphics host.
 //!
-//! `NativeActivity` carga esta biblioteca y llama a
-//! `ANativeActivity_onCreate`, que instala un
-//! `HostState<GalleryApp>` con la **Kairux Widget Gallery**
-//! compartida (la misma aplicación que corre en Linux con el crate
-//! `widget-gallery` del repo hermano `kairux-ejemplos`). La ventana,
-//! la entrada táctica, el ciclo de vida y el scheduler viven en
-//! los módulos `activity`/`window`/`input`; este
-//! archivo solo aporta el punto de entrada. Otras aplicaciones
-//! pueden reutilizar la instalación creando su `HostState` con
-//! su propio `Application` vía `activity::install`.
+//! `NativeActivity` loads this library and calls
+//! `ANativeActivity_onCreate`, which installs a
+//! `HostState<GalleryApp>` with the shared **Kairux Widget Gallery**
+//! (the same application that runs on Linux with the
+//! `widget-gallery` crate from the sibling `kairux-ejemplos` repo). The window,
+//! touch input, lifecycle, and scheduler live in
+//! the `activity`/`window`/`input` modules; this
+//! file only provides the entry point. Other applications
+//! can reuse the installation by creating their `HostState` with
+//! their own `Application` via `activity::install`.
 
-// En escritorio el host no tiene punto de entrada: activity y
-// callbacks quedan sin usar y se permiten aquí en vez de
-// duplicar cfg por función. En Android no hay allow.
+// On desktop the host has no entry point: activity and
+// callbacks are unused and are allowed here instead of
+// duplicating cfg per function. On Android there is no allow.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 mod activity;
@@ -29,7 +29,7 @@ use std::ffi::c_void;
 #[cfg(target_os = "android")]
 use std::panic::AssertUnwindSafe;
 
-/// Entrada que busca `NativeActivity` en esta biblioteca.
+/// Entry point looked up by `NativeActivity` in this library.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "C" fn ANativeActivity_onCreate(
@@ -94,7 +94,7 @@ mod tests {
             Some(0)
         );
 
-        // Volver libera los estados de la pantalla (GC documentada).
+        // Going back releases the screen's states (documented GC).
         click_button(&mut runtime, NAV_BACK_ID);
         assert_eq!(runtime.application().screen(), GalleryScreen::Overview);
         assert_eq!(runtime.local_state_len(), 0);

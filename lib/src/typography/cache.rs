@@ -4,16 +4,16 @@ use super::{
     Glyph, GlyphId, HintingConfig, HintingMode, RasterConfig, RasterQuality, SubpixelOffset,
 };
 
-/// Identificador único de una fuente registrada.
+/// Unique identifier of a registered font.
 ///
-/// Debe ser asignado por FontManager.
+/// Must be assigned by the FontManager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FontId(pub u64);
 
-/// Identifica una configuración de hinting.
+/// Identifies a hinting configuration.
 ///
-/// Los valores f32 se almacenan como bits para
-/// permitir comparaciones exactas y operaciones Hash.
+/// f32 values are stored as bits to
+/// allow exact comparisons and Hash operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HintingKey {
     mode: HintingMode,
@@ -35,7 +35,7 @@ impl HintingKey {
             return None;
         }
 
-        // Normalizar configuraciones sin efecto.
+        // Normalize configurations with no effect.
         if !config.is_enabled(size) || size >= config.max_size {
             return Some(Self::NONE);
         }
@@ -48,7 +48,7 @@ impl HintingKey {
         })
     }
 
-    /// Normaliza -0.0 y 0.0.
+    /// Normalizes -0.0 and 0.0.
     fn float_bits(value: f32) -> u32 {
         if value == 0.0 { 0 } else { value.to_bits() }
     }
@@ -61,7 +61,7 @@ impl HintingKey {
         self.mode == HintingMode::None
     }
 
-    /// Reconstruye la configuración original.
+    /// Reconstructs the original configuration.
     pub fn config(&self) -> HintingConfig {
         if self.is_disabled() {
             return HintingConfig::new(HintingMode::None);
@@ -85,7 +85,7 @@ impl Default for HintingKey {
     }
 }
 
-/// Identifica un glifo rasterizado dentro del caché.
+/// Identifies a rasterized glyph within the cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlyphKey {
     pub font_id: FontId,
@@ -99,10 +99,10 @@ pub struct GlyphKey {
 }
 
 impl GlyphKey {
-    /// Crea una clave compatible con la API anterior.
+    /// Creates a key compatible with the previous API.
     ///
-    /// Utiliza calidad High, fase cero y hinting
-    /// desactivado.
+    /// Uses High quality, zero phase and hinting
+    /// disabled.
     pub fn new(font_id: FontId, glyph_id: GlyphId, size: f32) -> Option<Self> {
         Self::with_config(
             font_id,
@@ -114,7 +114,7 @@ impl GlyphKey {
         )
     }
 
-    /// Crea una clave con configuración completa.
+    /// Creates a key with full configuration.
     pub fn with_config(
         font_id: FontId,
         glyph_id: GlyphId,
@@ -184,7 +184,7 @@ struct CacheEntry {
 
 const EMPTY_SLOT: u32 = u32::MAX;
 
-/// Estadísticas del caché tipográfico.
+/// Typographic cache statistics.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CacheStats {
     pub hits: u64,
@@ -217,7 +217,7 @@ impl CacheStats {
         self.misses as f64 / total as f64
     }
 
-    /// Proporción del presupuesto de memoria utilizado.
+    /// Proportion of the memory budget used.
     pub fn memory_usage(&self) -> f64 {
         if self.max_bytes == 0 {
             return 0.0;
@@ -320,7 +320,7 @@ impl GlyphCache {
         bytes
     }
 
-    /// Busca un glifo y actualiza su último acceso.
+    /// Finds a glyph and updates its last access.
     pub fn get(&mut self, key: &GlyphKey) -> Option<Glyph> {
         match self.map.get(key) {
             Some(&idx) => {
@@ -367,8 +367,8 @@ impl GlyphCache {
         self.misses = self.misses.saturating_add(1);
     }
 
-    /// Consulta un glifo sin modificar la política
-    /// LRU ni las estadísticas.
+    /// Looks up a glyph without modifying the LRU
+    /// policy or the statistics.
     pub fn peek(&self, key: &GlyphKey) -> Option<&Glyph> {
         self.map
             .get(key)
@@ -376,7 +376,7 @@ impl GlyphCache {
             .map(|entry| &entry.glyph)
     }
 
-    /// Inserta un glifo rasterizado en el caché.
+    /// Inserts a rasterized glyph into the cache.
     pub fn insert(&mut self, key: GlyphKey, glyph: Glyph) -> bool {
         self.insert_ref(key, glyph).is_ok()
     }
@@ -436,7 +436,7 @@ impl GlyphCache {
             .glyph)
     }
 
-    /// Elimina el glifo utilizado menos recientemente.
+    /// Removes the least recently used glyph.
     fn evict_oldest(&mut self) -> bool {
         if self.tail == EMPTY_SLOT {
             return false;
@@ -457,8 +457,8 @@ impl GlyphCache {
         }
     }
 
-    /// Elimina todos los glifos de una fuente,
-    /// incluyendo sus variantes de rasterización.
+    /// Removes all glyphs of a font,
+    /// including their rasterization variants.
     pub fn remove_font(&mut self, font_id: FontId) {
         let keys: Vec<GlyphKey> = self
             .map
@@ -473,7 +473,7 @@ impl GlyphCache {
         }
     }
 
-    /// Elimina todas las variantes de un glifo.
+    /// Removes all variants of a glyph.
     pub fn remove_glyph(&mut self, font_id: FontId, glyph_id: GlyphId) {
         let keys: Vec<GlyphKey> = self
             .map
@@ -488,7 +488,7 @@ impl GlyphCache {
         }
     }
 
-    /// Elimina las entradas de un nivel de calidad.
+    /// Removes the entries of a quality level.
     pub fn remove_quality(&mut self, quality: RasterQuality) {
         let keys: Vec<GlyphKey> = self
             .map
@@ -503,7 +503,7 @@ impl GlyphCache {
         }
     }
 
-    /// Cuenta las variantes almacenadas de un glifo.
+    /// Counts the stored variants of a glyph.
     pub fn variant_count(&self, font_id: FontId, glyph_id: GlyphId) -> usize {
         self.map
             .keys()
@@ -524,7 +524,7 @@ impl GlyphCache {
         self.used_bytes = 0;
     }
 
-    /// Libera capacidad no utilizada del HashMap.
+    /// Releases unused HashMap capacity.
     pub fn shrink_to_fit(&mut self) {
         self.map.shrink_to_fit();
         self.slots.shrink_to_fit();
@@ -582,7 +582,7 @@ impl GlyphCache {
 
 impl Default for GlyphCache {
     fn default() -> Self {
-        // Presupuesto predeterminado de 8 MiB.
+        // Default budget of 8 MiB.
         Self::new(8 * 1024 * 1024)
     }
 }
@@ -630,7 +630,7 @@ mod tests {
     }
 
     // -------------------------------------------------
-    // PRUEBAS ORIGINALES
+    // ORIGINAL TESTS
     // -------------------------------------------------
 
     #[test]
@@ -681,7 +681,7 @@ mod tests {
 
         assert!(cache.insert(second, create_glyph(2)));
 
-        // Actualizar el último acceso del primer glifo.
+        // Update the last access of the first glyph.
         cache.get(&first);
 
         assert!(cache.insert(third, create_glyph(3)));
@@ -703,7 +703,7 @@ mod tests {
     }
 
     // -------------------------------------------------
-    // CONFIGURACIÓN DE CLAVES
+    // KEY CONFIGURATION
     // -------------------------------------------------
 
     #[test]
@@ -849,7 +849,7 @@ mod tests {
     }
 
     // -------------------------------------------------
-    // VARIANTES DE RASTERIZACIÓN
+    // RASTERIZATION VARIANTS
     // -------------------------------------------------
 
     #[test]
@@ -966,7 +966,7 @@ mod tests {
     }
 
     // -------------------------------------------------
-    // MEMORIA Y ESTADÍSTICAS
+    // MEMORY AND STATISTICS
     // -------------------------------------------------
 
     #[test]

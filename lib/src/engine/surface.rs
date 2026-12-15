@@ -1,32 +1,32 @@
-//! Superficie gráfica: framebuffer RGB y operaciones de bajo
-//! nivel sobre píxeles.
+//! Graphics surface: RGB framebuffer and low-level pixel
+//! operations.
 //!
-//! No conoce `View`, `Content`, layout, widgets ni el
-//! `FontManager`. La mezcla gamma de máscaras tipográficas no
-//! vive aquí: la aplica Painter con el modo gamma recibido.
+//! It knows nothing about `View`, `Content`, layout, widgets or the
+//! `FontManager`. Gamma blending of typographic masks does not
+//! live here: Painter applies it with the received gamma mode.
 //!
-//! Coordenadas: las dimensiones lógicas son enteras (lo que
-//! mide y distribuye Layout); las físicas se almacenan
-//! exactas y normalmente son `round(lógica × densidad)`. Un
-//! resize por dimensiones físicas conserva esas físicas
-//! exactas aunque la división por la densidad no sea entera
-//! (p. ej. 1080 px a 2.75× ⇒ 393 lógicos), sin obligar a la
-//! ventana nativa a un tamaño artificial.
+//! Coordinates: logical dimensions are integers (what
+//! Layout measures and distributes); physical dimensions are stored
+//! exactly and are normally `round(logical × density)`. A
+//! resize by physical dimensions preserves those exact physical
+//! dimensions even though dividing by the density may not be integral
+//! (e.g. 1080 px at 2.75× ⇒ 393 logical), without forcing the
+//! native window to an artificial size.
 //!
-//! Política de redondeo: cada extremo/borde se transforma
-//! con `round(valor × densidad)` (mitades alejándose de
-//! cero). Transformar ambos extremos de rectángulos
-//! adyacentes garantiza bordes compartidos sin huecos ni
-//! solapamientos; a densidad 1 y 2 el resultado es exacto e
-//! idéntico al cálculo entero anterior.
+//! Rounding policy: each endpoint/edge is transformed
+//! with `round(value × density)` (halves away from
+//! zero). Transforming both endpoints of adjacent
+//! rectangles guarantees shared edges without gaps or
+//! overlaps; at densities 1 and 2 the result is exact and
+//! identical to the previous integer calculation.
 
 use std::io::{self, Write};
 
 use crate::Color;
 use crate::core::{ColorA, Premultiplied, Rect, Transform2D};
 
-/// Rectángulo de recorte en píxeles lógicos. Se escala a
-/// físicos únicamente en el momento de pintar.
+/// Clipping rectangle in logical pixels. It is scaled to
+/// physical pixels only at painting time.
 #[derive(Clone, Copy)]
 pub(crate) struct Clip {
     pub(crate) left: usize,
@@ -36,8 +36,8 @@ pub(crate) struct Clip {
 }
 
 impl Clip {
-    /// Escala todos los bordes a píxeles físicos redondeando
-    /// cada extremo por separado.
+    /// Scales all edges to physical pixels, rounding
+    /// each endpoint separately.
     pub(super) fn scaled_f32(self, density: f32) -> Self {
         Self {
             left: scaled_size(self.left, density),
@@ -47,10 +47,10 @@ impl Clip {
         }
     }
 
-    /// Limita el clip a un tamaño físico. Necesario tras escalar
-    /// clips lógicos en superficies cuyas dimensiones físicas
-    /// no son divisibles por la densidad (p. ej. 873 lógicos ×
-    /// 2.75 redondea a 2401 > 2400 físicos exactos).
+    /// Clamps the clip to a physical size. Necessary after scaling
+    /// logical clips on surfaces whose physical dimensions
+    /// are not divisible by the density (e.g. 873 logical ×
+    /// 2.75 rounds to 2401 > 2400 exact physical).
     pub(super) fn clamped(self, width: usize, height: usize) -> Self {
         Self {
             left: self.left.min(width),
@@ -145,14 +145,14 @@ impl EffectiveClip {
     }
 }
 
-/// Densidad máxima admitida (8×): cubre con margen cualquier
-/// pantalla real (0.75×–4× en la práctica) y mantiene el
-/// cálculo de dimensiones en rangos donde `f64` es exacto
-/// para enteros de píxeles. El conteo total de píxeles se
-/// valida además con `checked_mul` antes de reservar.
+/// Maximum supported density (8×): covers any real screen
+/// with margin (0.75×–4× in practice) and keeps dimension
+/// calculations in ranges where `f64` is exact for
+/// integer pixels. The total pixel count is also
+/// validated with `checked_mul` before allocating.
 pub(super) const MAX_DENSITY: f32 = 8.0;
 
-/// Valida una densidad fraccionaria sin modificar nada.
+/// Validates a fractional density without modifying anything.
 pub(super) fn validate_density(density: f32) -> io::Result<()> {
     if density.is_finite() && density > 0.0 && density <= MAX_DENSITY {
         Ok(())
@@ -164,7 +164,7 @@ pub(super) fn validate_density(density: f32) -> io::Result<()> {
     }
 }
 
-/// `round(logical × density)` con comprobación de rango.
+/// `round(logical × density)` with a range check.
 pub(super) fn physical_dimension(logical: usize, density: f32) -> Option<usize> {
     let scaled = (logical as f64 * f64::from(density)).round();
     if scaled.is_finite() && (0.0..18446744073709551616.0).contains(&scaled) {
@@ -174,7 +174,7 @@ pub(super) fn physical_dimension(logical: usize, density: f32) -> Option<usize> 
     }
 }
 
-/// `round(physical / density)` con comprobación de rango.
+/// `round(physical / density)` with a range check.
 pub(super) fn logical_dimension(physical: usize, density: f32) -> Option<usize> {
     let scaled = (physical as f64 / f64::from(density)).round();
     if scaled.is_finite() && (0.0..18446744073709551616.0).contains(&scaled) {
@@ -184,20 +184,20 @@ pub(super) fn logical_dimension(physical: usize, density: f32) -> Option<usize> 
     }
 }
 
-/// Tamaño escalado saturando a `usize::MAX` si desborda
-/// (semántica de saturación de los cálculos antiguos).
+/// Scaled size saturating to `usize::MAX` on overflow
+/// (saturation semantics of the previous calculations).
 pub(super) fn scaled_size(value: usize, density: f32) -> usize {
     physical_dimension(value, density).unwrap_or(usize::MAX)
 }
 
-/// Coordenada con signo escalada y redondeada.
+/// Scaled and rounded signed coordinate.
 pub(super) fn scaled_coord(value: i128, density: f32) -> i128 {
     (value as f64 * f64::from(density)).round() as i128
 }
 
-/// Búfer RGB de 8 bits por canal, en orden de filas, con
-/// dimensiones lógicas enteras, dimensiones físicas exactas
-/// y densidad fraccionaria.
+/// 8-bit-per-channel RGB buffer, in row order, with
+/// integer logical dimensions, exact physical dimensions
+/// and fractional density.
 pub(super) struct Surface {
     logical_width: usize,
     logical_height: usize,
@@ -241,9 +241,9 @@ impl Surface {
         io::Error::new(io::ErrorKind::InvalidInput, "superficie demasiado grande")
     }
 
-    /// Ajusta las dimensiones lógicas con densidad fraccionaria
-    /// (validada y con el conteo físico comprobado antes de
-    /// modificar la superficie actual).
+    /// Sets the logical dimensions with a fractional density
+    /// (validated, with the physical count checked before
+    /// modifying the current surface).
     #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
     pub(super) fn resize_with_density(
         &mut self,
@@ -257,10 +257,10 @@ impl Surface {
         self.resize_checked(width, height, physical_width, physical_height, density)
     }
 
-    /// Ajusta por dimensiones físicas exactas (p. ej. una
-    /// ventana nativa de 1080×2400 a 2.75×): las lógicas se
-    /// derivan redondeando `physical / density` y pueden no
-    /// reconstruir exactamente las físicas al realimentarlas.
+    /// Sets by exact physical dimensions (e.g. a native
+    /// window of 1080×2400 at 2.75×): the logical dimensions are
+    /// derived by rounding `physical / density` and may not
+    /// exactly reconstruct the physical dimensions when fed back.
     #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
     pub(super) fn resize_physical_with_density(
         &mut self,
@@ -282,7 +282,7 @@ impl Surface {
         physical_height: usize,
         density: f32,
     ) -> io::Result<()> {
-        // Validación de vacío sobre ambas geometrías antes de tocar nada.
+        // Empty-size validation over both geometries before touching anything.
         Self::pixel_count(width, height)?;
         let count = Self::pixel_count(physical_width, physical_height)?;
         if (width, height, physical_width, physical_height, density)
@@ -309,7 +309,7 @@ impl Surface {
         Ok(())
     }
 
-    /// Dimensiones lógicas.
+    /// Logical dimensions.
     pub(super) fn dimensions(&self) -> (usize, usize) {
         (self.logical_width, self.logical_height)
     }
@@ -318,7 +318,7 @@ impl Surface {
         self.density
     }
 
-    /// Dimensiones físicas exactas del búfer devuelto por `pixels`.
+    /// Exact physical dimensions of the buffer returned by `pixels`.
     pub(super) fn pixel_dimensions(&self) -> (usize, usize) {
         (self.physical_width, self.physical_height)
     }
@@ -348,15 +348,15 @@ impl Surface {
         }
     }
 
-    /// Mezcla un color sobre un píxel con cobertura sRGB directa.
+    /// Blends a color onto a pixel with direct sRGB coverage.
     pub(super) fn blend(&mut self, x: usize, y: usize, color: Color, coverage: u8) {
         let width = self.pixel_dimensions().0;
         let target = &mut self.pixels[y * width + x];
         *target = target.mix(color, coverage);
     }
 
-    /// Acceso de bajo nivel a un píxel físico; el llamador
-    /// garantiza que está dentro del búfer (vía `Clip`).
+    /// Low-level access to a physical pixel; the caller
+    /// guarantees it is inside the buffer (via `Clip`).
     pub(super) fn pixel_mut(&mut self, x: usize, y: usize) -> &mut Color {
         let width = self.pixel_dimensions().0;
         &mut self.pixels[y * width + x]
@@ -371,7 +371,7 @@ impl Surface {
         output.flush()
     }
 
-    /// Presenta dos filas de píxeles por línea en una terminal ANSI truecolor.
+    /// Presents two rows of pixels per line in an ANSI truecolor terminal.
     pub(super) fn write_terminal(&self, mut output: impl Write) -> io::Result<()> {
         let (width, height) = self.pixel_dimensions();
         for y in (0..height).step_by(2) {
@@ -701,7 +701,7 @@ mod tests {
         assert!(surface.resize_with_density(0, 4, 1.0).is_err());
         assert!(surface.resize_with_density(usize::MAX, 2, 1.0).is_err());
         assert!(surface.resize_physical_with_density(0, 8, 1.0).is_err());
-        // Nada cambió: dimensiones, densidad y contenido intactos.
+        // Nothing changed: dimensions, density and contents intact.
         assert_eq!(surface.dimensions(), (4, 4));
         assert_eq!(surface.pixel_dimensions(), (4, 4));
         assert_eq!(surface.density(), 1.0);
@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn fractional_densities_round_physical_dimensions() {
-        // (density, physical de 10×6 redondeando cada eje)
+        // (density, physical size of 10×6 rounding each axis)
         let cases = [
             (0.75, (8, 5)),
             (1.0, (10, 6)),
@@ -734,7 +734,7 @@ mod tests {
 
     #[test]
     fn resize_by_physical_dimensions_preserves_them_exactly() {
-        // Panel físico 1080×2400 a 2.75×: lógicos derivados.
+        // 1080×2400 physical panel at 2.75×: derived logical sizes.
         let mut surface = Surface::new(10, 6, Color(0, 0, 0)).unwrap();
         surface
             .resize_physical_with_density(1080, 2400, 2.75)
@@ -797,8 +797,8 @@ mod tests {
 
     #[test]
     fn density_change_with_same_physical_size_is_detected_by_state() {
-        // 4×4 lógicos a 1.0 → 1.1: físicos round igual (4), la
-        // densidad almacenada sí cambia (lo usa el tipográfico).
+        // 4×4 logical at 1.0 → 1.1: physical size rounds to the same value (4), the
+        // stored density does change (used by the typographic manager).
         let mut surface = Surface::new(4, 4, Color(0, 0, 0)).unwrap();
         surface.resize_with_density(4, 4, 1.1).unwrap();
         assert_eq!(surface.density(), 1.1);

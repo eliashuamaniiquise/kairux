@@ -12,10 +12,10 @@ const TRACK_OFF: Color = Color(200, 200, 205);
 const DISABLED: Color = Color(170, 170, 175);
 const INK: Color = Color(40, 40, 40);
 
-/// Interruptor booleano con estado local. La pista es una
-/// píldora y el thumb un círculo alineado a izquierda
-/// (apagado) o derecha (encendido) según el valor real; sin
-/// animación de desplazamiento (sin ticks permanentes).
+/// Boolean switch with local state. The track is a pill
+/// and the thumb a circle aligned left (off) or right (on)
+/// according to the actual value; no travel animation (no
+/// permanent ticks).
 pub struct Switch {
     key: WidgetKey,
     button_id: ButtonId,

@@ -1,11 +1,11 @@
-//! Pintado de primitivas y de texto sobre una `Surface`.
+//! Painting of primitives and text onto a `Surface`.
 //!
-//! Painter no conoce vistas ni widgets y no administra estado
-//! de interacción. Recibe la superficie y el `FontManager`
-//! persistente de `Frame` por referencia: no crea instancias
-//! nuevas ni altera la caché, la calidad, el kerning, el
-//! hinting, la gamma ni la fase subpíxel, que siguen viviendo
-//! en Typography.
+//! Painter knows nothing about views or widgets and does not manage
+//! interaction state. It receives the surface and `Frame`'s persistent
+//! `FontManager` by reference: it creates no new instances
+//! and does not alter the cache, quality, kerning,
+//! hinting, gamma or subpixel phase, which continue to live
+//! in Typography.
 
 use crate::typography::{FontManager, FontManagerError, Gamma, LayoutConfig, TextWrap};
 use crate::{Color, FontFamily, TextStyle};
@@ -33,11 +33,11 @@ pub(super) fn physical_transform(t: Transform2D, density: f32) -> Option<Transfo
     )
 }
 
-/// Primitivas de pintado sin estado propio.
+/// Stateless painting primitives.
 pub(super) struct Painter;
 
-/// Solicitud de pintado de un texto; agrupa los parámetros que
-/// viajan juntos desde `Content::Typography` hasta el motor.
+/// Text painting request; groups the parameters that
+/// travel together from `Content::Typography` to the engine.
 pub(super) struct TypographyPaint<'a> {
     pub(super) x: i128,
     pub(super) y: i128,
@@ -48,8 +48,8 @@ pub(super) struct TypographyPaint<'a> {
     pub(super) clip: Clip,
     pub(super) wrap: crate::typography::TextWrap,
     pub(super) align: crate::typography::TextAlign,
-    /// Ancho lógico interior asignado (para wrapping coherente
-    /// con la medición).
+    /// Assigned inner logical width (for wrapping consistent
+    /// with measurement).
     pub(super) max_width: Option<f32>,
     /// Layout→device render transform (identity = axis-aligned
     /// fast path, unchanged).
@@ -336,7 +336,7 @@ impl Painter {
         for row in shadow.top..shadow.bottom {
             let local_y = (row as i128 - y) as f64 + 0.5;
             let dy = (local_y - half_height - offset as f64).abs() - half_height + radius;
-            // El tramo central queda detrás del fondo opaco de la tarjeta.
+            // The central span remains behind the card's opaque background.
             let (left_end, right_start) = if (0.0..height as f64).contains(&local_y) {
                 (left_edge, right_edge)
             } else {
@@ -380,7 +380,7 @@ impl Painter {
         let width = scaled_size(width, density);
         let height = scaled_size(height, density);
         let radius = scaled_size(radius, density).min(width / 2).min(height / 2);
-        // El clip y la geometría pueden redondearse a píxeles distintos.
+        // The clip and the geometry may round to different pixels.
         let Some(clip) = clip.intersect(x, y, width, height) else {
             return;
         };
@@ -446,10 +446,10 @@ impl Painter {
             transform,
             rotated_clips,
         } = paint;
-        // El clip lógico pasa una sola vez a píxeles físicos y el
-        // layout recibe la densidad una sola vez: el tamaño del
-        // estilo es lógico y `LayoutConfig::density` produce el
-        // tamaño físico, los avances y la fase subpíxel.
+        // The logical clip is converted to physical pixels only once and
+        // layout receives the density only once: the style
+        // size is logical and `LayoutConfig::density` produces the
+        // physical size, advances and subpixel phase.
         let density = surface.density();
         let clip = clip
             .scaled_f32(density)
@@ -470,9 +470,9 @@ impl Painter {
 
         for line in &managed.layout.lines {
             for positioned in &line.glyphs {
-                // La fase ya viene horneada en la máscara: se
-                // dibuja en la posición entera cuantizada, sin
-                // volver a sumar el desplazamiento subpíxel.
+                // The phase is already baked into the mask: it is
+                // drawn at the quantized integer position, without
+                // adding the subpixel offset again.
                 let glyph = fonts.glyph_ref_at(
                     positioned.font_id,
                     positioned.id,

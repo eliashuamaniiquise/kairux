@@ -51,7 +51,7 @@ impl<A: Application> Runtime<A> {
         self.frame.pressed_button()
     }
 
-    /// Desplaza el contenedor bajo el puntero. Un delta positivo baja.
+    /// Scrolls the container under the pointer. A positive delta moves down.
     pub fn scroll_vertical(&mut self, x: usize, y: usize, delta: isize) -> bool {
         if !self.is_active() {
             return false;
@@ -75,7 +75,7 @@ impl<A: Application> Runtime<A> {
         Ok(())
     }
 
-    /// Densidad entera heredada (1× o 2×).
+    /// Legacy integer density (1× or 2×).
     pub fn resize_with_density(
         &mut self,
         width: usize,
@@ -93,7 +93,7 @@ impl<A: Application> Runtime<A> {
         Ok(())
     }
 
-    /// Densidad fraccionaria (`0 < density ≤ 8`, finita).
+    /// Fractional density (`0 < density ≤ 8`, finite).
     pub fn resize_with_density_f32(
         &mut self,
         width: usize,
@@ -111,8 +111,8 @@ impl<A: Application> Runtime<A> {
         Ok(())
     }
 
-    /// Dimensiones físicas exactas + densidad fraccionaria
-    /// (p. ej. 1080×2400 a 2.75× sin obligar lógicas enteras).
+    /// Exact physical dimensions + fractional density
+    /// (e.g. 1080×2400 at 2.75× without requiring integer logical sizes).
     pub fn resize_physical_with_density(
         &mut self,
         physical_width: usize,

@@ -1,13 +1,13 @@
-//! Núcleo arquitectónico de Kairux: tipos fundamentales sin
-//! dependencia de `Frame`, de las plataformas nativas ni de
-//! widgets concretos.
+//! Architectural core of Kairux: fundamental types with no
+//! dependency on `Frame`, native platforms, or concrete
+//! widgets.
 //!
-//! La dirección de dependencias es:
-//! `core → typography` (solo para `TextStyle`/`FontFamily` en la
-//! representación declarativa de vistas), y el resto de capas
-//! (`frame`, `widgets`, `material`, `app`, plataformas) dependen
-//! del núcleo a través de la fachada pública de `lib.rs`.
-//! Typography no depende del núcleo: es una hoja sobre `std`.
+//! The dependency direction is:
+//! `core → typography` (only for `TextStyle`/`FontFamily` in the
+//! declarative view representation), and the remaining layers
+//! (`frame`, `widgets`, `material`, `app`, platforms) depend
+//! on the core through the public facade of `lib.rs`.
+//! Typography does not depend on the core: it is a leaf over `std`.
 
 mod color;
 mod effects;

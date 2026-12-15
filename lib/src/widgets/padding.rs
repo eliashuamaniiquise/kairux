@@ -2,9 +2,9 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{BuildContext, CtxWidget, Widget};
 use crate::View;
 
-/// Rellena su hijo con un inset uniforme en píxeles lógicos.
-/// Equivale a `child.build().padding(pixels)` más modificadores
-/// (un `.padding()` de modificador, si se usa, gana por último).
+/// Pads its child with a uniform inset in logical pixels.
+/// Equivalent to `child.build().padding(pixels)` plus
+/// modifiers (a modifier `.padding()`, if used, wins last).
 pub struct Padding {
     pixels: usize,
     child: Option<View>,
@@ -20,7 +20,7 @@ impl Padding {
         }
     }
 
-    /// Fija el hijo; un segundo `child` lo sustituye.
+    /// Sets the child; a second `child` replaces it.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.child = Some(child.build());
         self

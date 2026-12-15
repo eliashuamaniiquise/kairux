@@ -1,22 +1,22 @@
 use std::sync::Arc;
 
-/// Identifica una familia tipográfica.
+/// Identifies a typographic family.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum FontFamily {
     #[default]
     Roboto,
 
-    /// Familia personalizada registrada por el desarrollador.
+    /// Custom family registered by the developer.
     Custom(Arc<str>),
 }
 
 impl FontFamily {
-    /// Crea una referencia a una familia personalizada.
+    /// Creates a reference to a custom family.
     pub fn custom(name: impl Into<Arc<str>>) -> Self {
         Self::Custom(name.into())
     }
 
-    /// Obtiene el nombre de la familia tipográfica.
+    /// Returns the name of the typographic family.
     pub fn name(&self) -> &str {
         match self {
             Self::Roboto => "Roboto",

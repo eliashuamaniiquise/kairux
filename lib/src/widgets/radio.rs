@@ -7,7 +7,7 @@ const PRIMARY: Color = Color(30, 100, 220);
 const OUTLINE: Color = Color(120, 120, 120);
 const DISABLED: Color = Color(160, 160, 165);
 
-/// Estado de un `RadioGroup`: a lo sumo una opción seleccionada.
+/// State of a `RadioGroup`: at most one selected option.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RadioState {
     selected: Option<String>,
@@ -25,15 +25,15 @@ struct RadioOption {
     enabled: bool,
 }
 
-/// Grupo de selección mutuamente excluyente. La selección es
-/// un único `Option<String>` en el estado del grupo (nunca
-/// varios booleanos): por construcción no puede haber dos
-/// opciones seleccionadas. Los `ButtonId` de las opciones se
-/// asignan secuencialmente desde `first_button_id` (el llamador
-/// reserva ese rango, como con cualquier otro id manual).
-/// Si la opción seleccionada desaparece de la lista, ninguna
-/// se muestra seleccionada y el valor se conserva en el estado
-/// mientras el grupo siga presente (documentado).
+/// Mutually exclusive selection group. The selection is a
+/// single `Option<String>` in the group state (never
+/// several booleans): by construction there cannot be two
+/// selected options. Option `ButtonId`s are assigned
+/// sequentially from `first_button_id` (the caller reserves
+/// that range, as with any other manual id). If the
+/// selected option disappears from the list, none is shown
+/// selected and the value is kept in the state while the
+/// group remains present (documented).
 pub struct RadioGroup {
     key: WidgetKey,
     first_button_id: ButtonId,
@@ -62,7 +62,7 @@ impl RadioGroup {
         self
     }
 
-    /// Opción mostrada pero deshabilitada (sin binding).
+    /// Option shown but disabled (no binding).
     pub fn disabled_option(mut self, value: impl Into<String>, label: impl Widget) -> Self {
         self.options.push(RadioOption {
             value: value.into(),
@@ -72,7 +72,7 @@ impl RadioGroup {
         self
     }
 
-    /// Selección inicial por valor (solo la primera construcción).
+    /// Initial selection by value (first build only).
     pub fn initial(mut self, value: impl Into<String>) -> Self {
         self.initial = Some(value.into());
         self

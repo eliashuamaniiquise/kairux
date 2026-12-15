@@ -1,22 +1,22 @@
-//! Subsistema de edición de texto: controlador independiente
-//! de Engine, hosts y plataformas.
+//! Text editing subsystem: a controller independent of
+//! Engine, hosts, and platforms.
 //!
-//! Modelo (Fase 8.7.2):
-//! - El buffer es un `String` UTF-8 propiedad de
-//!   [`TextEditingController`]; cursor y selección son offsets
-//!   en **bytes**, siempre en fronteras de carácter válidas.
-//! - Las posiciones operan por **valores escalares Unicode**
-//!   (`char`): mover/borrar avanza de uno en uno. Esto **no**
-//!   es segmentación de grafemas UAX #29: una secuencia con
-//!   combinantes o un emoji ZWJ se recorre por escalares.
-//! - Composición IME: el controlador mantiene un rango de
-//!   composición en bytes (`composing_range`), separado de la
-//!   selección —selección y composición no se confunden— y los
-//!   hosts con IME (Android, X11) lo alimentan a través de los
-//!   eventos `Ime*`/`TextInput` del `Runtime`.
-//! - El controlador puede vivir como estado local en el
-//!   `StateStore` (`WidgetKey` por editor) y asociarse a un
-//!   destino del Focus Manager; no posee ningún Runtime.
+//! Model (Phase 8.7.2):
+//! - The buffer is a UTF-8 `String` owned by
+//!   [`TextEditingController`]; cursor and selection are offsets
+//!   in **bytes**, always on valid character boundaries.
+//! - Positions operate on **Unicode scalar values**
+//!   (`char`): moving/deleting advances one by one. This is **not**
+//!   UAX #29 grapheme segmentation: a sequence with
+//!   combining marks or a ZWJ emoji is traversed by scalars.
+//! - IME composition: the controller maintains a composition
+//!   range in bytes (`composing_range`), separate from the
+//!   selection —selection and composition are not confused— and
+//!   hosts with IME (Android, X11) feed it through the
+//!   `Ime*`/`TextInput` events of the `Runtime`.
+//! - The controller can live as local state in the
+//!   `StateStore` (`WidgetKey` per editor) and be associated with a
+//!   Focus Manager target; it owns no Runtime.
 
 mod controller;
 mod geometry;

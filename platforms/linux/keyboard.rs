@@ -1,22 +1,22 @@
-//! Adaptador de teclado Linux (X11/XIM) hacia el contrato del
-//! Runtime (`TextInput`/`EditCommand`/foco).
+//! Linux (X11/XIM) keyboard adapter toward the Runtime
+//! contract (`TextInput`/`EditCommand`/focus).
 //!
-//! - La distribución de teclado es del sistema operativo: aquí
-//!   solo se consume el KeySym y el texto confirmado que Xlib
-//!   resuelve (sin tabla de layout propia).
-//! - Ruta principal: XIM (`XOpenIM`/`XCreateIC` +
-//!   `XFilterEvent` + `Xutf8LookupString`) con estilo
-//!   `XIMPreeditNothing | XIMStatusNothing`: solo llega texto
-//!   confirmado, sin preedit visible en esta fase. Ojo:
-//!   `Xutf8LookupString(NULL, …)` y `XmbLookupString(NULL, …)`
-//!   **fallan con SIGSEGV** en la libX11 instalada (verificado
-//!   por sonda C), así que sin XIM se usa `XLookupString`
-//!   (sin IC), cuyo resultado sigue la codificación del locale
-//!   y se valida como UTF-8 (inválido ⇒ se descarta).
-//! - Una pulsación produce **como máximo una** acción: primero
-//!   los KeySym de control/navegación/foco; el texto confirmado
-//!   solo para el resto. Sin texto derivado de una tecla de
-//!   control (Backspace no inserta `\b`, Tab no inserta `\t`).
+//! - The keyboard layout belongs to the operating system: here
+//!   only the KeySym and the confirmed text that Xlib
+//!   resolves are consumed (no layout table of our own).
+//! - Main path: XIM (`XOpenIM`/`XCreateIC` +
+//!   `XFilterEvent` + `Xutf8LookupString`) with style
+//!   `XIMPreeditNothing | XIMStatusNothing`: only confirmed text
+//!   arrives, with no visible preedit in this phase. Note:
+//!   `Xutf8LookupString(NULL, …)` and `XmbLookupString(NULL, …)`
+//!   **fail with SIGSEGV** in the installed libX11 (verified
+//!   by a C probe), so without XIM `XLookupString` is used
+//!   (no IC), whose result follows the locale encoding
+//!   and is validated as UTF-8 (invalid ⇒ discarded).
+//! - One press produces **at most one** action: first
+//!   control/navigation/focus KeySyms; confirmed text
+//!   only for the rest. No text derived from a control
+//!   key (Backspace does not insert `\b`, Tab does not insert `\t`).
 //! - Phase 07G: every press becomes a typed
 //!   `Event::Key { chord }` (multi-char IME commits stay
 //!   `Text`); the Runtime resolves focus traversal,
@@ -29,7 +29,7 @@ use std::ptr;
 use super::x11::*;
 use crate::runtime::{KeyChord, KeyCode, KeyModifiers};
 
-// KeySyms de keysymdef.h (verificados contra el header instalado).
+// KeySyms from keysymdef.h (verified against the installed header).
 const XK_TAB: KeySym = 0xff09;
 const XK_ISO_LEFT_TAB: KeySym = 0xfe20;
 const XK_ESCAPE: KeySym = 0xff1b;
@@ -45,9 +45,9 @@ const XK_DOWN: KeySym = 0xff54;
 const XK_END: KeySym = 0xff57;
 const XK_PAGE_UP: KeySym = 0xff55;
 const XK_PAGE_DOWN: KeySym = 0xff56;
-/// `a`/`A` en minúscula/mayúscula (con Ctrl+state, libX11 devuelve
-/// el KeySym base: 0x61 para Ctrl+A, verificado por sonda).
-/// Rango de teclas muertas (dead_grave…dead_semivoiced_sound).
+/// `a`/`A` in lowercase/uppercase (with Ctrl+state, libX11 returns
+/// the base KeySym: 0x61 for Ctrl+A, verified by probe).
+/// Dead-key range (dead_grave…dead_semivoiced_sound).
 const DEAD_RANGE: std::ops::RangeInclusive<KeySym> = 0xfe50..=0xfe5f;
 
 /// Action derived from a press: at most one per key.
@@ -65,16 +65,16 @@ pub(super) enum KeyAction {
     None,
 }
 
-/// Modificadores relevantes de `XKeyEvent.state`. Caps Lock no
-/// se interpreta: lo resuelve la traducción del sistema.
+/// Relevant modifiers of `XKeyEvent.state`. Caps Lock is not
+/// interpreted: system translation resolves it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Modifiers {
     pub(super) shift: bool,
     pub(super) control: bool,
     pub(super) alt: bool,
-    /// Mod5Mask: transporta AltGr en los mapas XKB habituales.
-    /// Su presencia inhibe los atajos Ctrl+… para no bloquear
-    /// caracteres válidos generados con AltGr.
+    /// Mod5Mask: carries AltGr in the usual XKB maps.
+    /// Its presence inhibits Ctrl+… shortcuts so as not to block
+    /// valid characters generated with AltGr.
     pub(super) altgr: bool,
 }
 
@@ -89,12 +89,12 @@ impl Modifiers {
     }
 }
 
-/// Clasificación pura de una pulsación ya traducida por Xlib.
-/// `text` es el texto confirmado del lookup (`None` si el
-/// estado no devolvió caracteres, p. ej. tecla muerta en curso
-/// o solo KeySym). Función sin FFI: cubierta por tests unitarios
-/// que simulan la traducción; la recepción real por X11 se
-/// validó aparte (sonda C + inyección de eventos + prueba manual).
+/// Pure classification of a press already translated by Xlib.
+/// `text` is the confirmed lookup text (`None` if the
+/// state returned no characters, e.g. a dead key in progress
+/// or KeySym only). FFI-free function: covered by unit tests
+/// that simulate translation; real reception over X11 was
+/// validated separately (C probe + event injection + manual test).
 pub(super) fn classify(keysym: KeySym, modifiers: Modifiers, text: Option<String>) -> KeyAction {
     let km = KeyModifiers {
         shift: modifiers.shift,
@@ -157,9 +157,9 @@ pub(super) fn classify(keysym: KeySym, modifiers: Modifiers, text: Option<String
     }
 }
 
-/// Contexto de entrada XIM de la ventana. Si XIM no está
-/// disponible (`im`/`ic` nulos), `translate` degrada a
-/// `XLookupString` (locale) documentado en el módulo.
+/// Window XIM input context. If XIM is not
+/// available (`im`/`ic` null), `translate` degrades to
+/// `XLookupString` (locale) as documented in the module.
 pub(super) struct KeyboardInput {
     im: Xim,
     ic: Xic,
@@ -167,8 +167,8 @@ pub(super) struct KeyboardInput {
 
 impl KeyboardInput {
     pub(super) fn new(display: *mut Display, window: Window) -> Self {
-        // La locale del proceso alimenta a XOpenIM/XLookupString:
-        // sin esto, el texto multibyte puede no ser UTF-8.
+        // The process locale feeds XOpenIM/XLookupString:
+        // without this, multibyte text may not be UTF-8.
         unsafe {
             setlocale(LC_ALL, c"".as_ptr());
             XSetLocaleModifiers(c"".as_ptr());
@@ -177,9 +177,9 @@ impl KeyboardInput {
         let ic = if im.is_null() {
             ptr::null_mut()
         } else {
-            // Varargs de XCreateIC: (char*, estilo, char*, Window,
+            // XCreateIC varargs: (char*, style, char*, Window,
             // char*, Window, NULL) = XNInputStyle/XNClientWindow/
-            // XNFocusWindow de Xlib.h.
+            // XNFocusWindow from Xlib.h.
             unsafe {
                 XCreateIC(
                     im,
@@ -196,8 +196,8 @@ impl KeyboardInput {
         Self { im, ic }
     }
 
-    /// Sincroniza el foco del contexto nativo con el de la
-    /// ventana (separado del foco lógico del Runtime).
+    /// Syncs the native context focus with the window's
+    /// (separate from the Runtime's logical focus).
     pub(super) fn set_focus(&self, focused: bool) {
         if self.ic.is_null() {
             return;
@@ -211,10 +211,10 @@ impl KeyboardInput {
         }
     }
 
-    /// Traduce un `KeyPress` al contrato del Runtime. El evento
-    /// se pasa por `XFilterEvent` antes del lookup: si el IM lo
-    /// consume y no confirma texto (preedit en curso), no se
-    /// emite nada sobre el buffer.
+    /// Translates a `KeyPress` to the Runtime contract. The event
+    /// passes through `XFilterEvent` before lookup: if the IM
+    /// consumes it and confirms no text (preedit in progress), nothing
+    /// is emitted from the buffer.
     pub(super) fn translate(&self, event: &mut XEvent, window: Window) -> KeyAction {
         let filtered = !self.ic.is_null() && unsafe { XFilterEvent(event, window) } != 0;
         let key = unsafe { event.key };
@@ -230,8 +230,8 @@ impl KeyboardInput {
         let mut buffer = vec![0u8; 64];
         let mut keysym: KeySym = 0;
         if self.ic.is_null() {
-            // Sin XIM: la codificación es la del locale; la
-            // validación UTF-8 posterior descarta lo demás.
+            // Without XIM: the encoding is the locale's; later
+            // UTF-8 validation discards anything else.
             let mut compose = ComposeStatus::default();
             let bytes = unsafe {
                 XLookupString(
@@ -247,8 +247,8 @@ impl KeyboardInput {
         } else {
             let mut status: c_int = LOOKUP_NONE;
             let mut bytes = 0;
-            // XBufferOverflow: el retorno es el tamaño necesario;
-            // se reintenta con el buffer exacto (topes defensivos).
+            // XBufferOverflow: the return value is the needed size;
+            // retry with the exact buffer (defensive caps).
             for _ in 0..4 {
                 bytes = unsafe {
                     Xutf8LookupString(
@@ -365,7 +365,7 @@ mod tests {
                 }
             )
         );
-        // Acentuado multibyte confirmado por XIM.
+        // Multibyte accented character confirmed by XIM.
         assert_eq!(
             classify(0xe1, mods(), Some("á".to_string())),
             plain(KeyCode::Char('á'))
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn control_keysyms_win_over_lookup_bytes() {
-        // El lookup de BackSpace devuelve "\u{8}": debe mandar el KeySym.
+        // The BackSpace lookup returns "\u{8}": the KeySym must win.
         assert_eq!(
             classify(XK_BACKSPACE, mods(), Some("\u{8}".to_string())),
             plain(KeyCode::Backspace)
@@ -483,8 +483,8 @@ mod tests {
 
     #[test]
     fn altgr_characters_are_not_blocked_as_shortcuts() {
-        // AltGr habitual en XKB: Mod5 presente (a menudo con
-        // Control+Mod1 en el estado) y texto real confirmado.
+        // AltGr as usual in XKB: Mod5 present (often with
+        // Control+Mod1 in the state) and real confirmed text.
         let altgr_euro = Modifiers {
             control: true,
             alt: true,
@@ -495,7 +495,7 @@ mod tests {
             classify(0x20ac, altgr_euro, Some("€".to_string())),
             key(KeyCode::Char('€'), altgr_euro)
         );
-        // Sin Ctrl pero con AltGr tampoco hay atajo que bloquear.
+        // Without Ctrl but with AltGr there is likewise no shortcut to block.
         let only_altgr = Modifiers {
             altgr: true,
             ..mods()
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn keysym_without_text_and_no_command_is_none() {
-        // F1 (0xffbe) sin caracteres confirmados.
+        // F1 (0xffbe) with no confirmed characters.
         assert_eq!(classify(0xffbe, mods(), None), KeyAction::None);
         // A lone control byte from lookup never becomes
         // text; the printable KeySym still yields a typed

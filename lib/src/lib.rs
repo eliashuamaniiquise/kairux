@@ -217,23 +217,23 @@ pub mod debug {
     pub use crate::{LayoutDebugConfig, OverflowAxis, OverflowReport};
 }
 
-// Los constructores de texto permanecen en la fachada, no en
-// `core`: dependen del widget concreto `widgets::Text`, y el
-// núcleo no debe depender de widgets.
+// Text constructors stay on the facade, not in `core`: they
+// depend on the concrete `widgets::Text` widget, and the
+// core must not depend on widgets.
 
-/// Texto proporcional con suavizado de bordes y estilos tipográficos integrados.
+/// Proportional text with edge smoothing and integrated typographic styles.
 pub fn typography(value: impl Into<String>, style: TextStyle, color: Color) -> View {
     widgets::Text::new(value).style(style).color(color).build()
 }
 
-/// Texto proporcional con el estilo predeterminado (14 px, Roboto regular).
+/// Proportional text with the default style (14 px, regular Roboto).
 pub fn text(value: impl Into<String>, color: Color) -> View {
     typography(value, TextStyle::default(), color)
 }
 
-/// Dibuja el texto con un tamaño de `14 × scale` píxeles lógicos.
-/// Una escala de cero equivale a uno. El tamaño físico se aplica
-/// una sola vez en el layout, según la densidad del frame.
+/// Draws text at `14 × scale` logical pixels.
+/// A zero scale is treated as one. Physical size is applied
+/// exactly once in layout, according to frame density.
 pub fn text_scaled(value: impl Into<String>, color: Color, scale: usize) -> View {
     typography(value, TextStyle::new(14.0 * scale.max(1) as f32), color)
 }

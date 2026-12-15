@@ -1,19 +1,20 @@
-//! Consumidor real de estado local: contador independiente
-//! por instancia (Fase 8.2).
+//! Real consumer of local state: independent counter per
+//! instance (Phase 8.2).
 //!
-//! Cada `CounterWidget` posee su identidad ([`WidgetKey`]) y el
-//! `ButtonId` de su botón. Su contador vive en el almacén del
-//! `Runtime` —no en la aplicación— y solo cambia por clicks de
-//! su propio botón, registrados explícitamente con
-//! `BuildContext::bind_button` durante la construcción.
-//! Cambiar propiedades (`label`) no reinicializa el estado;
-//! reordenar instancias conserva cada contador con su clave.
+//! Each `CounterWidget` owns its identity ([`WidgetKey`]) and
+//! the `ButtonId` of its button. Its counter lives in the
+//! `Runtime` store — not in the application — and changes
+//! only through clicks on its own button, explicitly
+//! registered with `BuildContext::bind_button` during
+//! construction. Changing properties (`label`) does not
+//! reinitialize the state; reordering instances keeps each
+//! counter with its key.
 
 use super::state::{BuildContext, StatefulWidget};
 use super::{Button, Column, Text, WidgetKey};
 use crate::{ButtonId, View};
 
-/// Estado local de un `CounterWidget`.
+/// Local state of a `CounterWidget`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CounterState {
     count: u32,
@@ -29,10 +30,10 @@ impl CounterState {
     }
 }
 
-/// Contador con estado local: texto con la cuenta y un botón
-/// «Incrementar» propio. Requiere el contexto de construcción
-/// de `Runtime` (`Application::build_with_context`); construirlo
-/// con un contexto efímero arbitrario lo muestra siempre a cero.
+/// Counter with local state: text with the count and its
+/// own "Incrementar" button. Requires the `Runtime` build
+/// context (`Application::build_with_context`); building it
+/// with an arbitrary ephemeral context always shows it at zero.
 pub struct CounterWidget {
     key: WidgetKey,
     button_id: ButtonId,
@@ -48,8 +49,8 @@ impl CounterWidget {
         }
     }
 
-    /// Prefijo del texto de cuenta (propiedad, no estado:
-    /// cambiarlo entre reconstrucciones no reinicializa nada).
+    /// Prefix of the count text (a property, not state:
+    /// changing it between rebuilds reinitializes nothing).
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self

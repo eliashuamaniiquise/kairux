@@ -12,11 +12,11 @@ const OUTLINE: Color = Color(120, 120, 120);
 const DISABLED: Color = Color(160, 160, 165);
 const INK: Color = Color(40, 40, 40);
 
-/// Casilla de verificación con estado local (`bool` en el
-/// almacén del `Runtime`). El indicador es un cuadrado
-/// redondeado con un núcleo relleno cuando está marcada
-/// (geometría del motor, sin glifos de iconos). Deshabilitada:
-/// sin botón ni binding, colores atenuados, el estado se conserva.
+/// Checkbox with local state (`bool` in the `Runtime`
+/// store). The indicator is a rounded square with a filled
+/// core when checked (engine geometry, no icon glyphs).
+/// Disabled: no button or binding, muted colors, state is
+/// preserved.
 pub struct Checkbox {
     key: WidgetKey,
     button_id: ButtonId,
@@ -55,7 +55,7 @@ impl Checkbox {
         self
     }
 
-    /// Valor inicial (solo la primera vez que aparece la clave).
+    /// Initial value (only the first time the key appears).
     pub fn initial(mut self, initial: bool) -> Self {
         self.initial = initial;
         self
@@ -66,7 +66,7 @@ impl Checkbox {
         self
     }
 
-    /// Lado de la caja en píxeles lógicos.
+    /// Side of the box in logical pixels.
     pub fn size(mut self, size: usize) -> Self {
         self.size = size.max(8);
         self

@@ -1,27 +1,27 @@
-//! Planificación temporal de frames.
+//! Temporal frame scheduling.
 //!
-//! El scheduler solo lleva tiempo monotónico (`Instant`): no
-//! lee el reloj del sistema en su lógica salvo en los puntos
-//! de entrada públicos de `Runtime` que registran que un frame
-//! acaba de ejecutarse. Las pruebas inyectan instantes
-//! controlados, sin sleeps ni dependencia de la máquina.
+//! The scheduler only tracks monotonic time (`Instant`): it does not
+//! read the system clock in its logic except at the public
+//! entry points of `Runtime` that record that a frame
+//! has just been executed. Tests inject controlled
+//! instants, with no sleeps and no dependence on the machine.
 //!
-//! No es sincronización VSync: es un intervalo objetivo de
-//! temporizador. El refresco físico real de cada pantalla lo
-//! sigue decidiendo el búfer presentado por el host.
+//! It is not VSync synchronization: it is a target
+//! timer interval. The actual physical refresh of each display is still
+//! decided by the buffer presented by the host.
 
 use std::time::{Duration, Instant};
 
 use super::*;
 
-/// Resultado de `Application::tick`: separa «la interfaz cambió»
-/// de «la animación sigue activa», porque no son lo mismo.
+/// Result of `Application::tick`: separates "the interface changed"
+/// from "the animation is still active", because they are not the same thing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TickOutcome {
-    /// El estado visual de la aplicación cambió este tick.
+    /// The visual state of the application changed on this tick.
     pub changed: bool,
-    /// Sigue habiendo trabajo temporal (una animación) y el
-    /// host debe programar otro tick.
+    /// Temporal work (an animation) is still pending and the
+    /// host must schedule another tick.
     pub needs_next_frame: bool,
 }
 
@@ -34,17 +34,17 @@ impl TickOutcome {
     }
 }
 
-/// Resultado de `Runtime::tick` para esta llamada: separa
-/// reconstrucción de renderizado (como `EventOutcome`), más
-/// si sigue haciendo falta tiempo de frame.
+/// Result of `Runtime::tick` for this call: separates
+/// rebuild from rendering (like `EventOutcome`), plus
+/// whether frame time is still needed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FrameOutcome {
-    /// Se ejecutó un render (un `flush` con trabajo).
+    /// A render was executed (a `flush` with work).
     pub rendered: bool,
-    /// El `flush` reconstruyó la raíz. Solo es `true` junto a
-    /// `rendered`: fuera de eso no hay reconstrucción oculta.
+    /// The `flush` rebuilt the root. It is only `true` together with
+    /// `rendered`: otherwise there is no hidden rebuild.
     pub rebuilt: bool,
-    /// Sigue habiendo trabajo temporal pendiente.
+    /// Temporal work is still pending.
     pub needs_next_frame: bool,
 }
 
@@ -58,20 +58,20 @@ impl FrameOutcome {
     }
 }
 
-/// Ritmo objetivo de frames y referencias temporales.
+/// Target frame cadence and time references.
 ///
-/// No duplica la invalidación: Runtime sigue siendo la única
-/// fuente de verdad sobre trabajo pendiente; el scheduler
-/// solo sabe cuándo toca ejecutar el siguiente frame y si la
-/// aplicación declaró actividad temporal.
+/// It does not duplicate invalidation: the Runtime remains the sole
+/// source of truth for pending work; the scheduler
+/// only knows when the next frame is due and whether the
+/// application declared temporal activity.
 #[derive(Debug, Clone)]
 pub struct FrameScheduler {
     interval: Duration,
-    /// Siguiente vencimiento en la rejilla absoluta anclada al
-    /// primer frame. Registrar un frame avanza desde el
-    /// vencimiento programado (no desde el instante real del
-    /// render), así el tiempo residual entre ticks y el
-    /// intervalo no se pierde ni se acumula deriva.
+    /// Next due time on the absolute grid anchored to the
+    /// first frame. Recording a frame advances from the
+    /// scheduled due time (not from the actual render
+    /// instant), so residual time between ticks and the
+    /// interval is neither lost nor allowed to accumulate drift.
     next_frame_at: Option<Instant>,
     last_tick_at: Option<Instant>,
     animation_active: bool,
@@ -111,32 +111,32 @@ impl FrameScheduler {
         self.animation_active = active;
     }
 
-    /// Marca la referencia temporal como obsoleta: el próximo
-    /// `begin_tick` devolverá duración cero en vez de incluir
-    /// el tiempo suspendido (sin saltos al reanudar).
+    /// Marks the time reference as stale: the next
+    /// `begin_tick` will return zero duration instead of including
+    /// suspended time (no jumps on resume).
     pub fn suspend(&mut self) {
         self.reference_stale = true;
     }
 
-    /// Reinicia la referencia temporal a `now` (ticks en suspensión).
+    /// Resets the time reference to `now` (ticks while suspended).
     pub fn reset_reference(&mut self, now: Instant) {
         self.last_tick_at = Some(now);
         self.reference_stale = false;
     }
 
-    /// Registra que un frame se ejecutó en `now`. También
-    /// reinicia la referencia de tick: una animación que
-    /// acaba de empezar (p. ej. en el click que acaba de
-    /// renderizar) no debe recibir de golpe todo el tiempo
-    /// que el host pasó bloqueado sin frames.
+    /// Records that a frame was executed at `now`. It also
+    /// resets the tick reference: an animation that
+    /// has just started (e.g. on the click that just
+    /// rendered) must not suddenly receive all the time
+    /// the host spent blocked without frames.
     ///
-    /// El siguiente vencimiento avanza desde el programado en
-    /// pasos de intervalo hasta quedar en el futuro: los
-    /// huecos vencidos se omiten (nunca hay ráfaga de frames
-    /// de recuperación) y el residual se conserva, así que
-    /// ticks cada 16 ms a 60 Hz (16.67 ms) rinden un frame por
-    /// tick descartando solo el primer tick incompleto, en
-    /// vez de perder la mitad de la cadencia.
+    /// The next due time advances from the scheduled one in
+    /// interval steps until it lies in the future: missed
+    /// slots are skipped (there is never a burst of catch-up
+    /// frames) and the residual is preserved, so
+    /// ticks every 16 ms at 60 Hz (16.67 ms) yield one frame per
+    /// tick, discarding only the first incomplete tick, instead
+    /// of losing half the cadence.
     pub fn note_frame(&mut self, now: Instant) {
         self.last_tick_at = Some(now);
         self.next_frame_at = Some(match self.next_frame_at {
@@ -153,9 +153,9 @@ impl FrameScheduler {
         });
     }
 
-    /// Duración desde el tick anterior y nueva referencia.
-    /// La primera llamada (o la primera tras una suspensión sin
-    /// ticks intermedios) devuelve cero.
+    /// Duration since the previous tick, and new reference.
+    /// The first call (or the first after a suspension with no
+    /// intervening ticks) returns zero.
     pub fn begin_tick(&mut self, now: Instant) -> Duration {
         if self.reference_stale {
             self.reference_stale = false;
@@ -170,8 +170,8 @@ impl FrameScheduler {
         elapsed
     }
 
-    /// ¿Toca ejecutar un frame en `now` según el intervalo?
-    /// Sin frame previo siempre toca.
+    /// Is a frame due at `now` according to the interval?
+    /// With no previous frame, one is always due.
     pub fn is_due(&self, now: Instant) -> bool {
         match self.next_frame_at {
             None => true,
@@ -179,7 +179,7 @@ impl FrameScheduler {
         }
     }
 
-    /// Tiempo restante hasta el próximo frame debido.
+    /// Time remaining until the next due frame.
     pub fn time_until_due(&self, now: Instant) -> Duration {
         match self.next_frame_at {
             None => Duration::ZERO,
@@ -239,14 +239,14 @@ impl<A: Application> Runtime<A> {
         }
     }
 
-    /// Scheduler temporal vigente.
+    /// Current temporal scheduler.
     pub fn scheduler(&self) -> &FrameScheduler {
         &self.scheduler
     }
 
-    /// Ritmo objetivo de frames (p. ej. 30, 60, 90, 120 Hz;
-    /// cualquier valor en 1..=1000). No afirma sincronización
-    /// con el refresco físico: es un intervalo de temporizador.
+    /// Target frame cadence (e.g. 30, 60, 90, 120 Hz;
+    /// any value in 1..=1000). It does not claim synchronization
+    /// with the physical refresh: it is a timer interval.
     pub fn set_target_frame_rate(&mut self, hz: u32) -> io::Result<()> {
         self.ensure_not_terminated("configure the frame rate")?;
         if hz == 0 || hz > 1000 {
@@ -273,10 +273,10 @@ impl<A: Application> Runtime<A> {
         self.scheduler.interval()
     }
 
-    /// Tiempo que el host puede esperar antes del próximo
-    /// frame temporal, o `None` para bloquear indefinidamente
-    /// (sin animación ni trabajo pendiente, en suspensión o
-    /// tras terminar). Determinista respecto a `now`.
+    /// Time the host may wait before the next
+    /// temporal frame, or `None` to block indefinitely
+    /// (no animation or pending work, while suspended or
+    /// after termination). Deterministic with respect to `now`.
     pub fn frame_wait(&self, now: Instant) -> Option<Duration> {
         if !self.is_active() {
             return None;
@@ -469,14 +469,14 @@ impl<A: Application> Runtime<A> {
         ))
     }
 
-    /// Ejecuta `update` sobre la aplicación y, solo si devuelve
-    /// `true` (hubo cambio, p. ej. `State::set`), solicita una
-    /// reconstrucción agrupada. Es la vía para integrar
-    /// `State` sin suscripciones: quien muta decide si hubo
-    /// cambio. Mutar vía `application_mut()` no invalida por
-    /// sí solo; hace falta `invalidate()` o esta vía. En
-    /// suspensión sí ejecuta y conserva la invalidación; tras
-    /// terminar devuelve error sin ejecutar el closure.
+    /// Runs `update` on the application and, only if it returns
+    /// `true` (there was a change, e.g. `State::set`), requests a
+    /// batched rebuild. This is the way to integrate
+    /// `State` without subscriptions: whoever mutates decides whether there was a
+    /// change. Mutating via `application_mut()` does not invalidate by
+    /// itself; `invalidate()` or this path is required. While
+    /// suspended it still runs and retains the invalidation; after
+    /// termination it returns an error without running the closure.
     pub fn update(&mut self, update: impl FnOnce(&mut A) -> bool) -> io::Result<bool> {
         self.ensure_not_terminated("update the application")?;
         let changed = update(&mut self.application);
@@ -554,8 +554,8 @@ mod tests {
         );
     }
 
-    /// Simula ticks del host cada `step_ms` durante `horizon_ms`
-    /// contando renders (vencimiento + `note_frame` en ese tick).
+    /// Simulates host ticks every `step_ms` for `horizon_ms`
+    /// while counting renders (due + `note_frame` on that tick).
     fn simulate(step_ms: u64, interval: Duration, horizon_ms: u64) -> usize {
         let base = Instant::now();
         let mut scheduler = FrameScheduler::new(interval);
@@ -576,8 +576,8 @@ mod tests {
     #[test]
     fn absolute_grid_preserves_cadence_at_16_and_17_ms_steps() {
         let hz60 = Duration::from_secs(1) / 60;
-        // Antes de la rejilla absoluta: ~31 renders en 1 s con
-        // pasos de 16 ms. Ahora la cadencia se conserva.
+        // Before the absolute grid: ~31 renders in 1 s with
+        // 16 ms steps. Now the cadence is preserved.
         let at16 = simulate(16, hz60, 1000);
         assert!((59..=62).contains(&at16), "16 ms steps rendered {at16}");
         let at17 = simulate(17, hz60, 1000);
@@ -600,9 +600,9 @@ mod tests {
         let mut scheduler = FrameScheduler::new(Duration::from_millis(10));
         scheduler.note_frame(base);
 
-        // Despertar 10 s tarde: un solo vencimiento, y el
-        // siguiente queda en el futuro de la rejilla (sin
-        // ráfaga de recuperación en el mismo tick).
+        // Waking up 10 s late: a single due slot, and the
+        // next one lies in the future of the grid (no
+        // catch-up burst in the same tick).
         let late = at(base, 10_000);
         assert!(scheduler.is_due(late));
         scheduler.note_frame(late);
@@ -617,8 +617,8 @@ mod tests {
         let mut scheduler = FrameScheduler::new(Duration::from_millis(20));
         scheduler.note_frame(base);
 
-        // 7 ms + 29 ms + 33 ms ≈ dos intervalos (40 ms): dos
-        // renders como máximo, nunca ráfaga acumulada.
+        // 7 ms + 29 ms + 33 ms ≈ two intervals (40 ms): at most two
+        // renders, never an accumulated burst.
         let mut renders = 0;
         for offset in [7u64, 36, 69] {
             let now = at(base, offset);

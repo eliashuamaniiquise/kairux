@@ -1,33 +1,33 @@
 #!/usr/bin/env bash
-# Compila la biblioteca nativa de diagnóstico, genera el APK base
-# con aapt2, lo alinea y lo firma solo si hay JDK + clave de desarrollo.
+# Builds the diagnostic native library, generates the base APK
+# with aapt2, aligns it, and signs it only if JDK + dev key exist.
 #
 # Variables de entorno (todas opcionales):
-#   ANDROID_HOME / ANDROID_SDK_ROOT   SDK (defecto: ~/Android/Sdk)
-#   ANDROID_NDK_HOME                  NDK (defecto: último en $SDK/ndk)
-#   KAIRUX_ANDROID_API                API del linker del NDK (defecto 33)
-#   KAIRUX_ANDROID_MIN_SDK            minSdk del manifiesto (defecto 33)
-#   KAIRUX_ANDROID_TARGET_SDK         targetSdk (defecto 33)
-#   KAIRUX_ANDROID_COMPILE_SDK        android.jar de recursos (defecto 35)
-#   KAIRUX_ANDROID_BUILD_TOOLS        versión de build-tools (defecto: última)
-#   KAIRUX_ANDROID_KEYSTORE           ruta de la clave (fuera del repo)
-#   KAIRUX_ANDROID_KEY_ALIAS          alias (defecto kairux-dev)
-#   KAIRUX_ANDROID_KEYSTORE_PASSWORD  contraseña de desarrollo por entorno;
-#                                     si falta, se carga desde el fichero de
-#                                     desarrollo (defecto
+#   ANDROID_HOME / ANDROID_SDK_ROOT   SDK (default: ~/Android/Sdk)
+#   ANDROID_NDK_HOME                  NDK (default: latest in $SDK/ndk)
+#   KAIRUX_ANDROID_API                NDK linker API (default 33)
+#   KAIRUX_ANDROID_MIN_SDK            manifest minSdk (default 33)
+#   KAIRUX_ANDROID_TARGET_SDK         targetSdk (default 33)
+#   KAIRUX_ANDROID_COMPILE_SDK        resources android.jar (default 35)
+#   KAIRUX_ANDROID_BUILD_TOOLS        build-tools version (default: latest)
+#   KAIRUX_ANDROID_KEYSTORE           key path (outside the repo)
+#   KAIRUX_ANDROID_KEY_ALIAS          alias (default kairux-dev)
+#   KAIRUX_ANDROID_KEYSTORE_PASSWORD  development password from the environment;
+#                                     when absent, load it from the dev
+#                                     file (default
 #                                     ~/.config/kairux/android-dev.password) y,
-#                                     si tampoco existe clave, se genera la
-#                                     pareja clave+contraseña automáticamente
-#                                     fuera del repo. Nunca se imprime.
-#   KAIRUX_ANDROID_KEYSTORE_PASSWORD_FILE  ruta del fichero de contraseña
+#                                     if no key exists either, generate the
+#                                     key+password pair automatically
+#                                     outside the repo. Never printed.
+#   KAIRUX_ANDROID_KEYSTORE_PASSWORD_FILE  password file path
 #
-# Uso: build.sh project [raíz] | build.sh run [serial] | build.sh probe|host|counter
-#   project: perfil release, APK firmado sin instalar (app.apk).
-#   run:     perfil debug (APK debuggable, incremental) para desarrollo;
-#            firma, instala y abre en el teléfono (app-debug.apk).
-# Códigos de salida: 0 = APK firmado verificado; 3 = APK alineado sin
-# firmar (solo si la firma es imposible: sin JDK o sin contraseña para una
-# clave existente); 1 = error de compilación/empaquetado.
+# Usage: build.sh project [root] | build.sh run [serial] | build.sh probe|host|counter
+#   project: release profile, signed APK without installing (app.apk).
+#   run:     debug profile (debuggable, incremental APK) for development;
+#            signs, installs, and opens on the phone (app-debug.apk).
+# Exit codes: 0 = verified signed APK; 3 = aligned unsigned APK
+# (only when signing is impossible: no JDK or no password for an
+# existing key); 1 = build/packaging error.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,7 +59,7 @@ case "$MODE" in
         CRATE_DIR="$SCRIPT_DIR/host"
         SO_NAME="libkairux_android_host.so"
         if [ "$MODE" = "counter" ]; then
-            # El contador vive en el repo hermano kairux-ejemplos.
+            # The counter lives in the sibling kairux-ejemplos repo.
             PROJECT_ROOT="$REPO_ROOT/../kairux-ejemplos/proyecto-ejemplo"
             [ -d "$PROJECT_ROOT" ] || die "Missing sibling kairux-ejemplos checkout at $PROJECT_ROOT. Clone it beside Kairux or use 'build.sh project <path>'"
             PREFIX="kairux-android-counter"
@@ -84,8 +84,8 @@ if [ "$MODE" = "run" ]; then
     DEVICE_SERIAL="$(bash "$SCRIPT_DIR/install.sh" --select "${2:-}")"
 fi
 
-# Perfil de compilación: run = desarrollo (debug, incremental y rápido para
-# el ciclo hot-reload del CLI); project/build y el resto = release.
+# Build profile: run = development (debug, incremental and fast for
+# the CLI hot-reload cycle); project/build and others = release.
 if [ "$MODE" = "run" ]; then
     CARGO_PROFILE="debug"
     PROFILE_DIR="debug"
@@ -110,7 +110,7 @@ require_cmd() {
     command -v "$1" >/dev/null 2>&1 || die "Required tool '$1' is missing from PATH"
 }
 
-# --- Resolución de SDK / NDK / versiones -----------------------------------
+# --- SDK / NDK / version resolution -----------------------------------
 SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
 [ -d "$SDK_DIR" ] || die "No SDK at '$SDK_DIR'. Set ANDROID_HOME or ANDROID_SDK_ROOT."
 
@@ -157,7 +157,7 @@ printf 'NDK:   %s\n' "$NDK_DIR"
 printf 'APIs:  min=%s target=%s compile=%s linker=%s\n' "$MIN_SDK" "$TARGET_SDK" "$COMPILE_SDK" "$API_LEVEL"
 printf 'Profile: %s (mode %s)\n' "$CARGO_PROFILE" "$MODE"
 
-# --- Biblioteca nativa ARM64 (linker solo para este proceso) ----------------
+# --- ARM64 native library (linker only for this process) ----------------
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER"
 if [ "$CARGO_PROFILE" = "release" ]; then
     cargo build --release \
@@ -174,7 +174,7 @@ fi
 SO_PATH="$CARGO_OUTPUT/aarch64-linux-android/$PROFILE_DIR/$SO_NAME"
 [ -f "$SO_PATH" ] || die "Build did not produce $SO_PATH"
 
-# Validación ELF/símbolo/depenencias con binutils del propio NDK si existen.
+# ELF/symbol/dependency validation with the NDK's own binutils when available.
 validate_with() {
     local readelf="$1" nm="$2"
     "$readelf" -h "$SO_PATH" | grep -q 'Machine:.*AArch64' \
@@ -193,7 +193,7 @@ else
     warn "ELF validation skipped because llvm-readelf/nm and host readelf/nm are unavailable"
 fi
 
-# --- APK base + alineación ---------------------------------------------------
+# --- Base APK + alignment ---------------------------------------------------
 STAGE_DIR="$BUILD_DIR/stage"
 mkdir -p "$STAGE_DIR/lib/arm64-v8a"
 cp "$SO_PATH" "$STAGE_DIR/lib/arm64-v8a/$SO_NAME"
@@ -231,7 +231,7 @@ if [ -n "$RES_SRC" ]; then
 fi
 AAPT2_DEBUG=()
 if [ "$MODE" = "run" ]; then
-    # run es desarrollo: APK debuggable (como el modo debug de Gradle).
+    # run is development: debuggable APK (like Gradle debug mode).
     AAPT2_DEBUG=(--debug-mode)
 fi
 "$AAPT2" link -o "$UNSIGNED_APK" -I "$ANDROID_JAR" \
@@ -251,7 +251,7 @@ if [ "$MODE" = "run" ]; then
     [ -n "$PACKAGE" ] || die "Could not determine the APK package ID"
 fi
 
-# Las herramientas Java del SDK y la firma deben usar el mismo JDK.
+# SDK Java tools and signing must use the same JDK.
 for cand in "${JAVA_HOME:-}" \
     "$(command -v javac >/dev/null 2>&1 && dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" \
     "$HOME/.local/share/JetBrains/Toolbox/apps/android-studio/jbr" \
@@ -263,7 +263,7 @@ for cand in "${JAVA_HOME:-}" \
     fi
 done
 
-# --- DEX (solo host IME; probe sigue sin código Java) -----------------------
+# --- DEX (IME host only; probe still has no Java code) -----------------------
 if [ "$MODE" != "probe" ]; then
     JAVA_SRC_DIR="$CRATE_DIR/java"
     JAVA_OUT_DIR="$BUILD_DIR/java-classes"
@@ -280,7 +280,7 @@ if [ "$MODE" != "probe" ]; then
     printf 'DEX:   Generated classes.dex (%s)\n' "$JAVAC_BIN"
 fi
 
-# -0: la .so va sin comprimir; zipalign -P 16 pagina las entradas a 16 KiB en el ZIP.
+# -0: the .so stays uncompressed; zipalign -P 16 page-aligns ZIP entries to 16 KiB.
 ( cd "$STAGE_DIR" && if [ -f classes.dex ]; then zip -q -r -0 "$UNSIGNED_APK" lib classes.dex; else zip -q -r -0 "$UNSIGNED_APK" lib; fi ) \
     || die "Could not add the native library to the APK"
 "$ZIPALIGN" -P 16 -f -v 4 "$UNSIGNED_APK" "$BUILD_DIR/aligned.apk" || die "zipalign failed"
@@ -289,7 +289,7 @@ ln -- "$BUILD_DIR/aligned.apk" "$BUILD_DIR/aligned-public.apk"
 mv -f -- "$BUILD_DIR/aligned-public.apk" "$ALIGNED_APK"
 printf 'Aligned unsigned APK: %s\n' "$ALIGNED_APK"
 
-# --- Firma de desarrollo (solo con JDK + clave fuera del repo) -------------- 
+# --- Development signing (only with JDK + key outside the repo) -------------- 
 signing_blocked() {
     warn "Signing blocked: $1"
     warn "The unsigned APK remains at $ALIGNED_APK. Sign it before installing."
@@ -326,17 +326,17 @@ if [ "$DEV_PASSWORD_FILE" = "$HOME/.config/kairux/android-dev.password" ]; then
     fi
 fi
 
-# Contraseña de desarrollo sin fricción para el usuario: primero el entorno
-# (KAIRUX_ANDROID_KEYSTORE_PASSWORD); si falta, se carga desde el fichero de
-# desarrollo fuera del repo ($DEV_PASSWORD_FILE). Nunca se imprime el valor.
+# Frictionless development password: environment first
+# (KAIRUX_ANDROID_KEYSTORE_PASSWORD); when absent, load it from the dev
+# file outside the repo ($DEV_PASSWORD_FILE). The value is never printed.
 if [ -z "${KAIRUX_ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -f "$DEV_PASSWORD_FILE" ]; then
     KAIRUX_ANDROID_KEYSTORE_PASSWORD="$(cat -- "$DEV_PASSWORD_FILE")"
     export KAIRUX_ANDROID_KEYSTORE_PASSWORD
     printf 'Signing: loaded the development password from %s\n' "$DEV_PASSWORD_FILE"
 fi
 
-# Sin clave y sin contraseña utilizable: generar la pareja automáticamente
-# (contraseña aleatoria solo en el fichero de desarrollo, permisos 600).
+# Without a key or usable password: generate the pair automatically
+# (random password only in the dev file, permissions 600).
 if [ ! -f "$KEYSTORE" ] && [ -z "${KAIRUX_ANDROID_KEYSTORE_PASSWORD:-}" ]; then
     (umask 077; mkdir -p "$(dirname -- "$DEV_PASSWORD_FILE")")
     generated_password="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"

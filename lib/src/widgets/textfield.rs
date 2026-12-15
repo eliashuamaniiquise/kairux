@@ -75,9 +75,9 @@ pub fn max_length_validator(max: usize, message: impl Into<String>) -> FormValid
     })
 }
 
-/// Estado local de un `TextField`: el controlador (fuente
-/// única del contenido) más el desplazamiento horizontal
-/// propio del campo y el ancla de arrastre en curso.
+/// Local state of a `TextField`: the controller (single
+/// source of the content) plus the field's own horizontal
+/// scroll offset and the in-progress drag anchor.
 #[derive(Debug, Clone, Default)]
 pub struct TextFieldState {
     controller: TextEditingController,
@@ -88,8 +88,8 @@ pub struct TextFieldState {
     /// press awarded to scroll leaves the committed selection
     /// untouched. Cleared on `Up` (commit point).
     drag_restore: Option<(usize, usize)>,
-    /// Etiqueta de la última operación de edición aplicada
-    /// (diagnóstico de galería; sin contenido del buffer).
+    /// Label of the last applied editing operation
+    /// (gallery diagnostic; no buffer content).
     last_action: Option<&'static str>,
     enabled: bool,
     readonly: bool,
@@ -188,13 +188,13 @@ impl TextFieldState {
         }
     }
 
-    /// Última operación de edición aplicada (etiqueta fija,
-    /// nunca contenido del usuario).
+    /// Last applied editing operation (fixed label, never
+    /// user content).
     pub fn last_action(&self) -> Option<&'static str> {
         self.last_action
     }
 
-    /// Registra la última operación (diagnóstico).
+    /// Records the last operation (diagnostic).
     pub fn note_action(&mut self, label: &'static str) {
         self.last_action = Some(label);
     }

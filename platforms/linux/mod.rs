@@ -1,4 +1,4 @@
-//! Presentación nativa mediante X11, con un visual TrueColor.
+//! Native presentation via X11, with a TrueColor visual.
 mod clipboard;
 mod keyboard;
 mod x11;
@@ -21,7 +21,7 @@ struct Connection(*mut Display);
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        // El cierre libera también las ventanas y recursos X11 de esta conexión.
+        // Closing also releases this connection's X11 windows and resources.
         unsafe { XCloseDisplay(self.0) };
     }
 }
@@ -34,7 +34,7 @@ struct Image {
 
 impl Drop for Image {
     fn drop(&mut self) {
-        // XDestroyImage libera la imagen y el búfer obtenido con calloc.
+        // XDestroyImage frees the image and the buffer obtained with calloc.
         unsafe { XDestroyImage(self.raw) };
     }
 }
@@ -113,8 +113,8 @@ impl Image {
         width: c_uint,
         height: c_uint,
     ) -> io::Result<Self> {
-        // X11 admite hasta 32 bits por píxel. Con alineación de 32 bits,
-        // cuatro bytes por píxel también cubren el relleno de cada fila.
+        // X11 supports up to 32 bits per pixel. With 32-bit alignment,
+        // four bytes per pixel also cover each row's padding.
         let data = unsafe { calloc(width as usize * height as usize, 4) };
         if data.is_null() {
             return Err(io::Error::other("no se pudo reservar la imagen X11"));
@@ -176,9 +176,9 @@ impl Image {
     }
 }
 
-/// Espera hasta que la conexión X11 tenga actividad o venza
-/// el timeout (`None` = bloqueo indefinido). Reintenta tras
-/// EINTR recalculando el tiempo restante.
+/// Waits until the X11 connection has activity or the
+/// timeout expires (`None` = block indefinitely). Retries after
+/// EINTR, recalculating the remaining time.
 pub(super) fn wait_for_x_input(
     display: *mut Display,
     timeout: Option<Duration>,
@@ -186,8 +186,8 @@ pub(super) fn wait_for_x_input(
 ) -> io::Result<()> {
     let fd = unsafe { XConnectionNumber(display) };
     if !(0..1024).contains(&fd) {
-        // Descriptor fuera del rango de fd_set: degrada a no
-        // esperar aquí; XNextEvent bloqueará como antes.
+        // Descriptor outside the fd_set range: degrade to not
+        // waiting here; XNextEvent will block as before.
         return Ok(());
     }
     let wake_fd = wake_fd.filter(|fd| (0..1024).contains(fd));
@@ -227,9 +227,9 @@ pub(super) fn wait_for_x_input(
     }
 }
 
-/// Muestra un búfer en una ventana X11 y ejecuta el bucle de eventos hasta su cierre.
-/// Redimensionar vuelve a componer el árbol actual con el nuevo espacio disponible.
-/// Tras un clic, la aplicación puede actualizar su estado y devolver una nueva vista.
+/// Displays a buffer in an X11 window and runs the event loop until it closes.
+/// Resizing recomposes the current tree with the new available space.
+/// After a click, the application can update its state and return a new view.
 /// X11 modifier mask to logical modifiers (M05.1 normalization):
 /// Shift bit 0, Control bit 2, Mod1 (Alt) bit 3, Mod4 (Meta) bit 6,
 /// Mod5 (AltGr) bit 7 of the X event `state` field.
@@ -293,7 +293,7 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
         _ => {}
     }
 
-    // Todos estos recursos pertenecen a la conexión y al screen predeterminado.
+    // All of these resources belong to the connection and the default screen.
     let screen = unsafe { XDefaultScreen(display) };
     let visual_ptr = unsafe { XDefaultVisual(display, screen) };
     let visual = unsafe { visual_ptr.as_ref() }
@@ -363,9 +363,9 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
         XSelectInput(display, window, WINDOW_EVENTS);
         XMapWindow(display, window);
     }
-    // Contexto de entrada de la ventana (XIM; degrada a
-    // XLookupString sin XIM). Se declara tras la conexión para
-    // destruirse antes de cerrar el display al salir de `run`.
+    // Window input context (XIM; degrades to
+    // XLookupString without XIM). Declared after the connection so it is
+    // destroyed before the display is closed on exit from `run`.
     let keyboard = KeyboardInput::new(display, window);
 
     // M10.2: X11 CLIPBOARD provider behind the single
@@ -427,10 +427,10 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
         std::collections::HashMap::new();
     let mut last_cursor: Option<CursorKind> = None;
     loop {
-        // Primero, eventos ya bufferizados por Xlib; si no hay,
-        // esperar sobre el descriptor con el timeout del
-        // scheduler (indefinido sin trabajo temporal: sin busy
-        // waiting ni polling en reposo).
+        // First, events already buffered by Xlib; if none,
+        // wait on the descriptor with the scheduler's
+        // timeout (indefinite with no temporal work: no busy
+        // waiting or polling at rest).
         if let Some(queued) = clipboard.take_pending() {
             event = queued;
         } else if unsafe { XPending(display) } == 0 {
@@ -451,7 +451,7 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
             }
             continue;
         } else {
-            // XNextEvent inicializa el miembro activo de la unión para cada tipo.
+            // XNextEvent initializes the active union member for each type.
             unsafe { XNextEvent(display, &mut event) };
         }
         let kind = unsafe { event.kind };
@@ -500,10 +500,10 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                 present(&image, runtime.frame().presents_natively());
             }
             KEY_PRESS => {
-                // Una pulsación ⇒ como máximo una acción del
-                // contrato (texto confirmado, comando, foco o
-                // nada); sin efecto ⇒ sin render (contrato de
-                // dispatch: outcome por defecto).
+                // One press ⇒ at most one contract action
+                // (confirmed text, command, focus, or
+                // nothing); no effect ⇒ no render (dispatch
+                // contract: default outcome).
                 let key_outcome = match keyboard.translate(&mut event, window) {
                     // Typed keys (Phase 07G): the Runtime
                     // resolves shortcuts, focus traversal,
@@ -529,7 +529,7 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
             }
             BUTTON_PRESS | BUTTON_RELEASE => {
                 let pointer = unsafe { event.button };
-                // Una liberación fuera de la ventana también cancela la pulsación.
+                // A release outside the window also cancels the press.
                 let logical = |value, extent| {
                     usize::try_from(value)
                         .ok()
@@ -699,8 +699,8 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
             FOCUS_OUT => {
                 keyboard.set_focus(false);
                 runtime.set_window_focused(false);
-                // Sin foco, la liberación puede perderse en otra
-                // ventana: la pulsación se cancela de verdad.
+                // Without focus, the release can be lost in another
+                // window: the press is genuinely cancelled.
                 if runtime
                     .dispatch(Event::PointerCancel {
                         pointer: kairux::runtime::PointerId::PRIMARY,
@@ -750,9 +750,9 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
             _ => {}
         }
 
-        // Descubrir trabajo temporal iniciado por el evento
-        // (p. ej. una animación lanzada en on_click): si el
-        // intervalo ya venció, tick renderiza y se presenta.
+        // Discover temporal work started by the event
+        // (e.g. an animation launched in on_click): if the
+        // interval has already elapsed, tick renders and presents.
         if runtime.is_active() {
             let outcome = runtime.tick(Instant::now())?;
             if outcome.rendered {

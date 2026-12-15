@@ -1,21 +1,21 @@
-//! Motor gráfico por software de Kairux.
+//! Kairux software graphics engine.
 //!
-//! Pipeline por frame: `Layout` mide y dispone el árbol `View`;
-//! el `Compositor` emite una `DisplayList` de `DrawCommand`
-//! (independiente del backend); un `RenderBackend` la ejecuta
-//! —hoy el CPU, que reutiliza `Painter` y `Surface` tal cual—.
-//! `Frame` orquesta las tres fases, posee el backend, el
-//! `FontManager` tipográfico persistente (su caché sobrevive
-//! entre renders) y el estado de interacción/scroll, que sigue
-//! registrándose durante la composición (no forma parte de la
-//! lista de comandos).
+//! Per-frame pipeline: `Layout` measures and arranges the `View` tree;
+//! the `Compositor` emits a `DisplayList` of `DrawCommand`s
+//! (independent of the backend); a `RenderBackend` executes it
+//! — today the CPU backend, which reuses `Painter` and `Surface` as-is —.
+//! `Frame` orchestrates the three phases, owns the backend, the
+//! persistent typographic `FontManager` (its cache survives
+//! between renders) and the interaction/scroll state, which continues
+//! to be recorded during composition (it is not part of the
+//! command list).
 //!
-//! Dependencias: Engine consume Core (`View`, `Color`, geometría
-//! de layout) y Typography (`FontManager`, gamma, layout de
-//! texto). Core y Typography no dependen de Engine, y Engine no
-//! depende de widgets concretos ni de las plataformas nativas.
-//! Solo `Frame` y `FrameStats` son públicos; el resto de módulos
-//! son internos.
+//! Dependencies: Engine consumes Core (`View`, `Color`, layout
+//! geometry) and Typography (`FontManager`, gamma, text
+//! layout). Core and Typography do not depend on Engine, and Engine does not
+//! depend on concrete widgets or native platforms.
+//! Only `Frame` and `FrameStats` are public; the remaining modules
+//! are internal.
 
 mod backend;
 pub(super) mod canvas;

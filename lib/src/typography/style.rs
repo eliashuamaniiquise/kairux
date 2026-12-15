@@ -1,4 +1,4 @@
-/// Peso tipográfico.
+/// Typographic weight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u16)]
 pub enum FontWeight {
@@ -22,7 +22,7 @@ impl FontWeight {
     }
 }
 
-/// Inclinación tipográfica.
+/// Typographic style (slant).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FontStyle {
     #[default]
@@ -31,7 +31,7 @@ pub enum FontStyle {
     Oblique,
 }
 
-/// Ancho tipográfico relativo.
+/// Relative typographic width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FontWidth {
     Condensed,
@@ -41,7 +41,7 @@ pub enum FontWidth {
     Normal,
 }
 
-/// Configuración visual del texto.
+/// Visual text configuration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
     pub size: f32,

@@ -2,9 +2,9 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{BuildContext, CtxWidget, Widget, sized_box};
 use crate::View;
 
-/// Caja con dimensiones explícitas opcionales: el eje con
-/// `None` usa el tamaño del hijo. Equivale a la función
-/// `sized_box` más modificadores.
+/// Box with optional explicit dimensions: the axis with
+/// `None` uses the child's size. Equivalent to the
+/// `sized_box` function plus modifiers.
 pub struct SizedBox {
     width: Option<usize>,
     height: Option<usize>,
@@ -44,7 +44,7 @@ impl SizedBox {
         self
     }
 
-    /// Fija el hijo; un segundo `child` lo sustituye.
+    /// Sets the child; a second `child` replaces it.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.child = Some(child.build());
         self

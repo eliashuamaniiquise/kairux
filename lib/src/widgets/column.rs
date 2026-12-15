@@ -2,11 +2,12 @@ use super::modifiers::{ViewModifiers, stack_modifiers};
 use super::{BuildContext, CtxWidget, Widget};
 use crate::View;
 
-/// Columna declarativa: pila vertical de hijos heterogéneos.
+/// Declarative column: vertical stack of heterogeneous children.
 ///
-/// Los hijos se insertan ya construidos (`Widget::build` se
-/// ejecuta al insertarlos) y se mueven al árbol final sin
-/// clonaciones. `spacing`/`gap` delegan en el único `View::gap`.
+/// Children are inserted already built (`Widget::build` runs
+/// when they are inserted) and moved into the final tree
+/// without cloning. `spacing`/`gap` delegate to the single
+/// `View::gap`.
 pub struct Column {
     children: Vec<View>,
     modifiers: ViewModifiers,
@@ -26,13 +27,13 @@ impl Column {
         }
     }
 
-    /// Añade un hijo (widget, `View` o componente personalizado).
+    /// Adds a child (widget, `View`, or custom component).
     pub fn child(mut self, child: impl Widget) -> Self {
         self.children.push(child.build());
         self
     }
 
-    /// Añade una colección de hijos conservando su orden.
+    /// Adds a collection of children, preserving their order.
     pub fn children<W: Widget>(mut self, children: impl IntoIterator<Item = W>) -> Self {
         self.children
             .extend(children.into_iter().map(Widget::build));
@@ -71,7 +72,7 @@ impl Widget for Column {
     }
 }
 
-/// Fila declarativa: pila horizontal de hijos heterogéneos.
+/// Declarative row: horizontal stack of heterogeneous children.
 pub struct Row {
     children: Vec<View>,
     modifiers: ViewModifiers,
@@ -91,13 +92,13 @@ impl Row {
         }
     }
 
-    /// Añade un hijo (widget, `View` o componente personalizado).
+    /// Adds a child (widget, `View`, or custom component).
     pub fn child(mut self, child: impl Widget) -> Self {
         self.children.push(child.build());
         self
     }
 
-    /// Añade una colección de hijos conservando su orden.
+    /// Adds a collection of children, preserving their order.
     pub fn children<W: Widget>(mut self, children: impl IntoIterator<Item = W>) -> Self {
         self.children
             .extend(children.into_iter().map(Widget::build));

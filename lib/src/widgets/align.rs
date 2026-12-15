@@ -2,14 +2,14 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{BuildContext, CtxWidget, Widget};
 use crate::{Content, HorizontalAlignment, VerticalAlignment, View};
 
-/// Coloca un único hijo dentro del espacio que le asigna su
-/// padre según `horizontal`/`vertical`.
+/// Places a single child within the space assigned to it by
+/// its parent according to `horizontal`/`vertical`.
 ///
-/// La caja adopta el tamaño que le asigna el padre (raíz,
-/// `flex`, `stretch` o un `SizedBox`): sin espacio extra
-/// asignado, el hijo conserva su tamaño natural y la alineación
-/// no tiene efecto observable. Es la generalización de `Center`
-/// (que es `Align` centrado en ambos ejes).
+/// The box adopts the size assigned by its parent (root,
+/// `flex`, `stretch`, or a `SizedBox`): without extra space
+/// assigned, the child keeps its natural size and alignment
+/// has no observable effect. It is the generalization of
+/// `Center` (which is `Align` centered on both axes).
 pub struct Align {
     child: Option<View>,
     horizontal: HorizontalAlignment,
@@ -34,7 +34,7 @@ impl Align {
         self
     }
 
-    /// Atajo equivalente a centrar en ambos ejes.
+    /// Shortcut equivalent to centering on both axes.
     pub fn center(child: impl Widget) -> Self {
         Self::new(child)
             .horizontal(HorizontalAlignment::Center)

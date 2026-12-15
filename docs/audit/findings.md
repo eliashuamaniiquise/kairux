@@ -216,13 +216,13 @@ register as audited; resolution status lives in the table's Status column.
 | TST-08 | Tests | P2 | Confirmed gap | M10 | Zero host-loop tests (X11/Win/macOS/Android activity/JNI) |
 | TST-09 | Tests | P3 | Confirmed risk | M09 | GPU suite vacuous-passes without Vulkan |
 | ECO-01 | Ecosystem | P2 | Confirmed | M11 | Website stale by 07G+07H.2 (roadmap stops at 07F) |
-| ECO-02 | Ecosystem | P2 | Confirmed | M11 | Web/ejemplos have no git remote; web worktree 32 entries dirty |
-| ECO-03 | Ecosystem | P3 | Confirmed | M11 | Example inventories stale in web + ejemplos README |
-| ECO-04 | Ecosystem | P2 | Partially fixed in M01 (compat shims); template migration M11 | M01 | Template shape mirrored ×3 (cli, web JS, ejemplos) |
+| ECO-02 | Ecosystem | P2 | Confirmed | M11 | Web/examples have no git remote; web worktree 32 entries dirty |
+| ECO-03 | Ecosystem | P3 | Confirmed | M11 | Example inventories stale in web + examples README |
+| ECO-04 | Ecosystem | P2 | Partially fixed in M01 (compat shims); template migration M11 | M01 | Template shape mirrored ×3 (cli, web JS, examples) |
 | ECO-05 | Ecosystem | P3 | Preserved in M01 (contract frozen, see api-migration.md) | M01 | CLI coupled only to `live_layout` — small but load-bearing |
-| ECO-06 | Ecosystem | P3 | Confirmed | M11 | `Length` migration touches ~109 ejemplo + 200+ Gallery sites |
+| ECO-06 | Ecosystem | P3 | Confirmed | M11 | `Length` migration touches ~109 example + 200+ Gallery sites |
 | ECO-07 | Ecosystem | P3 | **Resolved in M02** (additive-only decision kept; templates untouched) | M02 | `ui!` impact binary: additive = free, replacement = rewrite |
-| ECO-08 | Ecosystem | P3 | Confirmed | M11 | No ejemplo exercises 07E/07F/07G/07H.2 APIs |
+| ECO-08 | Ecosystem | P3 | Confirmed | M11 | No example exercises 07E/07F/07G/07H.2 APIs |
 | ECO-09 | Ecosystem | P3 | Confirmed (re-registered at M04 baseline) | M11 | No version pinning anywhere; fictional `0.1.0` in generated metadata |
 | ECO-10 | Ecosystem | P4 | Confirmed | M11 | Discord header doc lags its 07D code |
 | ECO-11 | Ecosystem | P4 | Confirmed | M11 | Web widget-previews pipeline untracked, goes stale silently |
@@ -1548,7 +1548,7 @@ misattribute `take_focus_command`/`on_back` docs. Fix: redistribute.
 **API-11 — No single root launch (P2, confirmed, M01).**
 With API-02: `launch` reachable only as alias; no `run(config, app)` at root.
 Fix under API-02 rename. (Kept as separate ID because ECO-04 templates use
-`kairux::run_app(app)` shape — migration must update cli/web/ejemplos
+`kairux::run_app(app)` shape — migration must update cli/web/examples
 templates together, see ECO-04.)
 
 **API-12 — `AppConfig` not constructible programmatically (P3, confirmed, M01).**
@@ -1742,7 +1742,7 @@ tooling. Fix: move to `advanced`/tools tier in M01, keep ECO-05 contract.
 `component_gallery` root-exported (`widgets/gallery.rs:21`);
 `CounterWidget` "real consumer" example in lib; entire `pub mod gallery`
 inside library crate. Fix: move demos out of facade (keep gallery binary
-path working via ejemplos launcher).
+path working via examples launcher).
 
 **API-34 — `render_app` divergence (P4, confirmed, M01).**
 `app.rs:53-64` ignores backend preference (Frame::new) vs Runtime path.
@@ -2006,24 +2006,24 @@ SafeArea/LayoutBuilder/07H/OverflowPolicy in web src; framework at 07H.2
 Fix: update vision/content (EN+ES) + commit untracked guides. Acceptance:
 web claims match framework HEAD capabilities.
 
-**ECO-02 — No remotes for web/ejemplos; web worktree 32 dirty (P2, confirmed, M11).**
+**ECO-02 — No remotes for web/examples; web worktree 32 dirty (P2, confirmed, M11).**
 `git remote -v` empty in both; web worktree risks losing untracked 07G
 guide + previews. Fix: create remotes/push when authorized; commit worktree
 after review. Acceptance: both repos have remotes and clean trees. (Audit
 phase must not push — recorded as prerequisite for M11.)
 
 **ECO-03 — Example inventories stale (P3, confirmed, M11).**
-Web content lists 4, ejemplos README 5; missing editor-vectorial (06D),
+Web content lists 4, examples README 5; missing editor-vectorial (06D),
 editor-codigo (06E), dashboard (06F), discord-client (07A–07D).
 
 **ECO-04 — Template shape mirrored ×3 (P2, confirmed, M01).**
 Identical Application/AppConfig/MaterialApp template in cli
 `templates/app.rs`, web `src/lib/project.js` buildAppRs (header warns to
-update "a la par"), and 8 ejemplo apps. M01 prelude/module moves without
+update "a la par"), and 8 example apps. M01 prelude/module moves without
 shims break all three; web JS mirror fails silently (no compiler).
 Fix: compatibility re-exports at old paths in M01 + update mirror/templates
 in same phase. Acceptance: cli `new` project + web generator output +
-ejemplos build against new facade.
+examples build against new facade.
 
 **ECO-05 — CLI coupled only to `live_layout` (P3, confirmed, M01).**
 `kairux-cli/src/main.rs:1383` (3 fns, watch loop) + template hooks
@@ -2046,10 +2046,10 @@ no template/snippet changed and all existing call sites compile
 unchanged (full regression green).
 
 **ECO-08 — Ejemplos don't exercise 07E/07F/07G/07H.2 (P3, confirmed, M11).**
-Grep zeros across ejemplos for Signal/Computed/TaskHub/Semantics/KeyChord/
+Grep zeros across examples for Signal/Computed/TaskHub/Semantics/KeyChord/
 SafeArea/LayoutBuilder. Only framework Gallery covers them (16-line
 launcher). Fix: promote patterns into dashboard/discord when M01/M02 land.
-Acceptance: at least one ejemplo per recent phase builds against new APIs.
+Acceptance: at least one example per recent phase builds against new APIs.
 
 **ECO-09 — No version pinning (P3, confirmed, M11).**
 CLI git dep `branch="main"`, depth-1 clone, hardcoded `0.1.0` in generated
@@ -2084,7 +2084,7 @@ the recorded revision succeeds. See
 Fix: track tool; re-render on API changes; gate via web tests.
 
 **ECO-12 — Translation-only dirty READMEs (P4, confirmed, M11).**
-cli/ejemplos README diffs are ES→EN only. Bundle with ECO-01/03 content fixes.
+cli/examples README diffs are ES→EN only. Bundle with ECO-01/03 content fixes.
 
 **ECO-13 — Placeholder SDK path in web-generated projects (P3, confirmed, M11).**
 Registered at the M04 baseline update (`ce005c0`). The web generator
@@ -2293,7 +2293,7 @@ matrix). Commits: `12b4714` (ARQ-03 type moves + `ButtonId: Hash`),
 - **API-31 — Deprecated-by-documentation**; `#[deprecated]` + removal in
   M08 with API-30 (consumers identified in api-migration.md).
 - **API-33 — Deferred**: demo code stays in the facade until the
-  ejemplos launcher path is renegotiated (M11); documented, not removed.
+  examples launcher path is renegotiated (M11); documented, not removed.
 - **API-34 — Documented** (spec §2 headless semantics); unification deferred.
 - **UI-01/02/03 — Contract specified** (ADR-004): const-id routing now
   (`Button::on_click` alias), closure synthesis specified for M02/M04.

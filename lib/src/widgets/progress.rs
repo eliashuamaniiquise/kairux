@@ -6,14 +6,16 @@ use super::{Expanded, Row, SizedBox, Widget, WidgetKey};
 use crate::core::{Path, Point};
 use crate::{Color, CustomPaint, Paint, PaintSink, View};
 
-/// Indicador de progreso determinado: pista con relleno
-/// proporcional usando pesos `flex` (relleno ∝ valor, resto ∝
-/// 1−valor), sin animación propia. El ancho lo define el padre
-/// (en una `Column` con `stretch`, o asignado por flex): la
-/// fila de segmentos se expande a ese ancho.
+/// Determinate progress indicator: track with proportional
+/// fill using `flex` weights (fill ∝ value, rest ∝
+/// 1−value), with no animation of its own. The width is
+/// defined by the parent (in a `Column` with `stretch`, or
+/// assigned by flex): the row of segments expands to that
+/// width.
 ///
-/// Normalización: `NaN` y −∞ ⇒ 0; +∞ ⇒ 1; el resto se clampea
-/// a `[0, 1]`. Sin modo indeterminado (sin consumidor temporal).
+/// Normalization: `NaN` and −∞ ⇒ 0; +∞ ⇒ 1; everything else
+/// is clamped to `[0, 1]`. No indeterminate mode (no
+/// temporary consumer).
 pub struct LinearProgressIndicator {
     value: f32,
     thickness: usize,
@@ -45,12 +47,12 @@ impl LinearProgressIndicator {
         }
     }
 
-    /// Valor normalizado efectivo ya aplicado por `new`.
+    /// Effective normalized value already applied by `new`.
     pub fn value(&self) -> f32 {
         self.value
     }
 
-    /// Grosor en píxeles lógicos (mínimo efectivo: 1).
+    /// Thickness in logical pixels (effective minimum: 1).
     pub fn thickness(mut self, thickness: usize) -> Self {
         self.thickness = thickness.max(1);
         self
@@ -66,7 +68,7 @@ impl LinearProgressIndicator {
         self
     }
 
-    /// Radio de esquinas aplicado a cada segmento.
+    /// Corner radius applied to each segment.
     pub fn radius(mut self, radius: usize) -> Self {
         self.radius = radius;
         self

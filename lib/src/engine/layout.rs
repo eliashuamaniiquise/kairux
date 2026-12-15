@@ -1,10 +1,10 @@
-//! Medición y disposición de vistas posicionadas.
+//! Measurement and arrangement of positioned views.
 //!
-//! Layout no dibuja píxeles, no modifica la superficie ni
-//! registra eventos. La representación conserva referencia a
-//! la vista y a los hijos ya posicionados: el recorrido de
-//! composición (`compositor`) consume esa estructura sin
-//! recalcular dimensiones.
+//! Layout does not draw pixels, modify the surface or
+//! record events. The representation retains a reference to
+//! the view and to the already positioned children: the composition
+//! pass (`compositor`) consumes that structure without
+//! recalculating dimensions.
 
 use std::collections::HashMap;
 
@@ -133,8 +133,8 @@ pub(super) struct Layout<'a> {
 }
 
 impl<'a> Layout<'a> {
-    /// Devuelve los límites verticales del campo en coordenadas locales.
-    /// Cada scroll ancestro lo acerca a su área visible antes de pintar.
+    /// Returns the field's vertical bounds in local coordinates.
+    /// Each scroll ancestor brings it closer to its visible area before painting.
     pub(super) fn reveal_text_field(
         &self,
         target: ButtonId,
@@ -605,9 +605,9 @@ impl<'a> Layout<'a> {
                 let max_width = crate::core::unpack_len(*max_width);
                 let min_height = crate::core::unpack_len(*min_height);
                 let max_height = crate::core::unpack_len(*max_height);
-                // Restricciones en saturación, sin infinitos
-                // aritméticos: cada límite explícito recorta el
-                // disponible del hijo y el tamaño resultante.
+                // Saturating constraints, without arithmetic
+                // infinities: each explicit limit trims the
+                // child's available space and the resulting size.
                 let mut child_avail = available_width.map(|avail| avail.saturating_sub(inset));
                 if let Some(w) = width {
                     child_avail = Some(child_avail.map_or(w, |a| a.min(w)));
@@ -1034,15 +1034,15 @@ impl<'a> Layout<'a> {
         {
             self.arrange(width, height);
         } else if matches!(self.view.content, Content::Box { .. }) {
-            // Conserva la caja medida, pero dispone al hijo incluso
-            // cuando se llega aquí desde un contenedor alineado.
+            // Keeps the measured box, but arranges the child even
+            // when reached here from an aligned container.
             self.arrange(self.width, self.height);
         } else if let Some(axis) = self.axis {
             let (main, cross) = axis.orient(width, height);
             let (natural_main, natural_cross) = axis.orient(self.width, self.height);
-            // Con flex o con alineación no inicial el contenedor
-            // adopta el tamaño disponible para poder distribuir;
-            // sin ninguna de las dos conserva su tamaño natural.
+            // With flex or with non-start alignment the container
+            // adopts the available size in order to distribute;
+            // with neither, it keeps its natural size.
             let main = if self
                 .children
                 .iter()
@@ -1083,9 +1083,9 @@ impl<'a> Layout<'a> {
                 VerticalAlignment::Center => inner.1.saturating_sub(child.height) / 2,
                 VerticalAlignment::End => inner.1.saturating_sub(child.height),
             };
-            // En un eje alineado el hijo conserva su tamaño
-            // natural; en el eje inicial puede expandirse
-            // (flex/stretch del hijo, como hasta ahora).
+            // On an aligned axis the child keeps its natural
+            // size; on the start axis it may expand
+            // (the child's flex/stretch, as before).
             let arrange_w = if halign == HorizontalAlignment::Start {
                 inner.0
             } else {
@@ -1235,11 +1235,11 @@ impl<'a> Layout<'a> {
             .children
             .iter()
             .any(|(_, _, child)| effective_flex(child.view, axis) != 0);
-        // Primera pasada: avances con flex. La distribución es la
-        // histórica y determinista: cada hijo flex recibe
-        // `extra_restante * peso / peso_restante` y el residuo
-        // de la división entera queda para el último hijo flex,
-        // sin huecos ni pérdidas.
+        // First pass: flex advances. The distribution is the
+        // historical, deterministic one: each flex child receives
+        // `remaining_extra * weight / remaining_weight` and the remainder
+        // of the integer division goes to the last flex child,
+        // with no gaps or losses.
         let mut weight_left: u128 = self
             .children
             .iter()
@@ -1270,9 +1270,9 @@ impl<'a> Layout<'a> {
             let (advance, breadth) = axis.orient(child.width, child.height);
             spans.push((advance.saturating_add(share), breadth));
         }
-        // Segunda pasada: colocación. Con flex no queda espacio
-        // libre que alinear; sin flex, la alineación principal
-        // reparte `free` y la transversal posiciona cada hijo.
+        // Second pass: placement. With flex there is no free
+        // space left to align; without flex, main-axis alignment
+        // distributes `free` and cross-axis alignment positions each child.
         let free = if has_flex {
             0
         } else {

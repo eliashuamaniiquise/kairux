@@ -887,14 +887,14 @@ mod tests {
         assert!(approx(round.x, p.x) && approx(round.y, p.y));
         assert_eq!(Transform2D::from_scale(0.0, 1.0).inverse(), None);
         assert_eq!(Transform2D::from_scale(f32::INFINITY, 1.0).inverse(), None);
-        // Rotación de 90°: (1,0) -> (0,1) con y hacia abajo.
+        // 90° rotation: (1,0) -> (0,1) with y pointing down.
         let r = Transform2D::from_rotation(core::f32::consts::FRAC_PI_2);
         let q = r.map_point(Point::new(1.0, 0.0));
         assert!(approx(q.x, 0.0) && approx(q.y, 1.0));
         // Skew: x' = x + kx*y.
         let s = Transform2D::from_skew(1.0, 0.0);
         assert_eq!(s.map_point(Point::new(1.0, 2.0)), Point::new(3.0, 2.0));
-        // Bounds de un rect rotado 45° crecen en ambos ejes.
+        // Bounds of a rect rotated 45° grow on both axes.
         let bounds = Transform2D::from_rotation(core::f32::consts::FRAC_PI_4)
             .map_rect(Rect::new(0.0, 0.0, 10.0, 10.0));
         assert!(bounds.width > 10.0 && bounds.height > 10.0 && bounds.width < 15.0);
@@ -942,7 +942,7 @@ mod tests {
         bad.line_to(Point::new(1.0, 1.0));
         assert!(!bad.is_finite());
 
-        // line_to sin move previo abre contorno en ese punto.
+        // line_to without a prior move opens a contour at that point.
         let mut implicit = Path::new();
         implicit.line_to(Point::new(3.0, 4.0));
         assert_eq!(implicit.contours(), 1);

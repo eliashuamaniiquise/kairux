@@ -8,7 +8,7 @@ const TRACK: Color = Color(200, 200, 205);
 const DISABLED: Color = Color(170, 170, 175);
 const INK: Color = Color(40, 40, 40);
 
-/// Estado local de un `Slider`.
+/// Local state of a `Slider`.
 #[derive(Debug, Clone, Copy)]
 pub struct SliderState {
     value: f32,
@@ -26,8 +26,9 @@ impl SliderState {
     }
 }
 
-/// Normaliza y ajusta un valor al rango (con snap opcional).
-/// `NaN`/−∞ ⇒ mínimo; `+∞` ⇒ máximo; el resto se clampea.
+/// Normalizes and snaps a value to the range (with
+/// optional snapping). `NaN`/−∞ ⇒ minimum; `+∞` ⇒ maximum;
+/// everything else is clamped.
 fn normalize(value: f32, min: f32, max: f32, step: Option<f32>) -> f32 {
     if max <= min {
         return min;
@@ -63,13 +64,14 @@ fn value_at(sample: &PointerSample, min: f32, max: f32, step: Option<f32>) -> f3
     normalize(min + fraction * (max - min), min, max, step)
 }
 
-/// Control deslizante determinado con captura de puntero
-/// (`PointerPhase::Down/Move/Up` del `Runtime`): tap para
-/// saltar al valor, arrastre para recorrer (clamp fuera del
-/// rect), liberación fuera también vale. Sin captura no hay
-/// binding y el arrastre no desplaza scrolls ni activa
-/// botones: el host traduce los movimientos a `PointerMove`
-/// solo mientras el `Runtime` reporta captura activa.
+/// Determinate slider control with pointer capture
+/// (`PointerPhase::Down/Move/Up` from the `Runtime`): tap
+/// to jump to the value, drag to traverse (clamped outside
+/// the rect), release outside also counts. Without capture
+/// there is no binding and dragging neither scrolls nor
+/// activates buttons: the host translates movements to
+/// `PointerMove` only while the `Runtime` reports active
+/// capture.
 pub struct Slider {
     key: WidgetKey,
     button_id: ButtonId,
@@ -99,7 +101,7 @@ impl Slider {
         }
     }
 
-    /// Rango `[min, max]` (finito; si `max <= min`, todo vale `min`).
+    /// Range `[min, max]` (finite; if `max <= min`, everything is `min`).
     pub fn range(mut self, min: f32, max: f32) -> Self {
         self.min = if min.is_finite() { min } else { 0.0 };
         self.max = if max.is_finite() && max > self.min {
@@ -110,7 +112,7 @@ impl Slider {
         self
     }
 
-    /// Incremento de ajuste (ignorado si no es finito y positivo).
+    /// Snapping increment (ignored unless finite and positive).
     pub fn step(mut self, step: f32) -> Self {
         self.step = if step.is_finite() && step > 0.0 {
             Some(step)
@@ -316,9 +318,10 @@ impl Slider {
                     .flex(1000 - fill_weight),
             )
             .build();
-        // El área de captura es el `Container` estirado con el
-        // campo button fijado: `Button` no estira su columna
-        // interna y la pista quedaría en su ancho natural.
+        // The capture area is the stretched `Container` with
+        // the button field set: `Button` does not stretch its
+        // internal column and the track would stay at its
+        // natural width.
         let track_button = if self.enabled {
             let mut view = super::container(track);
             view.button = Some(self.button_id);

@@ -3,15 +3,16 @@ use super::state::BuildContext;
 use super::{Widget, WidgetKey, container};
 use crate::{ButtonId, Color, View};
 
-/// Componente enfocable: registra un destino de foco en el
-/// `Runtime` y se dibuja con borde/fondo cuando `ctx.is_focused`.
-/// No tiene estado local propio (el foco vive en el gestor).
+/// Focusable component: registers a focus destination in
+/// the `Runtime` and is drawn with outline/background when
+/// `ctx.is_focused`. It has no local state of its own
+/// (focus lives in the manager).
 ///
-/// La asociación a un botón existente es opcional
-/// (`.button_id(..)`): pulsarlo solicita el foco sin consumir
-/// su binding de click. Deshabilitado: se registra como tal
-/// (la solicitud se rechaza y el traversal lo omite) y no
-/// muestra el estilo de enfocado.
+/// Associating it with an existing button is optional
+/// (`.button_id(..)`): pressing that button requests
+/// focus without consuming its click binding. Disabled:
+/// it registers as such (the request is rejected and
+/// traversal skips it) and does not show the focused style.
 pub struct Focusable {
     key: WidgetKey,
     button_id: Option<ButtonId>,
@@ -31,7 +32,7 @@ impl Focusable {
         }
     }
 
-    /// Botón existente cuya pulsación solicita este foco.
+    /// Existing button whose press requests this focus.
     pub fn button_id(mut self, button_id: ButtonId) -> Self {
         self.button_id = Some(button_id);
         self

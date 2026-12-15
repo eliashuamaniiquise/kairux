@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Instala un APK firmado en un dispositivo físico.
+# Installs a signed APK on a physical device.
 #
-# Uso: install.sh [APK] [SERIAL] [PAQUETE] | install.sh --select [SERIAL]
-#   APK    por defecto: target/android/kairux-android-probe.apk
-#   SERIAL por defecto: el único dispositivo físico autorizado
-#                        detectado con `adb devices -l`
+# Usage: install.sh [APK] [SERIAL] [PACKAGE] | install.sh --select [SERIAL]
+#   APK    default: target/android/kairux-android-probe.apk
+#   SERIAL default: the only authorized physical device
+#                   detected with `adb devices -l`
 #
-# --select imprime el serial de un teléfono compatible. PAQUETE abre la app.
-# Nunca usa emuladores,
-# nunca desinstala ni borra datos: `adb install -r` conserva la app
-# existente y falla si la firma difiere (decisión del desarrollador).
+# --select prints the serial of a compatible phone. PACKAGE opens the app.
+# Never uses emulators,
+# never uninstalls or wipes data: `adb install -r` keeps the existing app
+# and fails if the signature differs (developer decision).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,7 +35,7 @@ is_physical() {
     [ "$kernel_qemu" != "1" ] && [ "$boot_qemu" != "1" ]
 }
 
-# Candidatos: seriales en estado 'device' que no sean emuladores.
+# Candidates: 'device'-state serials that are not emulators.
 candidates=""
 devices="$(adb devices -l)"
 while IFS=$'\t ' read -r serial state _rest; do
@@ -54,7 +54,7 @@ if [ -n "$SERIAL" ]; then
             ;;
     esac
 else
-    # shellcheck disable=SC2086 -- las palabras son seriales individuales
+    # shellcheck disable=SC2086 -- words are individual serials
     set -- $candidates
     if [ "$#" -ne 1 ]; then
         if [ "$#" -eq 0 ]; then

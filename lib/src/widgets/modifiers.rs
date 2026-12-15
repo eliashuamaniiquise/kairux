@@ -1,18 +1,19 @@
-//! Modificadores compartidos de los builders declarativos.
+//! Shared modifiers for the declarative builders.
 //!
-//! Responsabilidad concreta: almacenar los modificadores que un
-//! builder ha recibido y aplicarlos **una sola vez, en un orden
-//! fijo documentado**, sobre el `View` ya construido con las
-//! funciones funcionales existentes. No hay una segunda
-//! semántica: cada setter aquí termina llamando al modificador
-//! homónimo de `View`.
+//! Concrete responsibility: store the modifiers a builder
+//! has received and apply them **exactly once, in a fixed
+//! documented order**, to the `View` already built with the
+//! existing functional constructors. There is no second
+//! semantics: every setter here ends up calling the
+//! same-named `View` modifier.
 //!
-//! Orden fijo de aplicación en `apply`: fondo (sólido o
-//! degradado, el último setter gana porque comparten campo) →
-//! borde → elevación → capa de pulsación → radio →
-//! `content_max_width` → padding → gap → flex → stretch. Los
-//! campos de `View` son independientes salvo fondo/degradado,
-//! así que el orden solo es observable ahí.
+//! Fixed application order in `apply`: background (solid or
+//! gradient, the last setter wins because they share a
+//! field) → outline → elevation → pressed overlay → radius
+//! → `content_max_width` → padding → gap → flex → stretch.
+//! `View` fields are independent except for
+//! background/gradient, so the order is only observable
+//! there.
 
 use super::constrained::ConstrainedBox;
 use super::style::{ComponentStyle, ResolvedStyle};
@@ -29,7 +30,7 @@ enum Background {
     Gradient(Color, Color),
 }
 
-/// Modificadores pendientes de un builder, aún sin aplicar.
+/// Pending modifiers of a builder, not yet applied.
 #[derive(Default)]
 pub(crate) struct ViewModifiers {
     background: Option<Background>,
@@ -59,7 +60,7 @@ pub(crate) struct ViewModifiers {
 }
 
 impl ViewModifiers {
-    /// Modificadores con un `flex` inicial ya fijado (Spacer/Expanded).
+    /// Modifiers with an initial `flex` already set (Spacer/Expanded).
     pub(crate) fn with_flex(weight: u32) -> Self {
         Self {
             flex: Some(weight),
@@ -67,8 +68,9 @@ impl ViewModifiers {
         }
     }
 
-    /// Modificadores con fondo, padding y radio por defecto del
-    /// componente (Chip/Badge); los setters del builder los pisan.
+    /// Modifiers with the component's default background,
+    /// padding, and radius (Chip/Badge); builder setters
+    /// override them.
     pub(crate) fn with_surface(
         background: Option<impl Into<ColorA>>,
         padding: usize,
@@ -304,7 +306,7 @@ impl ViewModifiers {
         });
     }
 
-    /// Aplica los modificadores en el orden documentado del módulo.
+    /// Applies the modifiers in the module's documented order.
     pub(crate) fn apply(self, view: View) -> View {
         let view = match self.background {
             Some(Background::Solid(color)) => view.background(color.rgb()),
@@ -414,9 +416,10 @@ impl ViewModifiers {
     }
 }
 
-/// Genera los setters de modificador de caja sobre un campo
-/// `modifiers: ViewModifiers`. Sin `gap`/`spacing`: esos solo
-/// tienen efecto en pilas (columnas/filas).
+/// Generates the box-modifier setters over a
+/// `modifiers: ViewModifiers` field. Without
+/// `gap`/`spacing`: those only take effect in stacks
+/// (columns/rows).
 macro_rules! box_modifiers {
     () => {
         pub fn background(mut self, color: impl Into<$crate::ColorA>) -> Self {
@@ -527,7 +530,7 @@ macro_rules! box_modifiers {
     };
 }
 
-/// Como `box_modifiers!` más `gap`/`spacing` para pilas.
+/// Like `box_modifiers!` plus `gap`/`spacing` for stacks.
 macro_rules! stack_modifiers {
     () => {
         pub fn background(mut self, color: impl Into<$crate::ColorA>) -> Self {
@@ -619,7 +622,7 @@ macro_rules! stack_modifiers {
             self
         }
 
-        /// Separación entre hijos; alias de `gap` en pilas.
+        /// Separation between children; alias of `gap` in stacks.
         pub fn spacing(mut self, pixels: usize) -> Self {
             self.modifiers.set_gap(pixels);
             self

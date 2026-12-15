@@ -1,7 +1,7 @@
-//! JNI mínimo para el puente IME. Sin dependencias externas.
-//! SUPOSICIÓN A VERIFICAR EN DISPOSITIVO: callbacks InputConnection
-//! y NativeActivity en este host corren en hilo principal. Se evita
-//! aliasing mutable (acceso secuencial) y se protege tras destroy.
+//! Minimal JNI for the IME bridge. No external dependencies.
+//! ASSUMPTION TO VERIFY ON DEVICE: InputConnection and
+//! NativeActivity callbacks in this host run on the main thread. Avoids
+//! mutable aliasing (sequential access) and is guarded after destroy.
 #![allow(non_snake_case, dead_code)]
 
 use std::ffi::{c_char, c_void};
@@ -345,7 +345,7 @@ pub(super) fn call_activity_void(_method: &'static [u8]) {
 #[cfg(target_os = "android")]
 pub(super) unsafe fn request_frame(activity: *mut crate::ffi::ANativeActivity) {
     // SAFETY: the callback runs on the main thread with the activity alive.
-    // Java solo publica un callback, sin entrar a Rust en esta llamada.
+    // Java only posts a callback, without entering Rust in this call.
     unsafe {
         let env = (*activity).env as JNIEnv;
         request_frame_with_env(activity, env);
@@ -1100,7 +1100,7 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSendKeyEvent(
     key_code: JInt,
 ) -> JBoolean {
     jni_guard!("nativeSendKeyEvent", JNI_FALSE, {
-    // Solo acciones de DOWN/UP simples de borrado/enter; evita doble ruta compleja.
+    // Only simple DOWN/UP delete/enter actions; avoids a complex double path.
     let ok = with_state_mut(|state| {
         if action == 0 {
             // ACTION_DOWN
@@ -1331,5 +1331,5 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeCloseConnecti
     _env: JNIEnv,
     _class: JClass,
 ) {
-    // No liberar estado; solo marcador de cierre de conexión.
+    // Do not release state; only a connection-close marker.
 }

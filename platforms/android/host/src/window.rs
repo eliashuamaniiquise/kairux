@@ -1,11 +1,11 @@
-//! Ventana nativa: propiedad de la referencia y presentación
-//! del framebuffer propio en el formato del sistema.
+//! Native window: reference ownership and presentation
+//! of the own framebuffer in the system format.
 //!
-//! Invariante de presentación: `ANativeWindow_lock` devuelve
-//! un búfer cuyo `stride` (en píxeles) puede ser mayor que el
-//! ancho; se escribe solo dentro de `width` y cada fila se
-//! lee del stride. Todo lock exitoso se cierra con
-//! `unlockAndPost`, también ante formato inesperado.
+//! Presentation invariant: `ANativeWindow_lock` returns
+//! a buffer whose `stride` (in pixels) can be greater than the
+//! width; only within `width` is written, and each row is
+//! read from the stride. Every successful lock is closed with
+//! `unlockAndPost`, even on an unexpected format.
 
 use std::ffi::c_void;
 #[cfg(target_os = "android")]
@@ -17,11 +17,11 @@ use kairux::Color;
 
 use super::ffi::*;
 
-/// Referencia adquirida a una `ANativeWindow`.
+/// Acquired reference to an `ANativeWindow`.
 ///
-/// Se adquiere en `onNativeWindowCreated` y se libera en
-/// `onNativeWindowDestroyed` (al soltar la guarda), nunca
-/// después de ese callback sin la referencia.
+/// Acquired in `onNativeWindowCreated` and released in
+/// `onNativeWindowDestroyed` (when the guard is dropped), never
+/// after that callback without the reference.
 pub(super) struct NativeWindow {
     ptr: *mut c_void,
 }
@@ -36,8 +36,8 @@ impl NativeWindow {
         if ptr.is_null() {
             return None;
         }
-        // SAFETY: el framework entrega un puntero válido durante
-        // el callback; acquire incrementa su conteo de referencias.
+        // SAFETY: the framework provides a valid pointer during
+        // the callback; acquire increments its reference count.
         unsafe { ANativeWindow_acquire(ptr) };
         Some(Self { ptr })
     }
@@ -49,13 +49,13 @@ impl NativeWindow {
 
     #[cfg(target_os = "android")]
     pub(super) fn width(&self) -> i32 {
-        // SAFETY: la guarda mantiene viva la ventana.
+        // SAFETY: the guard keeps the window alive.
         unsafe { ANativeWindow_getWidth(self.ptr) }
     }
 
     #[cfg(target_os = "android")]
     pub(super) fn height(&self) -> i32 {
-        // SAFETY: la guarda mantiene viva la ventana.
+        // SAFETY: the guard keeps the window alive.
         unsafe { ANativeWindow_getHeight(self.ptr) }
     }
 }
@@ -64,25 +64,25 @@ impl NativeWindow {
 impl Drop for NativeWindow {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
-            // SAFETY: referencia adquirida en `acquire`, liberada una vez.
+            // SAFETY: reference acquired in `acquire`, released once.
             unsafe { ANativeWindow_release(self.ptr) };
             self.ptr = std::ptr::null_mut();
         }
     }
 }
 
-/// Escribe una fila RGB24 → RGBA8888 opaco. El resto del
-/// destino (padding de stride) no se toca.
+/// Writes an RGB24 → opaque RGBA8888 row. The rest of the
+/// destination (stride padding) is not touched.
 pub(super) fn write_rgba_row(dst: &mut [u8], src: &[Color]) {
     for (dst, pixel) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.iter()) {
         dst.copy_from_slice(&[pixel.0, pixel.1, pixel.2, 255]);
     }
 }
 
-/// Densidad desde el valor DPI de `AConfiguration`:
-/// 0 = por defecto (160), cualquier otro en 1..=1280 es
-/// `dpi / 160`; el resto (incl. el centinela ANY=0xfffe) no
-/// es una densidad utilizable.
+/// Density from the DPI value of `AConfiguration`:
+/// 0 = default (160), any other value in 1..=1280 is
+/// `dpi / 160`; the rest (including the ANY=0xfffe sentinel) is
+/// not a usable density.
 pub(super) fn density_from_dpi(dpi: i32) -> Option<f32> {
     match dpi {
         0 => Some(1.0),
@@ -91,7 +91,7 @@ pub(super) fn density_from_dpi(dpi: i32) -> Option<f32> {
     }
 }
 
-/// Tiempos de una presentación (solo se miden si hay contadores).
+/// Timings of a presentation (only measured if counters are present).
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct PresentTimings {
     pub(super) lock: std::time::Duration,
@@ -99,10 +99,10 @@ pub(super) struct PresentTimings {
     pub(super) unlock: std::time::Duration,
 }
 
-/// Contadores agregados de rendimiento (opt-in; desactivados en
-/// funcionamiento normal: sin coste por frame). Guarda además
-/// las últimas duraciones totales de presentación en un anillo
-/// fijo para percentiles sin asignaciones por frame.
+/// Aggregated performance counters (opt-in; disabled in
+/// normal operation: no per-frame cost). Also stores
+/// the latest total presentation durations in a fixed
+/// ring for percentiles without per-frame allocations.
 #[derive(Debug)]
 pub(super) struct PerfCounters {
     pub(super) presents: u64,
@@ -136,7 +136,7 @@ impl Default for PerfCounters {
     }
 }
 
-/// Percentil (0..=100) sobre una muestra ordenada ascendente.
+/// Percentile (0..=100) over an ascending-sorted sample.
 fn percentile(sorted: &[u64], pct: usize) -> u64 {
     if sorted.is_empty() {
         return 0;
@@ -172,8 +172,8 @@ impl PerfCounters {
         self.render_ns += duration.as_nanos() as u64;
     }
 
-    /// Línea de resumen con medias y percentiles de presentación
-    /// (asigna solo al resumir; nunca en el camino caliente).
+    /// Summary line with presentation means and percentiles
+    /// (allocates only when summarizing; never on the hot path).
     pub(super) fn summary(&self) -> String {
         let avg = |total: u64, count: u64| -> u64 {
             total.checked_div(count).unwrap_or(0)
@@ -200,23 +200,23 @@ impl PerfCounters {
     }
 }
 
-/// Rellena una fila del destino con un color RGBA opaco.
+/// Fills a destination row with an opaque RGBA color.
 pub(super) fn fill_rgba_row(dst: &mut [u8], color: Color) {
     for chunk in dst.as_chunks_mut::<4>().0.iter_mut() {
         chunk.copy_from_slice(&[color.0, color.1, color.2, 255]);
     }
 }
 
-/// Densidad actual según la configuración del asset manager de
-/// la actividad (solo Android; fuera devuelve `None`).
+/// Current density from the activity's asset-manager
+/// configuration (Android only; elsewhere returns `None`).
 #[cfg(target_os = "android")]
 pub(super) fn density_from_activity(activity: *const ANativeActivity) -> Option<f32> {
     if activity.is_null() {
         return None;
     }
-    // SAFETY: activity y su asset_manager los posee el framework
-    // durante toda la vida de la actividad; la configuración se
-    // crea y se libera aquí mismo en este hilo.
+    // SAFETY: the framework owns activity and its asset_manager
+    // for the whole lifetime of the activity; the configuration is
+    // created and released right here on this thread.
     unsafe {
         let config = AConfiguration_new();
         if config.is_null() {
@@ -234,7 +234,7 @@ pub(super) fn density_from_activity(_activity: *const ANativeActivity) -> Option
     None
 }
 
-/// Colocación del frame dentro de la ventana física completa.
+/// Placement of the frame within the full physical window.
 #[derive(Clone, Copy)]
 pub(super) struct PresentPlacement {
     pub(super) offset_x: i32,
@@ -244,15 +244,15 @@ pub(super) struct PresentPlacement {
     pub(super) background: Color,
 }
 
-/// Presenta el framebuffer del `Frame` en la ventana nativa,
-/// desplazado al origen físico del rectángulo de contenido.
+/// Presents the `Frame` framebuffer in the native window,
+/// shifted to the physical origin of the content rectangle.
 ///
-/// La geometría de búferes se fija a las dimensiones completas
-/// de la ventana; el frame (ya dimensionado al contenido) se
-/// copia en `(offset_x, offset_y)` y el resto del búfer se
-/// rellena con `background` para no dejar memoria sin
-/// inicializar visible. Siempre desbloquea con posteo si el
-/// lock tuvo éxito, también ante formato inesperado.
+/// Buffer geometry is fixed to the full window
+/// dimensions; the frame (already sized to the content) is
+/// copied at `(offset_x, offset_y)` and the rest of the buffer is
+/// filled with `background` so no uninitialized memory is left
+/// visible. Always unlocks with posting if the
+/// lock succeeded, even on an unexpected format.
 #[cfg(target_os = "android")]
 pub(super) fn present(
     frame: &Frame,
@@ -277,7 +277,7 @@ pub(super) fn present(
     }
     let (physical_width, physical_height) = frame.pixel_dimensions();
     let t0 = if perf.is_some() { Some(Instant::now()) } else { None };
-    // SAFETY: la ventana está viva (guarda del host en el mismo hilo).
+    // SAFETY: the window is alive (host guard on the same thread).
     let rc = unsafe {
         ANativeWindow_setBuffersGeometry(
             window,
@@ -291,15 +291,15 @@ pub(super) fn present(
     }
 
     let mut buffer = ANativeWindowBuffer::default();
-    // SAFETY: out_buffer apunta a almacenamiento local válido
-    // durante la llamada; lock devuelve 0 solo con búfer usable.
+    // SAFETY: out_buffer points to valid local storage
+    // during the call; lock returns 0 only with a usable buffer.
     let rc = unsafe { ANativeWindow_lock(window, &mut buffer, std::ptr::null_mut()) };
     let t1 = if perf.is_some() { Some(Instant::now()) } else { None };
     if rc != 0 {
         return Err(io::Error::other("ANativeWindow_lock falló"));
     }
 
-    // Desde aquí hay que desbloquear siempre, haya error o no.
+    // From here on, always unlock, whether there is an error or not.
     let mut result: io::Result<()> = Ok(());
     let stride = buffer.stride;
     let height = buffer.height;
@@ -321,8 +321,8 @@ pub(super) fn present(
         let off_y = offset_y as usize;
         let cols = physical_width.min(buffer_w.saturating_sub(off_x));
         let rows = physical_height.min(buffer_h.saturating_sub(off_y));
-        // SAFETY: lock exitoso garantiza `byte_len` bytes
-        // escribibles en `bits` (stride × height píxeles RGBA).
+        // SAFETY: a successful lock guarantees `byte_len` bytes
+        // writable in `bits` (stride × height RGBA pixels).
         let slice =
             unsafe { std::slice::from_raw_parts_mut(buffer.bits as *mut u8, byte_len) };
         for y in 0..buffer_h {
@@ -338,7 +338,7 @@ pub(super) fn present(
     }
     let t2 = if perf.is_some() { Some(Instant::now()) } else { None };
 
-    // SAFETY: pareja del lock exitoso anterior, en este hilo.
+    // SAFETY: counterpart of the previous successful lock, on this thread.
     let rc = unsafe { ANativeWindow_unlockAndPost(window) };
     if result.is_ok() && rc != 0 {
         result = Err(io::Error::other("ANativeWindow_unlockAndPost falló"));
@@ -417,7 +417,7 @@ mod tests {
         assert!(summary.contains("render_avg_us=40"), "{summary}");
         assert!(summary.contains("ticks=1"), "{summary}");
         assert!(summary.contains("tick_avg_us=5"), "{summary}");
-        // Percentiles sobre totales 60us y 80us.
+        // Percentiles over totals of 60us and 80us.
         assert_eq!(percentile(&[], 95), 0);
         assert_eq!(percentile(&[60_000, 80_000], 50), 60_000);
         assert_eq!(percentile(&[60_000, 80_000], 95), 80_000);

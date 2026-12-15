@@ -1,27 +1,27 @@
-//! Controlador de edición: buffer UTF-8 + selección, sin
-//! dependencias de Engine, hosts ni FFI.
+//! Editing controller: UTF-8 buffer + selection, with no
+//! dependencies on Engine, hosts, or FFI.
 //!
-//! Todas las operaciones devuelven si hubo cambio efectivo
-//! (`bool`) o un error explícito sin mutar nada. Los offsets
-//! de la API pública son en **bytes** y deben ser fronteras;
-//! las variantes `*_clamped` ajustan a la frontera anterior
-//! (política documentada) para consumidores de puntero.
+//! All operations return whether an effective change occurred
+//! (`bool`) or an explicit error without mutating anything. Public
+//! API offsets are in **bytes** and must be boundaries;
+//! the `*_clamped` variants adjust to the preceding boundary
+//! (documented policy) for pointer consumers.
 
 use std::fmt;
 
 use super::selection::TextSelection;
 use super::unicode::clamp_to_boundary;
 
-/// Error de una operación de edición o conversión.
+/// Error of an editing or conversion operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditError {
-    /// Offset fuera del buffer (bytes).
+    /// Offset outside the buffer (bytes).
     InvalidOffset { offset: usize },
-    /// Offset dentro del buffer pero no en una frontera UTF-8.
+    /// Offset inside the buffer but not on a UTF-8 boundary.
     NotCharBoundary { offset: usize },
-    /// Offset UTF-16 más allá del final.
+    /// UTF-16 offset beyond the end.
     InvalidUtf16Offset { offset: usize, len_utf16: usize },
-    /// Offset UTF-16 dentro de un par sustituto.
+    /// UTF-16 offset inside a surrogate pair.
     SurrogateSplit {
         utf16_offset: usize,
         byte_offset: usize,
@@ -31,20 +31,20 @@ pub enum EditError {
 impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidOffset { offset } => write!(f, "offset fuera del texto: {offset}"),
+            Self::InvalidOffset { offset } => write!(f, "offset out of text range: {offset}"),
             Self::NotCharBoundary { offset } => {
-                write!(f, "el offset {offset} no es una frontera UTF-8")
+                write!(f, "offset {offset} is not a UTF-8 boundary")
             }
             Self::InvalidUtf16Offset { offset, len_utf16 } => write!(
                 f,
-                "offset UTF-16 {offset} fuera de rango (longitud {len_utf16})"
+                "UTF-16 offset {offset} out of range (length {len_utf16})"
             ),
             Self::SurrogateSplit {
                 utf16_offset,
                 byte_offset,
             } => write!(
                 f,
-                "offset UTF-16 {utf16_offset} dentro de un par sustituto (byte {byte_offset})"
+                "UTF-16 offset {utf16_offset} inside a surrogate pair (byte {byte_offset})"
             ),
         }
     }
@@ -52,7 +52,7 @@ impl fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
-/// Comando de edición independiente de plataforma (sin texto).
+/// Platform-independent editing command (with no text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditCommand {
     Backspace,
@@ -99,9 +99,9 @@ pub struct ClipboardService(pub std::sync::Arc<dyn Clipboard>);
 /// an editor (bytes; truncated on a char boundary).
 pub const MAX_PASTE_BYTES: usize = 262_144;
 
-/// Evento de edición dirigido a un editor enfocado: texto
-/// producido por un mecanismo de entrada o un comando.
-/// El texto confirmado y los comandos van separados.
+/// Editing event directed at a focused editor: text
+/// produced by an input mechanism, or a command.
+/// Committed text and commands are kept separate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditEvent {
     Text(String),
@@ -137,16 +137,16 @@ pub enum EditEvent {
     },
 }
 
-/// Editor de texto por valores escalares Unicode.
+/// Text editor over Unicode scalar values.
 ///
-/// Complejidad: operaciones que desplazan el buffer son
-/// O(n) en bytes (`String` contigua); sin Rope ni gap buffer
-/// hasta que un consumidor lo justifique con mediciones.
+/// Complexity: operations that shift the buffer are
+/// O(n) in bytes (contiguous `String`); no Rope or gap buffer
+/// until a consumer justifies one with measurements.
 ///
-/// Composición IME (8.7.5): rango en bytes sobre fronteras
-/// UTF-8, propiedad exclusiva de este controlador. El texto
-/// confirmado sustituye la composición previa; `finish`
-/// conserva el texto y solo limpia el rango.
+/// IME composition (8.7.5): a byte range on UTF-8
+/// boundaries, owned exclusively by this controller. Committed
+/// text replaces the previous composition; `finish`
+/// preserves the text and only clears the range.
 #[derive(Debug, Clone, Default)]
 pub struct TextEditingController {
     text: String,
@@ -189,7 +189,7 @@ impl TextEditingController {
         self.selection
     }
 
-    /// Cursor activo en bytes (extremo `focus` de la selección).
+    /// Active cursor in bytes (`focus` end of the selection).
     pub fn cursor(&self) -> usize {
         self.selection.focus()
     }
@@ -198,7 +198,7 @@ impl TextEditingController {
         &self.text[self.selection.start()..self.selection.end()]
     }
 
-    /// Rango en composición (bytes, fronteras UTF-8), si lo hay.
+    /// Composing range (bytes, UTF-8 boundaries), if any.
     pub fn composing_range(&self) -> Option<std::ops::Range<usize>> {
         self.composing.clone()
     }
@@ -207,7 +207,7 @@ impl TextEditingController {
         self.composing.is_some()
     }
 
-    /// Texto actualmente en composición.
+    /// Text currently being composed.
     pub fn composing_text(&self) -> Option<&str> {
         self.composing.as_ref().map(|r| &self.text[r.start..r.end])
     }
@@ -222,8 +222,8 @@ impl TextEditingController {
         Ok(())
     }
 
-    /// Fija el cursor (colapsando la selección). Error sin
-    /// mutar si el offset no es frontera válida.
+    /// Sets the cursor (collapsing the selection). Error without
+    /// mutating if the offset is not a valid boundary.
     pub fn set_cursor(&mut self, offset: usize) -> Result<bool, EditError> {
         self.validate(offset)?;
         let next = TextSelection::collapsed(offset);
@@ -232,7 +232,7 @@ impl TextEditingController {
         Ok(changed)
     }
 
-    /// Como `set_cursor`, ajustando a la frontera anterior.
+    /// Like `set_cursor`, adjusting to the preceding boundary.
     pub fn set_cursor_clamped(&mut self, offset: usize) -> bool {
         let clamped = clamp_to_boundary(&self.text, offset);
         let next = TextSelection::collapsed(clamped);
@@ -241,8 +241,8 @@ impl TextEditingController {
         changed
     }
 
-    /// Fija la selección completa (anchor, focus). Error sin
-    /// mutar si alguna posición es inválida.
+    /// Sets the full selection (anchor, focus). Error without
+    /// mutating if any position is invalid.
     pub fn set_selection(&mut self, anchor: usize, focus: usize) -> Result<bool, EditError> {
         self.validate(anchor)?;
         self.validate(focus)?;
@@ -252,8 +252,8 @@ impl TextEditingController {
         Ok(changed)
     }
 
-    /// Sustituye el buffer entero; el cursor queda al final.
-    /// Mismo contenido ⇒ sin cambio (la selección se conserva).
+    /// Replaces the whole buffer; the cursor ends up at the end.
+    /// Same content ⇒ no change (the selection is preserved).
     pub fn set_text(&mut self, text: impl Into<String>) -> bool {
         let text = text.into();
         if text == self.text {
@@ -266,12 +266,12 @@ impl TextEditingController {
         true
     }
 
-    /// Inserta `insert` sustituyendo la selección actual.
+    /// Inserts `insert`, replacing the current selection.
     pub fn insert_text(&mut self, insert: &str) -> bool {
         self.replace_selection(insert)
     }
 
-    /// Sustituye la selección por `replacement`.
+    /// Replaces the selection with `replacement`.
     pub fn replace_selection(&mut self, replacement: &str) -> bool {
         let start = self.selection.start();
         let end = self.selection.end();
@@ -280,13 +280,13 @@ impl TextEditingController {
         }
         self.text.replace_range(start..end, replacement);
         self.selection = TextSelection::collapsed(start + replacement.len());
-        // Cualquier edición directa invalida una composición previa
-        // (el IME debe reiniciarla explícitamente).
+        // Any direct edit invalidates a previous composition
+        // (the IME must restart it explicitly).
         self.composing = None;
         true
     }
 
-    /// Borra la selección si existe; si no, el escalar anterior al cursor.
+    /// Deletes the selection if there is one; otherwise, the scalar before the cursor.
     /// Inserts a line break at the selection (multiline
     /// consumers; single-line fields ignore the command).
     pub fn insert_newline(&mut self) -> bool {
@@ -307,7 +307,7 @@ impl TextEditingController {
         true
     }
 
-    /// Borra la selección si existe; si no, el escalar tras el cursor.
+    /// Deletes the selection if there is one; otherwise, the scalar after the cursor.
     pub fn delete_forward(&mut self) -> bool {
         if !self.selection.is_collapsed() {
             return self.replace_selection("");
@@ -322,8 +322,8 @@ impl TextEditingController {
         true
     }
 
-    /// Izquierda: con selección, colapsa a su inicio; si no,
-    /// un escalar atrás (sin efecto en el inicio).
+    /// Left: with a selection, collapses to its start; otherwise,
+    /// one scalar back (no effect at the start).
     pub fn move_left(&mut self) -> bool {
         if !self.selection.is_collapsed() {
             self.selection = TextSelection::collapsed(self.selection.start());
@@ -339,7 +339,7 @@ impl TextEditingController {
         }
     }
 
-    /// Derecha: con selección, colapsa a su final; si no, un escalar adelante.
+    /// Right: with a selection, collapses to its end; otherwise, one scalar forward.
     pub fn move_right(&mut self) -> bool {
         if !self.selection.is_collapsed() {
             self.selection = TextSelection::collapsed(self.selection.end());
@@ -427,8 +427,8 @@ impl TextEditingController {
         changed
     }
 
-    /// Extiende la selección un escalar hacia la izquierda
-    /// (mueve el extremo `focus`, conserva el `anchor`).
+    /// Extends the selection one scalar to the left
+    /// (moves the `focus` end, preserves the `anchor`).
     pub fn extend_selection_left(&mut self) -> bool {
         let focus = self.selection.focus();
         match prev_boundary(&self.text, focus) {
@@ -439,7 +439,7 @@ impl TextEditingController {
         }
     }
 
-    /// Extiende la selección un escalar hacia la derecha.
+    /// Extends the selection one scalar to the right.
     pub fn extend_selection_right(&mut self) -> bool {
         let focus = self.selection.focus();
         if focus >= self.text.len() {
@@ -450,8 +450,8 @@ impl TextEditingController {
             .unwrap_or(false)
     }
 
-    /// Extiende la selección hasta el inicio del buffer
-    /// (mueve el extremo `focus` a 0, conserva el `anchor`).
+    /// Extends the selection to the start of the buffer
+    /// (moves the `focus` end to 0, preserves the `anchor`).
     pub fn extend_selection_start(&mut self) -> bool {
         let anchor = self.selection.anchor();
         if self.selection.focus() == 0 {
@@ -460,8 +460,8 @@ impl TextEditingController {
         self.set_selection(anchor, 0).unwrap_or(false)
     }
 
-    /// Extiende la selección hasta el final del buffer
-    /// (mueve el extremo `focus` al final, conserva el `anchor`).
+    /// Extends the selection to the end of the buffer
+    /// (moves the `focus` end to the end, preserves the `anchor`).
     pub fn extend_selection_end(&mut self) -> bool {
         let anchor = self.selection.anchor();
         if self.selection.focus() >= self.text.len() {
@@ -488,9 +488,9 @@ impl TextEditingController {
         true
     }
 
-    // --- Composición IME (UTF-8 interno, offsets UTF-16 en la API de puente) ---
+    // --- IME composition (internal UTF-8, UTF-16 offsets in the bridge API) ---
 
-    /// Finaliza la composición conservando el texto ya escrito.
+    /// Finishes the composition, preserving the text already written.
     pub fn finish_composing_text(&mut self) -> bool {
         if self.composing.is_none() {
             return false;
@@ -499,8 +499,8 @@ impl TextEditingController {
         true
     }
 
-    /// Elimina el texto en composición (cancelación). La selección
-    /// queda colapsada donde empezaba la composición.
+    /// Removes the composing text (cancellation). The selection
+    /// collapses to where the composition started.
     pub fn cancel_composing_text(&mut self) -> bool {
         let Some(range) = self.composing.clone() else {
             return false;
@@ -533,8 +533,8 @@ impl TextEditingController {
         true
     }
 
-    /// Marca como composición un rango dado en offsets UTF-16.
-    /// Si el rango es inválido o vacío, limpia la composición.
+    /// Marks a range given in UTF-16 offsets as the composition.
+    /// If the range is invalid or empty, clears the composition.
     pub fn set_composing_region_utf16(
         &mut self,
         start_utf16: usize,
@@ -553,15 +553,15 @@ impl TextEditingController {
         Ok(changed)
     }
 
-    /// Confirmación de texto (IME). Si hay composición activa, la
-    /// reemplaza por `text` (sin duplicar). Si no, reemplaza la
-    /// selección. `new_cursor_position` usa la semántica Android.
+    /// Text commit (IME). If there is an active composition, it
+    /// replaces it with `text` (with no duplication). Otherwise, it replaces the
+    /// selection. `new_cursor_position` uses Android semantics.
     pub fn commit_text(&mut self, text: &str, new_cursor_position: i32) -> bool {
         let (start, end) = match &self.composing {
             Some(r) => (r.start, r.end),
             None => (self.selection.start(), self.selection.end()),
         };
-        // No-op: nada que reemplazar y nada que insertar.
+        // No-op: nothing to replace and nothing to insert.
         if text.is_empty() && start == end && self.composing.is_none() {
             return false;
         }
@@ -573,10 +573,10 @@ impl TextEditingController {
         true
     }
 
-    /// Borra alrededor de la selección por unidades UTF-16.
-    /// Semántica Android: elimina beforeLength antes del inicio de la
-    /// selección y afterLength después del final de la selección,
-    /// SIN eliminar la selección en sí. No divide pares sustitutos.
+    /// Deletes around the selection by UTF-16 units.
+    /// Android semantics: deletes beforeLength before the start of the
+    /// selection and afterLength after the end of the selection,
+    /// WITHOUT deleting the selection itself. It does not split surrogate pairs.
     pub fn delete_surrounding_text_utf16(
         &mut self,
         before_utf16: usize,
@@ -600,8 +600,8 @@ impl TextEditingController {
         true
     }
 
-    /// Borra alrededor de la selección por code points (escalares),
-    /// excluyendo la selección misma (semántica Android).
+    /// Deletes around the selection by code points (scalars),
+    /// excluding the selection itself (Android semantics).
     pub fn delete_surrounding_text_in_code_points(&mut self, before: usize, after: usize) -> bool {
         let sel_start = self.selection.start();
         let sel_end = self.selection.end();
@@ -633,7 +633,7 @@ impl TextEditingController {
         true
     }
 
-    /// Selección en unidades UTF-16.
+    /// Selection in UTF-16 units.
     pub fn selection_utf16(&self) -> (usize, usize) {
         let a =
             super::unicode::utf8_offset_to_utf16(&self.text, self.selection.anchor()).unwrap_or(0);
@@ -642,7 +642,7 @@ impl TextEditingController {
         (a, f)
     }
 
-    /// Selección/cursor en bytes, ajustando a fronteras.
+    /// Selection/cursor in bytes, adjusted to boundaries.
     pub fn set_selection_utf16(
         &mut self,
         start_utf16: usize,
@@ -650,8 +650,8 @@ impl TextEditingController {
     ) -> Result<bool, EditError> {
         let start = super::unicode::utf16_offset_to_utf8(&self.text, start_utf16)?;
         let end = super::unicode::utf16_offset_to_utf8(&self.text, end_utf16)?;
-        // API IME entrega (start,end) como selección; conservamos
-        // dirección hacia delante (anchor=start, focus=end).
+        // The IME API delivers (start,end) as the selection; we preserve
+        // forward direction (anchor=start, focus=end).
         let next = TextSelection::new(start, end);
         let changed = self.selection != next;
         self.selection = next;
@@ -711,7 +711,7 @@ fn back_utf16_units(text: &str, from: usize, units: usize) -> usize {
         let ch = text[prev..pos].chars().next().unwrap();
         let w = ch.len_utf16();
         if w > remaining {
-            // Caería dentro de un par sustituto: ajustar al borde del escalar.
+            // It would fall inside a surrogate pair: adjust to the scalar's edge.
             break;
         }
         remaining -= w;
@@ -824,8 +824,8 @@ fn prev_scalar_boundary(text: &str, offset: usize) -> Option<usize> {
     if offset == 0 {
         return None;
     }
-    // El escalar anterior termina en `offset`: su inicio es el
-    // mayor índice de char_indices < offset.
+    // The preceding scalar ends at `offset`: its start is the
+    // largest char_indices index < offset.
     text[..offset.min(text.len())]
         .char_indices()
         .next_back()

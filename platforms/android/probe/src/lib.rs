@@ -1,22 +1,22 @@
-//! Biblioteca nativa de diagnóstico de empaquetado Android.
+//! Android packaging diagnostic native library.
 //!
-//! **No es el host gráfico de Kairux.** Solo demuestra que una
-//! `cdylib` Rust enlazada contra el crate `kairux` carga en el
-//! teléfono, exporta el símbolo que busca `NativeActivity` y
-//! puede ejecutar el motor en memoria (frame + render) dentro
-//! del proceso de la actividad. No crea ventanas, no presenta
-//! píxeles ni procesa entrada real: eso es la Fase 7.6.3+.
+//! **This is not the Kairux graphics host.** It only demonstrates that a
+//! Rust `cdylib` linked against the `kairux` crate loads on the
+//! phone, exports the symbol `NativeActivity` looks for, and
+//! can run the engine in memory (frame + render) inside
+//! the activity process. It does not create windows, present
+//! pixels, or process real input: that is Phase 7.6.3+.
 //!
-//! Contrato FFI contrastado con el header oficial del NDK
+//! FFI contract cross-checked against the official NDK header
 //! (`android/native_activity.h`):
 //! `void ANativeActivity_onCreate(ANativeActivity*, void*,
-//! size_t)`. No se copia ninguna definición de estructura:
-//! los parámetros opacos son `*mut c_void`. El cuerpo va
-//! envuelto en `catch_unwind` para que ningún panic de Rust
-//! cruce la frontera `extern "C"` (unwinding hacia código C
-//! sería UB); cualquier fallo queda absorbido y la actividad
-//! termina sin contenido, que es el comportamiento honesto
-//! de un diagnóstico, no de una aplicación funcional.
+//! size_t)`. No structure definition is copied:
+//! the opaque parameters are `*mut c_void`. The body is
+//! wrapped in `catch_unwind` so that no Rust panic
+//! crosses the `extern "C"` boundary (unwinding into C code
+//! would be UB); any failure is absorbed and the activity
+//! ends without content, which is the honest behavior
+//! of a diagnostic, not of a functional application.
 
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -38,7 +38,7 @@ pub extern "C" fn ANativeActivity_onCreate(
     _saved_state: *mut c_void,
     _saved_state_size: usize,
 ) {
-    // SAFETY: literales C estáticos; el log es diagnóstico de entrada.
+    // SAFETY: static C literals; the log is entry diagnostics.
     unsafe {
         __android_log_print(
             4,

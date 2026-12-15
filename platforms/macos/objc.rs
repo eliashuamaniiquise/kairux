@@ -59,7 +59,7 @@ unsafe extern "C" {
     pub(super) fn pthread_main_np() -> c_int;
 }
 
-// objc_msgSend utiliza el convenio de llamada de la firma concreta de cada selector.
+// objc_msgSend uses the calling convention of each selector's concrete signature.
 macro_rules! send {
     ($object:expr, $selector:expr => $result:ty $(, $arg:expr => $argument:ty)* $(,)?) => {{
         let call: unsafe extern "C" fn(Id, Sel $(, $argument)*) -> $result =

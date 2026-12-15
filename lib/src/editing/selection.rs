@@ -1,11 +1,11 @@
-//! Selección de texto: ancla y foco en offsets UTF-8.
+//! Text selection: anchor and focus as UTF-8 offsets.
 //!
-//! Ojo con el vocabulario: el `focus` de una selección es el
-//! extremo activo (donde está el cursor), sin relación con el
-//! Focus Manager del runtime. La dirección se conserva:
-//! `anchor > focus` es una selección hacia atrás.
+//! Note the vocabulary: a selection's `focus` is the
+//! active end (where the cursor is), unrelated to the
+//! runtime's Focus Manager. Direction is preserved:
+//! `anchor > focus` is a backward selection.
 
-/// Selección por offsets en bytes (fronteras de carácter).
+/// Selection by byte offsets (character boundaries).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TextSelection {
     anchor: usize,
@@ -13,13 +13,13 @@ pub struct TextSelection {
 }
 
 impl TextSelection {
-    /// Selección construida sin validar (el controlador la
-    /// valida contra su buffer antes de aceptarla).
+    /// Selection constructed without validation (the controller
+    /// validates it against its buffer before accepting it).
     pub fn new(anchor: usize, focus: usize) -> Self {
         Self { anchor, focus }
     }
 
-    /// Cursor colapsado en `offset`.
+    /// Collapsed cursor at `offset`.
     pub fn collapsed(offset: usize) -> Self {
         Self {
             anchor: offset,
@@ -31,7 +31,7 @@ impl TextSelection {
         self.anchor
     }
 
-    /// Extremo activo (el cursor).
+    /// Active end (the cursor).
     pub fn focus(&self) -> usize {
         self.focus
     }
@@ -40,22 +40,22 @@ impl TextSelection {
         self.anchor == self.focus
     }
 
-    /// Inicio ordenado (mínimo en bytes).
+    /// Ordered start (minimum in bytes).
     pub fn start(&self) -> usize {
         self.anchor.min(self.focus)
     }
 
-    /// Final ordenado (máximo en bytes).
+    /// Ordered end (maximum in bytes).
     pub fn end(&self) -> usize {
         self.anchor.max(self.focus)
     }
 
-    /// Longitud seleccionada en bytes (0 si está colapsada).
+    /// Selected length in bytes (0 if collapsed).
     pub fn len_bytes(&self) -> usize {
         self.end() - self.start()
     }
 
-    /// Seleccionar todo un buffer de `len_bytes` bytes.
+    /// Select an entire buffer of `len_bytes` bytes.
     pub fn select_all(len_bytes: usize) -> Self {
         Self {
             anchor: 0,

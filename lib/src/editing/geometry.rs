@@ -1,33 +1,33 @@
-//! Geometría de texto derivada exclusivamente de `TextLayout`:
-//! posiciones de inserción por offset UTF-8, hit-testing por
-//! frontera más cercana y rectángulos de selección.
+//! Text geometry derived exclusively from `TextLayout`:
+//! insertion positions by UTF-8 offset, hit-testing by
+//! nearest boundary, and selection rectangles.
 //!
-//! Las posiciones vienen de los glifos posicionados por el
-//! motor tipográfico (avances reales con kerning y letter
-//! spacing, nunca ancho de bitmap ni promedios). Si dos
-//! offsets comparten coordenada (escalares sin avance
-//! distinguible, p. ej. combinantes), el desempate en
-//! hit-testing es determinista: gana el menor offset al
-//! buscar por distancia y el mayor en igualdad de distancia
-//! al resolver el cursor tras el último escalar — la
-//! correspondencia cursor→x→offset es exacta siempre que las
-//! posiciones sean distinguibles.
+//! Positions come from the glyphs positioned by the
+//! typography engine (real advances with kerning and letter
+//! spacing, never bitmap width or averages). If two
+//! offsets share a coordinate (scalars with no
+//! distinguishable advance, e.g. combining marks), the tie-break in
+//! hit-testing is deterministic: the smaller offset wins when
+//! searching by distance, and the larger on equal distance
+//! when resolving the cursor after the last scalar — the
+//! cursor→x→offset correspondence is exact whenever the
+//! positions are distinguishable.
 
 use crate::typography::{FontManager, FontManagerError, LayoutConfig, TextWrap};
 
-/// Geometría de una sola línea (el campo editable es de una línea).
+/// Geometry of a single line (the editable field is single-line).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextGeometry {
-    /// `(byte_offset, x_logical)` por frontera de inserción.
+    /// `(byte_offset, x_logical)` per insertion boundary.
     positions: Vec<(usize, f32)>,
-    /// Ancho total de la línea en píxeles lógicos.
+    /// Total width of the line in logical pixels.
     width: f32,
-    /// Alto de la línea en píxeles lógicos.
+    /// Height of the line in logical pixels.
     height: f32,
 }
 
 impl TextGeometry {
-    /// Vacía: una sola posición `(0, 0)`.
+    /// Empty: a single position `(0, 0)`.
     pub fn empty() -> Self {
         Self {
             positions: vec![(0, 0.0)],
@@ -44,14 +44,14 @@ impl TextGeometry {
         self.height
     }
 
-    /// Posiciones de inserción `(byte_offset, x)` en orden.
+    /// Insertion positions `(byte_offset, x)`, in order.
     pub fn positions(&self) -> &[(usize, f32)] {
         &self.positions
     }
 
-    /// X lógica del cursor para un offset UTF-8 válido.
-    /// Offsets sin posición exacta caen a la frontera anterior;
-    /// más allá del final, al ancho total.
+    /// Logical cursor X for a valid UTF-8 offset.
+    /// Offsets with no exact position fall back to the preceding boundary;
+    /// beyond the end, to the total width.
     pub fn cursor_x(&self, byte_offset: usize) -> f32 {
         let mut best = self.positions.first().map(|p| p.1).unwrap_or(0.0);
         for &(offset, x) in &self.positions {
@@ -68,7 +68,7 @@ impl TextGeometry {
         }
     }
 
-    /// Offset de inserción más cercano a `x` (desempate: menor offset).
+    /// Insertion offset nearest to `x` (tie-break: smaller offset).
     pub fn hit_test(&self, x: f32) -> usize {
         let mut best_offset = 0usize;
         let mut best_distance = f32::INFINITY;
@@ -82,16 +82,16 @@ impl TextGeometry {
         best_offset
     }
 
-    /// Rango horizontal `[start_x, end_x)` de una selección
-    /// por offsets (ya ordenados por el llamador).
+    /// Horizontal range `[start_x, end_x)` of a selection
+    /// by offsets (already ordered by the caller).
     pub fn selection_rect(&self, start: usize, end: usize) -> (f32, f32) {
         (self.cursor_x(start), self.cursor_x(end))
     }
 }
 
-/// Compone `text` con el motor tipográfico (una línea, sin
-/// wrapping a densidad lógica 1) y extrae su geometría.
-/// Es exactamente la configuración que usa `Layout::measure`.
+/// Lays out `text` with the typography engine (one line, no
+/// wrapping at logical density 1) and extracts its geometry.
+/// This is exactly the configuration used by `Layout::measure`.
 pub fn layout_geometry(
     fonts: &FontManager,
     family: &crate::FontFamily,
@@ -103,8 +103,8 @@ pub fn layout_geometry(
     Ok(geometry_from_layout(&managed.layout))
 }
 
-/// Extrae la geometría de la primera línea de un resultado de
-/// `TextLayout` (las demás líneas no aplican a campos de una línea).
+/// Extracts the geometry of the first line from a
+/// `TextLayout` result (the remaining lines do not apply to single-line fields).
 pub fn geometry_from_layout(layout: &crate::typography::LayoutResult) -> TextGeometry {
     let Some(line) = layout.lines.first() else {
         return TextGeometry::empty();
@@ -127,11 +127,11 @@ pub fn geometry_from_layout(layout: &crate::typography::LayoutResult) -> TextGeo
     }
 }
 
-/// Geometría de texto multilínea: líneas ya compuestas
-/// (una `TextGeometry` por línea lógica, sin wrapping) con
-/// sus offsets iniciales en bytes dentro del buffer
-/// completo. Permite cursor por offset, hit-testing por
-/// punto y rectángulos de selección por línea (06E).
+/// Multiline text geometry: already-composed lines
+/// (one `TextGeometry` per logical line, with no wrapping) with
+/// their starting byte offsets within the full
+/// buffer. It provides cursor by offset, hit-testing by
+/// point, and per-line selection rectangles (06E).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MultilineTextGeometry {
     lines: Vec<TextGeometry>,
@@ -141,9 +141,9 @@ pub struct MultilineTextGeometry {
 }
 
 impl MultilineTextGeometry {
-    /// Construye desde geometrías por línea y sus offsets
-    /// iniciales. `line_starts.len()` debe igualar el número
-    /// de líneas; una lista vacía equivale a una línea vacía.
+    /// Builds from per-line geometries and their starting
+    /// offsets. `line_starts.len()` must equal the number
+    /// of lines; an empty list is equivalent to one empty line.
     pub fn new(
         lines: Vec<TextGeometry>,
         line_starts: Vec<usize>,
@@ -164,10 +164,10 @@ impl MultilineTextGeometry {
         }
     }
 
-    /// Geometría desde un `LayoutResult` multilínea de un
-    /// único bloque de texto (los offsets por línea se
-    /// derivan de los glifos: inicio = byte del primer glifo
-    /// de la línea, o el fin de la anterior si está vacía).
+    /// Geometry from a multiline `LayoutResult` of a
+    /// single text block (per-line offsets are
+    /// derived from the glyphs: start = byte of the line's first glyph,
+    /// or the end of the previous line if it is empty).
     pub fn from_layout_result(layout: &crate::typography::LayoutResult, text: &str) -> Self {
         if layout.lines.is_empty() {
             return Self::new(vec![TextGeometry::empty()], vec![0], 1.0, 0.0);
@@ -198,7 +198,7 @@ impl MultilineTextGeometry {
                 .last()
                 .map(|g| g.byte_index + g.character.len_utf8())
                 .unwrap_or(start);
-            // Saltar el salto de línea entre líneas lógicas.
+            // Skip the line break between logical lines.
             if text
                 .get(cursor..)
                 .is_some_and(|rest| rest.starts_with("\r\n"))
@@ -238,8 +238,8 @@ impl MultilineTextGeometry {
         self.lines.get(line)
     }
 
-    /// Línea que contiene `byte_offset` (la última si el
-    /// offset está en el salto final o más allá).
+    /// Line containing `byte_offset` (the last one if the
+    /// offset is at the final line break or beyond).
     pub fn line_of(&self, byte_offset: usize) -> usize {
         let mut line = 0;
         for (index, &start) in self.line_starts.iter().enumerate() {
@@ -252,8 +252,8 @@ impl MultilineTextGeometry {
         line
     }
 
-    /// Posición lógica `(x, y)` del cursor para un offset:
-    /// `y` es el borde superior de su línea.
+    /// Logical `(x, y)` position of the cursor for an offset:
+    /// `y` is the top edge of its line.
     pub fn cursor_position(&self, byte_offset: usize) -> (f32, f32) {
         let line = self.line_of(byte_offset);
         let local = byte_offset.saturating_sub(self.line_starts[line]);
@@ -261,17 +261,17 @@ impl MultilineTextGeometry {
         (x, line as f32 * self.line_height)
     }
 
-    /// Offset de inserción más cercano al punto `(x, y)`
-    /// lógicos (misma regla de desempate que `hit_test`).
+    /// Insertion offset nearest to the logical `(x, y)`
+    /// point (same tie-break rule as `hit_test`).
     pub fn offset_at(&self, x: f32, y: f32) -> usize {
         let line =
             ((y / self.line_height).floor() as i64).clamp(0, self.lines.len() as i64 - 1) as usize;
         self.line_starts[line] + self.lines[line].hit_test(x)
     }
 
-    /// Rectángulos `(x, y, ancho, alto)` de la selección
-    /// `[start, end)` por línea, sin segmentos de ancho cero
-    /// salvo el cursor colapsado (un rect de ancho 0).
+    /// Rectangles `(x, y, width, height)` of the selection
+    /// `[start, end)` per line, with no zero-width segments
+    /// except the collapsed cursor (a rect of width 0).
     pub fn selection_rects(&self, start: usize, end: usize) -> Vec<(f32, f32, f32, f32)> {
         let (lo, hi) = (start.min(end), start.max(end));
         let first = self.line_of(lo);

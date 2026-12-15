@@ -1,4 +1,4 @@
-//! Ventana AppKit y presentación del búfer de Kairux mediante NSImageView.
+//! AppKit window and presentation of the Kairux buffer via NSImageView.
 mod objc;
 
 use std::{io, ptr};
@@ -35,7 +35,7 @@ impl Object {
 
 impl Drop for Object {
     fn drop(&mut self) {
-        // Las instancias de Object provienen de alloc/init o new.
+        // Object instances come from alloc/init or new.
         unsafe { send!(self.0, c"release" => ()) };
     }
 }
@@ -66,7 +66,7 @@ fn present(view: Id, frame: &Frame, size: Size) -> io::Result<()> {
     let height = size.height as usize;
     let stride = width * 4;
     let byte_count = stride * height;
-    // AppKit reserva y posee las filas RGBA. La representación mantiene su búfer vivo.
+    // AppKit reserves and owns the RGBA rows. The representation keeps its buffer alive.
     let bitmap = unsafe {
         let allocated = send!(objc_getClass(c"NSBitmapImageRep".as_ptr()), c"alloc" => Id);
         Object::own_init(
@@ -121,7 +121,7 @@ fn pointer_position(point: Point, size: Size, scale: usize) -> (usize, usize) {
             usize::MAX
         }
     };
-    // AppKit cuenta Y desde el borde inferior de la ventana.
+    // AppKit counts Y from the bottom edge of the window.
     (
         coordinate(point.x, size.width),
         coordinate(size.height - point.y, size.height),
@@ -161,7 +161,7 @@ fn event_loop(
     }
 }
 
-/// Abre una ventana AppKit en el hilo principal y entrega los clics al motor.
+/// Opens an AppKit window on the main thread and delivers clicks to the engine.
 pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<()> {
     let title = runtime.config().title();
     if unsafe { pthread_main_np() } == 0 {
@@ -178,7 +178,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
     };
     let _pool = Pool::new();
 
-    // AppKit mantiene NSApplication; la ventana y la vista tienen propietarios locales.
+    // AppKit owns NSApplication; the window and view have local owners.
     let (app, window, view) = unsafe {
         let app = send!(objc_getClass(c"NSApplication".as_ptr()), c"sharedApplication" => Id);
         if app.is_null()
@@ -256,8 +256,8 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
             runtime.render()?;
             present(view.0, runtime.frame(), size)?;
         }
-        // Los clics del contenido pertenecen a Kairux. AppKit conserva el marco
-        // de la ventana, los controles del título y la activación.
+        // Content clicks belong to Kairux. AppKit keeps the window frame,
+        // title-bar controls, and activation.
         Ok(x != usize::MAX && y != usize::MAX)
     });
     unsafe { send!(window.0, c"orderOut:" => (), ptr::null_mut() => Id) };

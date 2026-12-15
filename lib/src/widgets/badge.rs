@@ -2,10 +2,10 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{Text, Widget, container};
 use crate::{Color, TextStyle, View};
 
-/// Indicador compacto independiente (pastilla con texto corto
-/// o número). No se superpone sobre otros widgets: se compone
-/// como un hijo más en filas/columnas. Rojo sobre blanco,
-/// padding 4 y radio píldora por defecto.
+/// Standalone compact indicator (pill with short text or a
+/// number). It does not overlay other widgets: it is composed
+/// as just another child in rows/columns. Red on white,
+/// padding 4, and pill radius by default.
 pub struct Badge {
     label: String,
     text_color: Color,
@@ -21,7 +21,7 @@ impl Badge {
         }
     }
 
-    /// Badge numérico.
+    /// Numeric badge.
     pub fn count(count: u32) -> Self {
         Self::new(count.to_string())
     }

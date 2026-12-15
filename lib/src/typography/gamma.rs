@@ -1,19 +1,19 @@
 use std::sync::OnceLock;
 
-/// Espacio utilizado durante la composición de colores.
+/// Space used during color compositing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum GammaMode {
-    /// Mezcla directa de canales sRGB.
+    /// Direct blending of sRGB channels.
     Srgb,
 
-    /// Composición en espacio de luz lineal.
+    /// Compositing in linear-light space.
     #[default]
     Linear,
 }
 
 const LINEAR_LEVELS: usize = 4096;
 
-/// Tablas de conversión entre sRGB y luz lineal.
+/// Conversion tables between sRGB and linear light.
 struct GammaTables {
     to_linear: [f32; 256],
     to_srgb: [u8; LINEAR_LEVELS],
@@ -53,29 +53,29 @@ impl GammaTables {
     }
 }
 
-/// Compositor de colores del sistema tipográfico.
+/// Color compositor of the typographic system.
 pub struct Gamma;
 
 impl Gamma {
-    /// Inicializa anticipadamente las tablas de conversión.
+    /// Initializes the conversion tables in advance.
     pub fn initialize() {
         GammaTables::global();
     }
 
-    /// Convierte un canal sRGB a intensidad lineal.
+    /// Converts an sRGB channel to linear intensity.
     pub fn srgb_to_linear(value: u8) -> f32 {
         GammaTables::global().to_linear[value as usize]
     }
 
-    /// Convierte una intensidad lineal a sRGB.
+    /// Converts a linear intensity to sRGB.
     pub fn linear_to_srgb(value: f32) -> u8 {
         let index = (value.clamp(0.0, 1.0) * (LINEAR_LEVELS - 1) as f32).round() as usize;
 
         GammaTables::global().to_srgb[index]
     }
 
-    /// Mezcla dos canales utilizando una máscara
-    /// de cobertura de 0 a 255.
+    /// Blends two channels using a coverage mask
+    /// from 0 to 255.
     pub fn blend_channel(background: u8, foreground: u8, coverage: u8, mode: GammaMode) -> u8 {
         if coverage == 0 {
             return background;
@@ -111,7 +111,7 @@ impl Gamma {
         }
     }
 
-    /// Mezcla dos colores RGB.
+    /// Blends two RGB colors.
     pub fn blend_rgb(
         background: [u8; 3],
         foreground: [u8; 3],

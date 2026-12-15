@@ -1,6 +1,6 @@
 use super::{FontParseError, FontParser, GlyphId};
 
-/// Lector seguro de tablas de posicionamiento.
+/// Safe reader for positioning tables.
 pub(crate) struct Reader<'a> {
     data: &'a [u8],
 }
@@ -41,12 +41,12 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Motor de ajustes tipográficos horizontales.
+/// Horizontal typographic adjustment engine.
 pub struct Kerning;
 
 impl Kerning {
-    /// Obtiene el ajuste entre dos glifos,
-    /// expresado en unidades originales de la fuente.
+    /// Returns the adjustment between two glyphs,
+    /// expressed in the font's original units.
     pub fn adjustment(
         parser: &FontParser<'_>,
         left: GlyphId,
@@ -82,7 +82,7 @@ impl Kerning {
             return Err(FontParseError::InvalidGlyph);
         }
 
-        // Priorizar los ajustes OpenType modernos.
+        // Prioritize modern OpenType adjustments.
         match parser.table(*b"GPOS") {
             Ok(data) => {
                 if let Some(value) =
@@ -97,7 +97,7 @@ impl Kerning {
             Err(error) => return Err(error),
         }
 
-        // Utilizar kern como mecanismo alternativo.
+        // Use kern as a fallback mechanism.
         match parser.table(*b"kern") {
             Ok(data) => {
                 Self::kern_adjustment(data, left, right).ok_or(FontParseError::InvalidTable)
@@ -109,7 +109,7 @@ impl Kerning {
         }
     }
 
-    /// Obtiene el ajuste expresado en píxeles.
+    /// Returns the adjustment expressed in pixels.
     pub fn pixels(
         parser: &FontParser<'_>,
         left: GlyphId,
@@ -236,8 +236,8 @@ impl Kerning {
             let lookup_type = info.lookup_type;
             let subtable_count = usize::from(info.subtable_count);
 
-            // Permitir lookups con IGNORE_MARKS para pares
-            // de caracteres base consecutivos (others skipped).
+            // Allow lookups with IGNORE_MARKS for consecutive
+            // base-character pairs (others skipped).
             let flags = info.flags;
             if flags.ignore_base_glyphs()
                 || flags.ignore_ligatures()
@@ -270,13 +270,13 @@ impl Kerning {
                 let format1 = pair_table.u16(4)?;
                 let format2 = pair_table.u16(6)?;
 
-                // Validar los bits definidos para ValueRecord.
+                // Validate the bits defined for ValueRecord.
                 if (format1 | format2) & !0x00FF != 0 {
                     continue;
                 }
 
-                // Esta implementación obtiene el XAdvance
-                // del primer glifo.
+                // This implementation obtains the XAdvance
+                // of the first glyph.
                 if format1 & 0x0004 == 0 {
                     continue;
                 }
@@ -286,7 +286,7 @@ impl Kerning {
                 if let Some(value) = Self::pair_adjustment(&pair_table, left, right)? {
                     adjustment = adjustment.checked_add(i32::from(value))?;
 
-                    // Primer subtable aplicable del lookup.
+                    // First applicable subtable of the lookup.
                     break;
                 }
             }
@@ -322,7 +322,7 @@ impl Kerning {
         let size2 = Self::value_size(value_format2);
 
         match table.u16(0)? {
-            // Pares individuales.
+            // Individual pairs.
             1 => {
                 let pair_count = usize::from(table.u16(8)?);
 
@@ -370,7 +370,7 @@ impl Kerning {
                 Some(None)
             }
 
-            // Pares definidos mediante clases.
+            // Pairs defined through classes.
             2 => {
                 let class1_table = table.offset16(8)?;
                 let class2_table = table.offset16(10)?;
@@ -421,7 +421,7 @@ impl Kerning {
         table.i16(position.checked_add(offset)?)
     }
 
-    /// Busca un glifo en una tabla Coverage.
+    /// Finds a glyph in a Coverage table.
     fn coverage_index(table: &Reader<'_>, glyph: u16) -> Option<Option<usize>> {
         let count = usize::from(table.u16(2)?);
 
@@ -465,7 +465,7 @@ impl Kerning {
         }
     }
 
-    /// Obtiene la clase OpenType de un glifo.
+    /// Returns the OpenType class of a glyph.
     fn class_id(table: &Reader<'_>, glyph: u16) -> Option<u16> {
         match table.u16(0)? {
             1 => {
@@ -600,8 +600,8 @@ mod tests {
 
     #[test]
     fn legacy_kern_format0() {
-        // Tabla kern sintética:
-        // glifo 1 + glifo 2 = ajuste -40.
+        // Synthetic kern table:
+        // glyph 1 + glyph 2 = adjustment -40.
         let data = [
             0, 0, 0, 1, 0, 0, 0, 20, 0, 1, 0, 1, 0, 6, 0, 0, 0, 0, 0, 1, 0, 2, 255, 216,
         ];

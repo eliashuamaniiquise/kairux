@@ -1,4 +1,4 @@
-//! Estado de valor con detección de cambios.
+//! Value state with change detection.
 pub struct State<T>(T);
 
 impl<T> State<T> {
@@ -12,7 +12,7 @@ impl<T> State<T> {
 }
 
 impl<T: PartialEq> State<T> {
-    /// Indica si hay que volver a componer la vista.
+    /// Indicates whether the view must be recomposed.
     pub fn set(&mut self, value: T) -> bool {
         if self.0 == value {
             return false;

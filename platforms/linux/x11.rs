@@ -1,4 +1,4 @@
-// Las declaraciones siguen el ABI de Xlib.h y Xutil.h.
+// The declarations follow the ABI of Xlib.h and Xutil.h.
 pub(super) use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 
 pub(super) type Display = c_void;
@@ -6,11 +6,11 @@ pub(super) type XImage = c_void;
 pub(super) type Window = c_ulong;
 pub(super) type Atom = c_ulong;
 type GC = *mut c_void;
-/// Contexto de método de entrada (opaco en Xlib.h: `struct _XIC*`).
+/// Input-method context (opaque in Xlib.h: `struct _XIC*`).
 pub(super) type Xic = *mut c_void;
-/// Conexión de método de entrada (opaco: `struct _XIM*`).
+/// Input-method connection (opaque: `struct _XIM*`).
 pub(super) type Xim = *mut c_void;
-/// KeySym de Xlib.h (`unsigned long`).
+/// KeySym from Xlib.h (`unsigned long`).
 pub(super) type KeySym = c_ulong;
 
 pub(super) const KEY_PRESS: c_int = 2;
@@ -45,12 +45,12 @@ pub(super) const WHEEL_LEFT: c_uint = 6;
 pub(super) const WHEEL_RIGHT: c_uint = 7;
 pub(super) const Z_PIXMAP: c_int = 2;
 pub(super) const TRUE_COLOR: c_int = 4;
-/// KeyPressMask (1<<0) habilita la entrada de teclado del
-/// adaptador (`keyboard.rs`); KeyReleaseMask no se selecciona:
-/// no existe consumidor de KeyRelease. PointerMotion (1<<6) y
-/// ButtonMotion (1<<8) habilitan el arrastre de controles con
-/// captura (`PointerMove`); el Runtime sin captura los ignora
-/// sin coste de render.
+/// KeyPressMask (1<<0) enables keyboard input from the
+/// adapter (`keyboard.rs`); KeyReleaseMask is not selected:
+/// there is no consumer of KeyRelease. PointerMotion (1<<6) and
+/// ButtonMotion (1<<8) enable dragging captured controls
+/// (`PointerMove`); the Runtime without capture ignores them
+/// with no render cost.
 pub(super) const WINDOW_EVENTS: c_long = (1 << 0)
     | (1 << 2)
     | (1 << 3)
@@ -70,24 +70,24 @@ pub(super) const XC_SB_H_DOUBLE_ARROW: c_uint = 108;
 pub(super) const XC_SB_V_DOUBLE_ARROW: c_uint = 110;
 pub(super) const XC_PIRATE: c_uint = 92;
 
-/// Máscaras de modificadores de `XKeyEvent.state` (X.h).
+/// Modifier masks of `XKeyEvent.state` (X.h).
 pub(super) const SHIFT_MASK: c_uint = 1 << 0;
 pub(super) const CONTROL_MASK: c_uint = 1 << 2;
 pub(super) const MOD1_MASK: c_uint = 1 << 3;
 pub(super) const MOD5_MASK: c_uint = 1 << 7;
 
-/// Estados de `Xutf8LookupString`/`XmbLookupString` (Xlib.h).
+/// Status values of `Xutf8LookupString`/`XmbLookupString` (Xlib.h).
 pub(super) const LOOKUP_NONE: c_int = 1;
 pub(super) const LOOKUP_CHARS: c_int = 2;
-// LOOKUP_KEYSYM = 3: sin caracteres; lo cubre la rama `None`.
+// LOOKUP_KEYSYM = 3: no characters; covered by the `None` branch.
 pub(super) const LOOKUP_BOTH: c_int = 4;
 pub(super) const BUFFER_OVERFLOW: c_int = -1;
 
-/// Estilo pedido a XCreateIC: sin preedit ni status visibles
-/// (XIMPreeditNothing | XIMStatusNothing; solo texto confirmado).
+/// Style requested from XCreateIC: no visible preedit or status
+/// (XIMPreeditNothing | XIMStatusNothing; confirmed text only).
 pub(super) const XIM_STYLE_NOTHING: c_ulong = 0x0008 | 0x0400;
 
-/// `LC_ALL` de glibc (verificado por sonda C: 6).
+/// glibc `LC_ALL` (verified by a C probe: 6).
 pub(super) const LC_ALL: c_int = 6;
 
 #[repr(C)]
@@ -144,8 +144,8 @@ pub(super) struct KeyEvent {
     same_screen: c_int,
 }
 
-/// `XComposeStatus` de Xutil.h (16 bytes): estado de
-/// composición de la ruta sin XIM (`XLookupString`).
+/// `XComposeStatus` from Xutil.h (16 bytes): composition
+/// state of the no-XIM path (`XLookupString`).
 #[repr(C)]
 #[derive(Default)]
 pub(super) struct ComposeStatus {
@@ -163,7 +163,7 @@ pub(super) struct ClientMessage {
     pub window: Window,
     pub message_type: Atom,
     pub format: c_int,
-    // Miembro long[5] de XClientMessageEvent.data para format == 32.
+    // long[5] member of XClientMessageEvent.data for format == 32.
     pub data: [c_long; 5],
 }
 
@@ -262,7 +262,7 @@ impl SizeHints {
     }
 }
 
-/// `fd_set` de glibc: 1024 descriptores en 16 palabras.
+/// glibc `fd_set`: 1024 descriptors in 16 words.
 #[repr(C)]
 pub(super) struct FdSet {
     pub(super) bits: [c_ulong; 16],
@@ -333,7 +333,7 @@ unsafe extern "C" {
     pub(super) fn XCreateFontCursor(display: *mut Display, shape: c_uint) -> c_ulong;
     pub(super) fn XDefineCursor(display: *mut Display, window: Window, cursor: c_ulong) -> c_int;
     pub(super) fn XUndefineCursor(display: *mut Display, window: Window) -> c_int;
-    // --- Método de entrada (XIM/XIC) y traducción de teclas ---
+    // --- Input method (XIM/XIC) and key translation ---
     pub(super) fn XSetLocaleModifiers(modifiers: *const c_char) -> *mut c_char;
     pub(super) fn XOpenIM(
         display: *mut Display,

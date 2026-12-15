@@ -509,14 +509,14 @@ pub struct GpuInfo {
     pub last_error: String,
 }
 
-/// Contexto gráfico y orquestador del motor.
+/// Graphics context and engine orchestrator.
 ///
-/// Posee el backend de renderizado (hoy el CPU, dueño de su
-/// `Surface`), el único `FontManager` de la aplicación
-/// —sus fuentes registradas y su caché de glifos persisten
-/// mientras el frame vive y se reutilizan entre renders; nunca
-/// se crea un administrador por carácter, widget o frame— y el
-/// estado de interacción y scroll entre renders.
+/// Owns the rendering backend (currently the CPU backend, owner of its
+/// `Surface`), the application's single `FontManager`
+/// — its registered fonts and glyph cache persist
+/// for the lifetime of the frame and are reused across renders; a
+/// manager is never created per character, widget or frame — and the
+/// interaction and scroll state between renders.
 pub struct Frame {
     backend: Box<dyn RenderBackend>,
     hit_areas: Vec<HitArea>,
@@ -781,12 +781,12 @@ impl Frame {
         })
     }
 
-    /// Administrador tipográfico persistente de esta superficie.
+    /// Persistent typographic manager for this surface.
     pub fn typography(&self) -> &FontManager {
         &self.typography
     }
 
-    /// Acceso mutable al administrador tipográfico persistente.
+    /// Mutable access to the persistent typographic manager.
     pub fn typography_mut(&mut self) -> &mut FontManager {
         &mut self.typography
     }
@@ -873,12 +873,12 @@ impl Frame {
         Ok(collected)
     }
 
-    /// Cambia el tamaño de la superficie. Renderiza de nuevo antes de leerla.
+    /// Changes the surface size. Renders again before it is read.
     pub fn resize(&mut self, width: usize, height: usize) -> io::Result<()> {
         self.resize_with_density_f32(width, height, self.backend.density())
     }
 
-    /// Ajusta las dimensiones lógicas a densidad 1× o 2× (contrato heredado).
+    /// Sets the logical dimensions at density 1× or 2× (legacy contract).
     pub fn resize_with_density(
         &mut self,
         width: usize,
@@ -894,9 +894,9 @@ impl Frame {
         }
     }
 
-    /// Ajusta las dimensiones lógicas con densidad fraccionaria
-    /// (`0 < density ≤ 8`, finita). Las físicas son
-    /// `round(lógicas × densidad)` por eje.
+    /// Sets the logical dimensions with a fractional density
+    /// (`0 < density ≤ 8`, finite). The physical dimensions are
+    /// `round(logical × density)` per axis.
     pub fn resize_with_density_f32(
         &mut self,
         width: usize,
@@ -913,9 +913,9 @@ impl Frame {
         Ok(())
     }
 
-    /// Ajusta por dimensiones físicas exactas (p. ej. una
-    /// ventana nativa de 1080×2400) y densidad fraccionaria;
-    /// las lógicas se derivan redondeando `physical / density`.
+    /// Sets by exact physical dimensions (e.g. a
+    /// 1080×2400 native window) and fractional density;
+    /// the logical dimensions are derived by rounding `physical / density`.
     pub fn resize_physical_with_density(
         &mut self,
         physical_width: usize,
@@ -949,15 +949,15 @@ impl Frame {
         }
     }
 
-    /// Densidad física vigente (para detección de cambios en Runtime).
+    /// Current physical density (for change detection in Runtime).
     pub(crate) fn density(&self) -> f32 {
         self.backend.density()
     }
 
-    /// Tamaño intrínseco del árbol en su disposición compacta, en píxeles lógicos.
+    /// Intrinsic size of the tree in its compact arrangement, in logical pixels.
     ///
-    /// Mide con el mismo `FontManager` y las mismas restricciones
-    /// que el pintado, sin rasterizar glifos.
+    /// Measures with the same `FontManager` and the same constraints
+    /// as painting, without rasterizing glyphs.
     pub fn intrinsic_size(&self, root: &View) -> Result<(usize, usize), FontManagerError> {
         let layout = Layout::measure(root, 0, &self.typography, self.density())?;
         Ok((layout.width, layout.height))
@@ -967,7 +967,7 @@ impl Frame {
         self.backend.dimensions()
     }
 
-    /// Dimensiones físicas del búfer devuelto por `pixels`.
+    /// Physical dimensions of the buffer returned by `pixels`.
     pub fn pixel_dimensions(&self) -> (usize, usize) {
         self.backend.pixel_dimensions()
     }
@@ -1718,7 +1718,7 @@ impl Frame {
             .map(|area| area.id)
     }
 
-    /// Registra la pulsación del botón primario en coordenadas del búfer.
+    /// Records the primary-button press in buffer coordinates.
     pub fn pointer_down(&mut self, x: usize, y: usize) -> bool {
         let pressed = self.button_at(x, y);
         std::mem::replace(&mut self.pressed, pressed) != pressed
@@ -1780,8 +1780,8 @@ impl Frame {
         &self.semantics_nodes
     }
 
-    /// Área lógica `(x, y, w, h)` del botón presionado, si hay
-    /// una registrada (para controles con captura de puntero).
+    /// Logical `(x, y, w, h)` area of the pressed button, if one is
+    /// registered (for controls with pointer capture).
     pub fn pressed_area(&self) -> Option<(ButtonId, (usize, usize, usize, usize))> {
         let id = self.pressed?;
         let area = self.hit_areas.iter().rev().find(|area| area.id == id)?;
@@ -1802,9 +1802,9 @@ impl Frame {
         ))
     }
 
-    /// Offset UTF-8 más cercano a `(x, y)` en el área tipográfica
-    /// del botón indicado (desempate: menor offset). `None` si el
-    /// botón no es un campo de texto registrado en el último render.
+    /// UTF-8 offset closest to `(x, y)` in the typographic area
+    /// of the indicated button (tie-break: smaller offset). `None` if the
+    /// button is not a text field registered in the last render.
     pub fn text_hit_offset(&self, id: ButtonId, x: usize, y: usize) -> Option<usize> {
         let area = self.text_areas.iter().rev().find(|area| area.id == id)?;
         // Under a render transform the query point is mapped
@@ -1843,19 +1843,19 @@ impl Frame {
         best.map(|(offset, _, _)| offset)
     }
 
-    /// Cancela una pulsación al iniciar un gesto o perder el puntero.
+    /// Cancels a press when a gesture starts or the pointer is lost.
     pub fn pointer_cancel(&mut self) -> bool {
         self.pressed.take().is_some()
     }
 
-    /// Activa el botón si la pulsación y la liberación ocurren sobre el mismo control.
+    /// Activates the button if the press and release occur over the same control.
     pub fn pointer_up(&mut self, x: usize, y: usize) -> Option<ButtonId> {
         let pressed = self.pressed.take();
         pressed.filter(|&id| Some(id) == self.button_at(x, y))
     }
 
-    /// Copia de los offsets de scroll por `ScrollId` (para que
-    /// una lista virtual pueda construirse en la ventana actual).
+    /// Copy of the scroll offsets by `ScrollId` (so that
+    /// a virtual list can be built in the current window).
     pub(crate) fn scroll_offsets_snapshot(&self) -> std::collections::HashMap<ScrollId, usize> {
         self.scroll_states
             .iter()
@@ -1960,19 +1960,19 @@ impl Frame {
         Ok(offsets)
     }
 
-    /// Offset vertical actual de un contenedor de scroll
-    /// (0 si nunca se registró). Diagnóstico para hosts/tests.
+    /// Current vertical offset of a scroll container
+    /// (0 if never registered). Diagnostics for hosts/tests.
     pub fn scroll_offset(&self, id: ScrollId) -> usize {
         self.scroll_state(id).position.1.max(0.0).round() as usize
     }
 
-    /// Desplaza el contenedor visible bajo el puntero. Un delta positivo baja.
-    /// Si devuelve `true`, renderiza de nuevo antes de procesar otro evento.
+    /// Scrolls the visible container under the pointer. A positive delta moves down.
+    /// If it returns `true`, render again before processing another event.
     pub fn scroll_vertical(&mut self, x: usize, y: usize, delta: isize) -> bool {
         self.scroll_vertical_id(x, y, delta).is_some()
     }
 
-    /// Como `scroll_vertical`, devolviendo el `ScrollId` desplazado.
+    /// Like `scroll_vertical`, returning the scrolled `ScrollId`.
     /// Consumes one area's axis component: existing overscroll
     /// first (moving back toward the range), then the clamped
     /// logical position. Returns the applied logical delta and
@@ -2183,8 +2183,8 @@ impl Frame {
         (consumed, remaining_pair)
     }
 
-    /// Como `scroll_by_at` para el eje vertical, devolviendo el
-    /// `ScrollId` desplazado (compatibilidad de rueda/asistencia).
+    /// Like `scroll_by_at` for the vertical axis, returning the
+    /// scrolled `ScrollId` (wheel/assist compatibility).
     pub(crate) fn scroll_vertical_id(
         &mut self,
         x: usize,
@@ -2206,7 +2206,7 @@ impl Frame {
         self.backend.write_ppm(&mut output)
     }
 
-    /// Presenta dos filas de píxeles por línea en una terminal ANSI truecolor.
+    /// Presents two rows of pixels per line in an ANSI truecolor terminal.
     pub fn write_terminal(&self, output: impl Write) -> io::Result<()> {
         if self.backend.pixels().is_none() {
             return Err(io::Error::new(

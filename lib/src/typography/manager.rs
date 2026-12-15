@@ -11,7 +11,7 @@ use super::{
     RasterQuality, Rasterizer, SubpixelOffset, TextLayout, TextStyle,
 };
 
-/// Errores del administrador tipográfico.
+/// Errors of the typographic manager.
 #[derive(Debug)]
 pub enum FontManagerError {
     Parse(FontParseError),
@@ -68,7 +68,7 @@ impl From<LayoutError> for FontManagerError {
     }
 }
 
-/// Resultado de composición asociado a una fuente registrada.
+/// Composition result associated with a registered font.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManagedLayout {
     pub font_id: FontId,
@@ -85,7 +85,7 @@ struct LayoutCacheEntry {
     result: Arc<LayoutResult>,
 }
 
-/// Administrador central de fuentes de Kairux.
+/// Kairux central font manager.
 pub struct FontManager {
     fonts: HashMap<FontId, Font>,
 
@@ -256,7 +256,7 @@ fn collect_font_files(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 impl FontManager {
-    /// Crea un administrador sin fuentes registradas.
+    /// Creates a manager with no registered fonts.
     pub fn new() -> Self {
         Self {
             fonts: HashMap::new(),
@@ -278,7 +278,7 @@ impl FontManager {
         }
     }
 
-    /// Crea un administrador con las fuentes integradas.
+    /// Creates a manager with the built-in fonts.
     pub fn with_builtin_fonts() -> Result<Self, FontManagerError> {
         let mut manager = Self::new();
 
@@ -287,7 +287,7 @@ impl FontManager {
         Ok(manager)
     }
 
-    /// Registra una fuente después de validar su formato.
+    /// Registers a font after validating its format.
     pub fn register(&mut self, font: Font) -> Result<FontId, FontManagerError> {
         FontParser::parse(&font)?;
         self.register_unvalidated(font)
@@ -323,7 +323,7 @@ impl FontManager {
         Ok(id)
     }
 
-    /// Elimina una fuente y sus glifos almacenados.
+    /// Removes a font and its stored glyphs.
     pub fn unregister(&mut self, id: FontId) -> bool {
         self.fallback_fonts.retain(|candidate| *candidate != id);
         if self.fonts.remove(&id).is_some() {
@@ -344,12 +344,12 @@ impl FontManager {
         }
     }
 
-    /// Obtiene una fuente registrada.
+    /// Returns a registered font.
     pub fn font(&self, id: FontId) -> Option<&Font> {
         self.fonts.get(&id)
     }
 
-    /// Cantidad de fuentes registradas.
+    /// Number of registered fonts.
     pub fn len(&self) -> usize {
         self.fonts.len()
     }
@@ -358,12 +358,12 @@ impl FontManager {
         self.fonts.is_empty()
     }
 
-    /// Obtiene la familia predeterminada.
+    /// Returns the default family.
     pub fn default_family(&self) -> &FontFamily {
         &self.default_family
     }
 
-    /// Cambia la familia predeterminada.
+    /// Changes the default family.
     pub fn set_default_family(&mut self, family: FontFamily) -> Result<(), FontManagerError> {
         if !self.has_family(&family) {
             return Err(FontManagerError::FamilyNotFound);
@@ -378,12 +378,12 @@ impl FontManager {
         Ok(())
     }
 
-    /// Comprueba si existe una familia registrada.
+    /// Checks whether a family is registered.
     pub fn has_family(&self, family: &FontFamily) -> bool {
         self.fonts.values().any(|font| font.family() == family)
     }
 
-    /// Selecciona la variante más cercana al estilo solicitado.
+    /// Selects the variant closest to the requested style.
     pub fn resolve(&self, family: &FontFamily, style: &TextStyle) -> Option<FontId> {
         self.fonts
             .iter()
@@ -421,8 +421,8 @@ impl FontManager {
         value(current).abs_diff(value(requested))
     }
 
-    /// Selecciona una fuente con respaldo en la familia
-    /// predeterminada.
+    /// Selects a font falling back to the default
+    /// family.
     pub fn resolve_with_fallback(&self, family: &FontFamily, style: &TextStyle) -> Option<FontId> {
         self.resolve(family, style)
             .or_else(|| self.resolve(&self.default_family, style))
@@ -531,7 +531,7 @@ impl FontManager {
         Ok(registered)
     }
 
-    /// Obtiene las métricas generales de una fuente.
+    /// Returns the general metrics of a font.
     pub fn metrics(&self, id: FontId) -> Result<FontMetrics, FontManagerError> {
         let font = self.font(id).ok_or(FontManagerError::FontNotFound)?;
 
@@ -540,7 +540,7 @@ impl FontManager {
         Ok(*parser.metrics())
     }
 
-    /// Obtiene el identificador de un carácter Unicode.
+    /// Returns the identifier of a Unicode character.
     pub fn glyph_id(
         &self,
         font_id: FontId,
@@ -552,9 +552,9 @@ impl FontManager {
         Ok(parser.glyph_id(character)?)
     }
 
-    /// Obtiene un glifo desde el caché o lo rasteriza.
+    /// Returns a glyph from the cache or rasterizes it.
     ///
-    /// size corresponde al tamaño físico en píxeles.
+    /// `size` corresponds to the physical size in pixels.
     pub fn glyph(
         &mut self,
         font_id: FontId,
@@ -564,7 +564,7 @@ impl FontManager {
         self.glyph_at(font_id, glyph_id, size, SubpixelOffset::ZERO)
     }
 
-    /// Obtiene un glifo con la configuración actual y fase de pantalla.
+    /// Returns a glyph with the current configuration and screen phase.
     pub fn glyph_at(
         &mut self,
         font_id: FontId,
@@ -579,7 +579,7 @@ impl FontManager {
             .into_owned())
     }
 
-    /// Rasteriza y almacena una variante independiente del glifo.
+    /// Rasterizes and stores an independent variant of the glyph.
     pub fn glyph_with_config(
         &mut self,
         font_id: FontId,
@@ -662,7 +662,7 @@ impl FontManager {
         }
     }
 
-    /// Obtiene un glifo a partir de un carácter Unicode.
+    /// Returns a glyph from a Unicode character.
     pub fn glyph_for_char(
         &mut self,
         font_id: FontId,
@@ -679,7 +679,7 @@ impl FontManager {
         self.glyph(font_id, id, size)
     }
 
-    /// Obtiene un carácter con fase subpíxel.
+    /// Returns a character with subpixel phase.
     pub fn glyph_for_char_at(
         &mut self,
         font_id: FontId,
@@ -693,7 +693,7 @@ impl FontManager {
         self.glyph_at(font_id, id, size, offset)
     }
 
-    /// Configuración predeterminada para nuevas solicitudes de glifos.
+    /// Default configuration for new glyph requests.
     pub fn raster_config(&self) -> RasterConfig {
         self.raster_config
     }
@@ -718,7 +718,7 @@ impl FontManager {
         Ok(())
     }
 
-    /// Gamma pertenece al compositor, no a la clave del glifo.
+    /// Gamma belongs to the compositor, not to the glyph key.
     pub fn gamma_mode(&self) -> GammaMode {
         self.gamma_mode
     }
@@ -727,7 +727,7 @@ impl FontManager {
         self.gamma_mode = mode;
     }
 
-    /// Compone texto sin rasterizar ni modificar el caché.
+    /// Composes text without rasterizing or modifying the cache.
     /// Cached parsed font for `font_id` (06B): parses the
     /// table directory once per registered font.
     fn parsed_font(&self, font_id: FontId) -> Result<Arc<ParsedFont>, FontManagerError> {
@@ -927,7 +927,7 @@ impl FontManager {
             .insert((character as u32, primary, fallbacks_hash), choice);
     }
 
-    /// Estadísticas del caché (glyph cache + GSUB program
+    /// Cache statistics (glyph cache + GSUB program
     /// retained bytes accounted separately, KTE.3B-H).
     pub fn cache_stats(&self) -> CacheStats {
         let mut stats = self.cache.stats();
@@ -940,22 +940,22 @@ impl FontManager {
         stats
     }
 
-    /// Modifica el presupuesto del caché.
+    /// Modifies the cache budget.
     pub fn set_cache_limit(&mut self, bytes: usize) {
         self.cache.set_max_bytes(bytes);
     }
 
-    /// Libera los glifos rasterizados.
+    /// Releases the rasterized glyphs.
     pub fn clear_cache(&mut self) {
         self.cache.clear();
     }
 
-    /// Reinicia las estadísticas del caché.
+    /// Resets the cache statistics.
     pub fn reset_cache_stats(&mut self) {
         self.cache.reset_stats();
     }
 
-    /// Registra las variantes iniciales de Roboto.
+    /// Registers the initial Roboto variants.
     fn load_builtin_fonts(&mut self) -> Result<(), FontManagerError> {
         let regular = Font::new(
             FontFamily::Roboto,

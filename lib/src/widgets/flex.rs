@@ -2,10 +2,11 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{Widget, sized_box};
 use crate::View;
 
-/// Espacio vacío flexible: ocupa una parte del espacio
-/// restante del eje principal del padre según su `flex`
-/// (1 por defecto). En un eje sin espacio definido (p. ej.
-/// dentro de un scroll vertical) mide cero en ese eje.
+/// Flexible empty space: takes a share of the parent's
+/// remaining main-axis space according to its `flex`
+/// (1 by default). On an axis with no definite space
+/// (e.g. inside a vertical scroll) it measures zero on
+/// that axis.
 pub struct Spacer {
     modifiers: ViewModifiers,
 }
@@ -36,11 +37,11 @@ impl Widget for Spacer {
     }
 }
 
-/// Hijo que absorbe espacio restante del eje principal del
-/// padre según su `flex` (1 por defecto). Es el builder de
-/// `expanded(child)` / `child.flex(w)`: en este motor `flex`
-/// solo crece dentro del espacio extra; no hay una variante
-/// «shrink-wrap» distinta por implementar.
+/// Child that absorbs remaining parent main-axis space
+/// according to its `flex` (1 by default). It is the
+/// builder behind `expanded(child)` / `child.flex(w)`: in
+/// this engine `flex` only grows within the extra space;
+/// there is no separate "shrink-wrap" variant to implement.
 pub struct Expanded {
     child: View,
     modifiers: ViewModifiers,

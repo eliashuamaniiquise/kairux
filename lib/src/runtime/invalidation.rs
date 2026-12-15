@@ -1,18 +1,18 @@
-//! Invalidación pendiente de un `Runtime`.
+//! Pending invalidation of a `Runtime`.
 //!
-//! Es un único valor, no una cola: combinaciones sucesivas se
-//! fusionan conservando la de mayor alcance, para que un
-//! `flush` ejecute como mucho una reconstrucción y un render.
+//! It is a single value, not a queue: successive combinations are
+//! merged keeping the widest one, so that a `flush` performs
+//! at most one rebuild and one render.
 
-/// Actualización pendiente de aplicar con `Runtime::flush`.
+/// Update pending application via `Runtime::flush`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Invalidation {
-    /// No hay nada pendiente.
+    /// Nothing is pending.
     #[default]
     None,
-    /// Repintar el árbol vigente sin reconstruirlo.
+    /// Repaint the current tree without rebuilding it.
     Paint,
-    /// Reconstruir la vista desde la aplicación y repintarla.
+    /// Rebuild the view from the application and repaint it.
     Rebuild,
 }
 
@@ -25,8 +25,8 @@ impl Invalidation {
         }
     }
 
-    /// Combina dos invalidaciones conservando la de mayor
-    /// alcance: `Rebuild > Paint > None`.
+    /// Combines two invalidations keeping the wider one:
+    /// `Rebuild > Paint > None`.
     pub const fn merge(self, other: Self) -> Self {
         if self.rank() >= other.rank() {
             self

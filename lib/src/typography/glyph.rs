@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-/// Identificador de un glifo dentro de una fuente.
+/// Identifier of a glyph within a font.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlyphId(pub u16);
 
-/// Métricas de posicionamiento y dimensiones de un glifo.
+/// Positioning metrics and dimensions of a glyph.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct GlyphMetrics {
     pub width: usize,
@@ -17,7 +17,7 @@ pub struct GlyphMetrics {
     pub advance_y: f32,
 }
 
-/// Representación de un glifo rasterizado.
+/// Representation of a rasterized glyph.
 #[derive(Debug, Clone)]
 pub struct Glyph {
     id: GlyphId,
@@ -70,7 +70,7 @@ impl Glyph {
         self.coverage.is_empty()
     }
 
-    /// Obtiene la cobertura de un píxel del glifo.
+    /// Returns the coverage of a glyph pixel.
     pub fn pixel(&self, x: usize, y: usize) -> Option<u8> {
         if x >= self.width() || y >= self.height() {
             return None;

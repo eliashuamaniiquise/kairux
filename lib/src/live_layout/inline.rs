@@ -3,7 +3,7 @@ use std::fmt::Write;
 use super::LiveLayout;
 use crate::{View, material::MaterialTheme};
 
-/// Vista declarativa incluida en código Rust con `live_view!`.
+/// Declarative view embedded in Rust code with `live_view!`.
 pub struct InlineView {
     region: &'static str,
     source: &'static str,
@@ -16,9 +16,9 @@ impl InlineView {
     }
 
     pub fn build(&self, theme: &MaterialTheme, value: impl Fn(&str) -> Option<String>) -> View {
-        let source = compile_inline(self.source).expect("sintaxis de live_view!");
+        let source = compile_inline(self.source).expect("live_view! syntax");
         LiveLayout::parse(&source)
-            .expect("propiedades de live_view!")
+            .expect("live_view! properties")
             .build(theme, value)
             .live_region(self.region)
     }

@@ -517,7 +517,7 @@ mod tests {
             Rect::new(2.0, 3.0, 10.0, 20.0),
             &Paint::solid(Color(255, 0, 0)),
         );
-        // (el Canvas temporal se suelta al final de la sentencia)
+        // (the temporary Canvas is dropped at the end of the statement)
         assert_eq!(list.len(), 1);
         match &list.commands()[0] {
             DrawCommand::FillRoundedRect { rect, top, bottom } => {

@@ -2,14 +2,15 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{Column, Expanded, Row, SizedBox, Widget};
 use crate::{Color, View};
 
-/// Línea divisoria de 1 px lógico por defecto.
+/// Divider line, 1 logical px by default.
 ///
-/// Horizontal (defecto): llena el ancho que su padre le
-/// asigna —en una `Column` con `stretch` (o cualquier padre que
-/// le dé ancho definido)— y mide `thickness` de alto. Vertical:
-/// llena el alto asignado en una `Row` con `stretch` y mide
-/// `thickness` de ancho. `margin` interioriza la línea con
-/// espaciadores transparentes en los cuatro lados.
+/// Horizontal (default): fills the width assigned by its
+/// parent — in a `Column` with `stretch` (or any parent
+/// that gives it a definite width) — and measures
+/// `thickness` in height. Vertical: fills the assigned
+/// height in a `Row` with `stretch` and measures
+/// `thickness` in width. `margin` insets the line with
+/// transparent spacers on all four sides.
 pub struct Divider {
     vertical: bool,
     thickness: usize,
@@ -42,7 +43,7 @@ impl Divider {
         }
     }
 
-    /// Grosor en píxeles lógicos (mínimo efectivo: 1).
+    /// Thickness in logical pixels (effective minimum: 1).
     pub fn thickness(mut self, thickness: usize) -> Self {
         self.thickness = thickness.max(1);
         self
@@ -53,7 +54,7 @@ impl Divider {
         self
     }
 
-    /// Inset uniforme alrededor de la línea.
+    /// Uniform inset around the line.
     pub fn margin(mut self, margin: usize) -> Self {
         self.margin = margin;
         self
@@ -69,9 +70,10 @@ impl Divider {
         }
         .background(self.color)
         .build();
-        // El margen se construye con espaciadores transparentes:
-        // un Padding no serviría porque el fondo se pinta hasta
-        // el borde de la caja (el padding queda bajo el fondo).
+        // The margin is built with transparent spacers: a
+        // Padding would not work because the background is
+        // painted to the edge of the box (the padding would
+        // sit under the background).
         let line = if self.margin == 0 {
             line
         } else if self.vertical {

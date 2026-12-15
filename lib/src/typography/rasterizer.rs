@@ -60,7 +60,7 @@ impl From<FontParseError> for RasterError {
     }
 }
 
-/// Punto vectorial de un contorno TrueType.
+/// Vector point of a TrueType outline.
 #[derive(Debug, Clone, Copy)]
 struct Point {
     x: f32,
@@ -86,7 +86,7 @@ impl Point {
     }
 }
 
-/// Transformación afín en unidades de fuente.
+/// Affine transform in font units.
 #[derive(Debug, Clone, Copy)]
 struct Transform {
     xx: f32,
@@ -120,14 +120,14 @@ impl Transform {
     }
 }
 
-/// Segmento lineal generado durante la rasterización.
+/// Line segment generated during rasterization.
 #[derive(Debug, Clone, Copy)]
 struct Edge {
     start: Point,
     end: Point,
 }
 
-/// Lector secuencial de contornos.
+/// Sequential outline reader.
 struct OutlineReader<'a> {
     data: &'a [u8],
     position: usize,
@@ -182,19 +182,19 @@ impl<'a> OutlineReader<'a> {
     }
 }
 
-/// Rasterizador tipográfico de Kairux.
+/// Kairux typographic rasterizer.
 pub struct Rasterizer;
 
 impl Rasterizer {
-    /// Rasteriza un glifo a un tamaño específico.
+    /// Rasterizes a glyph at a specific size.
     ///
-    /// El tamaño y las métricas resultantes se expresan
-    /// en píxeles físicos.
+    /// The size and the resulting metrics are expressed
+    /// in physical pixels.
     ///
-    /// Este método conserva el comportamiento histórico:
-    /// equivale a `RasterQuality::Balanced` (4 × 4 muestras,
-    /// tolerancia de curva de 0.125 px y profundidad 12),
-    /// sin desplazamiento subpíxel y sin hinting.
+    /// This method preserves the historical behaviour:
+    /// it is equivalent to `RasterQuality::Balanced` (4 × 4 samples,
+    /// curve tolerance of 0.125 px and depth 12),
+    /// with no subpixel shift and no hinting.
     pub fn rasterize(
         parser: &FontParser<'_>,
         id: GlyphId,
@@ -210,27 +210,27 @@ impl Rasterizer {
         )
     }
 
-    /// Rasteriza un glifo con una configuración explícita.
+    /// Rasterizes a glyph with an explicit configuration.
     ///
-    /// `size` se expresa en píxeles físicos. La geometría se
-    /// escala desde las unidades de la fuente (Y positiva hacia
-    /// arriba, origen en el origen del glifo sobre la línea
-    /// base), se aplica el hinting geométrico si está activo
-    /// para ese tamaño, se traslada una sola vez por
-    /// `offset` y después se aplana y supermuestrea.
+    /// `size` is expressed in physical pixels. The geometry is
+    /// scaled from font units (positive Y upward,
+    /// origin at the glyph origin on the
+    /// baseline), geometric hinting is applied if active
+    /// for that size, it is translated once by
+    /// `offset`, and then flattened and supersampled.
     ///
-    /// `offset` sigue la convención de `SubpixelPosition`:
-    /// píxeles físicos de pantalla, +x a la derecha y +y hacia
-    /// abajo. Al trasladar al sistema TrueType (Y hacia arriba)
-    /// el signo de Y se niega; invertirlo colocaría la línea
-    /// base 2·frac por encima de su posición cuantizada.
+    /// `offset` follows the `SubpixelPosition` convention:
+    /// physical screen pixels, +x to the right and +y
+    /// downward. When translating into the TrueType system (Y upward)
+    /// the sign of Y is negated; inverting it would place the
+    /// baseline 2·frac above its quantized position.
     ///
-    /// El llamador debe dibujar el glifo en la posición entera
-    /// `pen + bearing`: la fase subpíxel ya está incorporada en
-    /// la cobertura y en los bearings, por lo que no debe
-    /// sumarse de nuevo. `advance_x` nunca cambia por la
-    /// calidad, el hinting ni la fase subpíxel: coincide con el
-    /// avance del layout y del kerning.
+    /// The caller must draw the glyph at the integer position
+    /// `pen + bearing`: the subpixel phase is already incorporated into
+    /// the coverage and the bearings, so it must not
+    /// be added again. `advance_x` never changes with
+    /// quality, hinting or subpixel phase: it matches the
+    /// advance from layout and kerning.
     pub fn rasterize_with_config(
         parser: &FontParser<'_>,
         id: GlyphId,
@@ -243,9 +243,9 @@ impl Rasterizer {
             return Err(RasterError::InvalidSize);
         }
 
-        // `RasterConfig` solo puede construirse mediante los
-        // niveles de `RasterQuality`, pero se valida el contrato
-        // antes de usar los valores derivados.
+        // `RasterConfig` can only be built through the
+        // `RasterQuality` levels, but the contract is validated
+        // before using the derived values.
         if config.samples() == 0
             || config.samples() > 16
             || !config.curve_tolerance().is_finite()
@@ -274,17 +274,17 @@ impl Rasterizer {
             })
             .collect();
 
-        // 1) Hinting en el espacio del glifo, antes de la fase
-        //    subpíxel: las variantes de un mismo glifo comparten
-        //    el ajuste y solo difieren en su traslación.
+        // 1) Hinting in glyph space, before the subpixel
+        //    phase: the variants of the same glyph share
+        //    the adjustment and differ only in their translation.
         if hinting.is_enabled(size) {
             Self::apply_hinting(&mut scaled_contours, parser, scale, size, hinting);
         }
 
-        // 2) Fase subpíxel, aplicada una única vez. `offset`
-        //    viene de la posición física de pantalla (+y hacia
-        //    abajo, igual que `SubpixelPosition`); el sistema
-        //    TrueType usa +y hacia arriba, así que se niega.
+        // 2) Subpixel phase, applied exactly once. `offset`
+        //    comes from the physical screen position (+y
+        //    downward, like `SubpixelPosition`); the TrueType
+        //    system uses +y upward, so it is negated.
         let shift_x = offset.x();
         let shift_y = -offset.y();
         if shift_x != 0.0 || shift_y != 0.0 {
@@ -344,18 +344,18 @@ impl Rasterizer {
         Glyph::new(id, metrics, coverage).ok_or(RasterError::InvalidCoverage)
     }
 
-    /// Ajusta geométricamente los puntos escalados a zonas de
-    /// alineación cercanas.
+    /// Geometrically adjusts the scaled points to nearby
+    /// alignment zones.
     ///
-    /// Las zonas verticales son la línea base, el ascender y el
-    /// descender de la fuente, y los extremos superior e
-    /// inferior del propio glifo (alturas de capitales, x-height,
-    /// descendentes y trazos planos). Las horizontales son los
-    /// extremos izquierdo y derecho; solo se aplican cuando el
-    /// modo admite ese eje (`Light` conserva el eje X).
-    /// `Hinting::align_coordinate` aplica la intensidad efectiva
-    /// según tamaño y modo, y descarta `advance_x`: el avance
-    /// del layout no se modifica.
+    /// The vertical zones are the baseline, the font's ascender and
+    /// descender, and the upper and
+    /// lower extremes of the glyph itself (cap heights, x-height,
+    /// descenders and flat strokes). The horizontal ones are the
+    /// left and right extremes; they are only applied when the
+    /// mode admits that axis (`Light` preserves the X axis).
+    /// `Hinting::align_coordinate` applies the effective intensity
+    /// according to size and mode, and discards `advance_x`: the
+    /// layout advance is not modified.
     fn apply_hinting(
         contours: &mut [Vec<Point>],
         parser: &FontParser<'_>,
@@ -426,7 +426,7 @@ impl Rasterizer {
         Glyph::new(id, metrics, Vec::<u8>::new()).ok_or(RasterError::InvalidCoverage)
     }
 
-    /// Lee contornos simples o compuestos, con límites y detección de ciclos.
+    /// Reads simple or composite outlines, with limits and cycle detection.
     fn read_glyph_contours(
         parser: &FontParser<'_>,
         id: GlyphId,
@@ -458,7 +458,7 @@ impl Rasterizer {
         result
     }
 
-    /// Une los contornos de los componentes en unidades de fuente.
+    /// Joins the component outlines in font units.
     fn read_composite(
         parser: &FontParser<'_>,
         data: &[u8],
@@ -564,7 +564,7 @@ impl Rasterizer {
         Ok(contours)
     }
 
-    /// Interpreta los contornos simples de la tabla glyf.
+    /// Parses the simple outlines of the glyf table.
     fn read_contours(data: &[u8]) -> Result<Vec<Vec<Point>>, RasterError> {
         let mut reader = OutlineReader::new(data);
 
@@ -574,7 +574,7 @@ impl Rasterizer {
             return Err(RasterError::InvalidOutline);
         }
 
-        // Ignorar bounding box original.
+        // Ignore the original bounding box.
         reader.skip(8)?;
 
         if contour_count == 0 {
@@ -607,7 +607,7 @@ impl Rasterizer {
             return Err(RasterError::LimitExceeded);
         }
 
-        // Ignorar instrucciones de hinting por ahora.
+        // Ignore hinting instructions for now.
         let instruction_length = usize::from(reader.u16()?);
 
         reader.skip(instruction_length)?;
@@ -657,7 +657,7 @@ impl Rasterizer {
         Ok(contours)
     }
 
-    /// Decodifica coordenadas diferenciales TrueType.
+    /// Decodes TrueType delta coordinates.
     fn read_coordinates(
         reader: &mut OutlineReader<'_>,
         flags: &[u8],
@@ -693,7 +693,7 @@ impl Rasterizer {
         Ok(coordinates)
     }
 
-    /// Convierte un contorno TrueType en segmentos.
+    /// Converts a TrueType outline into segments.
     fn flatten_contour(
         points: &[Point],
         edges: &mut Vec<Edge>,
@@ -762,7 +762,7 @@ impl Rasterizer {
         Ok(())
     }
 
-    /// Aproxima adaptativamente una curva cuadrática.
+    /// Adaptively approximates a quadratic curve.
     fn quadratic(
         start: Point,
         control: Point,
@@ -786,9 +786,9 @@ impl Rasterizer {
         let dx = start.x - 2.0 * control.x + end.x;
         let dy = start.y - 2.0 * control.y + end.y;
 
-        // La desviación máxima entre la curva y su cuerda es
-        // 0.25 * |(dx, dy)|. Subdividir hasta que no supere la
-        // tolerancia configurada, expresada en píxeles físicos:
+        // The maximum deviation between the curve and its chord is
+        // 0.25 * |(dx, dy)|. Subdivide until it does not exceed the
+        // configured tolerance, expressed in physical pixels:
         // flatness <= (4 * tolerance)^2.
         let flatness = dx * dx + dy * dy;
         let limit = (4.0 * tolerance) * (4.0 * tolerance);
@@ -826,13 +826,13 @@ impl Rasterizer {
         (left.floor(), bottom.floor(), right.ceil(), top.ceil())
     }
 
-    /// Genera una máscara mediante supermuestreo.
+    /// Generates a mask through supersampling.
     ///
-    /// `samples_per_axis` llega a 16 (256 muestras por píxel),
-    /// por lo que el acumulador es `u32`: un `u8` desbordaría
-    /// al contar la muestra 256. El eje Y tipográfico (positivo
-    /// hacia arriba) se invierte aquí: la fila 0 de la máscara
-    /// es la superior y `top` es el borde superior.
+    /// `samples_per_axis` reaches 16 (256 samples per pixel),
+    /// so the accumulator is `u32`: a `u8` would overflow
+    /// when counting sample 256. The typographic Y axis (positive
+    /// upward) is inverted here: row 0 of the mask
+    /// is the topmost one and `top` is the upper edge.
     fn generate_coverage(
         edges: &[Edge],
         left: f32,
@@ -1123,8 +1123,8 @@ mod tests {
         assert_eq!(low.advance_x(), ultra.advance_x());
         assert_eq!(low.coverage().len(), low.width() * low.height());
         assert_eq!(ultra.coverage().len(), ultra.width() * ultra.height());
-        // Interior totalmente cubierto: con 16x16 = 256 muestras un
-        // acumulador u8 desbordaría a 0 en vez de producir 255.
+        // Fully covered interior: with 16x16 = 256 samples a
+        // u8 accumulator would overflow to 0 instead of producing 255.
         assert_eq!(ultra.coverage().iter().max(), Some(&255));
     }
 
@@ -1151,8 +1151,8 @@ mod tests {
             assert_ne!(base.coverage(), shifted.coverage(), "offset {offset:?}");
             assert_eq!(base.advance_x(), shifted.advance_x());
             assert_eq!(shifted.coverage().len(), shifted.width() * shifted.height());
-            // El desplazamiento es menor que un píxel, así que las
-            // dimensiones solo pueden variar en un píxel de borde.
+            // The shift is smaller than one pixel, so the
+            // dimensions can vary by at most one edge pixel.
             assert!(shifted.width().abs_diff(base.width()) <= 1);
             assert!(shifted.height().abs_diff(base.height()) <= 1);
             assert!(
@@ -1174,14 +1174,14 @@ mod tests {
 
     #[test]
     fn subpixel_y_moves_down_on_screen() {
-        // `SubpixelOffset::y` es hacia abajo en pantalla (la
-        // misma convención que `SubpixelPosition` y el layout).
-        // En coordenadas TrueType (Y hacia arriba) eso es una
-        // traslación negativa. Si el signo se invirtiera, la
-        // línea base quedaría 2 * 0.75 px por encima: para la
-        // 'H' de Roboto a 24 px el bearing_y bajaría de 18 a 17
-        // y la fila inferior (el vástago apoyado en la línea
-        // base menos 0.75 px) conservaría ~3/4 de cobertura.
+        // `SubpixelOffset::y` is downward on screen (the
+        // same convention as `SubpixelPosition` and layout).
+        // In TrueType coordinates (Y upward) that is a
+        // negative translation. If the sign were inverted, the
+        // baseline would sit 2 * 0.75 px higher: for Roboto's
+        // 'H' at 24 px, bearing_y would drop from 18 to 17
+        // and the bottom row (the stem resting on the
+        // baseline minus 0.75 px) would retain ~3/4 coverage.
         let font = roboto();
         let parser = FontParser::parse(&font).unwrap();
         let id = parser.glyph_id('H').unwrap().unwrap();
@@ -1248,9 +1248,9 @@ mod tests {
         assert_eq!(hinted.coverage().len(), hinted.width() * hinted.height());
         assert!(hinted.coverage().iter().any(|&value| value > 0));
 
-        // Por encima de max_size el hinting no está activo y el
-        // resultado coincide con None (misma normalización que
-        // aplica HintingKey en el caché).
+        // Above max_size hinting is inactive and the
+        // result matches None (the same normalization that
+        // HintingKey applies in the cache).
         let strong = HintingConfig::new(HintingMode::Strong);
         let large_none = configured(
             &parser,

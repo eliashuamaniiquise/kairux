@@ -1,45 +1,45 @@
-//! Primitivas geométricas de orientación del layout.
+//! Layout-orientation geometric primitives.
 //!
-//! Hoy el único concepto geométrico compartido entre la
-//! representación declarativa (`core::view`) y la disposición
-//! (`frame`) es el eje principal de un contenedor. No hay tipos
-//! públicos de punto o rectángulo: el motor trabaja con píxeles
-//! lógicos enteros y rectángulos privados de pintura.
+//! Today the only geometric concept shared between the
+//! declarative representation (`core::view`) and layout
+//! (`frame`) is a container's main axis. There are no public
+//! point or rectangle types: the engine works with integer
+//! logical pixels and private painting rectangles.
 
-/// Distribución de los hijos a lo largo del eje principal de
-/// una pila cuando sobra espacio (sin `flex` que lo consuma).
+/// Distribution of children along the main axis of
+/// a stack when there is spare space (with no `flex` consuming it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum MainAxisAlignment {
-    /// Pegados al principio (comportamiento histórico).
+    /// Packed at the start (historical behavior).
     #[default]
     Start,
-    /// Grupo centrado; el residuo impar queda al final.
+    /// Centered group; the odd remainder stays at the end.
     Center,
-    /// Pegados al final.
+    /// Packed at the end.
     End,
-    /// Espacio entre hijos; con un hijo equivale a `Start`.
+    /// Space between children; with one child it is equivalent to `Start`.
     SpaceBetween,
-    /// Espacio alrededor de cada hijo (mitad a cada lado).
+    /// Space around each child (half on each side).
     SpaceAround,
-    /// Espacios iguales entre y alrededor de los hijos.
+    /// Equal spaces between and around the children.
     SpaceEvenly,
 }
 
-/// Posición de cada hijo en el eje transversal de una pila.
+/// Position of each child on the cross axis of a stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CrossAxisAlignment {
-    /// Al principio (comportamiento histórico sin `stretch`).
+    /// At the start (historical behavior without `stretch`).
     #[default]
     Start,
-    /// Centrado en el eje transversal.
+    /// Centered on the cross axis.
     Center,
-    /// Al final del eje transversal.
+    /// At the end of the cross axis.
     End,
-    /// Estirado a todo el eje transversal (= `View::stretch`).
+    /// Stretched across the whole cross axis (= `View::stretch`).
     Stretch,
 }
 
-/// Alineación horizontal de un hijo dentro de una caja (`Align`).
+/// Horizontal alignment of a child within a box (`Align`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum HorizontalAlignment {
     #[default]
@@ -48,7 +48,7 @@ pub enum HorizontalAlignment {
     End,
 }
 
-/// Alineación vertical de un hijo dentro de una caja (`Align`).
+/// Vertical alignment of a child within a box (`Align`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum VerticalAlignment {
     #[default]
@@ -57,15 +57,15 @@ pub enum VerticalAlignment {
     End,
 }
 
-/// Restricciones de tamaño en píxeles lógicos para un contenedor.
+/// Size constraints in logical pixels for a container.
 ///
-/// `None` en un máximo significa «sin límite explícito» (el
-/// tamaño lo decide el hijo o el espacio disponible), nunca un
-/// infinito aritmético: las resoluciones son saturantes.
-/// Rangos imposibles (`max < min`) se resuelven en el
-/// constructor_normalizando el máximo al mínimo (gana `min`),
-/// así que una instancia construida con `new` siempre cumple
-/// `min ≤ max` cuando hay máximo.
+/// `None` on a maximum means "no explicit limit" (the
+/// size is decided by the child or the available space), never an
+/// arithmetic infinity: resolutions are saturating.
+/// Impossible ranges (`max < min`) are resolved in the
+/// constructor by normalizing the maximum up to the minimum (the
+/// minimum wins), so an instance built with `new` always satisfies
+/// `min ≤ max` when there is a maximum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoxConstraints {
     pub min_width: usize,
@@ -81,7 +81,7 @@ impl Default for BoxConstraints {
 }
 
 impl BoxConstraints {
-    /// Construye normalizando rangos imposibles (gana el mínimo).
+    /// Builds while normalizing impossible ranges (the minimum wins).
     pub fn new(
         min_width: usize,
         max_width: Option<usize>,
@@ -96,7 +96,7 @@ impl BoxConstraints {
         }
     }
 
-    /// Sin mínimos ni máximos: el tamaño lo decide el contenido.
+    /// No minimums or maximums: the content decides the size.
     pub fn unbounded() -> Self {
         Self {
             min_width: 0,
@@ -106,7 +106,7 @@ impl BoxConstraints {
         }
     }
 
-    /// Tamaño exacto en ambos ejes.
+    /// Exact size on both axes.
     pub fn exact(width: usize, height: usize) -> Self {
         Self {
             min_width: width,
@@ -116,12 +116,12 @@ impl BoxConstraints {
         }
     }
 
-    /// Solo máximos (mínimos a cero).
+    /// Maximums only (minimums at zero).
     pub fn max(max_width: usize, max_height: usize) -> Self {
         Self::new(0, Some(max_width), 0, Some(max_height))
     }
 
-    /// Reducir `value` a `[min_width, max_width]` saturando.
+    /// Clamp `value` to `[min_width, max_width]`, saturating.
     pub fn clamp_width(&self, value: usize) -> usize {
         let value = match self.max_width {
             Some(max) => value.min(max),
@@ -130,7 +130,7 @@ impl BoxConstraints {
         value.max(self.min_width)
     }
 
-    /// Reducir `value` a `[min_height, max_height]` saturando.
+    /// Clamp `value` to `[min_height, max_height]`, saturating.
     pub fn clamp_height(&self, value: usize) -> usize {
         let value = match self.max_height {
             Some(max) => value.min(max),
@@ -431,7 +431,7 @@ pub enum OverflowPolicy {
     Allow,
 }
 
-/// Eje principal a lo largo del cual se disponen los hijos.
+/// Main axis along which children are laid out.
 #[derive(Clone, Copy)]
 pub(crate) enum Axis {
     Horizontal,
@@ -439,7 +439,7 @@ pub(crate) enum Axis {
 }
 
 impl Axis {
-    /// Reordena `(a lo largo, a lo ancho)` según el eje.
+    /// Reorders `(along, across)` according to the axis.
     pub(crate) fn orient(self, along: usize, across: usize) -> (usize, usize) {
         match self {
             Self::Horizontal => (along, across),

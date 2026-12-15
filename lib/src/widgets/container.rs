@@ -2,9 +2,10 @@ use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{BuildContext, CtxWidget, Widget, container};
 use crate::View;
 
-/// Contenedor declarativo de un solo hijo, con los modificadores
-/// de `View` respaldados por el motor. Equivale a la función
-/// `container` (columna estirada con un hijo) más modificadores.
+/// Declarative single-child container, with the `View`
+/// modifiers backed by the engine. Equivalent to the
+/// `container` function (stretched column with a single
+/// child) plus modifiers.
 pub struct Container {
     child: Option<View>,
     width: Option<crate::Length>,
@@ -52,7 +53,7 @@ impl Container {
         self
     }
 
-    /// Fija el hijo; un segundo `child` lo sustituye.
+    /// Sets the child; a second `child` replaces it.
     pub fn child(mut self, child: impl Widget) -> Self {
         self.child = Some(child.build());
         self

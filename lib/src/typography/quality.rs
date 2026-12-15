@@ -1,4 +1,4 @@
-/// Niveles de calidad del rasterizado tipográfico.
+/// Quality levels for typographic rasterization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RasterQuality {
     Low,
@@ -11,7 +11,7 @@ pub enum RasterQuality {
 }
 
 impl RasterQuality {
-    /// Cantidad de muestras por eje.
+    /// Number of samples per axis.
     pub const fn samples(self) -> usize {
         match self {
             Self::Low => 2,
@@ -21,13 +21,13 @@ impl RasterQuality {
         }
     }
 
-    /// Cantidad total de muestras por píxel.
+    /// Total number of samples per pixel.
     pub const fn samples_per_pixel(self) -> usize {
         self.samples() * self.samples()
     }
 
-    /// Tolerancia geométrica de las curvas Bézier,
-    /// expresada en píxeles físicos.
+    /// Geometric tolerance for Bézier curves,
+    /// expressed in physical pixels.
     pub const fn curve_tolerance(self) -> f32 {
         match self {
             Self::Low => 0.25,
@@ -37,7 +37,7 @@ impl RasterQuality {
         }
     }
 
-    /// Profundidad máxima de subdivisión de curvas.
+    /// Maximum curve subdivision depth.
     pub const fn max_curve_depth(self) -> usize {
         match self {
             Self::Low => 8,
@@ -47,7 +47,7 @@ impl RasterQuality {
         }
     }
 
-    /// Nombre del nivel de calidad.
+    /// Name of the quality level.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Low => "Low",
@@ -64,7 +64,7 @@ impl std::fmt::Display for RasterQuality {
     }
 }
 
-/// Configuración del rasterizador tipográfico.
+/// Typographic rasterizer configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RasterConfig {
     quality: RasterQuality,

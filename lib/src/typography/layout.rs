@@ -8,7 +8,7 @@ use super::{
     unicode_props::ScriptId,
 };
 
-/// Alineación horizontal del texto.
+/// Horizontal alignment of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextAlign {
     #[default]
@@ -17,7 +17,7 @@ pub enum TextAlign {
     End,
 }
 
-/// Comportamiento del ajuste de línea.
+/// Line-wrapping behaviour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextWrap {
     None,
@@ -28,7 +28,7 @@ pub enum TextWrap {
     Character,
 }
 
-/// Restricciones de composición.
+/// Composition constraints.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutConfig {
     pub max_width: Option<f32>,
@@ -81,7 +81,7 @@ impl LayoutConfig {
     }
 }
 
-/// Errores del sistema de composición.
+/// Errors of the composition system.
 #[derive(Debug)]
 pub enum LayoutError {
     Parse(FontParseError),
@@ -143,10 +143,10 @@ impl From<FontParseError> for LayoutError {
     }
 }
 
-/// Glifo ubicado dentro de una línea.
+/// Glyph positioned within a line.
 ///
-/// Todas las coordenadas y avances se expresan
-/// en píxeles físicos.
+/// All coordinates and advances are expressed
+/// in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PositionedGlyph {
     pub id: GlyphId,
@@ -156,19 +156,19 @@ pub struct PositionedGlyph {
     pub font_id: FontId,
     pub character: char,
 
-    /// Posición horizontal del origen del glifo.
+    /// Horizontal position of the glyph origin.
     pub x: f32,
 
-    /// Posición vertical de la línea base.
+    /// Vertical position of the baseline.
     pub y: f32,
 
-    /// Avance horizontal original.
+    /// Original horizontal advance.
     pub advance_x: f32,
 
-    /// Índice UTF-8 dentro del texto original.
+    /// UTF-8 index within the original text.
     pub byte_index: usize,
 
-    /// Posición física cuantizada.
+    /// Quantized physical position.
     pub position: SubpixelPosition,
 }
 
@@ -185,7 +185,7 @@ pub(crate) struct GlyphRun {
     pub scale: f32,
 }
 
-/// Línea de texto compuesta.
+/// Composed text line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextLine {
     pub glyphs: Vec<PositionedGlyph>,
@@ -207,9 +207,9 @@ impl TextLine {
     }
 }
 
-/// Resultado de la composición tipográfica.
+/// Result of typographic composition.
 ///
-/// Las dimensiones almacenadas son físicas.
+/// The stored dimensions are physical.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutResult {
     pub lines: Vec<TextLine>,
@@ -248,7 +248,7 @@ impl LayoutResult {
 use super::gsub::{ExecState, GlyphItem, apply_program};
 use super::opentype::{ExecutionBudget, GdefTable, script_tag_for};
 
-/// Estado temporal de una línea.
+/// Temporary state of a line.
 #[derive(Debug, Default)]
 struct LineBuilder {
     items: Vec<GlyphItem>,
@@ -366,14 +366,14 @@ impl FontLookup<'_> {
     }
 }
 
-/// Motor de composición tipográfica.
+/// Typographic composition engine.
 pub struct TextLayout;
 
 impl TextLayout {
-    /// Compone un texto utilizando una fuente.
+    /// Composes a text using a font.
     ///
-    /// El tamaño del estilo y las restricciones
-    /// se reciben en píxeles lógicos.
+    /// The style size and constraints
+    /// are received in logical pixels.
     pub fn layout(
         parser: &FontParser<'_>,
         text: &str,
@@ -853,7 +853,7 @@ impl TextLayout {
         }
     }
 
-    /// Calcula el espacio entre dos glifos.
+    /// Calculates the spacing between two glyphs.
     fn spacing(
         lookup: &mut FontLookup<'_>,
         previous: Option<GlyphItem>,
@@ -880,7 +880,7 @@ impl TextLayout {
         Ok(letter_spacing + adjustment)
     }
 
-    /// Compone un párrafo aplicando su modo de ajuste.
+    /// Composes a paragraph applying its wrapping mode.
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn compose_paragraph(
         lookup: &mut FontLookup<'_>,
@@ -1146,8 +1146,8 @@ impl TextLayout {
             spacing = 0.0;
         }
 
-        // Evitar espacios iniciales generados
-        // por el ajuste automático de palabras.
+        // Avoid leading spaces produced
+        // by automatic word wrapping.
         if config.wrap == TextWrap::Word
             && max_width.is_some()
             && current.is_empty()
@@ -1165,7 +1165,7 @@ impl TextLayout {
         Ok(())
     }
 
-    /// Finaliza una línea y calcula sus posiciones.
+    /// Finishes a line and computes its positions.
     fn finish_line(
         current: &mut LineBuilder,
         result: &mut LayoutResult,
@@ -1177,8 +1177,8 @@ impl TextLayout {
     ) -> Result<(), LayoutError> {
         let mut builder = std::mem::take(current);
 
-        // Eliminar espacios finales en líneas
-        // ajustadas por palabras.
+        // Remove trailing spaces on lines
+        // wrapped by words.
         if config.wrap == TextWrap::Word && max_width.is_some() {
             while builder
                 .items
@@ -1903,7 +1903,7 @@ mod tests {
         )
         .unwrap();
 
-        // Seis glifos producen cinco espacios.
+        // Six glyphs produce five spaces.
         assert!((spaced.width - normal.width - 10.0).abs() < 0.001);
     }
 

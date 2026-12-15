@@ -7,7 +7,7 @@ use super::MaterialTheme;
 
 pub(crate) const SCAFFOLD_BODY_REGION: &str = "__kairux_scaffold_body";
 
-/// Construye la superficie principal de la app con su tema.
+/// Builds the app's main surface with its theme.
 pub struct MaterialApp<'a> {
     theme: &'a MaterialTheme,
 }
@@ -17,14 +17,14 @@ impl<'a> MaterialApp<'a> {
         Self { theme }
     }
 
-    /// Entrega el tema a la vista raíz y convierte su `Scaffold` en un `View`.
+    /// Delivers the theme to the root view and converts its `Scaffold` into a `View`.
     pub fn build(self, home: impl FnOnce(&MaterialTheme) -> Scaffold) -> View {
         home(self.theme).build(self.theme)
     }
 }
 
-/// Marco de una pantalla Material. La barra superior es opcional y el cuerpo
-/// recibe el espacio restante. Un scroll dentro del cuerpo deja la barra fija.
+/// Frame of a Material screen. The top bar is optional and the body
+/// receives the remaining space. A scroll inside the body keeps the bar fixed.
 pub struct Scaffold {
     body: View,
     app_bar: Option<View>,
@@ -61,8 +61,8 @@ impl Scaffold {
     }
 
     pub fn build(self, theme: &MaterialTheme) -> View {
-        // Altura intrínseca cero para que la barra reserve su espacio primero.
-        // SizedBox también recorta el cuerpo a su área.
+        // Zero intrinsic height so the bar reserves its space first.
+        // SizedBox also clips the body to its area.
         let content = self.body.default_live_region(SCAFFOLD_BODY_REGION);
         let body = expanded(sized_box(None, Some(0), Some(content)));
         let bar = self
@@ -75,7 +75,7 @@ impl Scaffold {
 }
 
 impl MaterialTheme {
-    /// Da a un componente el fondo de superficie elevada del tema.
+    /// Gives a component the theme's elevated surface background.
     pub fn surface(&self, child: View) -> View {
         container(child).background(self.colors.elevated)
     }

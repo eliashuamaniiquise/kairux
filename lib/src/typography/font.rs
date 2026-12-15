@@ -62,7 +62,7 @@ impl Data {
     }
 }
 
-/// Representación de una fuente tipográfica.
+/// Representation of a typographic font.
 #[derive(Debug, Clone)]
 pub struct Font {
     family: FontFamily,
@@ -73,7 +73,7 @@ pub struct Font {
 }
 
 impl Font {
-    /// Crea una fuente a partir de sus datos binarios.
+    /// Creates a font from its binary data.
     pub fn new(family: FontFamily, data: impl Into<Arc<[u8]>>) -> Self {
         Self {
             family,
@@ -100,7 +100,7 @@ impl Font {
         }
     }
 
-    // Configuración
+    // Configuration
 
     pub fn with_weight(mut self, weight: FontWeight) -> Self {
         self.weight = weight;
@@ -117,7 +117,7 @@ impl Font {
         self
     }
 
-    // Propiedades
+    // Properties
 
     pub fn family(&self) -> &FontFamily {
         &self.family
@@ -135,7 +135,7 @@ impl Font {
         self.width
     }
 
-    /// Datos originales de la fuente. For path-backed fonts
+    /// Original font data. For path-backed fonts
     /// this loads the file on first call.
     pub fn data(&self) -> &[u8] {
         self.data.get().as_ref()
@@ -199,7 +199,7 @@ impl Font {
         }
     }
 
-    /// Tamaño de la fuente en bytes.
+    /// Font size in bytes.
     pub fn size_bytes(&self) -> usize {
         match &self.data {
             Data::Owned(bytes) => bytes.len(),
