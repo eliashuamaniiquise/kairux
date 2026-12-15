@@ -241,18 +241,25 @@ impl CustomPaint for FillsScene {
 }
 
 #[test]
-fn custom_paint_stays_conservative() {
+fn custom_paint_fills_blit_when_commands_match() {
+    // CustomPaint output is verified at the command level
+    // (previous list retained), which supersedes the
+    // fingerprint blindness that blocks ordinary partial
+    // replay for custom content: identical shifted commands
+    // blit exactly, changed commands damage-repaint exactly.
     let mut frame = Frame::new(W, H, BG).unwrap();
-    for offset in [0.0f32, 37.0, 74.0] {
+    for (step, offset) in [0.0f32, 37.0, 74.0].into_iter().enumerate() {
         let view = Custom::from_paint(FillsScene { offset }).build();
         frame.render(&view).unwrap();
-        assert!(
-            !frame.frame_stats().scroll_blit,
-            "custom paint must fall back (offset {offset})"
-        );
+        if step > 0 {
+            assert!(
+                frame.frame_stats().scroll_blit,
+                "identical custom fills should blit (offset {offset})"
+            );
+        }
         let mut reference = Frame::new(W, H, BG).unwrap();
         reference.render(&view).unwrap();
-        assert_matches(&frame, &reference, "custom paint fallback");
+        assert_matches(&frame, &reference, "custom paint blit");
     }
     let _ = Container::new();
 }

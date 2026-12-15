@@ -1380,8 +1380,7 @@ impl Frame {
         let mut scroll_blit_applied = false;
         let density = f64::from(self.density());
         let viewport = (width as f64 / density, height as f64 / density);
-        if !has_custom
-            && !self.backend.is_gpu_backend()
+        if !self.backend.is_gpu_backend()
             && self.backend.supports_partial()
             && self.backend.retains_frame()
             && self.prev_paint_key.is_some()
@@ -1449,9 +1448,8 @@ impl Frame {
         // per frame, so they block GPU partial; the CPU backend
         // replays clip regions exactly and may still go partial.
         let gpu_backend = self.backend.is_gpu_backend();
-        let can_partial = requested_plan == "partial"
-            && !has_custom
-            && !has_backdrop
+        let can_partial = (requested_plan == "partial" && !has_custom)
+            || (scroll_blit_applied && !has_backdrop)
             && (!has_transformed_clip || !gpu_backend)
             && self.backend.supports_partial();
         // Inspector overlays are not damage-tracked;
@@ -2813,11 +2811,15 @@ fn commands_match_shifted(p: &DrawCommand, c: &DrawCommand, dy: i128) -> bool {
                 && pi.width == ci.width
                 && pi.height == ci.height
                 && po == co
-                && pr.x == cr.x
                 && pr.width == cr.width
                 && pr.height == cr.height
                 && pr.radius == cr.radius
-                && transform_ok(pt, ct, dy)
+                && (cr.x as f32 + ct.e) == (pr.x as f32 + pt.e)
+                && (cr.y as f32 + ct.f) - (pr.y as f32 + pt.f) == dy as f32
+                && pt.a == ct.a
+                && pt.b == ct.b
+                && pt.c == ct.c
+                && pt.d == ct.d
         }
         (
             C::DrawText {
@@ -2845,8 +2847,8 @@ fn commands_match_shifted(p: &DrawCommand, c: &DrawCommand, dy: i128) -> bool {
                 transform: ct,
             },
         ) => {
-            px == cx
-                && py == cy
+            (*cx as f32 + ct.e) == (*px as f32 + pt.e)
+                && (*cy as f32 + ct.f) - (*py as f32 + pt.f) == dy as f32
                 && pv == cv
                 && pc == cc
                 && pf == cf
@@ -2854,7 +2856,10 @@ fn commands_match_shifted(p: &DrawCommand, c: &DrawCommand, dy: i128) -> bool {
                 && pw == cw
                 && pa == ca
                 && pm == cm
-                && transform_ok(pt, ct, dy)
+                && pt.a == ct.a
+                && pt.b == ct.b
+                && pt.c == ct.c
+                && pt.d == ct.d
         }
         (
             C::DrawPath {
@@ -2868,6 +2873,36 @@ fn commands_match_shifted(p: &DrawCommand, c: &DrawCommand, dy: i128) -> bool {
                 paint: ca,
             },
         ) => pp.verbs() == cp.verbs() && pa == ca && transform_ok(pt, ct, dy),
+        (
+            C::BeginLayer {
+                options: po,
+                bounds: pb,
+            },
+            C::BeginLayer {
+                options: co,
+                bounds: cb,
+            },
+        ) => {
+            // Group-opacity layers only (no filters/backdrop):
+            // bounds must be the previous bounds shifted by dy,
+            // or identical for fixed-position layers.
+            po.filter.is_none()
+                && po.blend_mode == crate::core::BlendMode::SourceOver
+                && co.filter.is_none()
+                && co.blend_mode == crate::core::BlendMode::SourceOver
+                && po.opacity == co.opacity
+                && match (pb, cb) {
+                    (None, None) => true,
+                    (Some(pr), Some(cr)) => {
+                        pr.x == cr.x
+                            && pr.width == cr.width
+                            && pr.height == cr.height
+                            && ((cr.y - pr.y) == dy as f32 || cr.y == pr.y)
+                    }
+                    _ => false,
+                }
+        }
+        (C::EndLayer, C::EndLayer) => true,
         (C::PushClip(a), C::PushClip(b)) => {
             a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
         }
@@ -2910,14 +2945,44 @@ fn dy_candidates(prev: &[DrawCommand], cur: &[DrawCommand]) -> Vec<i128> {
                 },
             ) => Some(cr.y - pr.y),
             (
-                C::DrawText { transform: pt, .. },
-                C::DrawText { transform: ct, .. },
-            )
-            | (
-                C::DrawImage { transform: pt, .. },
-                C::DrawImage { transform: ct, .. },
-            )
-            | (
+                C::DrawText {
+                    y: py,
+                    transform: pt,
+                    ..
+                },
+                C::DrawText {
+                    y: cy,
+                    transform: ct,
+                    ..
+                },
+            ) => {
+                let d = (*cy as f32 + ct.f) - (*py as f32 + pt.f);
+                if d.is_finite() && d.fract() == 0.0 {
+                    Some(d as i128)
+                } else {
+                    None
+                }
+            }
+            (
+                C::DrawImage {
+                    rect: pr,
+                    transform: pt,
+                    ..
+                },
+                C::DrawImage {
+                    rect: cr,
+                    transform: ct,
+                    ..
+                },
+            ) => {
+                let d = (cr.y as f32 + ct.f) - (pr.y as f32 + pt.f);
+                if d.is_finite() && d.fract() == 0.0 {
+                    Some(d as i128)
+                } else {
+                    None
+                }
+            }
+            (
                 C::DrawPath { transform: pt, .. },
                 C::DrawPath { transform: ct, .. },
             ) => {
@@ -2932,6 +2997,18 @@ fn dy_candidates(prev: &[DrawCommand], cur: &[DrawCommand]) -> Vec<i128> {
         }
     }
     let mut out: Vec<i128> = Vec::new();
+    // Same-index pairs first: fixed chrome precedes the
+    // scrolled region at identical indices in both lists.
+    for (p, c) in prev.iter().zip(cur.iter()) {
+        if let Some(d) = pair_dy(p, c) {
+            if d != 0 && !out.contains(&d) {
+                out.push(d);
+            }
+            if !out.is_empty() {
+                break;
+            }
+        }
+    }
     for p in prev.iter().take(8) {
         for c in cur.iter().take(8) {
             if let Some(d) = pair_dy(p, c)
