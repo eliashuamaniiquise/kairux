@@ -55,6 +55,8 @@ struct FontMetricsDemo {
     baseline: f32,
     line_height: f32,
     text_width: f32,
+    run_lines: Vec<String>,
+    run_glyph_count: usize,
 }
 
 impl FontMetricsDemo {
@@ -134,7 +136,7 @@ impl FontMetricsDemo {
             .horizontal_metrics(omega.id)
             .expect("omega metrics")
             .advance_width;
-        Self {
+        let mut demo = Self {
             primary_upm: primary.metrics().units_per_em,
             fallback_upm: fallback.metrics().units_per_em,
             scale_primary: primary.scale(20.0),
@@ -147,7 +149,42 @@ impl FontMetricsDemo {
             baseline: layout.lines[0].baseline,
             line_height: layout.height,
             text_width: layout.width,
-        }
+            run_lines: Vec::new(),
+            run_glyph_count: 0,
+        };
+        // KTE.2 script/glyph-run fixture: same fonts, mixed
+        // scripts. Runs are crate-internal layout data.
+        let runs_layout = TextLayout::layout_with_fonts(
+            &[(FontId(1), &primary), (FontId(2), &fallback)],
+            "A\u{3A9}\u{3B1}\u{416}fi 123",
+            &style,
+            &LayoutConfig::default(),
+        )
+        .expect("runs layout");
+        let run_line = &runs_layout.lines[0];
+        demo.run_glyph_count = run_line.glyphs.len();
+        demo.run_lines = run_line
+            .runs
+            .iter()
+            .map(|r| {
+                let font_label = if r.font_id == FontId(1) {
+                    "primary"
+                } else {
+                    "fallback"
+                };
+                format!(
+                    "bytes {}..{} script {} font {} scale {:.6} glyphs {}..{}",
+                    r.byte_range.start,
+                    r.byte_range.end,
+                    r.script.name(),
+                    font_label,
+                    r.scale,
+                    r.glyph_range.start,
+                    r.glyph_range.end
+                )
+            })
+            .collect();
+        demo
     }
 }
 
@@ -1144,6 +1181,24 @@ fn typography_lab(
                 "Measured width of demo text (px)",
                 format!("{:.3}", m.text_width),
             ));
+        // KTE.2: script itemization + glyph runs (logical
+        // order; no bidi/joining/shaping claim).
+        col = col.child(
+            Text::new(format!(
+                "Script & glyph runs (KTE.2): {} runs, {} glyphs",
+                m.run_lines.len(),
+                m.run_glyph_count
+            ))
+            .color(theme.colors.on_surface)
+            .wrap(crate::TextWrap::Word),
+        );
+        for (i, line) in m.run_lines.iter().enumerate() {
+            col = col.child(row(theme, &format!("Run {i}"), line.clone()));
+        }
+        col = col.child(hint(
+            theme,
+            "Itemization only: RTL shaping/bidi are later KTE increments.",
+        ));
     }
     section(
         theme,
