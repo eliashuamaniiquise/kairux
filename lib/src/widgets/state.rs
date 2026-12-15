@@ -943,6 +943,12 @@ pub struct BuildContext<'store> {
     overlays: Vec<RegisteredOverlay>,
     /// Scroll offsets from the frame used to compute virtual row windows.
     scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
+    /// Painted button rects snapshot from the last render
+    /// (M07.5): anchored overlays (Select) place against
+    /// the field's actual frame rect instead of a guess.
+    painted_rects: std::sync::Arc<
+        std::collections::HashMap<crate::ButtonId, (f32, f32, f32, f32)>,
+    >,
     /// New state staged for this pass. Failure drops these entries.
     staged: HashMap<WidgetKey, Box<dyn Any>>,
     present: HashSet<WidgetKey>,
@@ -1037,6 +1043,7 @@ impl<'store> BuildContext<'store> {
             overlays: Vec::new(),
             theme_stack: Vec::new(),
             scroll_offsets: std::collections::HashMap::new(),
+            painted_rects: std::sync::Arc::new(std::collections::HashMap::new()),
             diagnostics: DiagnosticsInfo::default(),
             staged: HashMap::new(),
             present: HashSet::new(),
@@ -1184,6 +1191,19 @@ impl<'store> BuildContext<'store> {
     }
 
     /// Installs the frame's scroll offsets for this pass.
+    pub(crate) fn set_painted_rects(
+        &mut self,
+        rects: std::sync::Arc<std::collections::HashMap<crate::ButtonId, (f32, f32, f32, f32)>>,
+    ) {
+        self.painted_rects = rects;
+    }
+
+    /// Painted rect (logical px) of a button from the last
+    /// completed render, if it was painted (M07.5).
+    pub fn painted_rect(&self, id: crate::ButtonId) -> Option<(f32, f32, f32, f32)> {
+        self.painted_rects.get(&id).copied()
+    }
+
     pub(crate) fn set_scroll_offsets(
         &mut self,
         offsets: std::collections::HashMap<crate::ScrollId, usize>,

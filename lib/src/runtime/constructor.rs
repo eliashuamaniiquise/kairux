@@ -266,6 +266,7 @@ impl<A: Application> Runtime<A> {
             &mut store,
             diagnostics.clone(),
             scroll_offsets.clone(),
+            std::sync::Arc::new(frame.button_rects_snapshot()),
             None,
             &shared(&builder_constraints),
         )
@@ -287,6 +288,7 @@ impl<A: Application> Runtime<A> {
                         &mut store,
                         diagnostics.clone(),
                         scroll_offsets.clone(),
+                        std::sync::Arc::new(frame.button_rects_snapshot()),
                         None,
                         &shared(&builder_constraints),
                     )

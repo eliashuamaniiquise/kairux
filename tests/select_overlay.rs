@@ -98,6 +98,33 @@ impl Application for PlacementApp {
 }
 
 #[test]
+fn select_keyboard_open_anchors_at_field() {
+    let mut rt = Runtime::new(config(480, 800), PlacementApp).unwrap();
+    let field = node_bounds(&rt, "Choice");
+    rt.request_focus(&WidgetKey::new("select-test", "sel"))
+        .unwrap();
+    rt.flush().unwrap();
+    rt.dispatch(Event::Key {
+        chord: kairux::runtime::KeyChord::new(kairux::runtime::KeyCode::Enter),
+    })
+    .unwrap();
+    rt.flush().unwrap();
+    rt.render().unwrap();
+    let beta = node_bounds(&rt, "Beta");
+    assert!(
+        (beta.0 - field.0).abs() < 60.0,
+        "keyboard-opened panel anchors at the field (beta x={} field x={})",
+        beta.0,
+        field.0
+    );
+    let state = rt
+        .widget_state::<SelectState<String>>(&WidgetKey::new("select-test", "sel"))
+        .expect("select state");
+    assert!(state.anchor().is_some(), "painted rect became the anchor");
+    assert!(state.is_open());
+}
+
+#[test]
 fn select_flips_above_and_does_not_displace_content() {
     let mut rt = Runtime::new(config(480, 800), PlacementApp).unwrap();
     let below_before = node_bounds(&rt, "BelowMarker");

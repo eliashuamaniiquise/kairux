@@ -297,6 +297,11 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             ctx.diagnostics().logical_width,
             ctx.diagnostics().logical_height,
         );
+        // Last rendered field rect (M07.5): keyboard-only
+        // openings anchor against the actual field instead
+        // of the placement default. Regional builds have
+        // no snapshot and keep the pointer anchor.
+        let painted = ctx.painted_rect(self.button_id);
         let (selected, open, highlighted, anchor) = {
             let state = ctx.state::<SelectState<V>>(&key, || SelectState {
                 selected: initial.clone(),
@@ -305,6 +310,10 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                 anchor: None,
                 anchor_viewport: (0, 0),
             });
+            if state.open && let Some(rect) = painted {
+                state.anchor = Some(rect);
+                state.anchor_viewport = dims;
+            }
             // Resize safety (M07.4): an anchor captured
             // under different viewport dimensions cannot
             // place the panel correctly anymore; dismiss

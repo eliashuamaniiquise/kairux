@@ -616,6 +616,9 @@ fn build_with_store<A: Application>(
     store: &mut StateStore,
     diagnostics: DiagnosticsInfo,
     scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
+    painted_rects: std::sync::Arc<
+        std::collections::HashMap<crate::ButtonId, (f32, f32, f32, f32)>,
+    >,
     focused: Option<WidgetKey>,
     shared: &BuildShared,
 ) -> Result<(View, BuildOutcome), StateError> {
@@ -628,6 +631,7 @@ fn build_with_store<A: Application>(
     ctx.set_services(shared.services.clone());
     ctx.set_diagnostics(diagnostics);
     ctx.set_scroll_offsets(scroll_offsets);
+    ctx.set_painted_rects(painted_rects);
     ctx.set_focused_snapshot(focused);
     ctx.set_pointer_snapshot(
         shared.hovered,
@@ -1394,6 +1398,7 @@ impl<A: Application> Runtime<A> {
         // retained count instead of the emptied store (RT-17).
         let diagnostics = self.diagnostics_snapshot();
         let scroll_offsets = self.frame.scroll_offsets_snapshot();
+        let painted_rects = std::sync::Arc::new(self.frame.button_rects_snapshot());
         let dirty_snapshot: std::sync::Arc<std::collections::HashSet<usize>> =
             std::sync::Arc::new(std::mem::take(
                 &mut *self
@@ -1422,6 +1427,7 @@ impl<A: Application> Runtime<A> {
                 &mut store,
                 diagnostics.clone(),
                 scroll_offsets.clone(),
+                painted_rects.clone(),
                 focused,
                 &BuildShared {
                     pending: self.pending.clone(),

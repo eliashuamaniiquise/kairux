@@ -1553,6 +1553,25 @@ impl Frame {
         ))
     }
 
+    /// Snapshot of painted button rects (topmost hit area
+    /// per id, logical px) for build-time consumers such
+    /// as anchored overlays (M07.5): the rects describe
+    /// the last completed render's layout.
+    pub(crate) fn button_rects_snapshot(
+        &self,
+    ) -> std::collections::HashMap<ButtonId, (f32, f32, f32, f32)> {
+        let mut rects = std::collections::HashMap::new();
+        for area in self.hit_areas.iter().rev() {
+            rects.entry(area.id).or_insert((
+                area.clip.left as f32,
+                area.clip.top as f32,
+                (area.clip.right - area.clip.left) as f32,
+                (area.clip.bottom - area.clip.top) as f32,
+            ));
+        }
+        rects
+    }
+
     /// Whether any hit area for `id` exists in the last
     /// render (Phase 07G stale-hover validation).
     pub(crate) fn has_button(&self, id: ButtonId) -> bool {
