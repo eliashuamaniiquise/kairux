@@ -1799,6 +1799,17 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.4 (completed, research + isolated prototype): content
+vs position identity mapped (paint-key binding + scroll
+full-damage are the conservative mechanisms; GPU retained
+layers don't cover non-layer cards). Integer scroll-blit
+prototype: 0.20 ms vs 2.49 ms full raster, but not
+pixel-exact on shadow/layer scenes (7,761 px, Δ≤40) while
+plain text is exact; fractional ineligible. Production
+integration deferred to a proposed KPA-II.4B (command-class
+eligibility or accepted contract change). No production
+rendering change in KPA-II.4.
+
 KPA-II.3 (completed, architecture/design): typography
 inventory classified per capability, Unicode 15.0.0 data
 provenance, bidi/itemization/glyph-run designs, GSUB/GPOS

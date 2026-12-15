@@ -83,7 +83,17 @@ dominate; semantics/overlay payloads are `Option` boxes in
 places already). Impact: allocation/memory on rebuild-heavy
 workloads. Risk: medium (core type, wide API surface).
 
-### P3. Paint-key binding invalidates reuse on any geometry change; CPU has no layer-content cache
+### P3. Paint-key binding invalidates reuse on any geometry change; CPU has no layer-content cache — RESEARCHED in KPA-II.4, production integration deferred to KPA-II.4B
+Scroll damage is conservative-full by contract; GPU layer
+retention doesn't apply to non-layer card content. Fixture
+prototype (integer scroll blit + exposed strip): blit+strip
+≈0.20 ms vs 2.49 ms full raster, but pixel equivalence fails
+strictly on shadow/layer card scenes (7,761 px differ, max
+delta 40, edge-concentrated; plain text is exact). Fractional
+shifts are ineligible (23,816 px vs 37px blit). A production
+blit therefore needs command-class eligibility (no layers/
+shadows/backdrop/custom) or an accepted rendering-contract
+change — scoped as KPA-II.4B, not integrated here.
 R06.1 mechanism, still current: transform/geometry changes
 alter the paint key and force conservative damage, so scroll
 frames execute fully (dashboard card shift raster 3.18 ms).
