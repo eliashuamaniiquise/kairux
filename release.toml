@@ -11,7 +11,7 @@
 # that is not reachable from the public remote.
 
 framework_version = "0.0.2"
-framework_revision = "ea7d4dbebcbd9cb2c96eca26af38e57f28298a38"
+framework_revision = "31c1440c10a6d43626f122920443e26a5c7390d2"
 compatible_cli_version = "0.0.2"
 template_schema = 2
 minimum_rust_version = "1.88"
