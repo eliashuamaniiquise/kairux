@@ -472,6 +472,195 @@ unsafe fn request_frame_from_vm(vm: usize, activity: usize) {
     }
 }
 
+// --- Android clipboard provider (M10.2) -------------------------------------
+// ClipboardService backed by the activity's ClipboardManager via
+// instance methods on ImeActivity (the `requestKairuxFrame`
+// pattern: GetObjectClass on the activity object, never
+// FindClass from an attached thread). Calls originate from host
+// dispatch on the activity main thread while the state is
+// installed; the identity check mirrors `wake_from_worker`.
+// Reads happen only on explicit editing actions (paste), never
+// polled, and payloads are never logged.
+
+#[cfg(target_os = "android")]
+pub(super) struct AndroidClipboard {
+    vm: usize,
+    activity: usize,
+}
+
+#[cfg(target_os = "android")]
+impl AndroidClipboard {
+    pub(super) fn new(vm: usize, activity: usize) -> Self {
+        Self { vm, activity }
+    }
+
+    fn with_activity<R>(&self, f: impl FnOnce(JNIEnv, JObject) -> R) -> Option<R> {
+        // SAFETY (identity): HOST_STATE is installed before
+        // callbacks and cleared in onDestroy before the state is
+        // freed; provider calls come from host dispatch while
+        // that state is live. The stored addresses are compared
+        // as integers against the installed state before any
+        // dereference.
+        let ptr = HOST_STATE.load(Ordering::SeqCst);
+        if ptr.is_null() || self.vm == 0 || self.activity == 0 {
+            return None;
+        }
+        let state = unsafe { &*(ptr as *mut HostState<crate::HostApp>) };
+        if state.vm as usize != self.vm || state.activity as usize != self.activity {
+            return None;
+        }
+        let activity_ptr = self.activity as *mut crate::ffi::ANativeActivity;
+        if activity_ptr.is_null() {
+            return None;
+        }
+        // SAFETY: activity is the framework-owned ANativeActivity
+        // for the installed state; its `clazz` object is owned
+        // by the NDK for the activity lifetime.
+        let clazz = unsafe { (*activity_ptr).clazz };
+        if clazz.is_null() {
+            return None;
+        }
+        // Env acquisition mirrors `request_frame_from_vm`:
+        // GetEnv (index 6) first; attach (index 4) only when the
+        // thread is unattached, and detach (index 5) only then.
+        unsafe {
+            let vm_ptr = self.vm as *mut c_void;
+            let table = *(vm_ptr as *const *const *const c_void);
+            if table.is_null() {
+                return None;
+            }
+            type GetEnvFn =
+                unsafe extern "system" fn(*mut c_void, *mut *mut c_void, i32) -> i32;
+            type AttachFn =
+                unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *mut c_void) -> i32;
+            type DetachFn = unsafe extern "system" fn(*mut c_void) -> i32;
+            let get_env_raw = table.add(6).read();
+            if get_env_raw.is_null() {
+                return None;
+            }
+            let get_env: GetEnvFn = std::mem::transmute_copy(&get_env_raw);
+            let mut env: *mut c_void = ptr::null_mut();
+            let attached_here =
+                if get_env(vm_ptr, &mut env, 0x0001_0006) == 0 && !env.is_null() {
+                    false
+                } else {
+                    let attach_raw = table.add(4).read();
+                    if attach_raw.is_null() {
+                        return None;
+                    }
+                    let attach: AttachFn = std::mem::transmute_copy(&attach_raw);
+                    if attach(vm_ptr, &mut env, ptr::null_mut()) != 0 || env.is_null() {
+                        return None;
+                    }
+                    true
+                };
+            let result = f(env as JNIEnv, clazz);
+            if attached_here {
+                let detach_raw = table.add(5).read();
+                if !detach_raw.is_null() {
+                    let detach: DetachFn = std::mem::transmute_copy(&detach_raw);
+                    detach(vm_ptr);
+                }
+            }
+            Some(result)
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn truncate_bytes(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+#[cfg(target_os = "android")]
+impl kairux::editing::Clipboard for AndroidClipboard {
+    fn set_text(&self, text: &str) {
+        let text = truncate_bytes(text, kairux::editing::MAX_PASTE_BYTES);
+        let _ = self.with_activity(|env, object| unsafe {
+            let fns = jni(env);
+            let class = (fns.GetObjectClass)(env, object);
+            if class.is_null() {
+                clear_pending_exception(env, "clipboard set GetObjectClass");
+                return;
+            }
+            let method = (fns.GetMethodID)(
+                env,
+                class,
+                c"kairuxClipboardSetText".as_ptr(),
+                c"(Ljava/lang/String;)Z".as_ptr(),
+            );
+            if method.is_null() {
+                clear_pending_exception(env, "clipboard set GetMethodID");
+                (fns.DeleteLocalRef)(env, class);
+                return;
+            }
+            let jtext = new_jstring(env, text);
+            if jtext.is_null() {
+                (fns.DeleteLocalRef)(env, class);
+                return;
+            }
+            type CallBooleanFn = unsafe extern "system" fn(
+                JNIEnv,
+                JObject,
+                *mut c_void,
+                *const c_void,
+            ) -> u8;
+            let call: CallBooleanFn = std::mem::transmute_copy(&fns.CallBooleanMethodA);
+            let args: [*const c_void; 1] = [jtext as *const c_void];
+            let _ = call(env, object, method, args.as_ptr() as *const c_void);
+            clear_pending_exception(env, "clipboard set CallBooleanMethodA");
+            (fns.DeleteLocalRef)(env, jtext);
+            (fns.DeleteLocalRef)(env, class);
+        });
+    }
+
+    fn get_text(&self) -> Option<String> {
+        self.with_activity(|env, object| unsafe {
+            let fns = jni(env);
+            let class = (fns.GetObjectClass)(env, object);
+            if class.is_null() {
+                clear_pending_exception(env, "clipboard get GetObjectClass");
+                return None;
+            }
+            let method = (fns.GetMethodID)(
+                env,
+                class,
+                c"kairuxClipboardGetText".as_ptr(),
+                c"()Ljava/lang/String;".as_ptr(),
+            );
+            if method.is_null() {
+                clear_pending_exception(env, "clipboard get GetMethodID");
+                (fns.DeleteLocalRef)(env, class);
+                return None;
+            }
+            type CallObjectFn = unsafe extern "system" fn(
+                JNIEnv,
+                JObject,
+                *mut c_void,
+                *const c_void,
+            ) -> JObject;
+            let call: CallObjectFn = std::mem::transmute_copy(&fns.CallObjectMethodA);
+            let result = call(env, object, method, ptr::null());
+            clear_pending_exception(env, "clipboard get CallObjectMethodA");
+            (fns.DeleteLocalRef)(env, class);
+            if result.is_null() {
+                return None;
+            }
+            let text = read_jstring(env, result);
+            (fns.DeleteLocalRef)(env, result);
+            Some(truncate_bytes(&text, kairux::editing::MAX_PASTE_BYTES).to_string())
+        })
+        .flatten()
+    }
+}
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeActivity_nativeFrame(

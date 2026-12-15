@@ -1,4 +1,5 @@
 //! Presentación nativa mediante X11, con un visual TrueColor.
+mod clipboard;
 mod keyboard;
 mod x11;
 
@@ -10,6 +11,7 @@ use crate::runtime::{
     PointerId, Runtime,
 };
 use crate::{Color, Frame};
+use clipboard::X11Clipboard;
 use keyboard::{KeyAction, KeyboardInput};
 use x11::*;
 
@@ -177,7 +179,7 @@ impl Image {
 /// Espera hasta que la conexión X11 tenga actividad o venza
 /// el timeout (`None` = bloqueo indefinido). Reintenta tras
 /// EINTR recalculando el tiempo restante.
-fn wait_for_x_input(
+pub(super) fn wait_for_x_input(
     display: *mut Display,
     timeout: Option<Duration>,
     wake_fd: Option<i32>,
@@ -366,6 +368,18 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
     // destruirse antes de cerrar el display al salir de `run`.
     let keyboard = KeyboardInput::new(display, window);
 
+    // M10.2: X11 CLIPBOARD provider behind the single
+    // ClipboardService contract. Selection requests are
+    // served from the event loop below; conversions during
+    // paste stash unrelated events for ordered replay.
+    let clipboard = std::sync::Arc::new(X11Clipboard::new(display, window));
+    {
+        let provider: std::sync::Arc<dyn crate::editing::Clipboard> = clipboard.clone();
+        runtime.provide_service(std::sync::Arc::new(crate::editing::ClipboardService(
+            provider,
+        )));
+    }
+
     // Native GPU presentation when the backend accepts the
     // window (Vulkan/Xlib surface + swapchain). On any
     // failure the host keeps the CPU mirror path below.
@@ -418,7 +432,9 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
         // esperar sobre el descriptor con el timeout del
         // scheduler (indefinido sin trabajo temporal: sin busy
         // waiting ni polling en reposo).
-        if unsafe { XPending(display) } == 0 {
+        if let Some(queued) = clipboard.take_pending() {
+            event = queued;
+        } else if unsafe { XPending(display) } == 0 {
             wait_for_x_input(display, runtime.frame_wait(Instant::now()), Some(wake_fd))?;
             {
                 use std::io::Read;
@@ -435,9 +451,10 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                 }
             }
             continue;
+        } else {
+            // XNextEvent inicializa el miembro activo de la unión para cada tipo.
+            unsafe { XNextEvent(display, &mut event) };
         }
-        // XNextEvent inicializa el miembro activo de la unión para cada tipo.
-        unsafe { XNextEvent(display, &mut event) };
         let kind = unsafe { event.kind };
         match kind {
             EXPOSE => {
@@ -690,6 +707,18 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                 runtime.frame_mut().clear_native_surface();
                 runtime.terminate()?;
                 return Ok(());
+            }
+            SELECTION_REQUEST => {
+                let request = unsafe { event.selection_request };
+                clipboard.handle_selection_request(request);
+            }
+            SELECTION_CLEAR => {
+                clipboard.handle_selection_clear();
+            }
+            SELECTION_NOTIFY => {
+                // Stale conversion result (e.g. after a timed-out
+                // paste): drop the scratch property.
+                clipboard.discard_conversion_property();
             }
             _ => {}
         }

@@ -863,6 +863,13 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
         state.runtime.set_wake_callback(move || {
             super::jni_bridge::wake_from_worker(vm_usize, activity_usize)
         });
+        // M10.2: single ClipboardService contract — the Android
+        // provider resolves through the activity ClipboardManager.
+        state.runtime.provide_service(std::sync::Arc::new(
+            kairux::editing::ClipboardService(std::sync::Arc::new(
+                super::jni_bridge::AndroidClipboard::new(vm_usize, activity_usize),
+            )),
+        ));
     }
     let raw = Box::into_raw(Box::new(state)) as *mut c_void;
     super::jni_bridge::register_host_state_raw(raw);

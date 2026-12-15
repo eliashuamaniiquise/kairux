@@ -4,7 +4,7 @@ pub(super) use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 pub(super) type Display = c_void;
 pub(super) type XImage = c_void;
 pub(super) type Window = c_ulong;
-type Atom = c_ulong;
+pub(super) type Atom = c_ulong;
 type GC = *mut c_void;
 /// Contexto de método de entrada (opaco en Xlib.h: `struct _XIC*`).
 pub(super) type Xic = *mut c_void;
@@ -25,6 +25,19 @@ pub(super) const LEAVE_NOTIFY: c_int = 8;
 pub(super) const CONFIGURE_NOTIFY: c_int = 22;
 pub(super) const MIN_SIZE: c_long = 1 << 4;
 pub(super) const CLIENT_MESSAGE: c_int = 33;
+/// Selection event kinds (X.h): ownership lost, ownership
+/// requested from us, conversion result for our request.
+pub(super) const SELECTION_CLEAR: c_int = 29;
+pub(super) const SELECTION_REQUEST: c_int = 30;
+pub(super) const SELECTION_NOTIFY: c_int = 31;
+/// Predefined atoms (X.h) and property modes used by the
+/// clipboard selection exchange.
+pub(super) const XA_ATOM: Atom = 4;
+pub(super) const XA_STRING: Atom = 31;
+pub(super) const PROP_MODE_REPLACE: c_int = 0;
+/// `CurrentTime` for selection ownership/conversion calls: the
+/// server substitutes its current time.
+pub(super) const CURRENT_TIME: c_ulong = 0;
 pub(super) const PRIMARY_BUTTON: c_uint = 1;
 pub(super) const WHEEL_UP: c_uint = 4;
 pub(super) const WHEEL_DOWN: c_uint = 5;
@@ -172,6 +185,51 @@ pub(super) struct ConfigureEvent {
     override_redirect: c_int,
 }
 
+/// `XSelectionClearEvent` (Xlib.h, 64 bytes).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SelectionClearEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: Window,
+    pub selection: Atom,
+    time: c_ulong,
+    owner: Window,
+}
+
+/// `XSelectionRequestEvent` (Xlib.h, 80 bytes).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SelectionRequestEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    pub owner: Window,
+    pub requestor: Window,
+    pub selection: Atom,
+    pub target: Atom,
+    pub property: Atom,
+    pub time: c_ulong,
+}
+
+/// `XSelectionEvent` (Xlib.h, 72 bytes).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct SelectionEvent {
+    pub(super) kind: c_int,
+    pub(super) serial: c_ulong,
+    pub(super) send_event: c_int,
+    pub(super) display: *mut Display,
+    pub requestor: Window,
+    pub selection: Atom,
+    pub target: Atom,
+    pub property: Atom,
+    pub time: c_ulong,
+}
+
 #[repr(C)]
 #[derive(Default)]
 pub(super) struct SizeHints {
@@ -223,6 +281,9 @@ pub(super) union XEvent {
     pub key: KeyEvent,
     pub client: ClientMessage,
     pub configure: ConfigureEvent,
+    pub selection_clear: SelectionClearEvent,
+    pub selection_request: SelectionRequestEvent,
+    pub selection: SelectionEvent,
     pub pad: [c_long; 24],
 }
 
@@ -315,6 +376,54 @@ unsafe extern "C" {
     ) -> *mut XImage;
     pub(super) fn XDestroyImage(image: *mut XImage) -> c_int;
     pub(super) fn XPutPixel(image: *mut XImage, x: c_int, y: c_int, pixel: c_ulong) -> c_int;
+    // --- Clipboard selection exchange (M10.2) ---
+    pub(super) fn XSetSelectionOwner(
+        display: *mut Display,
+        selection: Atom,
+        owner: Window,
+        time: c_ulong,
+    ) -> c_int;
+    pub(super) fn XConvertSelection(
+        display: *mut Display,
+        selection: Atom,
+        target: Atom,
+        property: Atom,
+        requestor: Window,
+        time: c_ulong,
+    ) -> c_int;
+    pub(super) fn XChangeProperty(
+        display: *mut Display,
+        window: Window,
+        property: Atom,
+        type_: Atom,
+        format: c_int,
+        mode: c_int,
+        data: *const u8,
+        nelements: c_int,
+    ) -> c_int;
+    pub(super) fn XGetWindowProperty(
+        display: *mut Display,
+        window: Window,
+        property: Atom,
+        long_offset: c_long,
+        long_length: c_long,
+        delete: c_int,
+        req_type: Atom,
+        actual_type_return: *mut Atom,
+        actual_format_return: *mut c_int,
+        nitems_return: *mut c_ulong,
+        bytes_after_return: *mut c_ulong,
+        prop_return: *mut *mut u8,
+    ) -> c_int;
+    pub(super) fn XDeleteProperty(display: *mut Display, window: Window, property: Atom) -> c_int;
+    pub(super) fn XSendEvent(
+        display: *mut Display,
+        window: Window,
+        propagate: c_int,
+        event_mask: c_long,
+        event: *mut XEvent,
+    ) -> c_int;
+    pub(super) fn XFree(pointer: *mut c_void) -> c_int;
     pub(super) fn XPutImage(
         display: *mut Display,
         window: Window,

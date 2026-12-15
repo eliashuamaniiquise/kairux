@@ -1,6 +1,8 @@
 package org.kairux.host;
 
 import android.app.NativeActivity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.os.Bundle;
 import android.view.Choreographer;
 import android.view.ViewGroup;
@@ -39,6 +41,98 @@ public class ImeActivity extends NativeActivity {
         if (!framePending) {
             framePending = true;
             Choreographer.getInstance().postFrameCallback(frameCallback);
+        }
+    }
+
+    // Clipboard bridge (M10.2): invoked from Rust through JNI on
+    // the host dispatch thread. ClipboardManager access hops to
+    // the main thread when called from elsewhere, bounded by a
+    // latch timeout; payloads are never logged. Returns null /
+    // false on any failure (best-effort platform contract).
+    public String kairuxClipboardGetText() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return clipboardGetTextOnMain();
+        }
+        final String[] result = new String[1];
+        final java.util.concurrent.CountDownLatch latch =
+            new java.util.concurrent.CountDownLatch(1);
+        handler.post(() -> {
+            try {
+                result[0] = clipboardGetTextOnMain();
+            } catch (Exception e) {
+                result[0] = null;
+            }
+            latch.countDown();
+        });
+        try {
+            if (!latch.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                return null;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        return result[0];
+    }
+
+    private String clipboardGetTextOnMain() {
+        try {
+            ClipboardManager cm =
+                (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm == null) {
+                return null;
+            }
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return null;
+            }
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            return text == null ? null : text.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public boolean kairuxClipboardSetText(String text) {
+        if (text == null) {
+            return false;
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return clipboardSetTextOnMain(text);
+        }
+        final boolean[] result = new boolean[1];
+        final java.util.concurrent.CountDownLatch latch =
+            new java.util.concurrent.CountDownLatch(1);
+        handler.post(() -> {
+            try {
+                result[0] = clipboardSetTextOnMain(text);
+            } catch (Exception e) {
+                result[0] = false;
+            }
+            latch.countDown();
+        });
+        try {
+            if (!latch.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                return false;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return result[0];
+    }
+
+    private boolean clipboardSetTextOnMain(String text) {
+        try {
+            ClipboardManager cm =
+                (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm == null) {
+                return false;
+            }
+            cm.setPrimaryClip(ClipData.newPlainText("Kairux", text));
+            return true;
+        } catch (Exception e) {
+            return false;
         }
     }
 
