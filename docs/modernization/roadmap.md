@@ -1366,6 +1366,45 @@ rotation regression test covers viewport swap, state and
 focus preservation, and post-resize hit-testing. CLI
 template manifest theme sync remains pending in its repo.
 
+### M07.4 — Professional Overlays & Data Components (completed, Linux-validated)
+
+`Dialog` (title/icon/content/actions panel over
+`OverlayKind::Dialog`/`AlertDialog`, optional internal
+content scroll, barrier dismissal, action routing by id)
+and `Toast` (inverse-surface snackbar panel with optional
+icon/action) compose through the existing `overlay_host`;
+placement and barrier behavior come from the host, so both
+reposition under any viewport size and rotation.
+`DataTable` virtualizes over `VirtualList` (the only row
+engine): column widths resolve once per build from the
+available constraints (header and rows share them, so
+alignment cannot drift), flex columns fill the remainder,
+visible row count follows the flexed height, selection
+survives resizes, and horizontal scrolling engages only
+when fixed-plus-minimum widths cannot fit and a scroll id
+is supplied. `EmptyState`, `Alert` (four severities),
+`Skeleton` (PingPong pulse through the animation
+infrastructure, static under reduced motion) and
+`CircularProgress` (determinate arc; indeterminate
+rotation through a claimed controller) complete the
+feedback set. Narrow Vulkan follow-up: swapchain
+recreation no longer falls back to stale capabilities
+when the fresh query fails — it propagates and retries
+next present, never presenting incompatible geometry.
+Responsive evidence on Linux: overlays/data integration
+tests cover dialog repositioning and fresh hit areas
+after a portrait->landscape resize with the dialog open,
+barrier dismissal, toast action, table virtualization
+window bounds, scroll advancement, selection survival and
+header alignment. Physical-device validation of M07.4 was
+deferred this increment (owner unavailable for install
+confirmations); the installed build on the authorized
+device remains M07.3.1. CLI template synchronization
+recorded as deferred distribution work: `Theme.NoTitleBar`
+and `uiMode` handling in M07.3.1's manifest must be
+mirrored in `kairux-cli` templates under separate
+authorization (no CLI changes in M07.4).
+
 ## M08 — Animation & Navigation
 
 Goal: one transition vocabulary on the M04 runtime.

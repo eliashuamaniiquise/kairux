@@ -1060,7 +1060,10 @@ callbacks could combine a stale portrait content rect with
 landscape window dimensions (clamped into a square) and a raw
 present offset larger than the new swapchain. Resolution:
 recreate re-queries surface capabilities fresh (extent and
-transform) with stored-caps fallback only on query failure;
+transform); if the fresh query itself fails, recreation
+propagates the error and retries next present instead of
+presenting with stale extent/transform (M07.4 narrow
+follow-up, `b1512c3`);
 the host trusts a stored content rect only under the window
 dimensions it was reported at (full-window fallback while a
 fresh rect is pending), installs only clamped present
