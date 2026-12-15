@@ -1117,8 +1117,10 @@ impl Frame {
         // an unchanged frame can skip the compositor walk —
         // and its registration side effects — entirely.
         let (paint_key, has_custom) = {
-            let (layout_hash, layout_custom) = root.layout_hash();
-            let (paint_hash, paint_custom) = root.paint_hash();
+            // KPA-II.1: one fused walk computes both
+            // fingerprint identities (values unchanged).
+            let ((layout_hash, layout_custom), (paint_hash, paint_custom)) =
+                root.fingerprints();
             // Custom paint closures cannot be fingerprinted:
             // their internal state may change without any View
             // field changing (same policy as the 06B layout

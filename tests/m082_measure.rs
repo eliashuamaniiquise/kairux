@@ -927,3 +927,51 @@ fn measure_translation_fastpath() {
         );
     }
 }
+
+// --- Unified fingerprint cost (KPA-II.1) -------------------------------------
+// `fingerprints()` is crate-private; measure it through the
+// public Frame reuse path instead: identical re-renders report
+// total_duration in FrameStats, dominated by fingerprinting,
+// damage and layout hashing on unchanged trees.
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_fingerprint_trees() {
+    fn wide(n: usize) -> View {
+        let mut col = Column::new();
+        for i in 0..n {
+            col = col.child(Text::new(format!("node {i}")).build());
+        }
+        col.build()
+    }
+    fn deep(depth: usize) -> View {
+        let mut view = Text::new("leaf").build();
+        for _ in 0..depth {
+            view = Column::new().child(view).build();
+        }
+        view
+    }
+    for (name, view) in [
+        ("wide-100", wide(100)),
+        ("wide-1000", wide(1000)),
+        ("wide-10000", wide(10000)),
+        ("deep-1000", deep(1000)),
+    ] {
+        let mut frame = Frame::new(480, 800, Color(244, 244, 248)).unwrap();
+        frame.render(&view).unwrap();
+        let mut totals = Vec::new();
+        let mut layouts = Vec::new();
+        for _ in 0..20 {
+            frame.render(&view).unwrap();
+            let stats = frame.frame_stats();
+            debug_assert!(stats.reused_frame);
+            totals.push(stats.total_duration);
+            layouts.push(stats.layout_duration);
+        }
+        let (t_med, _) = median_p95(totals);
+        let (l_med, _) = median_p95(layouts);
+        eprintln!(
+            "MEASURE fingerprint-frame {name}: reuse_total_med={t_med:?} layout_med={l_med:?}"
+        );
+    }
+}

@@ -1753,7 +1753,11 @@ impl View {
         hasher.finish()
     }
 
-    pub(crate) fn paint_hash(&self) -> (u64, bool) {
+    /// Node-local paint fingerprint mix (KPA-II.1): every
+    /// field/content mix of the legacy paint walk for this
+    /// node only; child recursion lives in `fingerprints`.
+    /// Returns whether this node is custom paint.
+    fn paint_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
         use std::hash::{Hash, Hasher};
         fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
             value.hash(hasher);
@@ -1769,8 +1773,7 @@ impl View {
                 }
             }
         }
-        fn hash_node(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
-            let mut has_custom = false;
+        let mut has_custom = false;
             color(hasher, view.background);
             color(hasher, view.gradient_end);
             color(hasher, view.outline);
@@ -1900,22 +1903,18 @@ impl View {
                         Flow::Overlay => mix(hasher, 3u8),
                         Flow::Wrap => mix(hasher, 4u8),
                     }
-                    for child in children {
-                        has_custom |= hash_node(child, hasher);
-                    }
+                    let _ = children;
                 }
-                Content::Scroll { child, .. } | Content::Reveal(_, child) => {
+                Content::Scroll { .. } | Content::Reveal(_, _) => {
                     mix(hasher, 3u8);
-                    has_custom |= hash_node(child, hasher);
                 }
-                Content::SafeArea { child, .. } => {
+                Content::SafeArea { .. } => {
                     mix(hasher, 3u8);
-                    has_custom |= hash_node(child, hasher);
                 }
                 Content::Transform {
                     transform,
                     origin,
-                    child,
+                    child: _,
                 } => {
                     mix(hasher, 10u8);
                     mix(hasher, transform.a.to_bits());
@@ -1925,11 +1924,9 @@ impl View {
                     mix(hasher, transform.e.to_bits());
                     mix(hasher, transform.f.to_bits());
                     mix(hasher, origin.hash_bits());
-                    has_custom |= hash_node(child, hasher);
                 }
-                Content::Box { child, .. } => {
+                Content::Box { .. } => {
                     mix(hasher, 4u8);
-                    has_custom |= hash_node(child, hasher);
                 }
                 Content::Typography { color: c, .. } => {
                     mix(hasher, 5u8);
@@ -1960,10 +1957,42 @@ impl View {
                 }
             }
             has_custom
+    }
+
+    /// Unified frame fingerprint (KPA-II.1): one pre-order
+    /// walk computing the layout and paint hashes with
+    /// independent hashers and field selection. Both outputs
+    /// (value and custom flag) are exactly the legacy
+    /// `layout_hash`/`paint_hash` results: the per-hasher mix
+    /// sequence is unchanged because both legacy walks visited
+    /// nodes in the same pre-order. The frame paint key keeps
+    /// the two identities separate; this only removes the
+    /// duplicate traversal. `layout_hash` remains for
+    /// layout-only callers (history diffing, layout streaming)
+    /// that must not pay paint mixing on subtrees.
+    pub(crate) fn fingerprints(&self) -> ((u64, bool), (u64, bool)) {
+        use std::hash::Hasher as _;
+        fn walk(
+            view: &View,
+            layout_hasher: &mut impl std::hash::Hasher,
+            paint_hasher: &mut impl std::hash::Hasher,
+        ) -> (bool, bool) {
+            let mut layout_custom = View::layout_own_mix(view, layout_hasher);
+            let mut paint_custom = View::paint_own_mix(view, paint_hasher);
+            for child in view.children_views() {
+                let (child_layout, child_paint) = walk(child, layout_hasher, paint_hasher);
+                layout_custom |= child_layout;
+                paint_custom |= child_paint;
+            }
+            (layout_custom, paint_custom)
         }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let has_custom = hash_node(self, &mut hasher);
-        (hasher.finish(), has_custom)
+        let mut layout_hasher = FxHasher::new();
+        let mut paint_hasher = std::collections::hash_map::DefaultHasher::new();
+        let (layout_custom, paint_custom) = walk(self, &mut layout_hasher, &mut paint_hasher);
+        (
+            (layout_hasher.finish(), layout_custom),
+            (paint_hasher.finish(), paint_custom),
+        )
     }
 }
 
@@ -2043,5 +2072,101 @@ mod subtree_hash_tests {
             .child(crate::widgets::Custom::from_paint(Stub))
             .build();
         assert!(root_hash(&custom).1, "Custom anywhere taints the root");
+    }
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::*;
+    use crate::widgets::{Column, Custom, Text};
+    use crate::Color;
+
+    struct Stub;
+    impl crate::CustomPaint for Stub {
+        fn measure(&self) -> (usize, usize) {
+            (10, 10)
+        }
+        fn paint(&self, _c: &mut dyn crate::PaintSink) {}
+    }
+
+    fn wide3() -> View {
+        Column::new()
+            .child(Text::new("a").build())
+            .child(Text::new("bb").build())
+            .child(Text::new("ccc").build())
+            .build()
+    }
+
+    #[test]
+    fn fused_fingerprints_preserve_legacy_values() {
+        // Golden values captured from the pre-fusion legacy
+        // walks (KPA-II.1): fusion must not change either
+        // identity, only the number of traversals.
+        assert_eq!(
+            Text::new("hello").build().fingerprints(),
+            ((6352956210091349337, false), (299994487204608202, false))
+        );
+        assert_eq!(
+            wide3().fingerprints(),
+            (
+                (12366523607150176618, false),
+                (15141033982745059032, false)
+            )
+        );
+        let nested = Column::new()
+            .child(Text::new("a").build())
+            .child(Column::new().child(Text::new("b").build()))
+            .child(Custom::from_paint(Stub))
+            .build();
+        assert_eq!(
+            nested.fingerprints(),
+            (
+                (15475363369356375891, true),
+                (6816507189136015148, true)
+            )
+        );
+        // The layout-only walk stays consistent with the fused
+        // layout output for subtree callers.
+        assert_eq!(nested.layout_hash(), nested.fingerprints().0);
+    }
+
+    #[test]
+    fn paint_only_change_keeps_layout_identity() {
+        let plain = Text::new("a").build();
+        let painted = plain.clone().background(Color(10, 20, 30));
+        let (layout_a, paint_a) = plain.fingerprints();
+        let (layout_b, paint_b) = painted.fingerprints();
+        assert_eq!(layout_a, layout_b, "background is paint-only");
+        assert_ne!(paint_a, paint_b);
+    }
+
+    #[test]
+    fn layout_only_change_keeps_paint_identity() {
+        let a = Column::new()
+            .padding(4)
+            .child(Text::new("x").build())
+            .build();
+        let b = Column::new()
+            .padding(16)
+            .child(Text::new("x").build())
+            .build();
+        let (layout_a, paint_a) = a.fingerprints();
+        let (layout_b, paint_b) = b.fingerprints();
+        assert_ne!(layout_a, layout_b, "padding is layout identity");
+        assert_eq!(paint_a, paint_b, "padding never mixes into paint");
+    }
+
+    #[test]
+    fn child_reorder_changes_both_identities() {
+        let a = wide3();
+        let reordered = Column::new()
+            .child(Text::new("ccc").build())
+            .child(Text::new("bb").build())
+            .child(Text::new("a").build())
+            .build();
+        let (layout_a, paint_a) = a.fingerprints();
+        let (layout_b, paint_b) = reordered.fingerprints();
+        assert_ne!(layout_a, layout_b);
+        assert_ne!(paint_a, paint_b);
     }
 }
