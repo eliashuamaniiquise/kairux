@@ -1799,6 +1799,18 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.9H (completed, hardening): external-audit remediation
+— pinned toolchain (rust-toolchain.toml 1.100.1 + explicit
+CI inputs + non-blocking rolling-stable job; MSRV pinned
+1.88), frame test-module layout fixed for clippy, unsafe
+inventory recorded in audit findings (zero unsafe in
+typography/runtime/widgets/core), font-discovery symlink
+traversal bounded with adversarial parser/rasterizer tests,
+tree rustfmt-clean with a blocking CI gate, README
+reconciled, SECURITY/CONTRIBUTING/CHANGELOG added. Final
+gate green except the known X11 clipboard live-test flake
+under parallel load (passes isolated on both toolchains).
+
 KPA-II.8 (completed): localized-update churn root-caused to
 layout-cache entry thrash above 16,384 entries (297k allocs
 on a one-leaf change @30k nodes); cap raised to 262,144 with

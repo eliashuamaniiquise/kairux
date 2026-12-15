@@ -2936,3 +2936,66 @@ Contract: `docs/modernization/transformation-contract.md`
   box/button render and tap correctly, gesture-driven scale is
   proven deterministically (synthetic) rather than by ADB drag
   (page-scroll arbitration/sequential input), HOT-resume intact.
+
+## KPA-II.9H — external audit remediation (2026-12-15)
+
+Independent-audit inputs were reproduced against the local
+candidate before acting (heuristic counts treated as
+investigation inputs, not established vulnerabilities):
+
+- **Test counts**: workspace default run = 1,026 passed /
+  0 failed (49 suites); the audit's 1,025/16-ignored matches
+  within counting-method differences (ignored measurement
+  harnesses vary by target set).
+- **Toolchain drift (confirmed)**: CI resolved whatever
+  `stable` meant at run time (runner reported 1.100.1;
+  audit environment 1.97). Policy now: `rust-toolchain.toml`
+  pins 1.100.1 for development/CI, explicit `toolchain:`
+  inputs in every job, MSRV job pinned to 1.88 explicitly,
+  plus a non-blocking rolling-stable job. Action SHA
+  pinning and least-privilege permissions preserved.
+- **Clippy `items_after_test_module` (confirmed by
+  structure)**: production helpers followed a `#[cfg(test)]`
+  module in `engine/frame.rs`; the test module now closes
+  the file. The reported Vulkan `Option::zip`-adjacent
+  diagnostic was not reproducible locally on the pinned
+  toolchain (both feature sets clean) — recorded as
+  not reproduced, with the pin preventing recurrence.
+- **Unsafe inventory** (blocks / unsafe fn-or-traits /
+  transmute): windows 22/0/0, linux 51/2/0, android host
+  106/11/8, macos 16/0/1, engine (Vulkan FFI + raster) 156/17/4;
+  typography, runtime, widgets, core: **zero unsafe**.
+  Total ≈381 sites, matching the audit's site count; its
+  "without nearby SAFETY" proximity heuristic was not
+  reproduced as a defect list. Priority contracts were
+  spot-verified at the sites (JNI GetEnv/attach discipline,
+  X11 clipboard Send/Sync bounded to the loop thread,
+  Vulkan fence/slot lifetimes, macOS `Object::own_init`).
+  No unsafe defects were confirmed; no comment spree was
+  applied without a verified contract.
+- **Panic surface**: 200 non-test `unwrap`/`expect`/`panic!`
+  occurrences (engine 111, live_layout ~46 mostly test-adjacent
+  by inline `#[test]` layout, typography 12, runtime 9,
+  widgets 9, gallery 9, core 2, editing 2). Sampled classes:
+  proven internal invariants and checked-index patterns
+  dominate; font parsing returns typed errors throughout.
+  No externally reachable uncontrolled panic was confirmed
+  in the parser/discovery sample.
+- **Font discovery traversal (confirmed defect, fixed)**:
+  `discover_system_fonts` followed directory symlinks with
+  no visited set — a symlink cycle loops forever. Now a
+  canonical visited set plus caps (4,096 dirs / 8,192 files)
+  in `collect_font_files`, with a symlink-cycle regression
+  test. Composite-glyph recursion was already bounded
+  (visited-set cycle check, depth 16, components 256); a
+  self-reference fixture test was added. Truncation and
+  directory-corruption sweeps over Roboto bytes never panic.
+- **Formatting**: tree made rustfmt-clean under the pinned
+  toolchain (mechanical commit, generated Unicode tables
+  excluded via `#[rustfmt::skip]`); CI rustfmt is now a
+  blocking gate.
+- **CLI workflow (read-only review, recommendations only)**:
+  pin action SHAs (currently `@v4`/`@stable`), add
+  `permissions: contents: read`, pin the toolchain
+  explicitly, and verify CLI-tree formatting under the pin.
+  No CLI changes were made in this increment.

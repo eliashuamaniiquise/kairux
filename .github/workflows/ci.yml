@@ -57,12 +57,7 @@ jobs:
           grep -E '^test .* FAILED$' test-vulkan.log | sed 's/^/::error title=Failing framework test::/' || true
           grep -E 'FAILED|panicked|^error|could not compile' test-vulkan.log | head -30 | sed 's/^/::error title=Test failure detail::/' || true
           exit $status
-      # Known debt (M06.2.1): the tree is not yet rustfmt-clean
-      # (92 files reported by the current stable rustfmt). Keep this
-      # step visible and non-blocking until a dedicated mechanical
-      # formatting commit lands; do not treat it as a passing gate.
-      - name: Rustfmt (known debt, non-blocking)
-        continue-on-error: true
+      - name: Rustfmt (pinned toolchain)
         run: cargo fmt --all -- --check
 
   stable-rolling:
