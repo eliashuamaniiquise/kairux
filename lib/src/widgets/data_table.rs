@@ -1,7 +1,9 @@
 //! DataTable (M07.4): a responsive data grid over the
 //! existing `VirtualList` (the authoritative row
 //! virtualization). Column widths resolve once per build
-//! from the available constraints, so header and rows
+//! from the measured container allotment (LayoutBuilder
+//! width probe, as in flex `VirtualList`; the window
+//! width is only the first-build fallback), so header and rows
 //! always align; when fixed-plus-minimum widths cannot fit
 //! and a horizontal scroll identity is supplied, the whole
 //! table scrolls horizontally inside the existing scroll
@@ -305,9 +307,23 @@ impl DataTable {
             .as_ref()
             .and_then(|id| ids.iter().position(|row_id| row_id == id));
 
+        // Width allotment: a LayoutBuilder probe keyed
+        // from the table key records this table's slot
+        // width during the measure pass; the correction
+        // build resolves flex columns against the real
+        // container instead of the whole window (which
+        // overflowed nested layouts such as a sidebar
+        // shell). Without a probe record (first build)
+        // the viewport constraints are the fallback.
+        let has_flex = self.columns.iter().any(|c| c.width.is_none());
+        let probe_key = WidgetKey::new(
+            key.scope().to_string(),
+            format!("{}#width-probe", key.name()),
+        );
         let available = ctx
-            .viewport_constraints()
-            .max_width
+            .layout_constraints(&probe_key)
+            .and_then(|recorded| recorded.max_width)
+            .or_else(|| ctx.viewport_constraints().max_width)
             .unwrap_or_else(|| ctx.viewport().available_width() as usize);
         let (widths, h_scroll) = self.resolve_widths(available.max(1));
         let total_width: usize = widths.iter().sum();
@@ -460,7 +476,16 @@ impl DataTable {
         } else {
             table
         };
-        self.modifiers.apply(table)
+        if has_flex {
+            // Sibling probe: its measured allotment feeds
+            // the next build's width resolution above.
+            let probe = super::LayoutBuilder::new(probe_key, |_c| crate::column([]))
+                .build_with_context(ctx);
+            let wrapped = Column::new().child(probe).child(table).build();
+            self.modifiers.apply(wrapped)
+        } else {
+            self.modifiers.apply(table)
+        }
     }
 }
 
