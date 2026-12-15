@@ -27,7 +27,8 @@ use super::unicode_props_tables::{
     BIDI_CLASS_NAMES, BIDI_CLASS_RANGES, BIDI_MIRRORED_RANGES, BIDI_MIRRORING_GLYPH,
     BIDI_PAIRED_BRACKET, EAST_ASIAN_WIDTH_NAMES, EAST_ASIAN_WIDTH_RANGES, JOINING_GROUP_NAMES,
     JOINING_GROUP_RANGES, JOINING_TYPE_NAMES, JOINING_TYPE_RANGES, LINE_BREAK_NAMES,
-    LINE_BREAK_RANGES, SCRIPT_EXT_POOL, SCRIPT_EXTENSIONS_RANGES, SCRIPT_NAMES, SCRIPT_RANGES,
+    LINE_BREAK_RANGES, SCRIPT_CODES, SCRIPT_EXT_POOL, SCRIPT_EXTENSIONS_RANGES, SCRIPT_NAMES,
+    SCRIPT_RANGES,
 };
 
 /// Unicode version of the generated property tables.
@@ -455,6 +456,11 @@ pub(crate) fn bidi_class(ch: char) -> BidiClass {
 }
 
 /// Script identifier by generated long name (e.g. `"Latin"`).
+/// Official `sc` code for a script id (e.g. `"Latn"`).
+pub(crate) fn script_code(id: ScriptId) -> &'static str {
+    SCRIPT_CODES.get(id.0 as usize).copied().unwrap_or("")
+}
+
 pub(crate) fn script_by_name(name: &str) -> Option<ScriptId> {
     SCRIPT_NAMES
         .iter()

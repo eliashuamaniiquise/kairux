@@ -282,6 +282,16 @@ def main():
     if "Unknown" not in script_values:
         fail("Scripts.txt: @missing Unknown script absent")
     script_id = {name: i for i, name in enumerate(script_values)}
+    # sc code per long name (KTE.3A: OpenType tag derivation).
+    code_by_long = {}
+    for code, long_name in sc_alias.items():
+        code_by_long[long_name] = code
+    script_codes = []
+    for name in script_values:
+        code = code_by_long.get(name)
+        if code is None:
+            fail(f"no sc code for script {name!r} in PropertyValueAliases.txt")
+        script_codes.append(code)
     script_part = effective_partition(script_explicit, script_missing)
     script_ranges = [(s, e, script_id[v]) for s, e, v in script_part]
 
@@ -545,6 +555,10 @@ def main():
     out.append("];")
     out.append("")
     out += emit_names("SCRIPT_NAMES", script_values)
+    out.append("")
+    out.append("/// PropertyValueAliases `sc` codes aligned with SCRIPT_NAMES")
+    out.append("/// (KTE.3A derives OpenType script tags from these).")
+    out += emit_names("SCRIPT_CODES", script_codes)
     out.append("")
     out.append(f"/// Script_Extensions ranges ({len(scx_ranges)}); third field is")
     out.append("/// the offset into SCRIPT_EXT_POOL (0xFFFF-terminated lists).")
