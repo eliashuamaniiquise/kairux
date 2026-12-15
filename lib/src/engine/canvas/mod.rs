@@ -23,7 +23,9 @@
 //! `DrawPath`.
 
 use crate::Color;
-use crate::core::{BlendMode, Brush, LayerOptions, OpacityMask, Paint, PaintSink, PaintStyle};
+use crate::core::{
+    BlendMode, Brush, LayerOptions, OpacityMask, Paint, PaintSink, PaintStyle, StrokeCap,
+};
 use crate::core::{Path, Point, Rect, Transform2D, Vector};
 
 use super::commands::DrawCommand;
@@ -273,6 +275,53 @@ impl PaintSink for Canvas<'_> {
     }
 
     fn draw_line(&mut self, from: Point, to: Point, paint: &Paint) {
+        // KPA-II.5B: an axis-aligned straight stroke with butt
+        // or square caps outlines exactly a rectangle (the
+        // segment expanded by width/2 perpendicularly, plus
+        // width/2 longitudinally for square caps). Routing it
+        // through the filled-rectangle path is pixel-identical
+        // to the stroked polygon — span fill when integral,
+        // the same analytic polygon coverage otherwise — and
+        // keeps R06.2 translation behavior. Round caps,
+        // diagonals, zero-length and degenerate widths keep
+        // the general stroke path.
+        if paint.style == PaintStyle::Stroke
+            && matches!(paint.cap, StrokeCap::Butt | StrokeCap::Square)
+            && paint.stroke_width.is_finite()
+            && paint.stroke_width > 0.0
+            && from != to
+        {
+            let half = paint.stroke_width / 2.0;
+            let extend = if paint.cap == StrokeCap::Square { half } else { 0.0 };
+            let rect = if from.y == to.y {
+                Rect::new(
+                    from.x.min(to.x) - extend,
+                    from.y - half,
+                    (to.x - from.x).abs() + 2.0 * extend,
+                    paint.stroke_width,
+                )
+            } else if from.x == to.x {
+                Rect::new(
+                    from.x - half,
+                    from.y.min(to.y) - extend,
+                    paint.stroke_width,
+                    (to.y - from.y).abs() + 2.0 * extend,
+                )
+            } else {
+                Rect::new(0.0, 0.0, 0.0, 0.0)
+            };
+            if rect.width > 0.0 && rect.height > 0.0 {
+                let mut fill = paint.clone();
+                fill.style = PaintStyle::Fill;
+                if self.fill_fast_path(rect, 0.0, &fill) {
+                    return;
+                }
+                let mut path = Path::new();
+                path.add_rect(rect);
+                self.emit_path(path, &fill);
+                return;
+            }
+        }
         let mut path = Path::new();
         path.move_to(from);
         path.line_to(to);

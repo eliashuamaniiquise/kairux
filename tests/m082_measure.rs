@@ -15,7 +15,7 @@ use kairux::widgets::{
     Navigator, OverlayKind, OverlayView, Row, SizedBox, SwitchTransition, Text, Transform, Tween,
     Widget, WidgetKey, overlay_host_animated,
 };
-use kairux::{ButtonId, Color, CustomPaint, Frame, Paint, PaintSink, Rect, View};
+use kairux::{ButtonId, Color, CustomPaint, Frame, Paint, PaintSink, Point, Rect, View};
 
 const RED: Color = Color(220, 40, 40);
 const GREEN: Color = Color(40, 190, 60);
@@ -1357,4 +1357,94 @@ fn measure_scroll_blit_prototype() {
     eprintln!(
         "MEASURE scroll-blit baseline-full: total_med={ft_med:?} total_p95={ft_p95:?} raster_med={fr_med:?} raster_p95={fr_p95:?}"
     );
+}
+
+// --- Primitive workloads (KPA-II.5) ------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum PrimKind {
+    Circles,
+    Ellipses,
+    LinesH,
+    LinesV,
+    LinesDiag,
+}
+
+struct PrimScene {
+    prim: PrimKind,
+    count: usize,
+    shift: f32,
+}
+
+impl CustomPaint for PrimScene {
+    fn measure(&self) -> (usize, usize) {
+        (480, 800)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        let solid = Paint::solid(Color(40, 110, 220));
+        let stroke = Paint {
+            style: kairux::PaintStyle::Stroke,
+            stroke_width: 3.0,
+            ..Paint::solid(Color(30, 30, 30))
+        };
+        let cols = 24usize;
+        for i in 0..self.count {
+            let gx = (i % cols) as f32;
+            let gy = (i / cols) as f32;
+            let x = 16.0 + gx * 19.0 + self.shift;
+            let y = 16.0 + gy * 19.0 + self.shift;
+            match self.prim {
+                PrimKind::Circles => canvas.draw_circle(Point::new(x, y), 6.0, &solid),
+                PrimKind::Ellipses => canvas.draw_ellipse(Point::new(x, y), 8.0, 4.0, &solid),
+                PrimKind::LinesH => {
+                    canvas.draw_line(Point::new(x - 8.0, y), Point::new(x + 8.0, y), &stroke)
+                }
+                PrimKind::LinesV => {
+                    canvas.draw_line(Point::new(x, y - 8.0), Point::new(x, y + 8.0), &stroke)
+                }
+                PrimKind::LinesDiag => {
+                    canvas.draw_line(Point::new(x - 6.0, y - 6.0), Point::new(x + 6.0, y + 6.0), &stroke)
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_primitives() {
+    let bg = Color(244, 244, 248);
+    for (name, prim, count) in [
+        ("circles-1000", PrimKind::Circles, 1000usize),
+        ("circles-10000", PrimKind::Circles, 10000),
+        ("ellipses-1000", PrimKind::Ellipses, 1000),
+        ("linesH-1000", PrimKind::LinesH, 1000),
+        ("linesV-1000", PrimKind::LinesV, 1000),
+        ("linesDiag-1000", PrimKind::LinesDiag, 1000),
+    ] {
+        let mut frame = Frame::new(480, 800, bg).unwrap();
+        let (mut totals, mut rasters, mut comps) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..20 {
+            let view = Custom::from_paint(PrimScene {
+                prim,
+                count,
+                shift: if i % 2 == 0 { 0.0 } else { 1.0 },
+            })
+            .build();
+            let started = Instant::now();
+            frame.render(&view).unwrap();
+            totals.push(started.elapsed());
+            let stats = frame.frame_stats();
+            rasters.push(stats.raster_duration);
+            comps.push(stats.composition_duration);
+        }
+        let (t_med, t_p95) = median_p95(totals);
+        let (r_med, r_p95) = median_p95(rasters);
+        let (c_med, _) = median_p95(comps);
+        eprintln!(
+            "MEASURE prim {name}: total_med={t_med:?} total_p95={t_p95:?} raster_med={r_med:?} raster_p95={r_p95:?} comp_med={c_med:?} commands={} list_bytes={}",
+            frame.frame_stats().draw_commands,
+            frame.frame_stats().display_list_bytes
+        );
+    }
 }
