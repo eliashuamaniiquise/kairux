@@ -1009,7 +1009,7 @@ mod tests {
         let (id, offset) = target.expect("roboto has composite glyphs");
         let mut mutated = ROBOTO.to_vec();
         // First component record: flags(2) at +10, glyphIndex(2) at +12.
-        mutated[offset + 12..offset + 14].copy_from_slice(&(id.0 as u16).to_be_bytes());
+        mutated[offset + 12..offset + 14].copy_from_slice(&id.0.to_be_bytes());
         let font2 =
             crate::typography::Font::new(crate::typography::FontFamily::Roboto, mutated.as_slice());
         let parser2 = FontParser::parse(&font2).unwrap();

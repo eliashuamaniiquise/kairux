@@ -2185,3 +2185,20 @@ mod fingerprint_tests {
         assert_ne!(paint_a, paint_b);
     }
 }
+
+#[cfg(test)]
+mod pack_len_tests {
+    use super::{BOX_LEN_NONE, pack_len, unpack_len};
+
+    #[test]
+    fn pack_unpack_round_trip_and_saturation() {
+        assert_eq!(unpack_len(pack_len(None)), None);
+        assert_eq!(unpack_len(pack_len(Some(0))), Some(0));
+        assert_eq!(unpack_len(pack_len(Some(12345))), Some(12345));
+        // Absurd sizes saturate below the sentinel instead of
+        // aliasing None.
+        assert_eq!(unpack_len(pack_len(Some(usize::MAX))), Some((u32::MAX - 1) as usize));
+        assert_eq!(pack_len(Some(usize::MAX)), u32::MAX - 1);
+        assert_ne!(pack_len(Some(usize::MAX)), BOX_LEN_NONE);
+    }
+}
