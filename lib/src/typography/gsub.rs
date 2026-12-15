@@ -682,7 +682,7 @@ fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
     for sub in subs_in {
         subs.push(match sub.u16(0)? {
             1 => {
-                let cov = coverage_vec(&sub, 2)?;
+                let cov = coverage_vec(sub, 2)?;
                 let set_count = usize::from(sub.u16(4)?);
                 let mut rule_sets: Vec<Vec<ContextRule>> = Vec::new();
                 for i in 0..set_count {
@@ -730,7 +730,7 @@ fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
                 }
             }
             2 => {
-                let cov = coverage_vec(&sub, 2)?;
+                let cov = coverage_vec(sub, 2)?;
                 let class_def_reader = sub.offset16(4)?;
                 let class_def = parse_class_plan(&class_def_reader)?;
                 let set_count = usize::from(sub.u16(6)?);
@@ -787,9 +787,9 @@ fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
                 let lookup_count = usize::from(sub.u16(4)?);
                 let mut input = Vec::with_capacity(glyph_count);
                 for i in 0..glyph_count {
-                    input.push(PosMatcher::Coverage(coverage_vec(&sub, 6 + i * 2)?));
+                    input.push(PosMatcher::Coverage(coverage_vec(sub, 6 + i * 2)?));
                 }
-                let records = parse_records(&sub, 6 + glyph_count * 2, lookup_count)?;
+                let records = parse_records(sub, 6 + glyph_count * 2, lookup_count)?;
                 if records
                     .iter()
                     .any(|r| usize::from(r.sequence_index) >= input.len())
@@ -872,7 +872,7 @@ fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
     for sub in subs_in {
         subs.push(match sub.u16(0)? {
             1 => {
-                let cov = coverage_vec(&sub, 2)?;
+                let cov = coverage_vec(sub, 2)?;
                 let set_count = usize::from(sub.u16(4)?);
                 let mut rule_sets: Vec<Vec<ChainedRule>> = Vec::new();
                 for i in 0..set_count {
@@ -908,7 +908,7 @@ fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
                 }
             }
             2 => {
-                let cov = coverage_vec(&sub, 2)?;
+                let cov = coverage_vec(sub, 2)?;
                 let bt_reader = sub.offset16(4)?;
                 let in_reader = sub.offset16(6)?;
                 let la_reader = sub.offset16(8)?;
@@ -956,7 +956,7 @@ fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
                 at += 2;
                 let mut backtrack = Vec::new();
                 for _ in 0..bt_count {
-                    backtrack.push(PosMatcher::Coverage(coverage_vec_at(&sub, at)?));
+                    backtrack.push(PosMatcher::Coverage(coverage_vec_at(sub, at)?));
                     at += 2;
                 }
                 let input_count = usize::from(sub.u16(at)?);
@@ -966,19 +966,19 @@ fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
                 }
                 let mut input = Vec::new();
                 for _ in 0..input_count {
-                    input.push(PosMatcher::Coverage(coverage_vec_at(&sub, at)?));
+                    input.push(PosMatcher::Coverage(coverage_vec_at(sub, at)?));
                     at += 2;
                 }
                 let la_count = usize::from(sub.u16(at)?);
                 at += 2;
                 let mut lookahead = Vec::new();
                 for _ in 0..la_count {
-                    lookahead.push(PosMatcher::Coverage(coverage_vec_at(&sub, at)?));
+                    lookahead.push(PosMatcher::Coverage(coverage_vec_at(sub, at)?));
                     at += 2;
                 }
                 let lookup_count = usize::from(sub.u16(at)?);
                 at += 2;
-                let records = parse_records(&sub, at, lookup_count)?;
+                let records = parse_records(sub, at, lookup_count)?;
                 if records
                     .iter()
                     .any(|r| usize::from(r.sequence_index) >= input.len())
@@ -1011,17 +1011,17 @@ fn parse_reverse_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
         if sub.u16(0)? != 1 {
             return None;
         }
-        let cov = coverage_vec(&sub, 2)?;
+        let cov = coverage_vec(sub, 2)?;
         let bt_count = usize::from(sub.u16(4)?);
         let mut backtrack_coverages = Vec::with_capacity(bt_count);
         for i in 0..bt_count {
-            backtrack_coverages.push(coverage_vec_at(&sub, 6 + i * 2)?);
+            backtrack_coverages.push(coverage_vec_at(sub, 6 + i * 2)?);
         }
         let la_at = 6 + bt_count * 2;
         let la_count = usize::from(sub.u16(la_at)?);
         let mut lookahead_coverages = Vec::with_capacity(la_count);
         for i in 0..la_count {
-            lookahead_coverages.push(coverage_vec_at(&sub, la_at + 2 + i * 2)?);
+            lookahead_coverages.push(coverage_vec_at(sub, la_at + 2 + i * 2)?);
         }
         let gc_at = la_at + 2 + la_count * 2;
         let glyph_count = usize::from(sub.u16(gc_at)?);
@@ -1271,7 +1271,6 @@ fn exec_scan(
 
 /// Try to apply `plan` with its first glyph at `pos`.
 /// `None` = no match (no mutation).
-
 /// Match an input sequence starting exactly at `start`
 /// (current glyph is never flag-filtered). Returns the
 /// concrete indices for every matcher position.
@@ -1759,7 +1758,6 @@ fn apply_at(
             }
             None
         }
-        _ => None,
     }
 }
 
@@ -1779,7 +1777,7 @@ mod tests {
     }
 
     pub(super) fn single_fmt1(glyphs: &[u16], delta: i16) -> Vec<u8> {
-        let mut v = vec![1u16, 6, delta as u16]
+        let mut v = [1u16, 6, delta as u16]
             .iter()
             .flat_map(|x| x.to_be_bytes())
             .collect::<Vec<u8>>();
@@ -1800,7 +1798,7 @@ mod tests {
         // header: format, coverageOff, altSetCount, offsets...
         let header_len = 6 + sets.len() * 2;
         let cov_off = header_len as u16;
-        let mut v: Vec<u8> = vec![1u16, cov_off, glyphs.len() as u16]
+        let mut v: Vec<u8> = [1u16, cov_off, glyphs.len() as u16]
             .iter()
             .flat_map(|x| x.to_be_bytes())
             .collect();
@@ -1988,7 +1986,7 @@ mod tests {
     fn context_fmt3(coverages: &[Vec<u16>], records: &[(u16, u16)]) -> Vec<u8> {
         // format3, glyphCount, lookupCount, coverageOffsets..., records
         let header_len = 6 + coverages.len() * 2;
-        let mut v: Vec<u8> = vec![3u16, coverages.len() as u16, records.len() as u16]
+        let mut v: Vec<u8> = [3u16, coverages.len() as u16, records.len() as u16]
             .iter()
             .flat_map(|x| x.to_be_bytes())
             .collect::<Vec<u8>>();
@@ -2021,7 +2019,7 @@ mod tests {
         let cov = coverage_fmt1(&[first_glyph]);
         let cov_off = header_len as u16;
         let set_off = (header_len + cov.len()) as u16;
-        let mut v: Vec<u8> = vec![1u16, cov_off, 1, set_off]
+        let mut v: Vec<u8> = [1u16, cov_off, 1, set_off]
             .iter()
             .flat_map(|x| x.to_be_bytes())
             .collect();
@@ -2138,7 +2136,7 @@ mod tests {
             2 + 2 + 2 + backtrack.len() * 2 + 2 + lookahead.len() * 2 + 2 + substitutes.len() * 2;
         let mut body: Vec<u8> = Vec::new();
         let mut cur = header_len;
-        let mut take_cov = |body: &mut Vec<u8>, cur: &mut usize, cov: &[u16]| -> u16 {
+        let take_cov = |body: &mut Vec<u8>, cur: &mut usize, cov: &[u16]| -> u16 {
             let off = *cur as u16;
             let bytes = coverage_fmt1(cov);
             *cur += bytes.len();
@@ -2154,7 +2152,7 @@ mod tests {
         for cov in lookahead {
             la_offs.push(take_cov(&mut body, &mut cur, cov));
         }
-        let mut v: Vec<u8> = vec![1u16, cov_off, backtrack.len() as u16]
+        let mut v: Vec<u8> = [1u16, cov_off, backtrack.len() as u16]
             .iter()
             .flat_map(|x| x.to_be_bytes())
             .collect();
@@ -2213,7 +2211,7 @@ mod multiple_tests {
         // format, coverageOff, sequenceCount, offsets..., coverage, sequences
         let header_len = 6 + glyphs.len() * 2;
         let cov_off = header_len as u16;
-        let mut v: Vec<u8> = vec![1u16, cov_off, glyphs.len() as u16]
+        let mut v: Vec<u8> = [1u16, cov_off, glyphs.len() as u16]
             .iter()
             .flat_map(|x| x.to_be_bytes())
             .collect();
