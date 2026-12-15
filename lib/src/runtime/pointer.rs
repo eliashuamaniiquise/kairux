@@ -9,6 +9,14 @@ use super::*;
 /// Sequence data copied out of the arena borrow during a move.
 type CopiedSequence = (bool, (usize, usize), (usize, usize), (f32, f32));
 
+/// Clipboard resolution for a typed chord (WIN-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardAction {
+    Copy,
+    Cut,
+    Paste,
+}
+
 impl<A: Application> Runtime<A> {
     fn execute_focus_command(&mut self, command: FocusCommand) -> Result<bool, FocusError> {
         match command {
@@ -153,6 +161,47 @@ impl<A: Application> Runtime<A> {
     /// structure, text editing for the focused editor, and
     /// finally Enter/Space activation of the focused
     /// destination's button.
+    /// Selected text of the focused editor, read through
+    /// its text binding snapshot (UTF-16 selection offsets
+    /// mapped back onto char boundaries).
+    fn focused_selected_text(&mut self) -> Option<String> {
+        let key = self.focus.focused().cloned()?;
+        let position = self
+            .text_bindings
+            .iter()
+            .position(|binding| binding.key() == &key)?;
+        let snapshot = {
+            let state = self.store.get_any(&key)?;
+            self.text_bindings[position].snapshot(state)?
+        };
+        let (start16, end16) = snapshot.selection_utf16;
+        let mut byte_start = None;
+        let mut byte_end = None;
+        let mut units = 0usize;
+        for (index, ch) in snapshot.text.char_indices() {
+            if units == start16 {
+                byte_start = Some(index);
+            }
+            if units == end16 {
+                byte_end = Some(index);
+                break;
+            }
+            units += ch.len_utf16();
+        }
+        if byte_start.is_none() && units == start16 {
+            byte_start = Some(snapshot.text.len());
+        }
+        if byte_end.is_none() && units == end16 {
+            byte_end = Some(snapshot.text.len());
+        }
+        let start = byte_start?;
+        let end = byte_end?;
+        if start > end {
+            return None;
+        }
+        Some(snapshot.text[start..end].to_string())
+    }
+
     pub(super) fn dispatch_key(&mut self, chord: KeyChord) -> io::Result<EventOutcome> {
         use crate::editing::EditCommand;
         let focused_key = self.focus.focused().cloned();
@@ -255,6 +304,65 @@ impl<A: Application> Runtime<A> {
             };
             if let Some(command) = command {
                 return self.dispatch_edit(crate::editing::EditEvent::Command(command));
+            }
+            // Clipboard chords (WIN-01): resolved here, at
+            // the same central point as SelectAll, against
+            // the host-registered provider. AltGr chords
+            // never reach this (composing layouts), and
+            // without a provider the behavior is the
+            // historical silence.
+            let clipboard_action = match chord.code {
+                KeyCode::Char('c' | 'C') => Some(ClipboardAction::Copy),
+                KeyCode::Char('x' | 'X') => Some(ClipboardAction::Cut),
+                KeyCode::Char('v' | 'V') => Some(ClipboardAction::Paste),
+                _ => None,
+            };
+            if chord.modifiers.control
+                && !chord.modifiers.alt
+                && !chord.modifiers.meta
+                && !chord.modifiers.alt_gr
+                && let Some(action) = clipboard_action
+                && let Some(clipboard) =
+                    self.services.get::<crate::editing::ClipboardService>()
+            {
+                return match action {
+                    ClipboardAction::Copy => {
+                        if let Some(text) = self.focused_selected_text()
+                            && !text.is_empty()
+                        {
+                            clipboard.0.set_text(&text);
+                        }
+                        Ok(EventOutcome::default())
+                    }
+                    ClipboardAction::Cut => {
+                        match self.focused_selected_text() {
+                            Some(text) if !text.is_empty() => {
+                                clipboard.0.set_text(&text);
+                                // Delete removes the selection
+                                // when one exists (controller
+                                // contract); readonly fields
+                                // refuse inside their handler.
+                                self.dispatch_edit(crate::editing::EditEvent::Command(
+                                    EditCommand::Delete,
+                                ))
+                            }
+                            _ => Ok(EventOutcome::default()),
+                        }
+                    }
+                    ClipboardAction::Paste => match clipboard.0.get_text() {
+                        Some(mut text) if !text.is_empty() => {
+                            if text.len() > crate::editing::MAX_PASTE_BYTES {
+                                let mut end = crate::editing::MAX_PASTE_BYTES;
+                                while !text.is_char_boundary(end) {
+                                    end -= 1;
+                                }
+                                text.truncate(end);
+                            }
+                            self.dispatch_edit(crate::editing::EditEvent::Text(text))
+                        }
+                        _ => Ok(EventOutcome::default()),
+                    },
+                };
             }
             return match chord.code {
                 // AltGr chords are composing-layout text,

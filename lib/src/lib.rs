@@ -34,6 +34,13 @@ pub mod macos;
 #[path = "../../platforms/windows/mod.rs"]
 pub mod windows;
 
+// Pure Win32 input translation (WIN-01): compiled on
+// Windows for the host and under test on every host so
+// its rules are unit-verified without a Windows machine.
+#[cfg(any(target_os = "windows", test))]
+#[path = "../../platforms/windows/input.rs"]
+pub(crate) mod windows_input;
+
 pub use app::launch as run_app;
 pub use app::{App, AppError};
 /// The `ui!` declarative syntax compiler (Phase M02,

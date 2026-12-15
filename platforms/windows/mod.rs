@@ -1,13 +1,21 @@
-//! Ventana nativa con Win32 y presentación del búfer RGB mediante GDI.
+//! Native Win32 window with GDI RGB-buffer presentation
+//! and native-input translation (WIN-01): the host owns
+//! message pumping and Win32 translation only; editing,
+//! focus and shortcut resolution stay in the Runtime,
+//! mirroring the Linux adapter contract.
 mod win32;
 
 use std::{cell::RefCell, io, ptr, sync::OnceLock};
 
-use crate::runtime::{Application, Event, EventOutcome, PointerButton, Runtime};
+use crate::editing::{Clipboard, ClipboardService};
+use crate::runtime::{
+    Application, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers, PointerButton, Runtime,
+};
+use crate::windows_input::{KeyAction, SurrogateState, classify, decode_utf16le_bytes, modifiers_from_states};
 use crate::{Color, Frame};
 use win32::*;
 
-// La propiedad guarda el bitmap de la ventana durante el bucle de mensajes.
+// The window property holds the bitmap for the message loop.
 const BITMAP_PROPERTY: [u16; 12] = {
     const NAME: &[u8; 12] = b"Kairux.DIB1\0";
     let mut wide = [0; NAME.len()];
@@ -71,7 +79,8 @@ impl Bitmap {
     }
 
     fn paint(&self, hdc: Hdc) {
-        // Win32 puede enviar mensajes síncronos. El callback solo lee el búfer.
+        // Win32 may send synchronous messages; the callback
+        // only reads the buffer, never mutates it.
         if let Ok(pixels) = self.pixels.try_borrow() {
             unsafe {
                 StretchDIBits(
@@ -138,6 +147,15 @@ unsafe extern "system" fn window_proc(
                 RemovePropW(hwnd, BITMAP_PROPERTY.as_ptr());
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
+            // Text reaches the Runtime through the loop's
+            // WM_CHAR path only; swallowing WM_UNICHAR here
+            // prevents the same character arriving twice.
+            // Dead-key presses emit nothing (the OS holds
+            // the pending composition until WM_CHAR).
+            WM_UNICHAR | WM_DEADCHAR => 0,
+            // Alt-key pass-throughs reach here through
+            // DispatchMessage; mnemonics stay with the OS.
+            WM_SYSCHAR => DefWindowProcW(hwnd, msg, wparam, lparam),
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
@@ -174,7 +192,7 @@ fn scaled_extent(extent: usize, scale: usize) -> io::Result<i32> {
         .checked_mul(scale)
         .filter(|&pixels| (1..=i16::MAX as usize).contains(&pixels))
         .map(|pixels| pixels as i32)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "dimensiones Win32 inválidas"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid Win32 dimensions"))
 }
 
 fn pointer_position(position: LParam, scale: usize) -> (usize, usize) {
@@ -187,8 +205,124 @@ fn pointer_position(position: LParam, scale: usize) -> (usize, usize) {
     )
 }
 
-/// Abre una ventana Win32 en el hilo de UI y procesa sus mensajes hasta el cierre.
-/// Tras un clic, la aplicación puede actualizar su estado y devolver una nueva vista.
+/// Upper bound (UTF-16 code units) honored by the
+/// clipboard provider in both directions.
+const MAX_CLIPBOARD_UNITS: usize = 262_144;
+
+/// Modifier snapshot for the message being processed.
+/// `GetKeyState` reflects the queue state at retrieval,
+/// which is the state the current message belongs to.
+fn key_modifiers_snapshot() -> KeyModifiers {
+    let down = |vk: i32| unsafe { GetKeyState(vk) } < 0;
+    modifiers_from_states(
+        down(0x10), // VK_SHIFT
+        down(0x11), // VK_CONTROL
+        down(0x12), // VK_MENU
+        down(0x5b) || down(0x5c), // VK_LWIN / VK_RWIN
+        down(0xa5), // VK_RMENU: AltGr on international layouts
+    )
+}
+
+/// Committed IME result string for the current
+/// composition, if any (WIN-01 narrow IME scope: only
+/// `GCS_RESULTSTR` commits are consumed; in-progress
+/// composition display stays deferred). Bounded read.
+fn ime_result_text(hwnd: Hwnd) -> Option<String> {
+    unsafe {
+        let context = ImmGetContext(hwnd);
+        if context.is_null() {
+            return None;
+        }
+        let needed = ImmGetCompositionStringW(context, GCS_RESULTSTR as u32, ptr::null_mut(), 0);
+        let text = if needed > 0 && needed <= 16_384 {
+            let mut buffer = vec![0u8; needed as usize];
+            let copied = ImmGetCompositionStringW(
+                context,
+                GCS_RESULTSTR as u32,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            );
+            if copied > 0 {
+                buffer.truncate(copied as usize);
+                Some(decode_utf16le_bytes(&buffer))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        ImmReleaseContext(hwnd, context);
+        text
+    }
+}
+
+/// `CF_UNICODETEXT` clipboard provider with correct
+/// ownership: after a successful `SetClipboardData` the
+/// system owns the handle (never freed here); on failure
+/// the handle is freed. Reads are size-bounded.
+struct WinClipboard;
+
+impl Clipboard for WinClipboard {
+    fn set_text(&self, text: &str) {
+        let units: Vec<u16> = text.encode_utf16().take(MAX_CLIPBOARD_UNITS).collect();
+        unsafe {
+            let handle = GlobalAlloc(GMEM_MOVEABLE, (units.len() + 1) * 2);
+            if handle.is_null() {
+                return;
+            }
+            let locked = GlobalLock(handle).cast::<u16>();
+            if locked.is_null() {
+                GlobalFree(handle);
+                return;
+            }
+            ptr::copy_nonoverlapping(units.as_ptr(), locked, units.len());
+            *locked.add(units.len()) = 0;
+            GlobalUnlock(handle);
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                GlobalFree(handle);
+                return;
+            }
+            EmptyClipboard();
+            if SetClipboardData(CF_UNICODETEXT, handle).is_null() {
+                // Ownership stayed with us: free it.
+                GlobalFree(handle);
+            }
+            CloseClipboard();
+        }
+    }
+
+    fn get_text(&self) -> Option<String> {
+        unsafe {
+            if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+                return None;
+            }
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return None;
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                CloseClipboard();
+                return None;
+            }
+            let locked = GlobalLock(handle).cast::<u16>();
+            if locked.is_null() {
+                CloseClipboard();
+                return None;
+            }
+            let capacity = (GlobalSize(handle) / 2).min(MAX_CLIPBOARD_UNITS);
+            let slice = std::slice::from_raw_parts(locked, capacity);
+            let end = slice.iter().position(|&unit| unit == 0).unwrap_or(slice.len());
+            let text = String::from_utf16_lossy(&slice[..end]);
+            GlobalUnlock(handle);
+            CloseClipboard();
+            Some(text)
+        }
+    }
+}
+
+/// Opens a Win32 window on the UI thread and processes its
+/// messages until close. After an input event the
+/// application may update state and return a new view.
 pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<()> {
     let title: Vec<_> = runtime
         .config()
@@ -241,6 +375,14 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
     }
     unsafe { ShowWindow(hwnd, SW_SHOW) };
 
+    // Single clipboard contract (WIN-01): the Runtime
+    // resolves Ctrl+C/X/V centrally against this provider.
+    runtime.provide_service(std::sync::Arc::new(ClipboardService(std::sync::Arc::new(
+        WinClipboard,
+    ))));
+    // Pending high surrogate across WM_CHAR messages.
+    let mut surrogates = SurrogateState::default();
+
     let mut message = Message::default();
     loop {
         match unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } {
@@ -249,6 +391,105 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
             _ => {}
         }
         let outcome = match (message.hwnd == hwnd, message.message) {
+            (true, WM_SETFOCUS) => {
+                surrogates.reset();
+                runtime.set_window_focused(true);
+                Ok(EventOutcome::default())
+            }
+            (true, WM_KILLFOCUS) => {
+                surrogates.reset();
+                runtime.set_window_focused(false);
+                Ok(EventOutcome::default())
+            }
+            (true, WM_KEYDOWN | WM_SYSKEYDOWN) => {
+                let vk = message.wparam as u32;
+                let modifiers = key_modifiers_snapshot();
+                // Key repeat arrives as repeated WM_KEYDOWN
+                // messages and is dispatched like any press;
+                // the Runtime owns repeat semantics.
+                match classify(vk, modifiers) {
+                    KeyAction::PassThrough => {
+                        // System shortcuts (Alt+F4, Alt+Space,
+                        // Windows-key combos): default OS
+                        // processing, no translation by us.
+                        unsafe {
+                            DispatchMessageW(&message);
+                        }
+                        Ok(EventOutcome::default())
+                    }
+                    KeyAction::Control(code) => {
+                        surrogates.reset();
+                        runtime.dispatch(Event::Key {
+                            chord: KeyChord { code, modifiers },
+                        })
+                    }
+                    KeyAction::TypedChar(ch) => {
+                        surrogates.reset();
+                        runtime.dispatch(Event::Key {
+                            chord: KeyChord {
+                                code: KeyCode::Char(ch),
+                                modifiers,
+                            },
+                        })
+                    }
+                    KeyAction::Text => {
+                        // Let the OS layout engine produce
+                        // WM_CHAR/WM_DEADCHAR (dead-key
+                        // composition included); the queued
+                        // WM_CHAR becomes the text action.
+                        unsafe {
+                            TranslateMessage(&message);
+                        }
+                        Ok(EventOutcome::default())
+                    }
+                    KeyAction::None => Ok(EventOutcome::default()),
+                }
+            }
+            (true, WM_KEYUP | WM_SYSKEYUP) => {
+                // The Runtime contract has no release event;
+                // modifiers are re-snapshotted per press.
+                Ok(EventOutcome::default())
+            }
+            (true, WM_CHAR) => {
+                let unit = message.wparam as u16;
+                if unit < 0x20 {
+                    // Control bytes never insert text; the
+                    // named keys were handled at WM_KEYDOWN
+                    // and intentionally not translated.
+                    surrogates.reset();
+                    Ok(EventOutcome::default())
+                } else {
+                    match surrogates.feed(unit) {
+                        Some(ch) => {
+                            let modifiers = key_modifiers_snapshot();
+                            runtime.dispatch(Event::Key {
+                                chord: KeyChord {
+                                    code: KeyCode::Char(ch),
+                                    modifiers,
+                                },
+                            })
+                        }
+                        None => Ok(EventOutcome::default()),
+                    }
+                }
+            }
+            (true, WM_DEADCHAR) => Ok(EventOutcome::default()),
+            (true, WM_UNICHAR) => Ok(EventOutcome::default()),
+            (true, WM_IME_STARTCOMPOSITION) => {
+                surrogates.reset();
+                Ok(EventOutcome::default())
+            }
+            (true, WM_IME_COMPOSITION) => {
+                if message.lparam & GCS_RESULTSTR != 0
+                    && let Some(text) = ime_result_text(hwnd)
+                    && !text.is_empty()
+                {
+                    runtime.dispatch(Event::TextInput(text))
+                } else {
+                    Ok(EventOutcome::default())
+                }
+            }
+            (true, WM_IME_ENDCOMPOSITION) => Ok(EventOutcome::default()),
             (true, WM_LBUTTONDOWN) => {
                 unsafe { SetCapture(hwnd) };
                 let (x, y) = pointer_position(message.lparam, scale);

@@ -1,4 +1,6 @@
-// Declaraciones del ABI de WinUser.h, WinGDI.h y LibLoaderAPI.h.
+// WinUser.h / WinGDI.h / LibLoaderAPI.h / Imm.h ABI
+// declarations (WIN-01). Signatures follow the official
+// Microsoft documentation for each function.
 use std::ffi::c_void;
 
 pub(super) type Hwnd = *mut c_void;
@@ -9,10 +11,28 @@ pub(super) type LParam = isize;
 type WindowProc = unsafe extern "system" fn(Hwnd, u32, WParam, LParam) -> isize;
 
 pub(super) const WM_DESTROY: u32 = 0x0002;
+pub(super) const WM_SETFOCUS: u32 = 0x0007;
+pub(super) const WM_KILLFOCUS: u32 = 0x0008;
 pub(super) const WM_PAINT: u32 = 0x000f;
 pub(super) const WM_NCDESTROY: u32 = 0x0082;
+pub(super) const WM_KEYDOWN: u32 = 0x0100;
+pub(super) const WM_KEYUP: u32 = 0x0101;
+pub(super) const WM_CHAR: u32 = 0x0102;
+pub(super) const WM_DEADCHAR: u32 = 0x0103;
+pub(super) const WM_SYSKEYDOWN: u32 = 0x0104;
+pub(super) const WM_SYSKEYUP: u32 = 0x0105;
+pub(super) const WM_SYSCHAR: u32 = 0x0106;
+pub(super) const WM_UNICHAR: u32 = 0x0109;
+pub(super) const WM_IME_STARTCOMPOSITION: u32 = 0x010d;
+pub(super) const WM_IME_ENDCOMPOSITION: u32 = 0x010e;
+pub(super) const WM_IME_COMPOSITION: u32 = 0x010f;
 pub(super) const WM_LBUTTONDOWN: u32 = 0x0201;
 pub(super) const WM_LBUTTONUP: u32 = 0x0202;
+/// `WM_IME_COMPOSITION` lParam bit: a committed result
+/// string is available via `ImmGetCompositionStringW`.
+pub(super) const GCS_RESULTSTR: isize = 0x0800;
+pub(super) const CF_UNICODETEXT: u32 = 13;
+pub(super) const GMEM_MOVEABLE: u32 = 0x0002;
 pub(super) const WS_CAPTION: u32 = 0x00c0_0000;
 pub(super) const WS_SYSMENU: u32 = 0x0008_0000;
 pub(super) const WS_MINIMIZEBOX: u32 = 0x0002_0000;
@@ -44,7 +64,7 @@ struct Point {
 pub(super) struct Message {
     pub hwnd: Hwnd,
     pub message: u32,
-    wparam: WParam,
+    pub wparam: WParam,
     pub lparam: LParam,
     time: u32,
     point: Point,
@@ -100,6 +120,11 @@ pub(super) struct BitmapInfo {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub(super) fn GetModuleHandleW(name: *const u16) -> Instance;
+    pub(super) fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+    pub(super) fn GlobalFree(handle: *mut c_void) -> *mut c_void;
+    pub(super) fn GlobalLock(handle: *mut c_void) -> *mut c_void;
+    pub(super) fn GlobalUnlock(handle: *mut c_void) -> i32;
+    pub(super) fn GlobalSize(handle: *mut c_void) -> usize;
 }
 
 #[link(name = "user32")]
@@ -138,6 +163,29 @@ unsafe extern "system" {
     pub(super) fn GetCapture() -> Hwnd;
     pub(super) fn SetCapture(hwnd: Hwnd) -> Hwnd;
     pub(super) fn ReleaseCapture() -> i32;
+    /// Modifier snapshot for the message being processed:
+    /// a negative return means the key is down.
+    pub(super) fn GetKeyState(virtual_key: i32) -> i16;
+    pub(super) fn OpenClipboard(owner: Hwnd) -> i32;
+    pub(super) fn CloseClipboard() -> i32;
+    pub(super) fn EmptyClipboard() -> i32;
+    pub(super) fn SetClipboardData(format: u32, data: *mut c_void) -> *mut c_void;
+    pub(super) fn GetClipboardData(format: u32) -> *mut c_void;
+    pub(super) fn IsClipboardFormatAvailable(format: u32) -> i32;
+}
+
+#[link(name = "imm32")]
+unsafe extern "system" {
+    pub(super) fn ImmGetContext(hwnd: Hwnd) -> *mut c_void;
+    pub(super) fn ImmReleaseContext(hwnd: Hwnd, context: *mut c_void) -> i32;
+    /// Returns the byte count copied (or required when the
+    /// buffer is null/too small).
+    pub(super) fn ImmGetCompositionStringW(
+        context: *mut c_void,
+        index: u32,
+        buffer: *mut c_void,
+        buffer_bytes: usize,
+    ) -> i32;
 }
 
 #[link(name = "gdi32")]

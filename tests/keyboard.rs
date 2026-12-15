@@ -242,3 +242,98 @@ fn keyboard_input_requires_window_focus_and_active_runtime() {
     assert_eq!(outcome, kairux::runtime::EventOutcome::default());
     assert_eq!(text_of(&runtime, "a"), "ab");
 }
+
+#[test]
+fn clipboard_copy_cut_paste_through_registered_provider() {
+    use std::sync::{Arc, Mutex};
+
+    use kairux::editing::{Clipboard, ClipboardService};
+    use kairux::runtime::{KeyChord, KeyCode, KeyModifiers};
+
+    struct TestClipboard {
+        text: Mutex<Option<String>>,
+    }
+    impl Clipboard for TestClipboard {
+        fn set_text(&self, text: &str) {
+            *self.text.lock().unwrap() = Some(text.to_string());
+        }
+        fn get_text(&self) -> Option<String> {
+            self.text.lock().unwrap().clone()
+        }
+    }
+
+    fn chord(code: KeyCode) -> Event {
+        Event::Key {
+            chord: KeyChord {
+                code,
+                modifiers: KeyModifiers {
+                    control: true,
+                    ..KeyModifiers::default()
+                },
+            },
+        }
+    }
+
+    let provider = Arc::new(TestClipboard {
+        text: Mutex::new(None),
+    });
+    let mut runtime = Runtime::new(config(), KbApp).unwrap();
+    runtime.provide_service(Arc::new(ClipboardService(provider.clone())));
+
+    click_field(&mut runtime, ButtonId(910));
+    type_text(&mut runtime, "hola");
+    command(&mut runtime, EditCommand::SelectAll);
+
+    // Ctrl+C copies the selection without editing.
+    runtime.dispatch(chord(KeyCode::Char('c'))).unwrap();
+    runtime.render().unwrap();
+    assert_eq!(provider.get_text().as_deref(), Some("hola"));
+    assert_eq!(text_of(&runtime, "a"), "hola");
+
+    // Ctrl+X copies and removes the selection.
+    runtime.dispatch(chord(KeyCode::Char('x'))).unwrap();
+    runtime.render().unwrap();
+    assert_eq!(provider.get_text().as_deref(), Some("hola"));
+    assert_eq!(text_of(&runtime, "a"), "");
+
+    // Ctrl+V pastes the provider text at the cursor.
+    provider.set_text("¡pegado!");
+    runtime.dispatch(chord(KeyCode::Char('v'))).unwrap();
+    runtime.render().unwrap();
+    assert_eq!(text_of(&runtime, "a"), "¡pegado!");
+
+    // Readonly field: copy works, cut cannot delete.
+    click_field(&mut runtime, ButtonId(913));
+    command(&mut runtime, EditCommand::SelectAll);
+    runtime.dispatch(chord(KeyCode::Char('x'))).unwrap();
+    runtime.render().unwrap();
+    assert_eq!(provider.get_text().as_deref(), Some("Solo"));
+    assert_eq!(text_of(&runtime, "ro"), "Solo");
+}
+
+#[test]
+fn clipboard_chords_are_inert_without_provider() {
+    use kairux::runtime::{KeyChord, KeyCode, KeyModifiers};
+
+    let mut runtime = Runtime::new(config(), KbApp).unwrap();
+    click_field(&mut runtime, ButtonId(910));
+    type_text(&mut runtime, "hola");
+    command(&mut runtime, EditCommand::SelectAll);
+    for ch in ['c', 'x', 'v'] {
+        runtime
+            .dispatch(Event::Key {
+                chord: KeyChord {
+                    code: KeyCode::Char(ch),
+                    modifiers: KeyModifiers {
+                        control: true,
+                        ..KeyModifiers::default()
+                    },
+                },
+            })
+            .unwrap();
+        runtime.render().unwrap();
+    }
+    // Historical behavior: no provider, no clipboard
+    // effect, and the control chords never insert text.
+    assert_eq!(text_of(&runtime, "a"), "hola");
+}

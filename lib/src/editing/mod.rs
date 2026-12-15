@@ -23,7 +23,10 @@ mod geometry;
 mod selection;
 mod unicode;
 
-pub use controller::{EditCommand, EditError, EditEvent, TextEditingController};
+pub use controller::{
+    Clipboard, ClipboardService, EditCommand, EditError, EditEvent, TextEditingController,
+    MAX_PASTE_BYTES,
+};
 pub use geometry::{
     MultilineTextGeometry, TextGeometry, geometry_from_layout, layout_geometry,
 };

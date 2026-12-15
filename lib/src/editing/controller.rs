@@ -76,6 +76,32 @@ pub enum EditCommand {
     ExtendSelectionDown,
 }
 
+/// Host-provided text clipboard (WIN-01): the single
+/// clipboard contract for every platform. Hosts register
+/// an implementation through the Runtime service registry
+/// (`ClipboardService`); the Runtime resolves Ctrl+C/X/V
+/// against the focused editor centrally, so editing
+/// behavior never lives in a host. Without a registered
+/// provider the chords are inert (the historical behavior
+/// on hosts without clipboard support).
+pub trait Clipboard: Send + Sync {
+    /// Replaces the clipboard text. Failures are silent:
+    /// the clipboard is best-effort by platform contract.
+    fn set_text(&self, text: &str);
+    /// Current clipboard text, if it holds text in a
+    /// format the host can read. Implementations bound
+    /// the returned size.
+    fn get_text(&self) -> Option<String>;
+}
+
+/// Service-registry wrapper for a `Clipboard` provider
+/// (trait objects cannot key the registry directly).
+pub struct ClipboardService(pub std::sync::Arc<dyn Clipboard>);
+
+/// Upper bound applied to pasted text before it reaches
+/// an editor (bytes; truncated on a char boundary).
+pub const MAX_PASTE_BYTES: usize = 262_144;
+
 /// Evento de edición dirigido a un editor enfocado: texto
 /// producido por un mecanismo de entrada o un comando.
 /// El texto confirmado y los comandos van separados.
