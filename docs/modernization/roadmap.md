@@ -1658,6 +1658,18 @@ structured overflow reports. Release builds compile
 capture out (explicit enable inert there); disabled
 frames are pixel-identical.
 
+M09.3 (completed, Linux-validated): profiler
+consolidation — frame samples extended with build/event
+durations, generation-cached summaries (mean and
+GPU-missing added, nearest-rank documented), GPU
+execution attributed by submission with explicit
+unavailability, export safe-label redaction policy,
+shared Diagnostics/Performance Lab formatting with
+regional/animation/scheduler/GPU-phase rows, and cached
+totals. Proposed layout sub-counters were evaluated and
+not committed (existing cache/damage counters attribute
+the cost). No new surfaces or schedulers.
+
 Goal: trustworthy diagnostics and test infrastructure.
 Findings: LAY-04/05/07/13 (inspector vs constraints, zero-height scroll
 report, reveal probe), RT-16 (live-patch pruning), API-32 (`live_layout`

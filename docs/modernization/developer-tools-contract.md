@@ -134,6 +134,21 @@ and presentation, not new instrumentation engines:
   `pipeline_bench` A/B in the acceptance increment and
   reported, never assumed.
 
+Status (M09.3, implemented): frame samples carry
+build/event durations (0 when no rebuild/dispatch
+preceded the frame); summaries are cached per sample
+generation (nearest-rank percentiles, mean and
+GPU-missing counts added); GPU execution is attributed
+to the submission its timestamp pool recorded
+(`gpu_execution_submission`), with unavailable reads
+reporting `None`; profile exports apply a safe-label
+policy (allowlisted labels pass through escaped, anything
+else becomes a digest token) on top of the M09.1 device
+redaction. Diagnostics and Performance Lab share
+formatting helpers and common metric groups; the Lab
+overlay adds regional/animation/scheduler/GPU-phase rows
+and explicit unavailable states.
+
 ## 4. Runtime & Memory Inspector contract
 
 Read-only, logical accounting first, estimates labeled:
@@ -274,12 +289,17 @@ claims. Aspirational values (warm 1.8 ms, scroll P95
 construction 20 ms) remain PROPOSED TARGETS, not gates.
 
 Workstream mapping (no parallel roadmap):
-R01 frame-cost attribution → M09.3 (phase counters exist;
-proposed layout sub-counters evaluated there, not
-committed as public fields here);
+R01 frame-cost attribution → M09.3 delivered above
+(phase counters exist; proposed layout sub-counters
+evaluated and not committed — cache hits/misses plus
+aggregated layout duration already attribute layout
+cost, and per-node sub-phase timing would tax every
+node);
 R02 regional invalidation → delivered M08.2;
 R03 virtualized scroll cost → inspector visible-node
-counts (M09.2) plus M09.3 counters;
+counts (M09.2) plus existing counters (virtualized
+items constructed, layout cache); no new scroll counters
+were justified by measurement;
 R04 allocation/ownership → M09.4;
 R05 paint-only motion → delivered M08.2/M08.4.
 Competitive references (Flutter, GPUI, Slint, Makepad,
