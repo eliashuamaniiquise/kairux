@@ -159,7 +159,14 @@ glyphs, layers and presentation; `vulkan/pipeline.rs` adds
 measured perf defect. Candidate: responsibility split with
 zero behavior change, only when touching those areas anyway.
 
-### P6. Layout-cache restore cost is unmeasured — MEASURED in KPA-II.2, no production change justified
+### P6. Layout-cache restore cost is unmeasured — MEASURED in KPA-II.2; entry-cap thrash FIXED in KPA-II.8
+II.8 attribution found the real pathology: at ~30k-node trees
+the 16,384-entry cap evicts during the very pass that needs
+the entries (297k allocs / 29,343 misses on a one-leaf change,
+113k reallocs from per-eviction graph walks). Entry cap raised
+to 262,144 with the 64 MB byte bound as the binding limit:
+localized @10k drops to 30,502 allocs / 4 misses. Restore cost
+itself remains mostly necessary rebind+arrange work (II.2).
 Fixture `measure_layout_cache` (m082_measure): hit layout
 @10k = 3.12 ms median (streamed hash 0.38 ms ≈12 %; the rest
 is necessary rebind materialization + arrange); miss-pass

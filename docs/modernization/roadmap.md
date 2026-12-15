@@ -1799,6 +1799,17 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.8 (completed): localized-update churn root-caused to
+layout-cache entry thrash above 16,384 entries (297k allocs
+on a one-leaf change @30k nodes); cap raised to 262,144 with
+the 64 MB byte bound binding (30,502 allocs, 4 misses after).
+Scroll profitability now uses exact union area instead of
+summed rect areas. Matcher generalized to effective
+positions (layout+transform) and group layers; dashboard
+virtualized streams remain ineligible (misalignment damage
+>viewport, correctly rejected). Gallery labs extended
+(paint/layout toggles, virtualized mode, structural rows).
+
 KPA-II.7 (completed): compact `Content` representation —
 boxed `TextField` payload and u32-packed `Box` lengths take
 `View` from 672 B to 576 B (−14 %) at identical build
