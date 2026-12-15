@@ -1,0 +1,454 @@
+# KMF.0 — Mathematical audit and research foundation
+
+KMF (Kairux Mathematical Foundation) is the shared
+mathematical correctness program for existing and future
+Kairux engines. KMF.0 is research and validation only: no
+production code changed, experiments were isolated
+throwaway probes (deleted after capture).
+
+Baseline: HEAD `4a7d522` (KTE.1 complete), distribution pin
+`31c1440` untouched, Unicode 15.0.0.
+
+## Existing mathematical architecture (inventory)
+
+| Area | Location | Notes |
+|---|---|---|
+| Vec2/Point/Size/Rect/Path/Transform2D | `lib/src/core/vector.rs` | f32 storage; `length` via sqrt(x²+y²); affine inverse via determinant |
+| Color | `lib/src/core/color.rs` | Straight RGBA8 ↔ premultiplied; documented SDR-only, no ICC/gamma/linear-light |
+| Curve flattening | `engine/raster/curves.rs` | Adaptive de Casteljau, flatness 0.25 physical px, depth cap 10 |
+| Stroke outlines | `engine/raster/stroke.rs` | Device-space uniform width; caller scales by sqrt(\|det\|) |
+| Scanline coverage | `engine/raster/scanline.rs` | Horizontal spans merged per vertical sub-row |
+| CPU gradients | `core/paint.rs`, `engine/canvas/mod.rs`, raster composite | Sampling via inverse total transform; mask gradients via endpoint mapping |
+| GPU coverage | `engine/backend/gpu/vector.rs` `.dispatch` | Compute dispatch, workgroups from extent, no explicit Vulkan limit clamp |
+| Visual bounds | `engine/commands.rs` `command_device_bounds` | Conservative expansions for damage filtering |
+| Typography metrics | `typography/parser.rs` `scale()`, `typography/layout.rs` | Per-font scale exists; layout computes it once from the primary font |
+| Animation timing | `widgets/animation.rs` `advance` | Loop subtracts cycles in a loop; PingPong reflects once |
+| Spring curve | `widgets/animation.rs` `Curve::Spring` | Analytic underdamped; zeta≥1 uses critical-damping formula |
+| Scroll spring-back | `runtime/scroll.rs` | Exponential decay exp(−dt/τ), snap < 0.5px |
+| Gaussian blur | `engine/effects/blur.rs` | Kernel radius ⌈3σ⌉ capped; σ clamped [0, 64] |
+| Shadows | `engine/effects/shadow.rs`, GPU planner | σ = 0.6·depth; 3σ fringe accounted in bounds |
+
+Duplicated calculations: determinant/sqrt-det stroke scale
+appears in two raster entry points (`raster/mod.rs` CPU and
+RGBA paths); gradient stop interpolation exists for CPU
+(`paint.rs`) and GPU prepared passes; shadow σ mapping is
+shared by comment contract between CPU and GPU planner.
+
+## MAT-01 — Vector stability
+
+**Verdict: CONFIRMED REPRODUCED DEFECT.**
+`Vector::length` computes `sqrt(x²+y²)` in f32.
+Probe (release): `(1e20, 1e20)` → length `inf`,
+`normalized() = None` (true length ≈ 1.414e20, `f64::hypot`
+finite); `(1e-30, 1e-30)` → length `0.0`, `normalized() =
+None` (squares underflow). Zero/NaN already handled.
+Contract: normalization domain is implicitly
+`1e-19 ≲ |v| ≲ 1e19` per component in f32.
+Corrective direction (KMF.1): `hypot` (std `f32::hypot` is
+overflow/underflow-safe) or max-component scaling.
+
+## MAT-02 — Affine matrix inversion
+
+**Verdict: CONFIRMED REPRODUCED DEFECT (representability)
++ contract limitation (cancellation).**
+`inverse()` rejects when `det` is non-finite or zero.
+Probe: `scale(1e20,1e20)` det=`inf` → `None` although the
+inverse `scale(1e-20)` is representable; `scale(1e-25,
+1e-25)` det underflows to `0.0` → `None` although the
+inverse is representable. Translation cancellation:
+`translate(1e8)·scale(1e-8)` round-trips `(1,2) → (0,2)`
+(absolute error 1.0, relative 1e-8 — inherent to f32
+storage at that magnitude, not fixable by intermediates).
+Corrective direction: compute det/inverse translation in
+f64 intermediates, keep f32 storage; reject only true
+singularity (det == 0 in f64) or non-finite results.
+Near-singular conditioning still needs a scale-aware
+policy (document max acceptable |det| range).
+
+## MAT-03 — Geometric bounds
+
+**Verdict: CONFIRMED REPRODUCED DEFECT.**
+`Path::bounds()` accumulates via `Rect::union` starting at
+`Rect::EMPTY == (0,0,0,0)`, and `union` treats any
+`(0,0,0,0)` rect as identity. A degenerate point-rect at
+the origin is therefore indistinguishable from empty.
+Probe: path `(0,0) → (5,5)` reports bounds
+`(5,5,0,0)` — the origin extent is lost. Any path whose
+first included point is the origin loses it; damage
+bounds derived from `path.bounds()` can under-cover.
+Corrective direction: `Option<Rect>` accumulation (or a
+sentinel outside the value domain), preserving degenerate
+point bounds.
+
+## MAT-04 — Stroke transformation
+
+**Verdict: CONFIRMED CONTRACT LIMITATION (documented).**
+Stroke width in device space is
+`width × density × sqrt(|det|)` (average linear scale) in
+both CPU raster paths. Probe: vertical segment, width 2,
+under `scale(4,1)` measures 4 device px thick; local-space
+stroke semantics (transform the stroked outline) require
+8 px horizontally and 2 px vertically. Under anisotropic
+scale/skew/reflection the average-scale rule is wrong in
+both axes. This is intentional in current code comments
+("average linear transform scale") but deviates from
+standard local-space stroke semantics. Requires an owner
+semantics decision before correction; the correct general
+fix strokes in local space and transforms outlines, or
+documents an explicit device-space width contract.
+
+## MAT-05 — Adaptive tessellation
+
+**Verdict: CONFIRMED CONTRACT LIMITATION.**
+Flattening is adaptive in *device* pixels (0.25 px
+flatness, depth cap 10) — good. Remaining error sources:
+(1) cubic circle approximation (4 segments, `add_ellipse`)
+has scale-relative radial error ≈ 2.7e-4·R intrinsic to
+the cubic, subdivided but not eliminated; (2) chords lie
+inside the curve by up to the flatness bound.
+Probe (R=900, coverage-interpolated edge): radius at 45°
+measures 898.68 (−1.32 px; includes sub-row coverage
+estimator bias ~0.5–1 px). Relative error shrinks with
+size; absolute device-space error is bounded by design
+but not certified. Corrective direction: certify an
+error budget (flattening + approximation + coverage) per
+primitive, e.g. subdivide arcs by angular error at target
+radius, and state max device-px deviation as contract.
+
+## MAT-06 — Gradient transformations
+
+**Verdict: fill path CORRECT (verified); mask path
+CONFIRMED CONTRACT LIMITATION.**
+Probe: radial gradient (r=50) under `scale(4,1)` —
+luminance at device x=300 (center 200) is 127 ≈ t=0.5,
+exactly local-space sampling via the inverse total
+transform. Linear endpoints are mapped through the
+transform. However `transform_gradient` (opacity-mask
+brushes) maps the radial *center* but not the *radius*:
+under scale the mask gradient radius stays in unscaled
+units. Corrective direction: scale radius by the
+transform's directional scale (or sample masks in local
+space like fills). GPU prepared gradients should be
+kept semantically identical (planner parity suites exist).
+
+## MAT-07 — Color mathematics
+
+**Verdict: INTENTIONAL BEHAVIOR (documented SDR contract).**
+Inventory: straight RGBA8, premultiplied u8 blending with
+single rounding per operation, no gamma/linear-light/HDR
+path (documented in `color.rs` module docs). No defect
+against the current contract. Any linear-light/HDR work
+is a separate contract change (storage, blending space,
+surface formats end-to-end), not a fix.
+
+## MAT-08 — Typography metrics (highest KTE dependency)
+
+**Verdict: CONFIRMED REPRODUCED DEFECT.**
+`layout.rs` computes `scale = parser.scale(font_size)`
+once from the **primary** parser and applies it to every
+glyph, including fallback glyphs from other fonts (also
+in the ligature path). Per-font `scale()` exists and is
+correct; layout just doesn't use it per font.
+Probe: primary Roboto (UPM 2048), fallback Roboto patched
+to UPM 1000, text `A` + U+1F600 (fallback .notdef):
+observed fallback advance 8.8671875 px at size 20;
+correct advance = units × 20/1000 ≈ 18.16 px — observed
+is exactly the 1000/2048 ratio of correct. Consequences:
+wrong advances, caret positions, wrapping and
+line-break decisions for any mixed-font text whose fonts
+disagree on unitsPerEm. Rasterization scales per font,
+so drawn glyphs also disagree with layout advances.
+**This is KMF.5 and must precede KTE.2 glyph runs.**
+
+## MAT-09 — Temporal animation
+
+**Verdict: CONFIRMED REPRODUCED DEFECT.**
+`advance` handles Loop by repeated subtraction (correct
+but O(cycles)) and PingPong by a single reflection.
+Probe (duration 100 ms): PingPong +350 ms → progress 0.0
+(true phase 0.5, direction −1); +210 ms → progress 0.0,
+direction −1 (true phase 0.1, direction +1). Any single
+advance spanning >2 cycles (short durations at low frame
+rates, hitches, background-tab returns) lands wrong for
+PingPong. Loop is correct but unbounded-iteration for
+huge deltas. Corrective direction: constant-time modular
+reduction (`rem_euclid`) computing phase + direction +
+completed cycles, preserving callback semantics.
+
+## MAT-10 — Spring mathematics
+
+**Verdict: CONFIRMED REPRODUCED DEFECT (overdamped branch)
++ contract limitation.**
+`Curve::Spring` clamps ζ to [0.05, 1.5] but uses the
+critically-damped closed form for **all** ζ ≥ 1.
+Probe (f=3): code output at ζ=1.5 is bit-identical to
+ζ=1.0 (t=0.1: 0.561960); the analytic overdamped
+response is 0.431323. Public contract only promises
+"underdamped below 1 overshoots", so ζ>1 silently means
+ζ=1. Corrective direction: implement the true overdamped
+branch (two real poles) or clamp/document ζ ≤ 1 as the
+contract. Underdamped formula is the standard correct
+step response.
+
+## MAT-11 — Gaussian stability
+
+**Verdict: CONFIRMED REPRODUCED DEFECT.**
+`gaussian_kernel`: for σ > 0 but σ² underflowing f32
+(σ ≲ 1e-19), the center weight computes
+`exp(-0/(2·0)) = exp(NaN) = NaN`, poisoning the whole
+kernel. Probe through the public blur path:
+σ = 1e-30 turns a white rect fully background-colored
+(40 000/40 000 px BG); σ = 0 correctly yields identity.
+Corrective direction: treat σ below a small threshold
+(e.g. radius == 0 after ceil, or σ² == 0) as identity
+kernel `[1.0]`; also compute weights in f64 or with
+scaled exponent. Kernel symmetry/normalization are
+otherwise correct (mirrored weights, sum-to-1).
+
+## MAT-12 — GPU computational bounds
+
+**Verdict: POTENTIAL DEFECT (unchecked limits).**
+Coverage dispatch computes
+`groups_x = ceil(ceil(w/4)/8)` cast `as u32` with no clamp
+to `maxComputeWorkGroupCount`. Guaranteed Vulkan minimum
+for x is 65 535; exceeding it needs width > ≈2.1 Mpx —
+not reachable with realistic surfaces today, but the
+cast also truncates silently for absurd extents, and
+`edge_offset/16 as u32` truncates similarly. No hang was
+reproduced at realistic sizes. Corrective direction:
+checked casts + clamp/split dispatches at the queried
+device limit, fail soft to CPU path beyond budget.
+Aggregate-work budgeting already exists on the CPU side
+(bounded chunks of 64 jobs); GPU side should mirror it.
+
+## MAT-13 — Coverage quality
+
+**Verdict: INTENTIONAL BEHAVIOR (approximation difference,
+not a defect).**
+CPU coverage is sub-row analytic; GPU coverage is
+discrete-sample compute. Probe (circle R=180, CPU vs
+Vulkan): 56 differing pixels of 230 400, max channel
+delta 1/255. Differences are at AA-noise level and
+converge with sample count. No implementation defect
+evidenced; keep parity suites as the gate.
+
+## MAT-14 — Conservative visual bounds
+
+**Verdict: INTENTIONAL BEHAVIOR (conservative by design),
+with one inherited risk from MAT-03.**
+`command_device_bounds` expands: strokes by
+2 + 2·width (+ miter term), shadows by 2·depth+8
+(σ=0.6·depth ⇒ 3σ fringe = 1.8·depth < expansion),
+text by a generous 2·size/char + letter-spacing term,
+AA by 2. Structural/backdrop commands are never skipped.
+Existing unit test `command_bounds_cover_rotation_stroke_
+and_structure` pins rotation/stroke coverage. Residual
+risks: (a) bounds derive from `Path::bounds()` — MAT-03
+origin loss propagates; (b) text width heuristic is
+generous but not proven for all glyphs (italic overhang,
+negative bearings). Incremental-vs-full equivalence is
+already gated by the scroll-blit/retained suites.
+
+## MAT-15…MAT-33 — research verdicts
+
+Classification key: §14 of the assignment. All items are
+research candidates; none is a confirmed defect.
+
+- **MAT-15 Robust predicates — REQUIRES EXPERIMENTAL
+  VALIDATION.** Applications: clipping/intersection
+  orientation decisions in flattening and future mesh
+  work. Current code uses f32 cross products with
+  epsilon guards (`line_intersect` 1e-9). Adaptive
+  precision (expansion arithmetic) is heavy; adopt only
+  where a wrong sign is observable (degenerate joins).
+  Benchmark: adversarial near-collinear fixtures.
+- **MAT-16 Tensors — DEFERRED.** No current consumer needs
+  rank-2+ tensors beyond what Transform2D/gradient
+  Jacobians express. Revisit with K3D/materials.
+- **MAT-17 Geometric algebra — DEFERRED (not justified
+  now).** Quaternions suffice for future 3D rotation;
+  dual quaternions/rotors/CGA add representation size and
+  GPU friction without a demonstrated consumer.
+- **MAT-18 Differential geometry — APPROVED WITH
+  CONDITIONS (foundations only).** Tangent/normal/Jacobian
+  concepts are already implicit in stroke joins and
+  gradient transforms. Formalize only as needed by
+  KMF.9 spatial work; no standalone library.
+- **MAT-19 Implicit geometry — REQUIRES EXPERIMENTAL
+  VALIDATION.** SDF/MSDF is directly relevant to text AA
+  and effects, but the current analytic coverage is
+  exact for 2D paths; MSDF would be a *GPU text* strategy
+  decision, benchmarked against coverage compute.
+- **MAT-20 Advanced curves/surfaces — APPROVED WITH
+  CONDITIONS.** Adaptive subdivision exists; arc-length
+  parameterization and curvature-based tessellation are
+  the valuable next steps for animation/fonts, ahead of
+  any NURBS surface work (no consumer).
+- **MAT-21 Signal processing — APPROVED WITH CONDITIONS
+  (foundations).** Convolution already exists (blur);
+  FFT/DCT/resampling belong to future audio/media (KME/
+  KAE), sharing the blur/convolution contracts. No
+  implementation in KMF.0 scope.
+- **MAT-22 Numerical integration — REQUIRES EXPERIMENTAL
+  VALIDATION.** Only consumer today is animation/spring
+  (analytic) and scroll decay (exact exponential).
+  Reference-problem benchmarks (harmonic oscillator energy
+  drift) should precede any integrator adoption.
+- **MAT-23 Classical mechanics — DEFERRED.** UI physics
+  (springs, ballistic scroll) is covered analytically;
+  general Newtonian/Lagrangian machinery has no consumer.
+- **MAT-24 Physical rendering — APPROVED WITH CONDITIONS
+  (staged prerequisites).** Linear-light color (MAT-07
+  contract change) is the prerequisite; Fresnel/GGX/
+  Cook-Torrance belong to K3D materials. No PBR now.
+- **MAT-25 Probability/sampling — REQUIRES EXPERIMENTAL
+  VALIDATION.** Low-discrepancy sequences could serve AA
+  and future illumination; needs error/variance evidence
+  vs current deterministic coverage before adoption.
+- **MAT-26 Differential equations — DEFERRED.** Gradient/
+  divergence/Laplacian primitives are plausible shared
+  kernels for future simulation, but no current consumer;
+  wave/diffusion/Poisson solvers are KCompute scope.
+- **MAT-27 Numerical solvers — REQUIRES EXPERIMENTAL
+  VALIDATION.** LU/QR/Cholesky have no current consumer
+  (2D affine inversion is closed-form). SVD/Newton/CG
+  only with demonstrated problems (constraints, fitting).
+- **MAT-28 Fluid dynamics — DEFERRED (research track).**
+  Stable-fluids visual approximation is feasible on
+  existing compute, but must not be presented as validated
+  simulation; isolated KCompute experiment first.
+- **MAT-29 Molecular simulation — DEFERRED.** Minimum
+  infrastructure = neighbor lists/spatial partitioning
+  (shared with particles generally). Visualization of
+  externally computed data needs no MD engine in core.
+- **MAT-30 Quantum visualization — DEFERRED (optional
+  scientific).** Analytical orbital rendering is a
+  data-visualization consumer of fields/grids, not a
+  framework capability; numerical propagation is out.
+- **MAT-31 Space-time geometry — REJECTED for framework
+  execution; DEFERRED as visualization research.**
+  Metric tensors/geodesics reuse MAT-18 foundations;
+  relativistic calculations must never enter UI paths.
+- **MAT-32 Automatic differentiation — REQUIRES
+  EXPERIMENTAL VALIDATION.** Forward-mode AD over f32
+  transforms/gradients is conceivable for layout
+  fitting/optimization; must not become a second reactive
+  graph. Prototype isolated; measure against analytic
+  derivatives (transform Jacobians are already known).
+- **MAT-33 Numerical error control — APPROVED FOR FUTURE
+  IMPLEMENTATION (near-term).** Highest-leverage research
+  item: scale-aware tolerances, compensated summation for
+  long accumulations (bounds, advances), condition-aware
+  fallbacks. Directly upgrades MAT-01/02/03/05 fixes.
+
+## Precision strategy (assignment §8/§10)
+
+Tiered by contract, no universal dispatcher: f32 fast
+paths stay; f64 intermediates for determinant/inverse
+(MAT-02), kernel weights (MAT-11) and long sums;
+adaptive escalation only where an error bound is
+certified (MAT-05 budgets, MAT-15 predicates). No
+fast-math; CPU/GPU FMA and subnormal differences are
+accepted as approximation variance (MAT-13 evidence:
+Δ≤1), while *decisions* (bounds, advances, damage) must
+be conservative across devices. Determinism is required
+where layout/damage decisions feed back into pixels.
+
+## Typography dependencies (KMF.5 before KTE.2)
+
+Fix order: (1) MAT-08 per-font scale in layout
+(advances, ligatures, wrapping, caret geometry);
+(2) MAT-03 bounds (text/path damage completeness);
+(3) compensated summation review for long advance runs.
+KTE.2 glyph runs then need: script/language/direction
+from KTE.1 properties, font identity + per-font scale,
+cluster byte ranges, bidi levels (future UAX #9),
+logical→visual mapping, caret geometry from corrected
+advances. KTE.2 must not start on uncorrected metrics.
+
+## Spatial/3D readiness (KMF.9 requirements, no code)
+
+Future Vec3/Vec4/Mat3/Mat4/quaternion additions must
+reuse KMF.1–3 contracts: hypot-safe lengths, f64-aware
+inversion, Option bounds, normal matrices (= inverse-
+transpose, derivable from corrected 2D inverse policy).
+2D storage and costs must not change. Camera/ray/frustum
+work is KGA/K3D scope.
+
+## Multimedia/audio and scientific feasibility
+
+Shared foundations worth building once: convolution and
+resampling contracts (MAT-21), integration reference
+problems (MAT-22), spatial partitioning (MAT-29 minimum).
+Scientific *validity* claims require per-domain numerical
+verification (convergence, conservation) — KMF supplies
+the measurement discipline, not blanket validity.
+
+## Rejected / deferred summary
+
+Rejected for framework core: relativistic execution
+(MAT-31), general tensor/GA libraries without consumers
+(MAT-16/17), molecular/quantum *engines* (MAT-29/30 as
+core capabilities). Everything else is staged behind
+demonstrated consumers and benchmarks.
+
+## Widget Gallery plan (future, not implemented)
+
+Add a KMF lab section reusing Engine Labs patterns:
+vector normalization (hypot cases), matrix inversion
+round-trip error heat display, stroke under anisotropic
+scale, radial gradient under scale, mixed-font metrics
+(UPM mismatch visual), PingPong phase trace, spring
+response curves (ζ regimes), tiny-σ blur, coverage
+CPU-vs-GPU edge zoom. Each draws from the same fixtures
+as the audit probes.
+
+## Reproduction commands
+
+```
+cargo test --test <probe> -- --nocapture   # throwaway probes (deleted)
+python3 scripts/gen_unicode_props.py        # KTE.1 tables (unchanged)
+cargo test --lib -- unicode_props           # KTE.1 preservation
+```
+
+Probe outputs (key numbers): MAT-01 length inf/0;
+MAT-02 inverse None at 1e20/1e-25 scales; MAT-03 bounds
+(5,5,0,0); MAT-04 thickness 4px vs 8px; MAT-05 edge
+−1.32px at R=900; MAT-06 lum 127 at t=0.5 (correct);
+MAT-08 advance 8.867 vs 18.16 correct; MAT-09 PingPong
+progress 0.0 vs 0.5/0.1; MAT-10 ζ1.5 ≡ ζ1.0 (0.562 vs
+analytic 0.431 at t=0.1); MAT-11 σ=1e-30 → all-BG;
+MAT-12 groups_x 93 750 > 65 535 at w=3 000 000;
+MAT-13 CPU/GPU Δ ≤ 1 on 56 px.
+
+## Dependency-oriented roadmap
+
+KMF.0 (this audit) → **KMF.5** (typography metric
+corrections: MAT-08, MAT-03-text side, compensated sums)
+→ KTE.2 (glyph runs on corrected metrics) → KTE.3…10
+independent of KMF.1–4 mechanics. Parallel track:
+KMF.1 (vector/inverse/bounds: MAT-01/02/03), KMF.2
+(stroke/gradient semantics: MAT-04/06),
+KMF.3 (tessellation/coverage budgets: MAT-05/13),
+KMF.4 (temporal/spring/gaussian: MAT-09/10/11),
+KMF.10A (GPU bounds hardening: MAT-12).
+KMF.9 (spatial foundations) gates KGA/K3D; KMF.10B
+(learned from 10A) gates KCompute. KSE (shaders),
+KME/KAE (media/audio), KPE (physics experiments) depend
+on KMF.1–4 primitives only where they consume them.
+M10 (distribution/platform acceptance) and M11 (public
+API) are independent of the research track. Scientific
+computing remains an optional consumer, never a gate.
+
+## Recommended first production correction
+
+**KMF.5 — MAT-08 per-font scale in text layout** (apply
+each glyph's owning-font scale for advances and
+ligatures; pin with the UPM-1000/2048 mixed-font fixture
+from this audit). It is the only confirmed defect that
+will be *amplified* by the next typography architecture
+(KTE.2 runs), it is small and local to `layout.rs`, and
+the probe fixture becomes its regression test. Follow
+with the one-line-class fixes: MAT-11 identity guard for
+σ²-underflow, MAT-03 Option bounds, MAT-01 hypot,
+MAT-10 overdamped branch, MAT-09 modular PingPong.

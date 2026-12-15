@@ -1799,6 +1799,17 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KMF.0 (completed, research only): mathematical audit
+MAT-01..14 reproduced through real code paths (confirmed
+defects: vector overflow/underflow, affine inverse
+representability, path-bounds origin loss, mixed-font
+unitsPerEm scale, PingPong multi-cycle phase, overdamped
+spring branch, tiny-sigma Gaussian NaN) and MAT-15..33
+classified with a dependency roadmap. Full verdicts and
+measurements: docs/modernization/kmath-audit.md. Next
+production correction recommended: KMF.5 (per-font metric
+scale) before KTE.2. No production code changed, no push.
+
 KTE.1 (completed): Unicode 15.0.0 property data foundation
 — vendored checked UCD sources, deterministic generator,
 generated tables for Bidi_Class/Script/Script_Extensions/
