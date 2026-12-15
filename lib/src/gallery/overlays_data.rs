@@ -31,7 +31,10 @@ const CIRCULAR_KEY: &str = "gallery-overlays-data";
 #[derive(Debug, Clone, Default)]
 struct OverlaysDemoState {
     dialog_open: bool,
-    toast_open: bool,
+    /// Live toasts as (serial, message); bounded to three
+    /// by the show handler (oldest drops first).
+    toasts: Vec<(u64, String)>,
+    next_toast: u64,
     last_event: String,
 }
 
@@ -48,9 +51,13 @@ pub(super) fn build(
     let viewport = ctx.viewport();
     let key = demo_key();
 
-    let (dialog_open, toast_open, last_event) = {
+    let (dialog_open, toasts, last_event) = {
         let state = ctx.state::<OverlaysDemoState>(&key, OverlaysDemoState::default);
-        (state.dialog_open, state.toast_open, state.last_event.clone())
+        (
+            state.dialog_open,
+            state.toasts.clone(),
+            state.last_event.clone(),
+        )
     };
     ctx.bind_button(OPEN_DIALOG_ID, key.clone(), |state: &mut OverlaysDemoState| {
         state.dialog_open = true;
@@ -97,20 +104,28 @@ pub(super) fn build(
         }
     });
     ctx.bind_button(SHOW_TOAST_ID, key.clone(), |state: &mut OverlaysDemoState| {
-        state.toast_open = true;
+        let serial = state.next_toast;
+        state.next_toast += 1;
+        let message = ["Message sent", "Draft saved", "Sync complete"]
+            [(serial % 3) as usize]
+            .to_string();
+        state.toasts.push((serial, message));
+        while state.toasts.len() > 3 {
+            state.toasts.remove(0);
+        }
         true
     });
     ctx.bind_button(
         TOAST_ACTION_ID,
         key.clone(),
         |state: &mut OverlaysDemoState| {
-            state.toast_open = false;
+            state.toasts.pop();
             state.last_event = "Toast action: Undo".to_string();
             true
         },
     );
     ctx.bind_button(HIDE_TOAST_ID, key.clone(), |state: &mut OverlaysDemoState| {
-        state.toast_open = false;
+        state.toasts.pop();
         true
     });
     ctx.bind_button(EMPTY_ACTION_ID, key.clone(), |state: &mut OverlaysDemoState| {
@@ -306,14 +321,26 @@ pub(super) fn build(
                 .overlay(ctx),
         );
     }
-    if toast_open {
-        views.push(
-            Toast::new("Message sent")
-                .icon(IconGlyph::Check)
-                .action("Undo", TOAST_ACTION_ID)
-                .themed_with(theme)
-                .overlay(ctx),
-        );
+    let mut expired_toasts: Vec<u64> = Vec::new();
+    for (serial, message) in &toasts {
+        let toast_key = WidgetKey::new(CIRCULAR_KEY, format!("toast-{serial}"));
+        match Toast::new(message.clone())
+            .icon(IconGlyph::Check)
+            .action("Undo", TOAST_ACTION_ID)
+            .expires_after(toast_key, std::time::Duration::from_secs(4))
+            .themed_with(theme)
+            .overlay(ctx)
+        {
+            Some(view) => views.push(view),
+            None => expired_toasts.push(*serial),
+        }
+    }
+    if !expired_toasts.is_empty()
+        && let Some(state) = ctx.state_mut_existing::<OverlaysDemoState>(&key)
+    {
+        state
+            .toasts
+            .retain(|(serial, _)| !expired_toasts.contains(serial));
     }
     overlay_host(base, &viewport, views, DIALOG_BARRIER_ID)
 }

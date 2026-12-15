@@ -129,14 +129,18 @@ impl Application for OverlayApp {
                     .overlay(ctx),
             );
         }
-        if toast_open {
-            views.push(
-                Toast::new("Message sent")
-                    .icon(IconGlyph::Check)
-                    .action("Undo", UNDO_ID)
-                    .themed_with(theme)
-                    .overlay(ctx),
-            );
+        if toast_open
+            && let Some(view) = Toast::new("Message sent")
+                .icon(IconGlyph::Check)
+                .action("Undo", UNDO_ID)
+                .expires_after(
+                    WidgetKey::new("overlay-test", "toast"),
+                    std::time::Duration::from_millis(80),
+                )
+                .themed_with(theme)
+                .overlay(ctx)
+        {
+            views.push(view);
         }
         overlay_host(base, &viewport, views, BARRIER_ID)
     }
@@ -246,6 +250,36 @@ fn toast_action_dismisses() {
     assert!(activate(&mut rt, "Undo"));
     assert!(!state(&rt).toast_open);
     assert_eq!(state(&rt).last, "undo");
+}
+
+#[test]
+fn toast_expires_and_stops_scheduling() {
+    let mut rt = runtime(480, 800);
+    assert!(activate(&mut rt, "Show toast"));
+    assert!(state(&rt).toast_open);
+    assert!(
+        rt.semantics_tree()
+            .iter()
+            .any(|node| node.label.as_deref() == Some("Message sent")),
+        "toast visible before expiry"
+    );
+    // Advance past the 80ms expiry: the toast stops
+    // producing a view and no frames remain scheduled.
+    rt.tick(std::time::Instant::now() + std::time::Duration::from_millis(200))
+        .unwrap();
+    rt.flush().unwrap();
+    rt.render().unwrap();
+    assert!(
+        rt.semantics_tree()
+            .iter()
+            .all(|node| node.label.as_deref() != Some("Message sent")),
+        "toast expired"
+    );
+    assert_eq!(
+        rt.frame_wait(std::time::Instant::now()),
+        None,
+        "no continued frame scheduling after expiration"
+    );
 }
 
 #[test]
