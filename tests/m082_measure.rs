@@ -382,3 +382,150 @@ fn measure_overlay_scale() {
     runtime.pointer_up((x + w / 2.0) as usize, (y + h / 2.0) as usize);
     measure(&mut runtime, &snaps, "overlay-scale owner=root");
 }
+
+// --- Swipe scrub workload (M08.4) ---------------------------------------------
+
+struct SwipeMeasureApp {
+    retained: bool,
+    handle: kairux::widgets::SwipeBackHandle,
+    snaps: Arc<Mutex<Vec<DiagSnap>>>,
+}
+
+fn swipe_measure_panel(
+    ctx: &mut BuildContext,
+    controller: &kairux::widgets::AnimationController,
+    handle: &kairux::widgets::SwipeBackHandle,
+    snaps: &Arc<Mutex<Vec<DiagSnap>>>,
+    width: f32,
+) -> View {
+    record_snap(ctx, snaps);
+    let _observed = ctx.observe(handle.progress_signal());
+    kairux::widgets::swipe_back_detector(
+        WidgetKey::new("m082-swipe", "det"),
+        controller.clone(),
+        width,
+        handle.clone(),
+        SizedBox::new().size(480, 200).background(RED).build(),
+    )
+    .build(ctx)
+}
+
+impl Application for SwipeMeasureApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let spec = AnimationSpec::new(Duration::from_millis(1000), Curve::Linear);
+        let controller = ctx.animation(&WidgetKey::new("m082-swipe", "ctl"), spec);
+        let width = ctx.viewport().available_width();
+        if self.retained {
+            let controller = controller.clone();
+            let handle = self.handle.clone();
+            let snaps = self.snaps.clone();
+            ctx.retained("swipe-region", move |ctx| {
+                swipe_measure_panel(ctx, &controller, &handle, &snaps, width)
+            })
+        } else {
+            swipe_measure_panel(ctx, &controller, &self.handle, &self.snaps, width)
+        }
+    }
+}
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_swipe_scrub() {
+    use kairux::runtime::{Event, PointerButton, PointerDevice, PointerId};
+
+    for retained in [false, true] {
+        let snaps = Arc::new(Mutex::new(Vec::new()));
+        let mut runtime = Runtime::new(
+            config(),
+            SwipeMeasureApp {
+                retained,
+                handle: kairux::widgets::SwipeBackHandle::new(),
+                snaps: snaps.clone(),
+            },
+        )
+        .unwrap();
+        runtime.render().unwrap();
+        let start_len = snaps.lock().unwrap().len();
+        let mut update_times = Vec::new();
+        let mut t = 1_000_000u64;
+        let send = |runtime: &mut Runtime<SwipeMeasureApp>, x: usize, y: usize, up: bool, t: u64| {
+            let event = if up {
+                Event::PointerUp {
+                    button: PointerButton::Primary,
+                    x,
+                    y,
+                    pointer: PointerId::PRIMARY,
+                    device: PointerDevice::Mouse,
+                    time_us: t,
+                    modifiers: Default::default(),
+                }
+            } else {
+                Event::PointerDown {
+                    button: PointerButton::Primary,
+                    x,
+                    y,
+                    pointer: PointerId::PRIMARY,
+                    device: PointerDevice::Mouse,
+                    time_us: t,
+                    modifiers: Default::default(),
+                }
+            };
+            runtime.dispatch(event).unwrap();
+        };
+        send(&mut runtime, 20, 30, false, t);
+        for i in 1..=30usize {
+            t += 33_000;
+            let started = Instant::now();
+            runtime
+                .dispatch(Event::PointerMove {
+                    button: PointerButton::Primary,
+                    x: 20 + i * 12,
+                    y: 30,
+                    pointer: PointerId::PRIMARY,
+                    device: PointerDevice::Mouse,
+                    time_us: t,
+                    modifiers: Default::default(),
+                })
+                .unwrap();
+            runtime.render().unwrap();
+            update_times.push(started.elapsed());
+        }
+        send(&mut runtime, 380, 30, true, t);
+        let mut settle_times = Vec::new();
+        let base = Instant::now();
+        for i in 0..30 {
+            let started = Instant::now();
+            runtime.tick(base + Duration::from_millis(33 * (i + 1))).unwrap();
+            settle_times.push(started.elapsed());
+        }
+        runtime.render().unwrap();
+        let snaps = snaps.lock().unwrap();
+        let window = &snaps[start_len.min(snaps.len())..];
+        let (first, last) = (window.first(), snaps.last());
+        let pct = |times: &[Duration], at: usize| -> Duration {
+            let mut sorted = times.to_vec();
+            sorted.sort();
+            sorted[at.min(sorted.len() - 1)]
+        };
+        if let (Some(first), Some(last)) = (first, last) {
+            eprintln!(
+                "MEASURE swipe owner={} update_p50={:?} update_p95={:?} settle_p50={:?} settle_p95={:?} root_delta={} regional_delta={} layout_misses={} draw_last={}",
+                if retained { "retained" } else { "root" },
+                pct(&update_times, 15),
+                pct(&update_times, 28),
+                pct(&settle_times, 15),
+                pct(&settle_times, 28),
+                last.root - first.root,
+                last.regional - first.regional,
+                window.iter().map(|s| s.layout_misses).sum::<u64>(),
+                last.draw_commands,
+            );
+        }
+    }
+}

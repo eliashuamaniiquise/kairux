@@ -744,3 +744,581 @@ fn back_precedence_overlay_then_navigator_then_on_back() {
     runtime.render().unwrap();
     assert!(called.load(Ordering::SeqCst), "on_back reached last");
 }
+
+// --- Interactive swipe back (M08.4) ------------------------------------------
+
+struct SwipeTestState {
+    nav: Navigator<Screen, String>,
+    overlay_open: bool,
+    target: Option<Screen>,
+    last_view: std::sync::Arc<std::sync::Mutex<Option<View>>>,
+}
+
+struct SwipeTestApp {
+    handle: kairux::widgets::SwipeBackHandle,
+}
+
+fn swipe_panel_for(theme: &MaterialTheme, screen: &Screen) -> View {
+    let (label, color) = match screen {
+        Screen::Home => ("HomeScreen", RED),
+        Screen::Detail(_) => ("DetailScreen", GREEN),
+        Screen::Settings => ("SettingsScreen", BLUE),
+    };
+    let _ = theme;
+    SizedBox::new()
+        .size(480, 200)
+        .background(color)
+        .child(Text::new(label).color(Color(255, 255, 255)))
+        .build()
+}
+
+impl Application for SwipeTestApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        use kairux::widgets::{
+            AnimationSpec, Curve, OverlayView, SwitchTransition, swipe_back_detector,
+            transition_pair,
+        };
+        let viewport = ctx.viewport();
+        let state_key = key("swipe-test");
+        let handle = self.handle.clone();
+        let (current, previous, target, overlay_open, last_view_arc) = {
+            let state = ctx.state::<SwipeTestState>(&state_key, || SwipeTestState {
+                nav: Navigator::new(Screen::Home),
+                overlay_open: false,
+                target: None,
+                last_view: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            });
+            if handle.take_decision() == Some(true) {
+                state.nav.pop();
+            }
+            let previous = state.nav.history().iter().rev().nth(1).cloned();
+            let progress = handle.progress_signal().get();
+            let settling = progress > 0.0 && progress < 1.0;
+            if handle.is_active() {
+                if state.target.is_none() {
+                    state.target = previous.clone();
+                }
+            } else if !settling {
+                state.target = None;
+            }
+            (
+                state.nav.current().clone(),
+                previous,
+                state.target.clone(),
+                state.overlay_open,
+                state.last_view.clone(),
+            )
+        };
+        ctx.bind_button(ButtonId(10), state_key.clone(), |s: &mut SwipeTestState| {
+            s.nav.push(Screen::Detail("d".to_string()));
+            true
+        });
+        ctx.bind_button(ButtonId(11), state_key.clone(), |s: &mut SwipeTestState| {
+            s.nav.pop_with_result("r1".to_string());
+            true
+        });
+        ctx.bind_button(ButtonId(12), state_key.clone(), |s: &mut SwipeTestState| {
+            s.overlay_open = true;
+            true
+        });
+        ctx.bind_button(BARRIER_ID, state_key.clone(), |s: &mut SwipeTestState| {
+            if s.overlay_open {
+                s.overlay_open = false;
+                true
+            } else {
+                false
+            }
+        });
+
+        let spec = AnimationSpec::new(std::time::Duration::from_millis(1000), Curve::Linear);
+        let controller = ctx.animation(&key("swipe-ctl"), spec);
+        let _observed = ctx.observe(handle.progress_signal());
+        let progress = controller.progress();
+        let outgoing = last_view_arc
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let previewing = target.is_some()
+            && outgoing.is_some()
+            && (handle.is_active()
+                || (controller.is_active() && progress > 0.0 && progress < 1.0));
+        let panel = swipe_panel_for(theme, &current);
+        let rendered = if previewing {
+            transition_pair(
+                SwitchTransition::SlideBack,
+                spec,
+                progress,
+                outgoing.expect("checked above"),
+                swipe_panel_for(theme, target.as_ref().expect("checked above")),
+            )
+        } else {
+            *last_view_arc
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(panel.clone());
+            panel
+        };
+        let rendered = if previous.is_some() || target.is_some() || previewing {
+            swipe_back_detector(
+                key("swipe-det"),
+                controller.clone(),
+                viewport.available_width(),
+                handle.clone(),
+                rendered,
+            )
+            .build(ctx)
+        } else {
+            rendered
+        };
+        let base = Column::new()
+            .spacing(8)
+            .child(Button::new("Push").id(ButtonId(10)))
+            .child(Button::new("Pop result").id(ButtonId(11)))
+            .child(Button::new("Open overlay").id(ButtonId(12)))
+            .child(rendered)
+            .build();
+        if overlay_open {
+            overlay_host(
+                base,
+                &viewport,
+                vec![OverlayView::new(
+                    OverlayKind::Dialog,
+                    Text::new("OverlayPanel").color(theme.colors.on_surface).build(),
+                )],
+                BARRIER_ID,
+            )
+        } else {
+            base
+        }
+    }
+}
+
+fn swipe_runtime() -> (Runtime<SwipeTestApp>, kairux::widgets::SwipeBackHandle) {
+    let handle = kairux::widgets::SwipeBackHandle::new();
+    let runtime = Runtime::new(
+        config(480, 800),
+        SwipeTestApp {
+            handle: handle.clone(),
+        },
+    )
+    .unwrap();
+    (runtime, handle)
+}
+
+fn swipe_down(runtime: &mut Runtime<SwipeTestApp>, x: usize, y: usize, t: u64) {
+    runtime
+        .dispatch(Event::PointerDown {
+            button: kairux::runtime::PointerButton::Primary,
+            x,
+            y,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: t,
+            modifiers: Default::default(),
+        })
+        .unwrap();
+}
+
+fn swipe_move(runtime: &mut Runtime<SwipeTestApp>, x: usize, y: usize, t: u64) {
+    runtime
+        .dispatch(Event::PointerMove {
+            button: kairux::runtime::PointerButton::Primary,
+            x,
+            y,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: t,
+            modifiers: Default::default(),
+        })
+        .unwrap();
+}
+
+fn swipe_up(runtime: &mut Runtime<SwipeTestApp>, x: usize, y: usize, t: u64) {
+    runtime
+        .dispatch(Event::PointerUp {
+            button: kairux::runtime::PointerButton::Primary,
+            x,
+            y,
+            pointer: kairux::runtime::PointerId::PRIMARY,
+            device: kairux::runtime::PointerDevice::Mouse,
+            time_us: t,
+            modifiers: Default::default(),
+        })
+        .unwrap();
+}
+
+/// Drives a horizontal pan starting near the panel's left
+/// edge. `steps` are (dx_px, dt_us) increments.
+fn swipe_pan(
+    runtime: &mut Runtime<SwipeTestApp>,
+    steps: &[(isize, u64)],
+) -> (usize, usize) {
+    let node = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| {
+            n.label.as_deref().is_some_and(|label| {
+                label == "DetailScreen" || label == "SettingsScreen"
+            })
+        })
+        .expect("detail panel text")
+        .clone();
+    let (x, y, _, _) = node.bounds;
+    let start_x = (x as usize).saturating_add(10).max(10);
+    let start_y = y as usize + 10;
+    let mut t = 1_000_000u64;
+    swipe_down(runtime, start_x, start_y, t);
+    let mut cx = start_x as isize;
+    for (dx, dt) in steps {
+        t += dt;
+        cx += dx;
+        swipe_move(runtime, cx.max(0) as usize, start_y, t);
+    }
+    swipe_up(runtime, cx.max(0) as usize, start_y, t + 1);
+    (cx.max(0) as usize, start_y)
+}
+
+fn settle(runtime: &mut Runtime<SwipeTestApp>, ticks: usize) {
+    let mut now = std::time::Instant::now();
+    for _ in 0..ticks {
+        now += std::time::Duration::from_millis(33);
+        runtime.tick(now).unwrap();
+    }
+    runtime.render().unwrap();
+}
+
+fn current_label_present(runtime: &Runtime<SwipeTestApp>, label: &str) -> bool {
+    runtime
+        .semantics_tree()
+        .iter()
+        .any(|node| node.label.as_deref() == Some(label))
+}
+
+#[test]
+fn swipe_commit_pops_exactly_once_and_preserves_result() {
+    let (mut runtime, handle) = swipe_runtime();
+    runtime.render().unwrap();
+    click(&mut runtime, ButtonId(10)); // Push Detail
+    click(&mut runtime, ButtonId(11)); // Pop with result r1 -> Home, result stored
+    click(&mut runtime, ButtonId(10)); // Push Detail again
+    assert!(current_label_present(&runtime, "DetailScreen"));
+
+    // Pan 70% of the 480px width, slow release.
+    let mut steps = Vec::new();
+    for _ in 0..7 {
+        steps.push((48isize, 100_000u64));
+    }
+    swipe_pan(&mut runtime, &steps);
+    // History untouched until the build consumes the commit.
+    settle(&mut runtime, 40);
+
+    assert!(current_label_present(&runtime, "HomeScreen"), "committed pop shows Home");
+    assert!(!handle.is_active());
+    assert_eq!(handle.take_decision(), None, "decision consumed exactly once");
+    let state = runtime
+        .widget_state::<SwipeTestState>(&key("swipe-test"))
+        .expect("swipe state");
+    assert_eq!(state.nav.len(), 1, "exactly one pop");
+    assert_eq!(
+        state.nav.peek_result().as_deref(),
+        Some("r1"),
+        "earlier route result preserved"
+    );
+    assert!(runtime.frame_wait(std::time::Instant::now()).is_none());
+}
+
+#[test]
+fn swipe_cancel_and_reversal_preserve_stack() {
+    let (mut runtime, _handle) = swipe_runtime();
+    runtime.render().unwrap();
+    click(&mut runtime, ButtonId(10));
+    assert!(current_label_present(&runtime, "DetailScreen"));
+
+    // Pan 25% slowly, release: cancel and settle back.
+    let mut steps = Vec::new();
+    for _ in 0..5 {
+        steps.push((24isize, 120_000u64));
+    }
+    swipe_pan(&mut runtime, &steps);
+    settle(&mut runtime, 40);
+    assert!(current_label_present(&runtime, "DetailScreen"), "cancel keeps Detail");
+    assert!(!current_label_present(&runtime, "HomeScreen"));
+
+    // Pan to 60% then reverse back to 10%: release cancels.
+    let mut out_and_back = Vec::new();
+    for _ in 0..6 {
+        out_and_back.push((48isize, 60_000u64));
+    }
+    for _ in 0..5 {
+        out_and_back.push((-48isize, 60_000u64));
+    }
+    swipe_pan(&mut runtime, &out_and_back);
+    settle(&mut runtime, 40);
+    assert!(current_label_present(&runtime, "DetailScreen"), "reversal cancels");
+    let state = runtime
+        .widget_state::<SwipeTestState>(&key("swipe-test"))
+        .expect("state");
+    assert_eq!(state.nav.len(), 2, "stack preserved after reversals");
+}
+
+#[test]
+fn swipe_fast_release_commits_below_progress_threshold() {
+    let (mut runtime, _handle) = swipe_runtime();
+    runtime.render().unwrap();
+    click(&mut runtime, ButtonId(10));
+
+    // 20% of width in ~80ms total: velocity >> 500px/s.
+    let steps = [(24isize, 16_000u64), (24, 16_000), (24, 16_000), (24, 16_000)];
+    swipe_pan(&mut runtime, &steps);
+    settle(&mut runtime, 40);
+    assert!(current_label_present(&runtime, "HomeScreen"), "velocity commit popped");
+}
+
+#[test]
+fn swipe_overlay_blocks_gesture_and_precedence() {
+    let (mut runtime, handle) = swipe_runtime();
+    runtime.render().unwrap();
+    click(&mut runtime, ButtonId(10)); // Detail
+    click(&mut runtime, ButtonId(12)); // Open overlay
+    assert!(current_label_present(&runtime, "OverlayPanel"));
+
+    // A pan over the panel area now hits the modal
+    // barrier, never the detector below it.
+    let mut steps = Vec::new();
+    for _ in 0..7 {
+        steps.push((48isize, 100_000u64));
+    }
+    swipe_pan(&mut runtime, &steps);
+    settle(&mut runtime, 10);
+    assert!(current_label_present(&runtime, "OverlayPanel"), "overlay untouched");
+    assert!(current_label_present(&runtime, "DetailScreen"), "no pop under modal");
+    assert_eq!(handle.take_decision(), None, "detector never engaged");
+}
+
+#[test]
+fn swipe_reduced_motion_settles_instantly() {
+    let (mut runtime, _handle) = swipe_runtime();
+    runtime.set_reduced_motion(true);
+    runtime.render().unwrap();
+    click(&mut runtime, ButtonId(10));
+
+    // Cancel case: 25% release; one tick lands back at start.
+    let mut steps = Vec::new();
+    for _ in 0..5 {
+        steps.push((24isize, 120_000u64));
+    }
+    swipe_pan(&mut runtime, &steps);
+    let mut now = std::time::Instant::now();
+    now += std::time::Duration::from_millis(33);
+    runtime.tick(now).unwrap();
+    runtime.render().unwrap();
+    assert!(current_label_present(&runtime, "DetailScreen"), "reduced cancel settles immediately");
+
+    // Commit case: 70% release; one tick lands popped.
+    let mut steps = Vec::new();
+    for _ in 0..7 {
+        steps.push((48isize, 100_000u64));
+    }
+    swipe_pan(&mut runtime, &steps);
+    now += std::time::Duration::from_millis(33);
+    runtime.tick(now).unwrap();
+    runtime.render().unwrap();
+    assert!(current_label_present(&runtime, "HomeScreen"), "reduced commit settles immediately");
+}
+
+#[test]
+fn swipe_interrupt_settle_and_resize_during_drag() {
+    let (mut runtime, _handle) = swipe_runtime();
+    runtime.render().unwrap();
+    click(&mut runtime, ButtonId(10)); // Detail
+
+    // Pan 25% and release: cancel settle starts reversing.
+    let mut steps = Vec::new();
+    for _ in 0..5 {
+        steps.push((24isize, 120_000u64));
+    }
+    swipe_pan(&mut runtime, &steps);
+    // Let the settle run a little, then grab again.
+    let mut now = std::time::Instant::now();
+    for _ in 0..3 {
+        now += std::time::Duration::from_millis(33);
+        runtime.tick(now).unwrap();
+    }
+    runtime.render().unwrap();
+    assert!(current_label_present(&runtime, "DetailScreen"), "still settling on Detail");
+
+    // Resize mid-gesture: narrow the viewport, keep
+    // dragging; normalization restarts from the grabbed
+    // progress with the new width.
+    let node = runtime
+        .semantics_tree()
+        .iter()
+        .find(|n| n.label.as_deref() == Some("DetailScreen"))
+        .expect("detail label")
+        .clone();
+    let (x, y, _, _) = node.bounds;
+    let start_x = (x as usize).saturating_add(10).max(10);
+    let start_y = y as usize + 10;
+    swipe_down(&mut runtime, start_x, start_y, 5_000_000);
+    swipe_move(&mut runtime, start_x + 40, start_y, 5_100_000);
+    runtime
+        .dispatch(Event::Resize {
+            width: 240,
+            height: 800,
+            density: 1.0,
+        })
+        .unwrap();
+    runtime.render().unwrap();
+    swipe_move(&mut runtime, start_x + 40 + 144, start_y, 5_300_000);
+    swipe_move(&mut runtime, start_x + 40 + 168, start_y, 5_400_000);
+    swipe_up(&mut runtime, start_x + 40 + 168, start_y, 5_400_001);
+    settle(&mut runtime, 40);
+    assert!(
+        current_label_present(&runtime, "HomeScreen"),
+        "interrupted settle re-grabbed and committed"
+    );
+    let state = runtime
+        .widget_state::<SwipeTestState>(&key("swipe-test"))
+        .expect("state");
+    assert_eq!(state.nav.len(), 1, "exactly one pop after interruption");
+}
+
+// --- Scrub invalidation ownership (M08.4 §10) -------------------------------
+
+struct RegionalSwipeApp {
+    retained: bool,
+    handle: kairux::widgets::SwipeBackHandle,
+    snaps: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+}
+
+fn regional_swipe_panel(
+    ctx: &mut BuildContext,
+    controller: &kairux::widgets::AnimationController,
+    handle: &kairux::widgets::SwipeBackHandle,
+    snaps: &std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+    width: f32,
+) -> View {
+    use kairux::widgets::swipe_back_detector;
+    let d = ctx.diagnostics();
+    snaps
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push((d.root_build_executions, d.regional_build_executions));
+    let _observed = ctx.observe(handle.progress_signal());
+    swipe_back_detector(
+        key("regional-swipe-det"),
+        controller.clone(),
+        width,
+        handle.clone(),
+        SizedBox::new()
+            .size(480, 200)
+            .background(GREEN)
+            .child(Text::new("DetailScreen").color(Color(255, 255, 255)))
+            .build(),
+    )
+    .build(ctx)
+}
+
+impl Application for RegionalSwipeApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        use kairux::widgets::{AnimationSpec, Curve};
+        let spec = AnimationSpec::new(std::time::Duration::from_millis(1000), Curve::Linear);
+        let controller = ctx.animation(&key("regional-swipe-ctl"), spec);
+        let width = ctx.viewport().available_width();
+        if self.retained {
+            let controller = controller.clone();
+            let handle = self.handle.clone();
+            let snaps = self.snaps.clone();
+            ctx.retained("swipe-region", move |ctx| {
+                regional_swipe_panel(ctx, &controller, &handle, &snaps, width)
+            })
+        } else {
+            regional_swipe_panel(ctx, &controller, &self.handle, &self.snaps, width)
+        }
+    }
+}
+
+#[test]
+fn swipe_scrub_invalidation_follows_retained_ownership() {
+    use kairux::runtime::{PointerButton, PointerDevice, PointerId};
+
+    for retained in [true, false] {
+        let snaps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut runtime = Runtime::new(
+            config(480, 800),
+            RegionalSwipeApp {
+                retained,
+                handle: kairux::widgets::SwipeBackHandle::new(),
+                snaps: snaps.clone(),
+            },
+        )
+        .unwrap();
+        runtime.render().unwrap();
+        let start = snaps.lock().unwrap().len();
+        let down = |runtime: &mut Runtime<RegionalSwipeApp>, x: usize, y: usize, t: u64, up: bool| {
+            let event = if up {
+                Event::PointerUp {
+                    button: PointerButton::Primary,
+                    x,
+                    y,
+                    pointer: PointerId::PRIMARY,
+                    device: PointerDevice::Mouse,
+                    time_us: t,
+                    modifiers: Default::default(),
+                }
+            } else {
+                Event::PointerDown {
+                    button: PointerButton::Primary,
+                    x,
+                    y,
+                    pointer: PointerId::PRIMARY,
+                    device: PointerDevice::Mouse,
+                    time_us: t,
+                    modifiers: Default::default(),
+                }
+            };
+            runtime.dispatch(event).unwrap();
+        };
+        down(&mut runtime, 20, 30, 1_000_000, false);
+        for i in 1..=8usize {
+            runtime
+                .dispatch(Event::PointerMove {
+                    button: PointerButton::Primary,
+                    x: 20 + i * 30,
+                    y: 30,
+                    pointer: PointerId::PRIMARY,
+                    device: PointerDevice::Mouse,
+                    time_us: 1_000_000 + (i as u64) * 50_000,
+                    modifiers: Default::default(),
+                })
+                .unwrap();
+            runtime.render().unwrap();
+        }
+        down(&mut runtime, 260, 30, 1_500_000, true);
+        runtime.render().unwrap();
+
+        let snaps = snaps.lock().unwrap();
+        let first = &snaps[start];
+        let last = snaps.last().expect("builds recorded");
+        let root_delta = last.0 - first.0;
+        let regional_delta = last.1 - first.1;
+        if retained {
+            assert!(regional_delta >= 4, "scrub rebuilds the region: {regional_delta}");
+            assert_eq!(root_delta, 0, "scrub skips root builds inside a retained region");
+        } else {
+            assert!(root_delta >= 4, "root-owned scrub rebuilds root: {root_delta}");
+            assert_eq!(regional_delta, 0);
+        }
+    }
+}

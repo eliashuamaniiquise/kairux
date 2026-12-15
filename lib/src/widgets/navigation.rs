@@ -40,6 +40,7 @@
 use std::sync::Mutex;
 
 use super::animation::{AnimatedSwitcher, AnimationSpec, SwitchTransition};
+use super::reactive::Signal;
 use super::state::BuildContext;
 use super::{Widget, WidgetKey};
 
@@ -323,4 +324,182 @@ pub fn bind_navigator_back<S, R, State>(
     State: 'static,
 {
     ctx.bind_back(key, move |state: &mut State| extract(state).pop().is_some());
+}
+
+/// Progress fraction at or above which releasing a
+/// swipe-back gesture commits the pop (M08.4 policy).
+pub const SWIPE_COMMIT_PROGRESS: f32 = 0.5;
+/// Release speed (logical px/s along the gesture axis)
+/// that commits even below [`SWIPE_COMMIT_PROGRESS`],
+/// provided progress reached [`SWIPE_COMMIT_MIN_PROGRESS`].
+pub const SWIPE_COMMIT_VELOCITY: f32 = 500.0;
+/// Minimum progress for the velocity-based commit.
+pub const SWIPE_COMMIT_MIN_PROGRESS: f32 = 0.15;
+
+struct SwipeInner {
+    progress: Signal<f32>,
+    decision: Mutex<Option<bool>>,
+    active: std::sync::atomic::AtomicBool,
+    start_x: Mutex<f32>,
+    start_progress: Mutex<f32>,
+}
+
+/// Shared state for an interactive swipe-back gesture
+/// (M08.4): scrub callbacks write progress through the
+/// signal (builds observe it, so updates invalidate
+/// exactly the observing owner — root or its retained
+/// region), while the release decision is consumed
+/// exactly once by the build that commits or cancels
+/// the pop. Navigation history is untouched until a
+/// commit decision is consumed.
+#[derive(Clone)]
+pub struct SwipeBackHandle {
+    inner: std::sync::Arc<SwipeInner>,
+}
+
+impl Default for SwipeBackHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SwipeBackHandle {
+    pub fn new() -> Self {
+        Self {
+            inner: std::sync::Arc::new(SwipeInner {
+                progress: Signal::new(0.0),
+                decision: Mutex::new(None),
+                active: std::sync::atomic::AtomicBool::new(false),
+                start_x: Mutex::new(0.0),
+                start_progress: Mutex::new(0.0),
+            }),
+        }
+    }
+
+    /// The progress signal builds should observe.
+    pub fn progress_signal(&self) -> &Signal<f32> {
+        &self.inner.progress
+    }
+
+    /// Whether a scrub gesture is currently driving.
+    pub fn is_active(&self) -> bool {
+        self.inner
+            .active
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Takes the release decision (`true` = commit the
+    /// pop), clearing it so it is consumed exactly once.
+    pub fn take_decision(&self) -> Option<bool> {
+        self.inner
+            .decision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    fn set_active(&self, active: bool) {
+        self.inner
+            .active
+            .store(active, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn set_decision(&self, commit: bool) {
+        *self
+            .inner
+            .decision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(commit);
+    }
+}
+
+/// Builds the swipe-back detector around `child`:
+/// horizontal drags scrub `controller` (paused while
+/// driving; on release it plays forward to commit or
+/// reverses back to cancel), normalized by the logical
+/// viewport `width`. Attach it to the navigated surface
+/// only when a pop is available. Inner controls keep
+/// gesture priority: the detector only receives
+/// contacts not already claimed inside its subtree (a
+/// modal barrier above it blocks it entirely), and the
+/// axis-locked drag recognizer leaves vertical scrolls
+/// to their owners.
+pub fn swipe_back_detector(
+    key: WidgetKey,
+    controller: super::animation::AnimationController,
+    width: f32,
+    handle: SwipeBackHandle,
+    child: impl Widget,
+) -> super::gesture_detector::GestureDetector {
+    let width = width.max(1.0);
+    let start_controller = controller.clone();
+    let start_handle = handle.clone();
+    let update_controller = controller.clone();
+    let update_handle = handle.clone();
+    let end_controller = controller.clone();
+    let end_handle = handle.clone();
+    let cancel_controller = controller.clone();
+    let cancel_handle = handle.clone();
+    super::gesture_detector::GestureDetector::new()
+        .key(key)
+        .on_drag_start(move |event| {
+            *start_handle
+                .inner
+                .start_x
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = event.position.0;
+            *start_handle
+                .inner
+                .start_progress
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                start_controller.progress();
+            if start_controller.direction() < 0 {
+                start_controller.reverse();
+            }
+            start_controller.pause();
+            start_handle.set_active(true);
+            *start_handle
+                .inner
+                .decision
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        })
+        .on_drag_update(move |event| {
+            let start_x = *update_handle
+                .inner
+                .start_x
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let start_progress = *update_handle
+                .inner
+                .start_progress
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let progress =
+                (start_progress + (event.position.0 - start_x) / width).clamp(0.0, 1.0);
+            update_controller.seek(progress);
+            update_controller.pause();
+            update_handle.inner.progress.set(progress);
+        })
+        .on_drag_end(move |event| {
+            let progress = end_controller.progress();
+            let signed_velocity = event.velocity.0;
+            let commit = progress >= SWIPE_COMMIT_PROGRESS
+                || (progress >= SWIPE_COMMIT_MIN_PROGRESS
+                    && signed_velocity >= SWIPE_COMMIT_VELOCITY);
+            end_handle.set_active(false);
+            end_handle.set_decision(commit);
+            if commit {
+                end_controller.play();
+            } else {
+                end_controller.reverse();
+            }
+        })
+        .on_cancel(move |_event| {
+            cancel_handle.set_active(false);
+            cancel_handle.set_decision(false);
+            cancel_controller.reverse();
+        })
+        .child(child)
 }

@@ -17,8 +17,9 @@ use crate::widgets::{
     AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
     AnimatedTranslation, AnimationController, AnimationSpec, BuildContext, Button, Column,
     Container, Curve, Custom, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack,
-    OverlayView, Row, SwitchTransition, Text, Tween, Widget, WidgetKey, bind_navigator_back,
-    overlay_host_animated, reveal, sized_box,
+    OverlayView, Row, SwitchTransition, SwipeBackHandle, Text, Tween, Widget, WidgetKey,
+    bind_navigator_back, overlay_host_animated, reveal, sized_box, swipe_back_detector,
+    transition_pair,
 };
 use crate::{ButtonId, Color, CustomPaint, View};
 
@@ -46,6 +47,9 @@ struct AnimDemoState {
     moved: bool,
     transition_cycle: u32,
     nav: Navigator<DemoScreen>,
+    swipe: SwipeBackHandle,
+    swipe_target: Option<DemoScreen>,
+    swipe_last_view: std::sync::Arc<Mutex<Option<View>>>,
     overlays: OverlayStack<DemoOverlay>,
     manual: Mutex<Option<AnimationController>>,
     curves: Mutex<Vec<AnimationController>>,
@@ -62,6 +66,9 @@ impl AnimDemoState {
             moved: false,
             transition_cycle: 0,
             nav: Navigator::new(DemoScreen::Root),
+            swipe: SwipeBackHandle::new(),
+            swipe_target: None,
+            swipe_last_view: std::sync::Arc::new(Mutex::new(None)),
             overlays: OverlayStack::new(),
             manual: Mutex::new(None),
             curves: Mutex::new(Vec::new()),
@@ -182,6 +189,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         nav_current,
         nav_history,
         nav_transition,
+        nav_previous,
+        swipe_target,
+        swipe_handle,
+        swipe_last_view,
         overlay_snapshot,
     ) = {
         let state = ctx.state::<AnimDemoState>(&key, AnimDemoState::new);
@@ -214,7 +225,28 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         if !done.is_empty() {
             state.overlays.retain(|entry| !done.contains(&entry.id));
         }
+        // Swipe-back commit (M08.4): the gesture only
+        // previewed; history changes exactly here, once.
+        if state.swipe.take_decision() == Some(true) {
+            state.nav.pop();
+        }
         let current = state.nav.current().clone();
+        let previous = state.nav.history().iter().rev().nth(1).cloned();
+        // Capture the preview target at scrub start so the
+        // settle keeps rendering toward it even after the
+        // commit pop makes it the current screen.
+        let scrub_progress = state.swipe.progress_signal().get();
+        let settling = scrub_progress > 0.0 && scrub_progress < 1.0;
+        if state.swipe.is_active() {
+            if state.swipe_target.is_none() {
+                state.swipe_target = previous.clone();
+            }
+        } else if !settling {
+            state.swipe_target = None;
+        }
+        let swipe_target = state.swipe_target.clone();
+        let swipe_handle = state.swipe.clone();
+        let swipe_last_view = state.swipe_last_view.clone();
         let (_, nav_transition) = state.nav.transition_token();
         let history = state
             .nav
@@ -238,6 +270,10 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             current,
             history,
             nav_transition,
+            previous,
+            swipe_target,
+            swipe_handle,
+            swipe_last_view,
             snapshot,
         )
     };
@@ -451,8 +487,13 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         );
     }
 
-    // Navigation transition panel (helper-derived).
-    let nav_panel = match nav_current {
+    // Navigation transition panel (helper-derived), with
+    // interactive swipe-back preview (M08.4): while a
+    // scrub (or its settle) is in flight, render the
+    // outgoing snapshot sliding toward the previous
+    // screen without touching history; the pop lands in
+    // the snapshot block above when the gesture commits.
+    let panel_for = |screen: DemoScreen| match screen {
         DemoScreen::Root => Container::new()
             .child(wrapped_text(theme, "Pantalla Root"))
             .background(theme.colors.primary_container)
@@ -472,17 +513,55 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .padding(16)
             .build(),
     };
-    let switcher = {
+    let nav_panel = panel_for(nav_current.clone());
+    let swipe_spec = AnimationSpec::new(Duration::from_millis(450), Curve::EaseInOut);
+    let swipe_controller = ctx.animation(&WidgetKey::new(DEMO_KEY, "swipe-ctl"), swipe_spec);
+    let _scrub_progress = ctx.observe(swipe_handle.progress_signal());
+    let scrub_progress = swipe_controller.progress();
+    let outgoing_snapshot = swipe_last_view
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let previewing = swipe_target.is_some()
+        && outgoing_snapshot.is_some()
+        && (swipe_handle.is_active()
+            || (swipe_controller.is_active() && scrub_progress > 0.0 && scrub_progress < 1.0));
+    let rendered_panel = if previewing {
+        transition_pair(
+            SwitchTransition::SlideBack,
+            swipe_spec,
+            scrub_progress,
+            outgoing_snapshot.expect("checked above"),
+            panel_for(swipe_target.clone().expect("checked above")),
+        )
+    } else {
+        *swipe_last_view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(nav_panel.clone());
         let state = ctx
             .peek_state::<AnimDemoState>(&key)
             .expect("demo state claimed above");
-        state.nav.switcher(
-            WidgetKey::new(DEMO_KEY, "switcher"),
-            AnimationSpec::new(Duration::from_millis(450), Curve::EaseInOut),
-            nav_panel,
+        state
+            .nav
+            .switcher(
+                WidgetKey::new(DEMO_KEY, "switcher"),
+                swipe_spec,
+                nav_panel,
+            )
+            .build(ctx)
+    };
+    let switcher = if nav_previous.is_some() || swipe_target.is_some() || previewing {
+        swipe_back_detector(
+            WidgetKey::new(DEMO_KEY, "swipe-det"),
+            swipe_controller.clone(),
+            ctx.viewport().available_width(),
+            swipe_handle.clone(),
+            rendered_panel,
         )
-    }
-    .build(ctx);
+        .build(ctx)
+    } else {
+        rendered_panel
+    };
 
     // Reveal demo driven by the app-owned controller
     // (migrated off the legacy Transition in M08.3).
@@ -665,7 +744,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             theme,
             "Transición de navegación",
             format!(
-                "Actual: {} · Historial: {nav_history} · Tipo derivado: {} (la pantalla entrante recibe eventos; la saliente es una foto hasta terminar)",
+                "Actual: {} · Historial: {nav_history} · Tipo derivado: {} (la pantalla entrante recibe eventos; la saliente es una foto hasta terminar; desliza a la derecha sobre Detail/Settings para volver atrás)",
                 screen_label(&nav_current),
                 match nav_transition {
                     SwitchTransition::Fade => "Fade",
