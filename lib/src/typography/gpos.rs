@@ -17,7 +17,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::gsub::{ClassCache, ClassPlan, ExecState, GlyphItem};
+use super::gsub::{
+    ChainedSub, ClassCache, ClassPlan, ContextSub, ExecState, GlyphItem, SeqAction,
+    parse_chained_subs, parse_context_subs,
+};
 use super::kerning::Reader;
 use super::opentype::{GdefTable, LayoutTable, LookupFlags, coverage_glyphs};
 
@@ -192,6 +195,8 @@ pub(crate) enum GposKind {
     MarkLig(Vec<MarkLigSub>),
     MarkMark(Vec<MarkMarkSub>),
     Cursive(Vec<CursiveSub>),
+    Context(Vec<ContextSub>),
+    Chained(Vec<ChainedSub>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -253,6 +258,70 @@ impl GposProgram {
                             .iter()
                             .map(|comps| comps.iter().map(vb).sum::<usize>() + vb(comps))
                             .sum::<usize>();
+                    }
+                }
+                GposKind::Context(subs) => {
+                    for sub in subs {
+                        let rules: Vec<&super::gsub::ContextRule> = match sub {
+                            ContextSub::GlyphRules {
+                                coverage,
+                                rule_sets,
+                            } => {
+                                total += vb(coverage);
+                                rule_sets.iter().flat_map(|s| s.iter()).collect()
+                            }
+                            ContextSub::ClassRules {
+                                coverage,
+                                class_def,
+                                rule_sets,
+                            } => {
+                                total += vb(coverage)
+                                    + match class_def.as_ref() {
+                                        ClassPlan::Format1 { classes, .. } => vb(classes),
+                                        ClassPlan::Format2 { ranges, .. } => vb(ranges),
+                                    };
+                                rule_sets.iter().flat_map(|s| s.iter()).collect()
+                            }
+                            ContextSub::CoverageRule(rule) => vec![rule],
+                        };
+                        for r in rules {
+                            total += vb(&r.input) + vb(&r.records);
+                        }
+                    }
+                }
+                GposKind::Chained(subs) => {
+                    for sub in subs {
+                        let rules: Vec<&super::gsub::ChainedRule> = match sub {
+                            ChainedSub::GlyphRules {
+                                coverage,
+                                rule_sets,
+                            } => {
+                                total += vb(coverage);
+                                rule_sets.iter().flat_map(|s| s.iter()).collect()
+                            }
+                            ChainedSub::ClassRules {
+                                coverage,
+                                backtrack_def,
+                                input_def,
+                                lookahead_def,
+                                rule_sets,
+                            } => {
+                                let cb = |c: &ClassPlan| match c {
+                                    ClassPlan::Format1 { classes, .. } => vb(classes),
+                                    ClassPlan::Format2 { ranges, .. } => vb(ranges),
+                                };
+                                total += vb(coverage)
+                                    + cb(backtrack_def)
+                                    + cb(input_def)
+                                    + cb(lookahead_def);
+                                rule_sets.iter().flat_map(|s| s.iter()).collect()
+                            }
+                            ChainedSub::CoverageRule(rule) => vec![rule],
+                        };
+                        for r in rules {
+                            total +=
+                                vb(&r.backtrack) + vb(&r.input) + vb(&r.lookahead) + vb(&r.records);
+                        }
                     }
                 }
                 GposKind::Cursive(subs) => {
@@ -642,6 +711,16 @@ fn plan_for_lookup(
             id,
             info.subtable_count,
         )?)?),
+        7 => GposKind::Context(parse_context_subs(&subs_of(
+            table,
+            id,
+            info.subtable_count,
+        )?)?),
+        8 => GposKind::Chained(parse_chained_subs(&subs_of(
+            table,
+            id,
+            info.subtable_count,
+        )?)?),
         3 => GposKind::Cursive(parse_cursive_subs(&subs_of(
             table,
             id,
@@ -670,6 +749,8 @@ fn plan_for_lookup(
                 5 => GposKind::MarkLig(parse_marklig_subs(&resolved)?),
                 6 => GposKind::MarkMark(parse_markmark_subs(&resolved)?),
                 3 => GposKind::Cursive(parse_cursive_subs(&resolved)?),
+                7 => GposKind::Context(parse_context_subs(&resolved)?),
+                8 => GposKind::Chained(parse_chained_subs(&resolved)?),
                 _ => return None,
             }
         }
@@ -879,10 +960,11 @@ pub(crate) fn apply_gpos_program(
                 hi,
                 i,
                 plan,
+                program,
+                state,
                 scale,
                 gdef,
                 &mut classes,
-                &state.ligature_parts,
             ) {
                 Some(ap) => i = ap.next,
                 None => i += 1,
@@ -950,6 +1032,47 @@ fn find_base(
     None
 }
 
+/// Apply nested GPOS records at snapshot positions.
+/// GPOS never inserts/removes glyphs, so indices stay
+/// valid; returns cursor after the input sequence.
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
+fn apply_records_gpos(
+    seg: &mut Vec<GlyphItem>,
+    lo: usize,
+    hi: usize,
+    positions: &[usize],
+    records: &[SeqAction],
+    program: &GposProgram,
+    state: &mut ExecState,
+    scale: f32,
+    gdef: Option<&GdefTable<'_>>,
+    classes: &mut ClassCache,
+) -> usize {
+    for rec in records {
+        if state.guard.spend(1).is_err() {
+            break;
+        }
+        let Some(nested) = program.plan(rec.lookup_id) else {
+            continue;
+        };
+        let nested = nested.clone();
+        let Some(&target) = positions.get(usize::from(rec.sequence_index)) else {
+            continue;
+        };
+        if target < lo || target >= hi {
+            continue;
+        }
+        if state.guard.enter(nested.id).is_err() {
+            continue;
+        }
+        let _ = apply_at_gpos(
+            seg, lo, hi, target, &nested, program, state, scale, gdef, classes,
+        );
+        state.guard.leave(nested.id);
+    }
+    positions.last().map(|&p| p + 1).unwrap_or(lo)
+}
+
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn apply_at_gpos(
     seg: &mut Vec<GlyphItem>,
@@ -957,10 +1080,11 @@ fn apply_at_gpos(
     hi: usize,
     pos: usize,
     plan: &GposLookupPlan,
+    program: &GposProgram,
+    state: &mut ExecState,
     scale: f32,
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
-    ligature_parts: &std::collections::HashMap<u32, std::sync::Arc<[(usize, usize)]>>,
 ) -> Option<AppliedG> {
     let _ = lo;
     match &plan.kind {
@@ -1059,6 +1183,180 @@ fn apply_at_gpos(
             }
             None
         }
+        GposKind::Context(subs) => {
+            let empty_plan = ClassPlan::Format2 { ranges: Vec::new() };
+            for sub in subs {
+                let gid = seg[pos].id.0;
+                let (rules, class_plan): (&[super::gsub::ContextRule], &ClassPlan) = match sub {
+                    ContextSub::GlyphRules {
+                        coverage,
+                        rule_sets,
+                    } => match coverage.binary_search(&gid) {
+                        Ok(idx) => match rule_sets.get(idx) {
+                            Some(r) => (r.as_slice(), &empty_plan),
+                            None => continue,
+                        },
+                        Err(_) => continue,
+                    },
+                    ContextSub::ClassRules {
+                        coverage,
+                        class_def,
+                        rule_sets,
+                    } => {
+                        if coverage.binary_search(&gid).is_err() {
+                            continue;
+                        }
+                        let cls = class_def.class_of(gid) as usize;
+                        match rule_sets.get(cls) {
+                            Some(r) => (r.as_slice(), class_def.as_ref()),
+                            None => continue,
+                        }
+                    }
+                    ContextSub::CoverageRule(rule) => (std::slice::from_ref(rule), &empty_plan),
+                };
+                for rule in rules {
+                    // state is not threaded into matchers here;
+                    // budget is charged per record + scan position.
+                    let Some(positions) = super::gsub::match_input(
+                        seg,
+                        pos,
+                        hi,
+                        &rule.input,
+                        plan.flags,
+                        plan.mark_filtering_set,
+                        gdef,
+                        classes,
+                        class_plan,
+                        state,
+                    ) else {
+                        continue;
+                    };
+                    let next = apply_records_gpos(
+                        seg,
+                        lo,
+                        hi,
+                        &positions,
+                        &rule.records,
+                        program,
+                        state,
+                        scale,
+                        gdef,
+                        classes,
+                    );
+                    return Some(AppliedG { next });
+                }
+            }
+            None
+        }
+        GposKind::Chained(subs) => {
+            let empty_plan = ClassPlan::Format2 { ranges: Vec::new() };
+            for sub in subs {
+                let gid = seg[pos].id.0;
+                let (rules, bt_plan, in_plan, la_plan): (
+                    &[super::gsub::ChainedRule],
+                    &ClassPlan,
+                    &ClassPlan,
+                    &ClassPlan,
+                ) = match sub {
+                    ChainedSub::GlyphRules {
+                        coverage,
+                        rule_sets,
+                    } => match coverage.binary_search(&gid) {
+                        Ok(idx) => match rule_sets.get(idx) {
+                            Some(r) => (r.as_slice(), &empty_plan, &empty_plan, &empty_plan),
+                            None => continue,
+                        },
+                        Err(_) => continue,
+                    },
+                    ChainedSub::ClassRules {
+                        coverage,
+                        backtrack_def,
+                        input_def,
+                        lookahead_def,
+                        rule_sets,
+                    } => {
+                        if coverage.binary_search(&gid).is_err() {
+                            continue;
+                        }
+                        let cls = input_def.class_of(gid) as usize;
+                        match rule_sets.get(cls) {
+                            Some(r) => (
+                                r.as_slice(),
+                                backtrack_def.as_ref(),
+                                input_def.as_ref(),
+                                lookahead_def.as_ref(),
+                            ),
+                            None => continue,
+                        }
+                    }
+                    ChainedSub::CoverageRule(rule) => (
+                        std::slice::from_ref(rule),
+                        &empty_plan,
+                        &empty_plan,
+                        &empty_plan,
+                    ),
+                };
+                for rule in rules {
+                    let Some(positions) = super::gsub::match_input(
+                        seg,
+                        pos,
+                        hi,
+                        &rule.input,
+                        plan.flags,
+                        plan.mark_filtering_set,
+                        gdef,
+                        classes,
+                        in_plan,
+                        state,
+                    ) else {
+                        continue;
+                    };
+                    if !super::gsub::match_backtrack(
+                        seg,
+                        pos,
+                        lo,
+                        &rule.backtrack,
+                        plan.flags,
+                        plan.mark_filtering_set,
+                        gdef,
+                        classes,
+                        bt_plan,
+                        state,
+                    ) {
+                        continue;
+                    }
+                    let input_end = *positions.last().expect("input matched");
+                    if !super::gsub::match_lookahead(
+                        seg,
+                        input_end,
+                        hi,
+                        &rule.lookahead,
+                        plan.flags,
+                        plan.mark_filtering_set,
+                        gdef,
+                        classes,
+                        la_plan,
+                        state,
+                    ) {
+                        continue;
+                    }
+                    let next = apply_records_gpos(
+                        seg,
+                        lo,
+                        hi,
+                        &positions,
+                        &rule.records,
+                        program,
+                        state,
+                        scale,
+                        gdef,
+                        classes,
+                    );
+                    return Some(AppliedG { next });
+                }
+            }
+            None
+        }
         GposKind::Cursive(_) => None, // scanned pairwise in apply_gpos_program
         GposKind::MarkBase(subs) => {
             let gid = seg[pos].id.0;
@@ -1121,7 +1419,7 @@ fn apply_at_gpos(
                 // before the mark's first byte; clamp to last.
                 let lig_uid = seg[base_idx].uid;
                 let part_count = seg[base_idx].components as usize;
-                let comp_idx = match ligature_parts.get(&lig_uid) {
+                let comp_idx = match state.ligature_parts.get(&lig_uid) {
                     Some(parts) if !parts.is_empty() => {
                         let byte_index = seg[pos].byte_index;
                         let mut c = parts.iter().take_while(|&&(_, e)| e <= byte_index).count();
@@ -1424,6 +1722,67 @@ mod tests {
         let table = LayoutTable::parse(&data).unwrap();
         let info = table.lookup(0).unwrap();
         assert!(plan_for_lookup(&table, 0, &info, false).is_none());
+    }
+    #[test]
+    fn contextual_gpos_nested_single_adjusts() {
+        use super::super::gsub::tests::context_fmt3;
+        // Context [10,11] -> nested SinglePos (11: xAdvance -20).
+        let data = build_gsub(&[
+            (7, 0, context_fmt3(&[vec![10], vec![11]], &[(1, 1)])),
+            (1, 0, single_shared(&[11], 0x0004, &[-20])),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(11, 1), item(11, 2)];
+        for it in &mut seg {
+            it.advance = 100.0;
+        }
+        exec(&mut seg, &program, 1.0);
+        // seg[1]: nested application (-20) + top-level scan of
+        // lookup1 in LookupList order (-20) = 60. seg[2]: no
+        // context match (needs leading 10), top-level only = 80.
+        assert_eq!(seg[1].advance, 60.0);
+        assert_eq!(seg[2].advance, 80.0);
+    }
+
+    #[test]
+    fn chained_gpos_requires_context() {
+        use super::super::gsub::tests::chained_fmt1;
+        let data = build_gsub(&[
+            (8, 0, chained_fmt1(10, &[9], &[], &[11], &[(0, 1)])),
+            (1, 0, single_shared(&[10], 0x0001, &[3])),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![
+            item(9, 0),
+            item(10, 1),
+            item(11, 2),
+            item(10, 3),
+            item(11, 4),
+        ];
+        exec(&mut seg, &program, 1.0);
+        // seg[1]: nested (+3) + top-level SinglePos scan (+3).
+        assert_eq!(seg[1].x_offset, 6.0);
+        assert_eq!(seg[3].x_offset, 3.0, "trailing SinglePos scan also applies");
+    }
+
+    #[test]
+    fn extension_contextual_dispatches() {
+        use super::super::gsub::tests::context_fmt3;
+        let inner = context_fmt3(&[vec![10]], &[(0, 1)]);
+        let mut ext: Vec<u8> = Vec::new();
+        ext.extend(1u16.to_be_bytes());
+        ext.extend(7u16.to_be_bytes());
+        ext.extend(8u32.to_be_bytes());
+        ext.extend(inner);
+        let data = build_gsub(&[(9, 0, ext), (1, 0, single_shared(&[10], 0x0004, &[25]))]);
+        let program = program_for(&data);
+        assert!(matches!(program.plans[0].kind, GposKind::Context(_)));
+        let mut seg = vec![item(10, 0)];
+        seg[0].advance = 100.0;
+        exec(&mut seg, &program, 1.0);
+        // Nested single applied once via context, then the
+        // top-level SinglePos lookup applies again in order.
+        assert_eq!(seg[0].advance, 150.0);
     }
 }
 

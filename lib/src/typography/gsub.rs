@@ -686,13 +686,13 @@ fn parse_kind(
             let subs: Vec<Reader<'_>> = (0..subtable_count)
                 .map(|x| table.subtable(id, x))
                 .collect::<Option<Vec<_>>>()?;
-            parse_context_subs(&subs)
+            Some(PlanKind::Context(parse_context_subs(&subs)?))
         }
         6 => {
             let subs: Vec<Reader<'_>> = (0..subtable_count)
                 .map(|x| table.subtable(id, x))
                 .collect::<Option<Vec<_>>>()?;
-            parse_chained_subs(&subs)
+            Some(PlanKind::Chained(parse_chained_subs(&subs)?))
         }
         7 => {
             // Extension: inner type must be uniform; dispatch
@@ -873,8 +873,8 @@ fn parse_extension_kind(
             }
             Some(PlanKind::Ligature(out))
         }
-        5 => parse_context_subs(&subs),
-        6 => parse_chained_subs(&subs),
+        5 => Some(PlanKind::Context(parse_context_subs(&subs)?)),
+        6 => Some(PlanKind::Chained(parse_chained_subs(&subs)?)),
         8 => parse_reverse_subs(&subs),
         _ => None,
     }
@@ -891,7 +891,7 @@ fn parse_records(reader: &Reader<'_>, at: usize, count: usize) -> Option<Vec<Seq
     Some(records)
 }
 
-fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
+pub(crate) fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<Vec<ContextSub>> {
     let mut subs = Vec::new();
     for sub in subs_in {
         subs.push(match sub.u16(0)? {
@@ -1015,7 +1015,7 @@ fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
             _ => return None,
         });
     }
-    Some(PlanKind::Context(subs))
+    Some(subs)
 }
 
 fn parse_chained_rule(
@@ -1081,7 +1081,7 @@ fn parse_chained_rule(
     })
 }
 
-fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
+pub(crate) fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<Vec<ChainedSub>> {
     let mut subs = Vec::new();
     for sub in subs_in {
         subs.push(match sub.u16(0)? {
@@ -1209,7 +1209,7 @@ fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
             _ => return None,
         });
     }
-    Some(PlanKind::Chained(subs))
+    Some(subs)
 }
 
 fn coverage_vec_at(sub: &Reader<'_>, at: usize) -> Option<Vec<u16>> {
@@ -1219,7 +1219,7 @@ fn coverage_vec_at(sub: &Reader<'_>, at: usize) -> Option<Vec<u16>> {
     Some(glyphs.iter().map(|g| g.0).collect())
 }
 
-fn parse_reverse_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
+pub(crate) fn parse_reverse_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
     let mut subs = Vec::new();
     for sub in subs_in {
         if sub.u16(0)? != 1 {
@@ -1491,12 +1491,13 @@ fn exec_scan(
 /// (current glyph is never flag-filtered). Returns the
 /// concrete indices for every matcher position.
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
-fn match_input(
+pub(crate) fn match_input(
     seg: &[GlyphItem],
     start: usize,
     hi: usize,
     matchers: &[PosMatcher],
-    plan: &LookupPlan,
+    flags: LookupFlags,
+    mark_filtering_set: Option<u16>,
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
     class_plan: &ClassPlan,
@@ -1516,8 +1517,8 @@ fn match_input(
             seg,
             cursor + 1,
             hi,
-            plan.flags,
-            plan.mark_filtering_set,
+            flags,
+            mark_filtering_set,
             gdef,
             classes,
         )?;
@@ -1533,12 +1534,13 @@ fn match_input(
 /// Match a backtrack sequence (stored closest-first) ending
 /// immediately before `start`.
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
-fn match_backtrack(
+pub(crate) fn match_backtrack(
     seg: &[GlyphItem],
     start: usize,
     lo: usize,
     matchers: &[PosMatcher],
-    plan: &LookupPlan,
+    flags: LookupFlags,
+    mark_filtering_set: Option<u16>,
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
     class_plan: &ClassPlan,
@@ -1554,13 +1556,7 @@ fn match_backtrack(
         let mut i = cursor;
         while i > lo {
             i -= 1;
-            if !is_ignored(
-                seg[i].id.0,
-                plan.flags,
-                plan.mark_filtering_set,
-                gdef,
-                classes,
-            ) {
+            if !is_ignored(seg[i].id.0, flags, mark_filtering_set, gdef, classes) {
                 found = Some(i);
                 break;
             }
@@ -1575,12 +1571,13 @@ fn match_backtrack(
 
 /// Match a lookahead sequence starting after `from` (exclusive).
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
-fn match_lookahead(
+pub(crate) fn match_lookahead(
     seg: &[GlyphItem],
     from: usize,
     hi: usize,
     matchers: &[PosMatcher],
-    plan: &LookupPlan,
+    flags: LookupFlags,
+    mark_filtering_set: Option<u16>,
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
     class_plan: &ClassPlan,
@@ -1595,8 +1592,8 @@ fn match_lookahead(
             seg,
             cursor + 1,
             hi,
-            plan.flags,
-            plan.mark_filtering_set,
+            flags,
+            mark_filtering_set,
             gdef,
             classes,
         ) {
@@ -1859,7 +1856,8 @@ fn apply_at(
                         pos,
                         hi,
                         &rule.input,
-                        plan,
+                        plan.flags,
+                        plan.mark_filtering_set,
                         gdef,
                         classes,
                         class_plan,
@@ -1939,7 +1937,8 @@ fn apply_at(
                         pos,
                         hi,
                         &rule.input,
-                        plan,
+                        plan.flags,
+                        plan.mark_filtering_set,
                         gdef,
                         classes,
                         in_plan,
@@ -1952,7 +1951,8 @@ fn apply_at(
                         pos,
                         lo,
                         &rule.backtrack,
-                        plan,
+                        plan.flags,
+                        plan.mark_filtering_set,
                         gdef,
                         classes,
                         bt_plan,
@@ -1966,7 +1966,8 @@ fn apply_at(
                         input_end,
                         hi,
                         &rule.lookahead,
-                        plan,
+                        plan.flags,
+                        plan.mark_filtering_set,
                         gdef,
                         classes,
                         la_plan,
@@ -2296,7 +2297,7 @@ pub(crate) mod tests {
         let info = table.lookup(0).unwrap();
         assert!(plan_for_lookup(&table, 0, &info, u16::MAX).is_none());
     }
-    fn context_fmt3(coverages: &[Vec<u16>], records: &[(u16, u16)]) -> Vec<u8> {
+    pub(crate) fn context_fmt3(coverages: &[Vec<u16>], records: &[(u16, u16)]) -> Vec<u8> {
         // format3, glyphCount, lookupCount, coverageOffsets..., records
         let header_len = 6 + coverages.len() * 2;
         let mut v: Vec<u8> = [3u16, coverages.len() as u16, records.len() as u16]
@@ -2319,7 +2320,7 @@ pub(crate) mod tests {
         v
     }
 
-    fn chained_fmt1(
+    pub(crate) fn chained_fmt1(
         first_glyph: u16,
         backtrack: &[u16],
         input_rest: &[u16],
