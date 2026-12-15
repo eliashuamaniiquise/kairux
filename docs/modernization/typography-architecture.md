@@ -572,3 +572,80 @@ Requirements before advanced OpenType processing:
 - **Feature scheduling**: `locl`, `rlig`, `ccmp` etc.
   only where script runs justify them; Latin `liga`
   behavior must not regress (golden/checksum gates).
+
+## KTE.3A implemented — OpenType Layout foundation
+
+Specification authority: Microsoft OpenType Specification
+1.9.1 (Common Table Formats, GSUB, GPOS, GDEF chapters).
+No complete-conformance claim is made.
+
+- **New module `typography/opentype.rs`** (borrowed access
+  over the existing checked `Reader`; no lookup-table
+  copies): `LayoutTable` (GSUB/GPOS v1.x headers),
+  ScriptList/Script/LangSys selection (exact tag → DFLT;
+  language exact → default; LangSys layout incl.
+  lookupOrderOffset), FeatureList parsing and both
+  selection modes (script-aware and legacy union),
+  LookupList/Lookup headers with validated subtable
+  counts and mark-filtering-set presence, extension
+  subtable resolution, binary-search Coverage index,
+  ClassDef formats 1/2, GDEF 1.0/1.2/1.3 (glyph class,
+  mark attach class, mark glyph sets), `LookupFlags`
+  (incl. mark attachment type; RIGHT_TO_LEFT is *not*
+  bidi), and `script_tag_for` (sc-code derivation with
+  documented overrides: Han→hani, Yiii→yi, Nkoo→nko,
+  Zyyy→DFLT, Zinh/Zzzz→none).
+- **KTE.1 generator** now also emits `SCRIPT_CODES`
+  (PropertyValueAliases `sc` aligned with names);
+  regeneration byte-identical otherwise.
+- **Migration**: `shaping.rs` (liga) and `kerning.rs`
+  (GPOS kern) now parse through `LayoutTable`;
+  `coverage_glyphs` moved into `opentype` (wrapper kept).
+  Selection remains the legacy all-features union until
+  KTE.3B threads run script context — behavior verified
+  unchanged (full typography suites green; allocation
+  count/bytes for mixed layout identical before/after:
+  3500 allocs / 827600 B per 100 layouts).
+- **Pre-shaping vs final runs**: transient shaping
+  ranges are the existing `GlyphItem` paragraph sweeps
+  (same storage, font+script segmented); final
+  `GlyphRun`s are derived at line finish. KTE.3B will
+  execute lookups over transient ranges referencing the
+  same items — no second glyph stream.
+- **Budgets** (§15 contracts, parser-bounded now):
+  counts are u16 + table-length checked before any
+  allocation; coverage expansion capped (65536);
+  `ExecutionBudget` (4M ops, depth 8, 1M output glyphs)
+  + `LookupGuard` (cycle/depth/ops) established and
+  unit-tested for KTE.3B/3C consumption.
+- **Performance** (release, 3 samples, median;
+  candidate vs pre-KTE.3A tree): ASCII short
+  7.81=7.81ms, ASCII long 35.93=35.93ms, ligature-heavy
+  22.08 vs 21.87ms, mixed-fonts 13.48 vs 13.18ms,
+  font-parse 1.93 vs 1.99ms (2000/200/2000/2000/500
+  iterations). Outputs bit-identical (accumulators equal).
+  This supersedes single-sample KTE.2 numbers: the
+  mixed-font delta is within sample spread.
+- **Gallery**: OpenType Diagnostics section (Roboto
+  GSUB scripts latn/DFLT/cyrl/grek, LangSys sizes,
+  feature/lookup counts, GDEF class of 'A', executed vs
+  parsed-only lookup types).
+
+## KTE.3B plan (GSUB execution, next increment)
+
+Stage by lookup type with cluster propagation defined
+*before* contextual types: Type 1 (Single) and Type 3
+(Alternate) first (1:1 glyph replacement, cluster spans
+unchanged), Type 2 (Multiple) next (one-to-many:
+cluster byte_end shared by produced glyphs), Type 4
+(Ligature) generalized from today's subset with
+script-aware selection via `selected_feature_lookups`,
+Type 7 (Extension) as a transparent wrapper, then
+Type 5 (Contextual) and Type 6 (Chained) only with
+`LookupGuard` budgets enforced, Type 8 (Reverse chained)
+last. Prerequisites: Arabic shaping needs contextual +
+ligature + mark positioning (GPOS KTE.3C) and joining
+(KTE.5); Indic needs reordering (KTE.6) beyond lookups.
+GPOS execution (KTE.3C) staging: Type 2 pair (exists),
+Type 1 single, Type 8 chained pair, Type 7 contextual,
+then mark attachment using GDEF classes from KTE.3A.

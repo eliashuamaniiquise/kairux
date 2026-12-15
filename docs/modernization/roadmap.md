@@ -1799,6 +1799,14 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KTE.3A (completed): OpenType Layout foundation —
+borrowed ScriptList/LangSys/FeatureList/LookupList
+parsing with documented selection policy, binary
+Coverage/ClassDef, GDEF 1.0-1.3, lookup flags, execution
+budget/guard contracts; liga/kern migrated onto shared
+parsers with identical output and allocation counts.
+KTE.3B GSUB staging recorded; not implemented.
+
 KTE.2 (completed): script itemization (grapheme-aligned,
 Common/Inherited/Unknown resolution with Script_Extensions
 tie-breaks, ASCII fast path) and crate-internal GlyphRun
