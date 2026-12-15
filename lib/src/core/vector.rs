@@ -475,6 +475,28 @@ impl Transform2D {
         if !self.is_finite() {
             return None;
         }
+        // Fast path (ordinary ranges): the historical f32
+        // computation, taken only when every intermediate is
+        // normal-finite — bit-identical to pre-KMF.1 results
+        // there. Extremes fall through to the f64 path below.
+        let det32 = self.determinant();
+        if det32.is_finite() && det32.abs() >= f32::MIN_POSITIVE {
+            let inv = 1.0 / det32;
+            if inv.is_finite() {
+                let (a, b, c, d) = (self.d * inv, -self.b * inv, -self.c * inv, self.a * inv);
+                let e = -(a * self.e + c * self.f);
+                let f = -(b * self.e + d * self.f);
+                if a.is_finite()
+                    && b.is_finite()
+                    && c.is_finite()
+                    && d.is_finite()
+                    && e.is_finite()
+                    && f.is_finite()
+                {
+                    return Some(Transform2D { a, b, c, d, e, f });
+                }
+            }
+        }
         let (a, b, c, d, e, f) = (
             f64::from(self.a),
             f64::from(self.b),
