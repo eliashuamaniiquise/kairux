@@ -14,7 +14,9 @@
 //!
 //! Fast paths preserve the existing optimized primitives:
 //! axis-aligned filled rects/rounded rects under the identity
-//! transform with a solid or vertical-gradient brush record
+//! transform — or under a pure translation landing on integral
+//! logical coordinates (R06.2, baked into the emitted rect) —
+//! with a solid or vertical-gradient brush record
 //! `FillRoundedRect` (the painter's optimized path), never the
 //! general vector rasterizer. Anything else (rotated/scaled
 //! geometry, strokes, circles, arbitrary paths) records a
@@ -179,17 +181,38 @@ impl<'list> Canvas<'list> {
         // The optimized fill only understands axis clips: under a
         // rotated clip everything must go through DrawPath, whose
         // mask composite tests the exact rotated region.
-        if !self.transform.is_identity()
-            || paint.style != PaintStyle::Fill
+        if paint.style != PaintStyle::Fill
             || paint.blend_mode != BlendMode::SourceOver
             || self.rotated_depth() > 0
         {
             return false;
         }
+        // R06.2: a pure accumulated translation may enter the fast
+        // path by baking it into the emitted rect. The command
+        // then describes exactly the device-space rect the
+        // identity path would emit at the translated position,
+        // so spans and antialiasing are identical by
+        // construction. Scale, rotation, skew, and translations
+        // landing on fractional logical coordinates keep the
+        // general path (no permissive rounding).
+        let (tx, ty) = if self.transform.is_identity() {
+            (0.0, 0.0)
+        } else if self.transform.a == 1.0
+            && self.transform.d == 1.0
+            && self.transform.b == 0.0
+            && self.transform.c == 0.0
+            && self.transform.e.is_finite()
+            && self.transform.f.is_finite()
+        {
+            (self.transform.e, self.transform.f)
+        } else {
+            return false;
+        };
         let Some((top, bottom)) = Self::vertical_gradient(paint, rect) else {
             return false;
         };
-        let Some(mut rounded) = Self::integral_rect(rect) else {
+        let device_rect = Rect::new(rect.x + tx, rect.y + ty, rect.width, rect.height);
+        let Some(mut rounded) = Self::integral_rect(device_rect) else {
             return false;
         };
         if radius.fract() != 0.0 || !radius.is_finite() {

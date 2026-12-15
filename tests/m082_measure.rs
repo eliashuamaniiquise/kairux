@@ -11,10 +11,11 @@ use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::widgets::{
-    AnimationSpec, BuildContext, Button, Column, Curve, Navigator, OverlayKind, OverlayView,
-    SizedBox, SwitchTransition, Text, Transform, Tween, Widget, WidgetKey, overlay_host_animated,
+    AnimationSpec, BuildContext, Button, Column, Curve, Custom, Navigator, OverlayKind,
+    OverlayView, SizedBox, SwitchTransition, Text, Transform, Tween, Widget, WidgetKey,
+    overlay_host_animated,
 };
-use kairux::{ButtonId, Color, View};
+use kairux::{ButtonId, Color, CustomPaint, Frame, Paint, PaintSink, Rect, View};
 
 const RED: Color = Color(220, 40, 40);
 const GREEN: Color = Color(40, 190, 60);
@@ -849,6 +850,80 @@ fn measure_runtime_snapshot() {
             after.gc_reclaimed_total,
             rss_before,
             rss_kb_measure(),
+        );
+    }
+}
+
+// --- Integer-translation fast path (R06.2) -----------------------------------
+
+struct TranslationScene {
+    offset: f32,
+    bake: bool,
+}
+
+impl CustomPaint for TranslationScene {
+    fn measure(&self) -> (usize, usize) {
+        (480, 800)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        if !self.bake {
+            canvas.translate(kairux::Vector::new(0.0, -self.offset));
+        }
+        for i in 0..12 {
+            let y = 16.0 + i as f32 * 104.0 - if self.bake { self.offset } else { 0.0 };
+            canvas.draw_rounded_rect(
+                Rect::new(16.0, y, 448.0, 92.0),
+                16.0,
+                &Paint::solid(Color(252, 252, 252)),
+            );
+            canvas.draw_rounded_rect(
+                Rect::new(32.0, y + 64.0, 380.0, 8.0),
+                4.0,
+                &Paint::solid(Color(210, 220, 240)),
+            );
+            canvas.draw_rounded_rect(
+                Rect::new(32.0, y + 64.0, 160.0, 8.0),
+                4.0,
+                &Paint::solid(Color(30, 100, 220)),
+            );
+        }
+    }
+}
+
+fn median_p95(mut samples: Vec<Duration>) -> (Duration, Duration) {
+    samples.sort();
+    let n = samples.len();
+    (samples[n / 2], samples[(n * 95 / 100).min(n - 1)])
+}
+
+#[test]
+#[ignore = "measurement harness: run --release --ignored --nocapture"]
+fn measure_translation_fastpath() {
+    let offsets: Vec<f32> = (0..30).map(|i| i as f32 * 37.0).collect();
+    for (name, bake) in [("translated-canvas", false), ("baked-identity", true)] {
+        let views: Vec<View> = offsets
+            .iter()
+            .map(|&o| {
+                Custom::from_paint(TranslationScene { offset: o, bake }).build()
+            })
+            .collect();
+        let mut frame = Frame::new(480, 800, Color(244, 244, 248)).unwrap();
+        for v in &views[..5] {
+            frame.render(v).unwrap();
+        }
+        let (mut walls, mut rasters) = (Vec::new(), Vec::new());
+        for v in &views {
+            let started = Instant::now();
+            frame.render(v).unwrap();
+            walls.push(started.elapsed());
+            rasters.push(frame.frame_stats().raster_duration);
+        }
+        let (w_med, w_p95) = median_p95(walls);
+        let (r_med, r_p95) = median_p95(rasters);
+        eprintln!(
+            "MEASURE translation-fastpath {name}: wall_med={w_med:?} wall_p95={w_p95:?} raster_med={r_med:?} raster_p95={r_p95:?} commands={} reused={}",
+            frame.frame_stats().draw_commands,
+            frame.frame_stats().commands_reused,
         );
     }
 }
