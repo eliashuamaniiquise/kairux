@@ -49,6 +49,15 @@ jobs:
           grep -E '^test .* FAILED$' test-default.log | sed 's/^/::error title=Failing framework test::/' || true
           grep -E 'FAILED|panicked|^error|could not compile' test-default.log | head -30 | sed 's/^/::error title=Test failure detail::/' || true
           exit $status
+      # Dedicated serialized gate (§5): the live X11 clipboard
+      # round-trip runs against its own Xvfb display, outside the
+      # parallel workspace suites above.
+      - name: Live X11 clipboard (dedicated gate)
+        run: |
+          sudo apt-get install -y xvfb
+          Xvfb :99 -screen 0 1024x768x24 &
+          export DISPLAY=:99 KAIRUX_LIVE_X11=1
+          cargo test --lib live_clipboard_round_trip -- --nocapture
       - name: Test (Vulkan feature)
         run: |
           set +e

@@ -444,9 +444,16 @@ mod tests {
 
     #[test]
     fn live_clipboard_round_trip() {
-        // Env-gated live check: exercised only where a real X
-        // server is reachable (developer machines). Pure
-        // protocol logic is covered above on every run.
+        // Dedicated serialized gate (distribution §5): the live
+        // check talks to a shared X server, so it runs only when
+        // explicitly requested (KAIRUX_LIVE_X11=1) against a
+        // display without parallel test traffic. CI runs it as a
+        // separate Xvfb step. Pure protocol logic is covered
+        // above on every run.
+        if std::env::var_os("KAIRUX_LIVE_X11").is_none() {
+            eprintln!("SKIP live_clipboard_round_trip: set KAIRUX_LIVE_X11=1 (dedicated gate)");
+            return;
+        }
         if std::env::var_os("DISPLAY").is_none() {
             eprintln!("SKIP live_clipboard_round_trip: no DISPLAY");
             return;
