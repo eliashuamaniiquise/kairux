@@ -78,6 +78,16 @@ visual tree:
 
 ## 3. Performance Profiler contract
 
+M09.1 delivered the accuracy fixes: per-frame GPU
+timestamp reset (unavailable reads report `None`, never
+stale values), reuse/strict-GPU stats propagation from
+the previous frame with execution fields reset, the
+missing `DiagnosticsInfo` fields (prep/record/fence/
+readback durations, GPU errors, animation registry and
+scheduler activity), and `gpu_execution_ms` as the single
+canonical GPU metric (`gpu_time_ms` is its projection).
+
+
 Existing counters are the profiler; M09 fixes accuracy
 and presentation, not new instrumentation engines:
 

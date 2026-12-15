@@ -1698,7 +1698,7 @@ solely so the published examples that store it by value
 changes to their repository; removal is conditioned on their
 migration under separate authorization.
 
-**DIAG-01 — Diagnostics propagation gaps (P3, confirmed, M09.1).**
+**DIAG-01 — Diagnostics propagation gaps (P3, resolved in M09.1).**
 `gpu_time_ns` is never reset when a timestamp read is
 unavailable, so stale device time can be reported;
 the FrameStats reuse/error paths zero lifetime GPU
@@ -1706,13 +1706,13 @@ fields instead of propagating backend values; prep/
 record/fence/readback durations, GPU errors and the
 animation registry are missing from `DiagnosticsInfo`.
 
-**DIAG-02 — Export redaction gap (P3, confirmed, M09.1).**
+**DIAG-02 — Export redaction gap (P3, resolved in M09.1).**
 Profile JSON claims no device identifiers yet emits the
 GPU device name in plaintext; there is no redaction
 helper or password/obscure concept anywhere, and
 semantics/overflow labels carry plaintext text.
 
-**DIAG-03 — Registry overclaim (P4, confirmed, M09.1).**
+**DIAG-03 — Registry overclaim (P4, resolved in M09.1).**
 Gallery registry lists a `FrameMetrics` type that does
 not exist (percentiles live on `DiagnosticsInfo`);
 profiling export exists on `Runtime` only.

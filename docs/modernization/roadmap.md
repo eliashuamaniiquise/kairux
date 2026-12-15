@@ -1634,6 +1634,17 @@ sequenced as M09.1 (accuracy fixes) -> M09.2 (inspector)
 -> M09.3 (profiler consolidation) -> M09.4 (runtime/memory
 inspector) -> M09.5 (testing ergonomics + acceptance).
 
+M09.1 (completed, Linux-validated): diagnostic precision
+fixes — GPU timestamp reset per frame (unavailable is
+`None`, never stale), FrameStats reuse/strict propagation
+of lifetime counters and gauges with execution fields
+reset, new `DiagnosticsInfo` fields (GPU prep/record/
+fence/readback, errors, animation registry, scheduler
+activity), canonical `gpu_execution_ms`, export device
+redaction, Gallery registry wording correction, and
+`rust-version = "1.88"` in both manifests. No new tools
+surfaces; inspector work remains M09.2.
+
 Goal: trustworthy diagnostics and test infrastructure.
 Findings: LAY-04/05/07/13 (inspector vs constraints, zero-height scroll
 report, reveal probe), RT-16 (live-patch pruning), API-32 (`live_layout`
