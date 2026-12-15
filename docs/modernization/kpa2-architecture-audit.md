@@ -419,3 +419,66 @@ for transformed fills/strokes in II.4B/II.5, reflected in
 one regenerated bench checksum). Version stays `0.0.2`
 until the owner chooses a release strategy; no tags are
 created by this plan.
+
+## Distribution consolidation acceptance (final)
+
+Validated code revision: HEAD at consolidation time (see git
+log; all gates below run on that tree). Baseline for the
+repeat comparison: `bf9524e`. Dashboard source identical
+(isolated copies, path deps redirected), release profile,
+480x800 density 1, 10k workload.
+
+### Five interleaved runs per revision (A/B/A/B...)
+
+Medians [min,max] across the 5 protocol runs:
+
+| Metric | bf9524e | candidate | delta |
+|---|---|---|---|
+| construction | 26.33 [25.43,28.04] | 26.43 [25.58,26.98] ms | +0.4% |
+| warm | 1.90 [1.62,1.98] | 1.83 [1.79,2.15] ms | -3.6% |
+| scroll p50 | 8.86 [8.70,9.17] | 9.03 [8.50,9.84] ms | +1.9% |
+| scroll p95 | 9.73 [9.49,12.29] | 9.79 [9.67,12.76] ms | +0.7% |
+| localized | 8.59 [8.28,9.23] | 8.50 [8.35,9.21] ms | -1.0% |
+| search | 6.79 [6.34,7.11] | 6.76 [6.34,7.02] ms | -0.5% |
+| sorting | 16.78 [16.58,17.53] | 16.99 [16.56,17.65] ms | +1.3% |
+| idle | 1.42 [1.41,1.58] | 1.50 [1.39,1.56] ms | +5.7% |
+| RSS | 30.57 MB | 30.70 MB | +0.4% |
+
+Ranges overlap broadly on every metric; medians move both
+directions. No reproducible integrated regression or
+improvement is claimed. An earlier corroborating batch of
+5 interleaved runs gave the same picture (localized-update
+candidate runs there were higher but inside the same
+overlapping spread family; the protocol batch above is the
+recorded distribution evidence).
+
+### Native presentation evidence (Linux/X11, RADV)
+
+Gallery launched natively (widget-gallery, `--features
+kairux/vulkan`). Overview lab reports backend "Vulkan (AMD
+Radeon 610M (RADV RAPHAEL_MENDOCINO))". Presentation mode
+was distinguished from the renderer label by counting
+host mirror blits with an LD_PRELOAD XPutImage counter: 1
+call at startup (first frame), **0 additional calls during a
+forced resize repaint**, while the X-server window pixmap
+(captured via XGetImage, 700x800, fully non-black) updated.
+Steady-state presentation is therefore the Vulkan swapchain
+(`presents_natively`), not the CPU mirror. The same binary
+without the vulkan feature reports "software propio (CPU)"
+and presents via mirror — both modes verified natively.
+
+### Gates on the validated candidate
+
+- Rust 1.88 workspace: 49 suites, 1,036 passed / 0 failed
+  (live X11 clipboard executes only in its dedicated
+  serialized gate; see below).
+- Pinned toolchain 1.100.1: clippy `-D warnings` clean
+  (default + vulkan), rustdoc `-D warnings` clean, rustfmt
+  check clean.
+- Bench checksum gate: PASS (23 CPU entries).
+- Strict GPU (`KAIRUX_STRICT_GPU=1`): gpu 20/20, transforms
+  19/19, incremental 9/9 executed on RADV.
+- Live X11 clipboard: dedicated gate runs it isolated
+  (`KAIRUX_LIVE_X11=1`, own Xvfb display in CI); passes
+  locally against the developer display. It no longer runs
+  inside the parallel workspace suites.
