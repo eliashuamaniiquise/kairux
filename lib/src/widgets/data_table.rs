@@ -320,9 +320,11 @@ impl DataTable {
                                     }
                                 },
                             );
-                            let mut state = ControlState::default();
-                            state.enabled = enabled;
-                            state.selected = shown_selected == Some(index);
+                            let state = ControlState {
+                                enabled,
+                                selected: shown_selected == Some(index),
+                                ..ControlState::default()
+                            };
                             Button::new("")
                                 .id(row_id)
                                 .child(row_view)
