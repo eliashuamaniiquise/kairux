@@ -690,6 +690,26 @@ mod tests {
     /// stroke expansion, and structural commands must never
     /// report bounds (they are never skipped).
     #[test]
+    #[test]
+    fn command_bounds_preserve_path_origin() {
+        // MAT-14 residual (KMF.2): a path starting at the
+        // origin must produce damage bounds covering (0,0);
+        // the pre-fix Path::bounds dropped the origin corner.
+        let mut path = crate::core::Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(5.0, 5.0));
+        let cmd = DrawCommand::DrawPath {
+            path,
+            transform: Transform2D::IDENTITY,
+            paint: Paint::default(),
+        };
+        let bounds = command_device_bounds(&cmd).expect("path bounds");
+        assert!(
+            bounds.0 <= 0 && bounds.1 <= 0 && bounds.2 >= 5 && bounds.3 >= 5,
+            "origin corner must be covered: {bounds:?}"
+        );
+    }
+
     fn command_bounds_cover_rotation_stroke_and_structure() {
         let rotated = Transform2D::from_rotation(0.7);
         let path_cmd = DrawCommand::DrawPath {

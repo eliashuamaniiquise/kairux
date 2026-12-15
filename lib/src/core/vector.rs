@@ -640,11 +640,32 @@ impl Path {
         })
     }
 
-    /// Conservative bounds (control hull). `Rect::EMPTY` when empty.
+    /// Conservative bounds (control hull). `Rect::EMPTY` when
+    /// empty or when every point is non-finite.
+    ///
+    /// Accumulation is manual min/max over an `Option`
+    /// (KMF.2/MAT-03): routing through `Rect::union` lost
+    /// the origin whenever the first included point was
+    /// `(0,0)`, because a degenerate rect there equals
+    /// `Rect::EMPTY` (the union identity). Non-finite
+    /// points are skipped (previously they poisoned or
+    /// were silently ignored via `f32::min/max` NaN rules;
+    /// skipping is the documented conservative choice).
     pub fn bounds(&self) -> Rect {
-        let mut bounds = Rect::EMPTY;
+        let mut acc: Option<(f32, f32, f32, f32)> = None;
         let mut include = |point: Point| {
-            bounds = bounds.union(Rect::from_corners(point, point));
+            if !point.is_finite() {
+                return;
+            }
+            match &mut acc {
+                None => acc = Some((point.x, point.y, point.x, point.y)),
+                Some((x0, y0, x1, y1)) => {
+                    *x0 = x0.min(point.x);
+                    *y0 = y0.min(point.y);
+                    *x1 = x1.max(point.x);
+                    *y1 = y1.max(point.y);
+                }
+            }
         };
         for verb in &self.verbs {
             match verb {
@@ -665,7 +686,10 @@ impl Path {
                 PathVerb::Close => {}
             }
         }
-        bounds
+        match acc {
+            None => Rect::EMPTY,
+            Some((x0, y0, x1, y1)) => Rect::from_corners(Point::new(x0, y0), Point::new(x1, y1)),
+        }
     }
 
     pub fn move_to(&mut self, point: Point) {
@@ -1060,5 +1084,57 @@ mod tests {
         // Nearly singular but representable: det = 1e-12.
         let near = Transform2D::from_scale(1e-6, 1e-6);
         assert!(near.inverse().is_some());
+    }
+    #[test]
+    fn mat03_path_bounds_preserve_origin() {
+        // The reported fixture: origin must survive.
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(5.0, 5.0));
+        assert_eq!(path.bounds(), Rect::new(0.0, 0.0, 5.0, 5.0));
+        // Reverse order also preserves it.
+        let mut path = Path::new();
+        path.move_to(Point::new(5.0, 5.0));
+        path.line_to(Point::new(0.0, 0.0));
+        assert_eq!(path.bounds(), Rect::new(0.0, 0.0, 5.0, 5.0));
+        // Single origin point is a degenerate rect at origin
+        // (distinct from "no geometry" only by construction;
+        // bounds() returns it as a zero-area rect at origin).
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        assert_eq!(path.bounds(), Rect::new(0.0, 0.0, 0.0, 0.0));
+        // Single off-origin point.
+        let mut path = Path::new();
+        path.move_to(Point::new(3.0, 4.0));
+        assert_eq!(path.bounds(), Rect::new(3.0, 4.0, 0.0, 0.0));
+        // Empty path: EMPTY.
+        assert_eq!(Path::new().bounds(), Rect::EMPTY);
+        // Negative coordinates.
+        let mut path = Path::new();
+        path.move_to(Point::new(-2.0, 3.0));
+        path.line_to(Point::new(4.0, -1.0));
+        assert_eq!(path.bounds(), Rect::new(-2.0, -1.0, 6.0, 4.0));
+        // Horizontal segment at y=0.
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(7.0, 0.0));
+        assert_eq!(path.bounds(), Rect::new(0.0, 0.0, 7.0, 0.0));
+        // Quad control hull including origin control.
+        let mut path = Path::new();
+        path.move_to(Point::new(2.0, 2.0));
+        path.quad_to(Point::new(0.0, 0.0), Point::new(4.0, 4.0));
+        assert_eq!(path.bounds(), Rect::new(0.0, 0.0, 4.0, 4.0));
+        // Multiple contours.
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(1.0, 1.0));
+        path.move_to(Point::new(10.0, -5.0));
+        path.line_to(Point::new(12.0, 3.0));
+        assert_eq!(path.bounds(), Rect::new(0.0, -5.0, 12.0, 8.0));
+        // All-non-finite path yields EMPTY (documented).
+        let mut path = Path::new();
+        path.move_to(Point::new(f32::NAN, 0.0));
+        path.line_to(Point::new(f32::INFINITY, 1.0));
+        assert_eq!(path.bounds(), Rect::EMPTY);
     }
 }
