@@ -149,6 +149,21 @@ formatting helpers and common metric groups; the Lab
 overlay adds regional/animation/scheduler/GPU-phase rows
 and explicit unavailable states.
 
+Status (M09.4, implemented): `Runtime::runtime_snapshot()`
+converts on demand from live registries (StateStore
+entries/scopes/root claims, retained regions by local
+index, subscriptions, animation registry, scroll/gesture/
+focus counts, task hub counters, preserved-route count
+from the retention-suffix registry, GC reclaimed total)
+plus classified memory fields (glyph bytes exact-recorded,
+framebuffer and retained-command bytes labeled estimates,
+pool/target gauges as backend accounting). No combined
+total is computed across overlapping categories; process
+RSS stays harness-only. Builds may opt into a cached
+copy via `ctx.set_runtime_inspection_enabled` +
+`ctx.runtime_snapshot()` (converted at commit, like the
+widget inspector cache).
+
 ## 4. Runtime & Memory Inspector contract
 
 Read-only, logical accounting first, estimates labeled:

@@ -1670,6 +1670,18 @@ totals. Proposed layout sub-counters were evaluated and
 not committed (existing cache/damage counters attribute
 the cost). No new surfaces or schedulers.
 
+M09.4 (completed, Linux-validated): Runtime & Memory
+Inspector — on-demand `RuntimeSnapshot` (state entries by
+local scope id, root/retained claims, subscriptions,
+animation/scheduler state, scroll/gesture/focus counts,
+task hub counters, preserved-route count, GC reclamation
+counter) plus classified memory accounting (exact
+recorded vs labeled estimates, no misleading totals);
+Gallery Diagnostics gains a Runtime/Memory section.
+R04 findings: conversion is linear in entries
+(2.3us/25us/574us at 100/1k/10k in the harness), no new
+allocator or registry was justified.
+
 Goal: trustworthy diagnostics and test infrastructure.
 Findings: LAY-04/05/07/13 (inspector vs constraints, zero-height scroll
 report, reveal probe), RT-16 (live-patch pruning), API-32 (`live_layout`
