@@ -1439,6 +1439,47 @@ Android validation of the new overlays remains pending
 (owner unavailable for install confirmations during this
 increment; device still carries the M07.3.1 build).
 
+### M07.5 — Pilot application on the existing dashboard (completed, Linux-validated)
+
+The `dashboard` example in `kairux-ejemplos` evolved from the
+/activities monitor into a professional project-management
+pilot (Overview / Projects / Clients / Tasks / Settings):
+validated create/edit forms with a nested floating Select,
+search + status filter, application-owned sorting over
+`DataTable`, selection by stable row id across narrow card
+and wide table layouts, confirmation dialogs, toasts, a
+reference-blocked client delete, per-project tasks with
+synced checkboxes, theme/accent/density settings, atomic
+text persistence, and a deterministic 10,000-record
+workload (window-only materialization verified). Only
+demonstrated integration defects touched the framework:
+
+- Keyboard-opened Select panels anchor at the field's
+  painted rect (frame snapshot installed per build,
+  auto-refreshed, discarded if the viewport changed),
+  matching the pointer-open path.
+- `DataTable` flex column widths now resolve from a
+  LayoutBuilder width probe of the table's own slot
+  (the M03 LAY-16 pattern), falling back to the viewport
+  constraints on the first build, instead of always
+  resolving against the whole window width.
+- Per-build snapshots (scroll offsets, painted rects,
+  focus) are bundled into `BuildShared` (Clippy).
+
+Pilot composition constraints recorded for future work:
+under a `Scaffold` body, flex list allotments measure
+differently from final layout, so the pilot derives
+explicit list heights from the viewport (the Gallery
+pattern) and uses fixed table column widths; a
+`Dialog` with `scroll_id` measures its Expanded scroll
+content at zero inside the intrinsically sized panel,
+so the pilot sizes the panel to its content. Physical
+Android acceptance of the pilot (rotation with Dialog /
+Select / IME open) remains pending owner assistance; no
+APK was installed this increment, and M08 was not started.
+CLI template synchronization remains deferred
+distribution work under separate authorization.
+
 ## M08 — Animation & Navigation
 
 Goal: one transition vocabulary on the M04 runtime.
