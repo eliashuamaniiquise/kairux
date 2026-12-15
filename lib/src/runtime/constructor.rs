@@ -363,6 +363,7 @@ impl<A: Application> Runtime<A> {
             services,
             signal_subscriptions: outcome.signal_subscriptions,
             retained_regions,
+            pending_animation_regions: Vec::new(),
             retained_paths,
             dependency_owners,
             root_claimed,

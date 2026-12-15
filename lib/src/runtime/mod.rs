@@ -412,6 +412,11 @@ pub struct Runtime<A: Application> {
     /// Retained component boundaries and lifecycle metadata (M04.3,
     /// ADR-008). Not a second visual tree: paths index into `root`.
     retained_regions: std::collections::HashMap<WidgetKey, RetainedRegion>,
+    /// Retained regions whose claimed animations changed
+    /// on the last tick (M08.2): consumed by the regional
+    /// planner as explicit rebuild targets when no
+    /// reactive dirty set is pending.
+    pending_animation_regions: Vec<WidgetKey>,
     /// Child-index path of each retained boundary in the applied tree.
     retained_paths: std::collections::HashMap<WidgetKey, Vec<usize>>,
     /// Cell identity -> owners that observed it at last application.

@@ -196,7 +196,7 @@ impl CircularProgress {
             return self.paint_view(-90.0, value * 360.0);
         }
         let key = self.key.clone().expect("indeterminate has a key");
-        if ctx.diagnostics().reduced_motion {
+        if ctx.reduced_motion() {
             return self.paint_view(-90.0, 270.0);
         }
         let anim_key = WidgetKey::new(

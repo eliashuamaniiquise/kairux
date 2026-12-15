@@ -220,6 +220,10 @@ pub struct AnimationSpec {
     pub duration: Duration,
     pub curve: Curve,
     pub repeat: Repeat,
+    /// Functional timers (e.g. Toast expiry) are not
+    /// decorative motion: the reduced-motion claim gate
+    /// leaves them untouched (M08.2 unified contract).
+    pub is_functional: bool,
 }
 
 impl AnimationSpec {
@@ -228,6 +232,7 @@ impl AnimationSpec {
             duration,
             curve,
             repeat: Repeat::Once,
+            is_functional: false,
         }
     }
 
@@ -236,44 +241,41 @@ impl AnimationSpec {
             duration,
             curve,
             repeat,
+            is_functional: false,
         }
     }
 
-    /// From the theme's fast motion token. With reduced
-    /// motion enabled (Phase 07G) the duration collapses
-    /// to zero: the animation lands on its final state.
+    /// Marks this spec as a functional timer rather than
+    /// decorative motion: reduced motion never collapses
+    /// its duration (M08.2).
+    pub fn functional(mut self) -> Self {
+        self.is_functional = true;
+        self
+    }
+
+    /// From the theme's fast motion token. Durations are
+    /// never collapsed here: the single reduced-motion
+    /// authority is the Runtime predicate applied when
+    /// controllers advance (M08.2), so an explicit host
+    /// override wins over the theme token in both
+    /// directions.
     pub fn fast(theme: &MaterialTheme) -> Self {
-        Self::new(
-            token_duration(theme, theme.tokens.motion.fast),
-            Curve::EaseOut,
-        )
+        Self::new(token_duration(theme.tokens.motion.fast), Curve::EaseOut)
     }
 
-    /// From the theme's medium motion token (zero under
-    /// reduced motion, see `fast`).
+    /// From the theme's medium motion token (see `fast`).
     pub fn medium(theme: &MaterialTheme) -> Self {
-        Self::new(
-            token_duration(theme, theme.tokens.motion.medium),
-            Curve::EaseInOut,
-        )
+        Self::new(token_duration(theme.tokens.motion.medium), Curve::EaseInOut)
     }
 
-    /// From the theme's slow motion token (zero under
-    /// reduced motion, see `fast`).
+    /// From the theme's slow motion token (see `fast`).
     pub fn slow(theme: &MaterialTheme) -> Self {
-        Self::new(
-            token_duration(theme, theme.tokens.motion.slow),
-            Curve::EaseInOut,
-        )
+        Self::new(token_duration(theme.tokens.motion.slow), Curve::EaseInOut)
     }
 }
 
-fn token_duration(theme: &MaterialTheme, millis: u32) -> Duration {
-    if theme.tokens.motion.reduced_motion {
-        Duration::ZERO
-    } else {
-        Duration::from_millis(u64::from(millis))
-    }
+fn token_duration(millis: u32) -> Duration {
+    Duration::from_millis(u64::from(millis))
 }
 
 impl Default for AnimationSpec {
@@ -365,6 +367,12 @@ impl AnimationController {
 
     pub fn duration(&self) -> Duration {
         self.lock().spec.duration
+    }
+
+    /// Whether this controller's spec is a functional
+    /// timer (exempt from reduced-motion finishing).
+    pub fn is_functional(&self) -> bool {
+        self.lock().spec.is_functional
     }
 
     /// Starts (or resumes) playing from current progress.

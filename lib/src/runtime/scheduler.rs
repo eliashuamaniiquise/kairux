@@ -350,24 +350,65 @@ impl<A: Application> Runtime<A> {
         // elapsed time (Phase 07F); suspended ticks never
         // reach here, and the scheduler reference resets
         // while suspended, so resume does not jump.
+        // Unified reduced-motion authority (M08.2): the
+        // Runtime predicate decides here, at advance time.
+        // Decorative controllers land on their final state
+        // immediately; functional timers (Toast expiry)
+        // advance by real elapsed time unaffected. An
+        // override installed after the first build therefore
+        // takes effect in both directions without poisoning
+        // specs at claim time.
+        let reduced = self.reduced_motion();
         let mut animations_changed = false;
         let mut animations_active = false;
-        if self.reduced_motion() {
-            // Phase 07G: decorative animations land on
-            // their final state immediately (no cycling).
-            for controller in self.animation_registry.values() {
+        let mut changed_keys: Vec<WidgetKey> = Vec::new();
+        for (key, controller) in &self.animation_registry {
+            let changed = if reduced && !controller.is_functional() {
                 if controller.is_active() {
                     controller.finish();
-                    animations_changed = true;
+                    true
+                } else {
+                    false
                 }
+            } else {
+                controller.advance(elapsed)
+            };
+            if changed {
+                animations_changed = true;
+                changed_keys.push(key.clone());
             }
-        } else {
-            for controller in self.animation_registry.values() {
-                animations_changed |= controller.advance(elapsed);
-                animations_active |= controller.is_active();
-            }
+            animations_active |= controller.is_active();
         }
         if animations_changed {
+            // Selective invalidation (M08.2): when every
+            // changed controller is claimed inside a
+            // retained boundary, queue those regions for
+            // the regional planner instead of forcing a
+            // root rebuild. Any root-owned controller (or
+            // unmapped key) keeps the conservative root
+            // path via the normal Rebuild merge below.
+            let mut regions: Vec<WidgetKey> = Vec::new();
+            let mut all_owned = !changed_keys.is_empty();
+            for key in &changed_keys {
+                match self
+                    .retained_regions
+                    .iter()
+                    .find(|(_, region)| region.animation_keys.contains(key))
+                {
+                    Some((region_key, _)) => {
+                        if !regions.contains(region_key) {
+                            regions.push(region_key.clone());
+                        }
+                    }
+                    None => {
+                        all_owned = false;
+                        break;
+                    }
+                }
+            }
+            if all_owned {
+                self.pending_animation_regions = regions;
+            }
             self.merge_pending(Invalidation::Rebuild);
         }
         self.scheduler

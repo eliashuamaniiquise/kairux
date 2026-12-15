@@ -188,47 +188,10 @@ impl<A: Application> Runtime<A> {
             }
             // Pre-checks: a single unsafe target falls the whole plan back
             // before any factory executes.
-            let Some(region) = self.retained_regions.get(&target) else {
-                return Plan::Fallback("missing-boundary");
-            };
-            let Some(path) = self.retained_paths.get(&target) else {
-                return Plan::Fallback("missing-boundary");
-            };
             let removed = self.descendants_including(&target);
-            if removed
-                .iter()
-                .any(|key| self.retained_regions[key].features.blocks_regional())
-            {
-                return Plan::Fallback("unsupported-feature");
+            if let Some(reason) = self.region_target_blocker(&target, &removed) {
+                return Plan::Fallback(reason);
             }
-            let Some(subtree) = self.root.node_at(path) else {
-                return Plan::Fallback("missing-boundary");
-            };
-            if !subtree.retained_boundaries.contains(&target) {
-                return Plan::Fallback("missing-boundary");
-            }
-            if self
-                .live_layouts
-                .keys()
-                .any(|name| subtree.contains_live_region(name))
-            {
-                return Plan::Fallback("live-region");
-            }
-            if self
-                .live_text
-                .iter()
-                .any(|(before, _)| subtree.count_live_text(before) > 0)
-            {
-                return Plan::Fallback("live-text");
-            }
-            if let Some(focused) = self.focus.focused()
-                && removed.iter().any(|key| {
-                    self.retained_regions[key].claimed.contains(focused)
-                })
-            {
-                return Plan::Fallback("focused-claim");
-            }
-            let _ = region;
             kept.push(target);
         }
         let coalesced = assignments.saturating_sub(kept.len() as u64);
@@ -236,6 +199,82 @@ impl<A: Application> Runtime<A> {
             targets: kept,
             coalesced,
         }
+    }
+
+    /// Why `target` (with its descendant closure `removed`)
+    /// cannot be rebuilt regionally right now, if so. Shared
+    /// by the reactive planner and the animation planner
+    /// (M08.2) so both apply identical safety checks.
+    fn region_target_blocker(
+        &self,
+        target: &WidgetKey,
+        removed: &HashSet<WidgetKey>,
+    ) -> Option<&'static str> {
+        if !self.retained_regions.contains_key(target) {
+            return Some("missing-boundary");
+        }
+        let path = self.retained_paths.get(target)?;
+        if removed
+            .iter()
+            .any(|key| self.retained_regions[key].features.blocks_regional())
+        {
+            return Some("unsupported-feature");
+        }
+        let subtree = self.root.node_at(path)?;
+        if !subtree.retained_boundaries.contains(target) {
+            return Some("missing-boundary");
+        }
+        if self
+            .live_layouts
+            .keys()
+            .any(|name| subtree.contains_live_region(name))
+        {
+            return Some("live-region");
+        }
+        if self
+            .live_text
+            .iter()
+            .any(|(before, _)| subtree.count_live_text(before) > 0)
+        {
+            return Some("live-text");
+        }
+        if let Some(focused) = self.focus.focused()
+            && removed
+                .iter()
+                .any(|key| self.retained_regions[key].claimed.contains(focused))
+        {
+            return Some("focused-claim");
+        }
+        None
+    }
+
+    /// Validates and orders animation-driven targets
+    /// (M08.2): shallowest first (ancestors absorb
+    /// descendants), every target viable.
+    fn animation_targets(&self, requested: Vec<WidgetKey>) -> Result<Vec<WidgetKey>, &'static str> {
+        let mut sorted: Vec<WidgetKey> = requested;
+        sorted.sort_by(|a, b| {
+            self.depth_of(a)
+                .cmp(&self.depth_of(b))
+                .then_with(|| a.scope().cmp(b.scope()))
+                .then_with(|| a.name().cmp(b.name()))
+        });
+        sorted.dedup();
+        let mut kept: Vec<WidgetKey> = Vec::new();
+        for target in sorted {
+            if kept
+                .iter()
+                .any(|ancestor| self.ancestors_of(&target).contains(ancestor))
+            {
+                continue;
+            }
+            let removed = self.descendants_including(&target);
+            if let Some(reason) = self.region_target_blocker(&target, &removed) {
+                return Err(reason);
+            }
+            kept.push(target);
+        }
+        Ok(kept)
     }
 
     fn try_regional_rebuild(&mut self) -> RegionalOutcome {
@@ -260,7 +299,7 @@ impl<A: Application> Runtime<A> {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()),
             ));
-            if dirty_snapshot.is_empty() {
+            if dirty_snapshot.is_empty() && self.pending_animation_regions.is_empty() {
                 // Nothing reactive is dirty. Only a planner round that
                 // already rebuilt counts as done; otherwise this rebuild
                 // was requested by a click or flush with non-reactive
@@ -271,16 +310,32 @@ impl<A: Application> Runtime<A> {
                 }
                 return RegionalOutcome::Fallback;
             }
-            let (targets, coalesced) = match self.plan_regional(&dirty_snapshot) {
-                Plan::Fallback(reason) => {
-                    self.record_fallback(reason);
-                    self.restore_dirty(&dirty_snapshot);
-                    return RegionalOutcome::Fallback;
+            let (targets, coalesced) = if dirty_snapshot.is_empty() {
+                // Animation-driven rebuild (M08.2): the tick
+                // queued regions whose claimed controllers
+                // changed. Any blocker falls back to the
+                // forced root path (correctness first).
+                let requested = std::mem::take(&mut self.pending_animation_regions);
+                match self.animation_targets(requested) {
+                    Ok(targets) => (targets, 0),
+                    Err(reason) => {
+                        self.record_fallback(reason);
+                        return RegionalOutcome::Fallback;
+                    }
                 }
-                Plan::Targets {
-                    targets,
-                    coalesced,
-                } => (targets, coalesced),
+            } else {
+                match self.plan_regional(&dirty_snapshot) {
+                    Plan::Fallback(reason) => {
+                        self.record_fallback(reason);
+                        self.restore_dirty(&dirty_snapshot);
+                        self.pending_animation_regions.clear();
+                        return RegionalOutcome::Fallback;
+                    }
+                    Plan::Targets {
+                        targets,
+                        coalesced,
+                    } => (targets, coalesced),
+                }
             };
             self.invalidated_boundaries += targets.len() as u64;
             self.coalesced_rebuild_requests += coalesced;

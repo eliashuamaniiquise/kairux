@@ -996,3 +996,204 @@ fn navigator_switcher_interruption_and_resize_settle() {
         "scheduling terminates when the transition completes"
     );
 }
+
+// --- Unified reduced motion (M08.2) ------------------------------------------
+
+struct ReducedProbeApp;
+
+impl Application for ReducedProbeApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let controller = ctx.animation(
+            &WidgetKey::new("reduced", "probe"),
+            AnimationSpec::medium(theme),
+        );
+        controller.play_if_new();
+        let percent = (controller.progress() * 100.0).round() as u32;
+        Text::new(format!("P{percent}"))
+            .color(theme.colors.on_surface)
+            .build()
+    }
+}
+
+fn reduced_config(theme_reduced: bool) -> AppConfig {
+    use kairux::material::MaterialTheme;
+    let theme = MaterialTheme::light().derived(|t| {
+        t.tokens.motion.reduced_motion = theme_reduced;
+    });
+    config(320, 200).with_theme(theme)
+}
+
+fn probe_percent(runtime: &Runtime<ReducedProbeApp>) -> u32 {
+    runtime
+        .semantics_tree()
+        .iter()
+        .find_map(|node| node.label.as_deref())
+        .and_then(|label| label.strip_prefix('P'))
+        .and_then(|digits| digits.parse().ok())
+        .expect("progress label")
+}
+
+#[test]
+fn reduced_motion_precedence_override_wins_both_ways() {
+    // Theme token reduced, no override: lands immediately.
+    let mut runtime = Runtime::new(reduced_config(true), ReducedProbeApp).unwrap();
+    runtime.render().unwrap();
+    runtime.tick(Instant::now() + Duration::from_millis(16)).unwrap();
+    runtime.render().unwrap();
+    assert_eq!(probe_percent(&runtime), 100, "theme token reduces");
+
+    // Theme token reduced, explicit override OFF: plays.
+    let mut runtime = Runtime::new(reduced_config(true), ReducedProbeApp).unwrap();
+    runtime.set_reduced_motion(false);
+    runtime.render().unwrap();
+    runtime.tick(Instant::now() + Duration::from_millis(16)).unwrap();
+    runtime.render().unwrap();
+    assert!(probe_percent(&runtime) < 100, "explicit override wins over theme token");
+
+    // Theme token normal, override ON: lands immediately.
+    let mut runtime = Runtime::new(reduced_config(false), ReducedProbeApp).unwrap();
+    runtime.set_reduced_motion(true);
+    runtime.render().unwrap();
+    runtime.tick(Instant::now() + Duration::from_millis(16)).unwrap();
+    runtime.render().unwrap();
+    assert_eq!(probe_percent(&runtime), 100, "host override reduces");
+}
+
+struct ToastProbeApp;
+
+impl Application for ToastProbeApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        use kairux::widgets::{Toast, overlay_host};
+        let viewport = ctx.viewport();
+        let base = Column::new().child(Text::new("Base")).build();
+        let mut views = Vec::new();
+        if let Some(view) = Toast::new("Heads up")
+            .expires_after(
+                WidgetKey::new("reduced", "toast"),
+                Duration::from_millis(400),
+            )
+            .themed_with(theme)
+            .overlay(ctx)
+        {
+            views.push(view);
+        }
+        overlay_host(base, &viewport, views, ButtonId(99))
+    }
+}
+
+#[test]
+fn functional_toast_timer_ignores_reduced_motion() {
+    let mut runtime = Runtime::new(config(320, 200), ToastProbeApp).unwrap();
+    runtime.set_reduced_motion(true);
+    runtime.render().unwrap();
+    let present = |rt: &Runtime<ToastProbeApp>| {
+        rt.semantics_tree()
+            .iter()
+            .any(|node| node.label.as_deref() == Some("Heads up"))
+    };
+    assert!(present(&runtime), "toast shown initially");
+    runtime.tick(Instant::now() + Duration::from_millis(100)).unwrap();
+    runtime.render().unwrap();
+    assert!(present(&runtime), "functional timer not collapsed by reduced motion");
+    runtime.tick(Instant::now() + Duration::from_millis(500)).unwrap();
+    runtime.render().unwrap();
+    assert!(!present(&runtime), "functional timer expires at its duration");
+}
+
+// --- Selective animation invalidation (M08.2) --------------------------------
+
+#[derive(Clone)]
+struct CountSnap {
+    root: u64,
+    regional: u64,
+}
+
+struct RegionalAnimApp {
+    retained: bool,
+    snaps: std::sync::Arc<std::sync::Mutex<Vec<CountSnap>>>,
+}
+
+impl Application for RegionalAnimApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let boxes = |ctx: &mut BuildContext, snaps: &std::sync::Arc<std::sync::Mutex<Vec<CountSnap>>>| {
+            let d = ctx.diagnostics();
+            snaps.lock().unwrap().push(CountSnap {
+                root: d.root_build_executions,
+                regional: d.regional_build_executions,
+            });
+            let controller = ctx.animation(
+                &WidgetKey::new("regional-anim", "box"),
+                AnimationSpec::new(Duration::from_millis(1000), Curve::Linear),
+            );
+            controller.play_if_new();
+            let v = controller.value(&Tween::new(0.0f32, 1.0));
+            SizedBox::new()
+                .size(120, 16)
+                .background(Color(220, 40, 40))
+                .build()
+                .opacity((v * 255.0).round() as u8)
+        };
+        if self.retained {
+            let snaps = self.snaps.clone();
+            ctx.retained("anim-workload", move |ctx| boxes(ctx, &snaps))
+        } else {
+            boxes(ctx, &self.snaps)
+        }
+    }
+}
+
+#[test]
+fn retained_animation_ticks_rebuild_regionally_not_root() {
+    for retained in [true, false] {
+        let snaps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut runtime = Runtime::new(
+            config(320, 200),
+            RegionalAnimApp {
+                retained,
+                snaps: snaps.clone(),
+            },
+        )
+        .unwrap();
+        runtime.render().unwrap();
+        let start = snaps.lock().unwrap().len();
+        let base = Instant::now();
+        for i in 0..20 {
+            runtime.tick(base + Duration::from_millis(33 * (i + 1))).unwrap();
+        }
+        runtime.render().unwrap();
+        let snaps = snaps.lock().unwrap();
+        let first = &snaps[start];
+        let last = snaps.last().expect("builds recorded");
+        let root_delta = last.root - first.root;
+        let regional_delta = last.regional - first.regional;
+        if retained {
+            assert!(regional_delta >= 15, "retained ticks rebuild regionally: {regional_delta}");
+            assert!(root_delta <= 1, "retained ticks skip root builds: {root_delta}");
+        } else {
+            assert!(root_delta >= 15, "root-owned ticks keep the root path: {root_delta}");
+            assert_eq!(regional_delta, 0);
+        }
+        assert!(
+            runtime.frame_wait(Instant::now()).is_some() || last.regional + last.root > 0,
+            "sanity"
+        );
+    }
+}

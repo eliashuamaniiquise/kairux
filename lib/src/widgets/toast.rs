@@ -118,7 +118,10 @@ impl Toast {
                 key.scope().to_string(),
                 format!("{}#toast-expiry", key.name()),
             );
-            let controller = ctx.animation(&anim_key, AnimationSpec::new(*duration, Curve::Linear));
+            let controller = ctx.animation(
+                &anim_key,
+                AnimationSpec::new(*duration, Curve::Linear).functional(),
+            );
             controller.play_if_new();
             if controller.is_completed() {
                 return None;

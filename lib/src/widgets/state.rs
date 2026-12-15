@@ -1235,6 +1235,14 @@ impl<'store> BuildContext<'store> {
     }
 
     /// Runtime snapshot for this build.
+    /// Unified reduced-motion predicate (M08.2): the
+    /// Runtime resolution — explicit host/application
+    /// override wins over the theme token. This is the
+    /// single entry point builds should consult.
+    pub fn reduced_motion(&self) -> bool {
+        self.diagnostics.reduced_motion
+    }
+
     pub fn diagnostics(&self) -> &DiagnosticsInfo {
         &self.diagnostics
     }

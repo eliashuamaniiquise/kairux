@@ -55,7 +55,7 @@ impl Skeleton {
     pub fn build(self, ctx: &mut BuildContext) -> View {
         let theme = ctx.theme().clone();
         let color = self.color.unwrap_or(theme.colors.secondary_container);
-        let opacity = if ctx.diagnostics().reduced_motion {
+        let opacity = if ctx.reduced_motion() {
             170
         } else {
             let spec = AnimationSpec::repeating(
