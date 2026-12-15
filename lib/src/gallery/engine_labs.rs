@@ -57,6 +57,7 @@ struct FontMetricsDemo {
     text_width: f32,
     run_lines: Vec<String>,
     run_glyph_count: usize,
+    ot_lines: Vec<String>,
 }
 
 impl FontMetricsDemo {
@@ -151,6 +152,7 @@ impl FontMetricsDemo {
             text_width: layout.width,
             run_lines: Vec::new(),
             run_glyph_count: 0,
+            ot_lines: Vec::new(),
         };
         // KTE.2 script/glyph-run fixture: same fonts, mixed
         // scripts. Runs are crate-internal layout data.
@@ -184,6 +186,93 @@ impl FontMetricsDemo {
                 )
             })
             .collect();
+        // KTE.3A OpenType diagnostics over the plain Roboto
+        // GSUB/GPOS/GDEF (parsed, never fabricated).
+        {
+            use crate::typography::opentype::{GdefTable, LayoutTable};
+            let plain_font = Font::new(FontFamily::Roboto, ROBOTO);
+            let plain = FontParser::parse(&plain_font).expect("roboto parses");
+            let mut lines: Vec<String> = Vec::new();
+            if let Ok(gsub) = plain.table(*b"GSUB")
+                && let Some(t) = LayoutTable::parse(gsub)
+            {
+                let tags: Vec<String> = t
+                    .script_tags()
+                    .iter()
+                    .map(|tag| String::from_utf8_lossy(tag).trim().to_string())
+                    .collect();
+                lines.push(format!(
+                    "GSUB scripts ({}): {}",
+                    tags.len(),
+                    tags.join(", ")
+                ));
+                if let Some(latin) = crate::typography::unicode_props::script_by_name("Latin") {
+                    let tag = crate::typography::opentype::script_tag_for(latin)
+                        .map(|t| String::from_utf8_lossy(&t).trim().to_string())
+                        .unwrap_or_else(|| "-".to_string());
+                    lines.push(format!("OT tag for Latin script: {tag}"));
+                }
+                if let Some(sel) = t.select_script(*b"latn", None) {
+                    lines.push(format!(
+                        "GSUB latn LangSys: {} feature indices, required={}",
+                        sel.feature_indices.len(),
+                        sel.required_feature_index.is_some()
+                    ));
+                }
+                let feats = t.feature_tags();
+                lines.push(format!(
+                    "GSUB features ({}): liga={}, lookups={}",
+                    feats.len(),
+                    feats.iter().any(|f| f == b"liga"),
+                    t.lookup_count()
+                ));
+                let mut types: Vec<u16> = Vec::new();
+                for i in 0..t.lookup_count().min(512) {
+                    if let Some(info) = t.lookup(i as u16)
+                        && !types.contains(&info.lookup_type)
+                    {
+                        types.push(info.lookup_type);
+                    }
+                }
+                lines.push(format!("GSUB lookup types present: {types:?}"));
+            }
+            if let Ok(gpos) = plain.table(*b"GPOS")
+                && let Some(t) = LayoutTable::parse(gpos)
+            {
+                let kern = t.all_feature_lookups(b"kern").unwrap_or_default();
+                lines.push(format!(
+                    "GPOS features ({}): kern lookups={}",
+                    t.feature_tags().len(),
+                    kern.len()
+                ));
+            }
+            match plain.table(*b"GDEF") {
+                Ok(gdef) => match GdefTable::parse(gdef) {
+                    Some(gt) => {
+                        let a_gid = plain.glyph_id('A').ok().flatten();
+                        let cls = a_gid
+                            .and_then(|gid| gt.glyph_class(gid))
+                            .map(|c| format!("{c:?}"))
+                            .unwrap_or_else(|| "unclassified".to_string());
+                        let attach = a_gid
+                            .and_then(|gid| gt.mark_attach_class(gid))
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "-".to_string());
+                        lines.push(format!("GDEF mark attach class of 'A': {attach}"));
+                        lines.push(format!("GDEF present; glyph 'A' class: {cls}"));
+                    }
+                    None => lines.push("GDEF present but unparsable".to_string()),
+                },
+                Err(_) => {
+                    lines.push("GDEF absent (glyphs unclassified, not non-marks)".to_string())
+                }
+            }
+            lines.push(
+                "Executed today: GSUB liga (type 4 subset), GPOS kern pair. Others: parsed only."
+                    .to_string(),
+            );
+            demo.ot_lines = lines;
+        }
         demo
     }
 }
@@ -1199,6 +1288,15 @@ fn typography_lab(
             theme,
             "Itemization only: RTL shaping/bidi are later KTE increments.",
         ));
+        // KTE.3A: OpenType diagnostics (parsed tables only).
+        col = col.child(
+            Text::new("OpenType diagnostics (KTE.3A, Roboto GSUB/GPOS/GDEF)")
+                .color(theme.colors.on_surface)
+                .wrap(crate::TextWrap::Word),
+        );
+        for (i, line) in m.ot_lines.iter().enumerate() {
+            col = col.child(row(theme, &format!("OT {i}"), line.clone()));
+        }
     }
     section(
         theme,
