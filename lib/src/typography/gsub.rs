@@ -481,8 +481,18 @@ fn parse_kind(
             }
             Some(PlanKind::Ligature(subs))
         }
-        5 => parse_context(table, id, subtable_count),
-        6 => parse_chained(table, id, subtable_count),
+        5 => {
+            let subs: Vec<Reader<'_>> = (0..subtable_count)
+                .map(|x| table.subtable(id, x))
+                .collect::<Option<Vec<_>>>()?;
+            parse_context_subs(&subs)
+        }
+        6 => {
+            let subs: Vec<Reader<'_>> = (0..subtable_count)
+                .map(|x| table.subtable(id, x))
+                .collect::<Option<Vec<_>>>()?;
+            parse_chained_subs(&subs)
+        }
         7 => {
             // Extension: inner type must be uniform; dispatch
             // through the same plan parser by rewriting type.
@@ -498,7 +508,12 @@ fn parse_kind(
             // by borrowing the resolved subtable readers.
             parse_extension_kind(table, id, inner, subtable_count)
         }
-        8 => parse_reverse(table, id, subtable_count),
+        8 => {
+            let subs: Vec<Reader<'_>> = (0..subtable_count)
+                .map(|x| table.subtable(id, x))
+                .collect::<Option<Vec<_>>>()?;
+            parse_reverse_subs(&subs)
+        }
         _ => None,
     }
 }
@@ -644,6 +659,9 @@ fn parse_extension_kind(
             }
             Some(PlanKind::Ligature(out))
         }
+        5 => parse_context_subs(&subs),
+        6 => parse_chained_subs(&subs),
+        8 => parse_reverse_subs(&subs),
         _ => None,
     }
 }
@@ -659,10 +677,9 @@ fn parse_records(reader: &Reader<'_>, at: usize, count: usize) -> Option<Vec<Seq
     Some(records)
 }
 
-fn parse_context(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Option<PlanKind> {
+fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
     let mut subs = Vec::new();
-    for s in 0..subtable_count {
-        let sub = table.subtable(id, s)?;
+    for sub in subs_in {
         subs.push(match sub.u16(0)? {
             1 => {
                 let cov = coverage_vec(&sub, 2)?;
@@ -850,10 +867,9 @@ fn parse_chained_rule(
     })
 }
 
-fn parse_chained(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Option<PlanKind> {
+fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
     let mut subs = Vec::new();
-    for s in 0..subtable_count {
-        let sub = table.subtable(id, s)?;
+    for sub in subs_in {
         subs.push(match sub.u16(0)? {
             1 => {
                 let cov = coverage_vec(&sub, 2)?;
@@ -989,10 +1005,9 @@ fn coverage_vec_at(sub: &Reader<'_>, at: usize) -> Option<Vec<u16>> {
     Some(glyphs.iter().map(|g| g.0).collect())
 }
 
-fn parse_reverse(table: &LayoutTable<'_>, id: u16, subtable_count: u16) -> Option<PlanKind> {
+fn parse_reverse_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
     let mut subs = Vec::new();
-    for s in 0..subtable_count {
-        let sub = table.subtable(id, s)?;
+    for sub in subs_in {
         if sub.u16(0)? != 1 {
             return None;
         }
@@ -1221,6 +1236,21 @@ fn exec_scan(
     classes: &mut ClassCache,
 ) {
     if state.guard.enter(plan.id).is_err() {
+        return;
+    }
+    if matches!(plan.kind, PlanKind::Reverse(_)) {
+        // Reverse chained processing (spec): from the end of
+        // the string toward the beginning. Distinct from any
+        // bidi reordering — glyphs stay in logical order.
+        let mut i = *hi;
+        while i > lo {
+            i -= 1;
+            if state.guard.spend(1).is_err() {
+                break;
+            }
+            let _ = apply_at(seg, lo, *hi, i, plan, program, state, adv, gdef, classes);
+        }
+        state.guard.leave(plan.id);
         return;
     }
     let mut i = lo;
@@ -1662,6 +1692,73 @@ fn apply_at(
             }
             None
         }
+        PlanKind::Reverse(subs) => {
+            let gid = seg[pos].id.0;
+            for sub in subs {
+                let Ok(idx) = sub.coverage.binary_search(&gid) else {
+                    continue;
+                };
+                // Backtrack (closest first) over unignored glyphs.
+                let mut cursor = pos;
+                let mut bt_ok = true;
+                for cov in &sub.backtrack_coverages {
+                    let mut found = None;
+                    let mut i = cursor;
+                    while i > lo {
+                        i -= 1;
+                        if !is_ignored(
+                            seg[i].id.0,
+                            plan.flags,
+                            plan.mark_filtering_set,
+                            gdef,
+                            classes,
+                        ) {
+                            found = Some(i);
+                            break;
+                        }
+                    }
+                    match found {
+                        Some(prev) if cov.binary_search(&seg[prev].id.0).is_ok() => {
+                            cursor = prev;
+                        }
+                        _ => {
+                            bt_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !bt_ok {
+                    continue;
+                }
+                // Lookahead (logical order) over unignored glyphs.
+                let mut cursor = pos;
+                let mut la_ok = true;
+                for cov in &sub.lookahead_coverages {
+                    match next_unignored(seg, cursor + 1, hi, plan, gdef, classes) {
+                        Some(nidx) if cov.binary_search(&seg[nidx].id.0).is_ok() => {
+                            cursor = nidx;
+                        }
+                        _ => {
+                            la_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !la_ok {
+                    continue;
+                }
+                let new_gid = sub.substitutes[idx];
+                let it = &mut seg[pos];
+                it.id = GlyphId(new_gid);
+                it.advance = adv(it.font_id, GlyphId(new_gid));
+                it.components = 0;
+                return Some(Applied {
+                    next: pos,
+                    delta: 0,
+                });
+            }
+            None
+        }
         _ => None,
     }
 }
@@ -2029,6 +2126,81 @@ mod tests {
         let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
         apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
         assert_eq!(seg[0].id.0, 10);
+    }
+    fn reverse_fmt1(
+        coverage: &[u16],
+        substitutes: &[u16],
+        backtrack: &[Vec<u16>],
+        lookahead: &[Vec<u16>],
+    ) -> Vec<u8> {
+        // header: fmt, covOff, btCount, btOffs, laCount, laOffs, glyphCount, subs
+        let header_len =
+            2 + 2 + 2 + backtrack.len() * 2 + 2 + lookahead.len() * 2 + 2 + substitutes.len() * 2;
+        let mut body: Vec<u8> = Vec::new();
+        let mut cur = header_len;
+        let mut take_cov = |body: &mut Vec<u8>, cur: &mut usize, cov: &[u16]| -> u16 {
+            let off = *cur as u16;
+            let bytes = coverage_fmt1(cov);
+            *cur += bytes.len();
+            body.extend(bytes);
+            off
+        };
+        let cov_off = take_cov(&mut body, &mut cur, coverage);
+        let mut bt_offs = Vec::new();
+        for cov in backtrack {
+            bt_offs.push(take_cov(&mut body, &mut cur, cov));
+        }
+        let mut la_offs = Vec::new();
+        for cov in lookahead {
+            la_offs.push(take_cov(&mut body, &mut cur, cov));
+        }
+        let mut v: Vec<u8> = vec![1u16, cov_off, backtrack.len() as u16]
+            .iter()
+            .flat_map(|x| x.to_be_bytes())
+            .collect();
+        for o in bt_offs {
+            v.extend(o.to_be_bytes());
+        }
+        v.extend((lookahead.len() as u16).to_be_bytes());
+        for o in la_offs {
+            v.extend(o.to_be_bytes());
+        }
+        v.extend((coverage.len() as u16).to_be_bytes());
+        for g in substitutes {
+            v.extend(g.to_be_bytes());
+        }
+        v.extend(body);
+        v
+    }
+
+    #[test]
+    fn reverse_chained_substitutes_with_context() {
+        let data = build_gsub(&[(8, 0, reverse_fmt1(&[10], &[15], &[vec![9]], &[vec![11]]))]);
+        let program = program_for(&data);
+        let mut seg = vec![item(9, 0), item(10, 1), item(11, 2), item(10, 3)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 4);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 4, &program, &mut state, &mut adv, None);
+        assert_eq!(seg[1].id.0, 15);
+        assert_eq!(seg[3].id.0, 10);
+    }
+
+    #[test]
+    fn extension_contextual_dispatches() {
+        let inner = context_fmt3(&[vec![10]], &[(0, 1)]);
+        let mut ext: Vec<u8> = Vec::new();
+        ext.extend(1u16.to_be_bytes());
+        ext.extend(5u16.to_be_bytes());
+        ext.extend(8u32.to_be_bytes());
+        ext.extend(inner);
+        let data = build_gsub(&[(7, 0, ext), (1, 0, single_fmt1(&[10], 3))]);
+        let program = program_for(&data);
+        assert!(matches!(program.plans[0].kind, PlanKind::Context(_)));
+        let mut seg = vec![item(10, 0)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 1);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
+        assert_eq!(seg[0].id.0, 13);
     }
 }
 
