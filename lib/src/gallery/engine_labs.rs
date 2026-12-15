@@ -268,9 +268,52 @@ impl FontMetricsDemo {
                 }
             }
             lines.push(
-                "Executed today: GSUB liga (type 4 subset), GPOS kern pair. Others: parsed only."
+                "Executed today: GSUB (types 1-8 bounded), GPOS kern pair. Others: parsed only."
                     .to_string(),
             );
+            // KTE.3B execution trace on real Roboto glyphs:
+            // "fi" through the latn GSUB program.
+            {
+                use crate::typography::gsub::{ExecState, GlyphItem, apply_program};
+                use crate::typography::opentype::ExecutionBudget;
+                let program = plain.gsub_program(*b"latn");
+                let gid = |ch: char| plain.glyph_id(ch).ok().flatten().map(|g| g.0).unwrap_or(0);
+                let (f_gid, i_gid) = (gid('f'), gid('i'));
+                let mut seg = vec![
+                    GlyphItem {
+                        id: crate::typography::GlyphId(f_gid),
+                        font_id: crate::typography::FontId(1),
+                        character: 'f',
+                        byte_index: 0,
+                        byte_end: 1,
+                        advance: 0.0,
+                        components: 0,
+                    },
+                    GlyphItem {
+                        id: crate::typography::GlyphId(i_gid),
+                        font_id: crate::typography::FontId(1),
+                        character: 'i',
+                        byte_index: 1,
+                        byte_end: 2,
+                        advance: 0.0,
+                        components: 0,
+                    },
+                ];
+                let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
+                let mut adv = |_f: crate::typography::FontId, g: crate::typography::GlyphId| {
+                    plain
+                        .horizontal_metrics(g)
+                        .map(|h| f32::from(h.advance_width) * plain.scale(20.0))
+                        .unwrap_or(0.0)
+                };
+                apply_program(&mut seg, 0, 2, &program, &mut state, &mut adv, None);
+                let out_ids: Vec<u16> = seg.iter().map(|i| i.id.0).collect();
+                lines.push(format!(
+                    "GSUB exec 'fi': in [{f_gid}, {i_gid}] out {out_ids:?} ops={} budget_left={}",
+                    state.guard.operations(),
+                    4_000_000u64.saturating_sub(state.guard.operations())
+                ));
+            }
             demo.ot_lines = lines;
         }
         demo

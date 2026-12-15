@@ -802,6 +802,10 @@ impl TextLayout {
             }
         }
         let mut shift: i64 = 0;
+        // Per-paragraph program cache (avoids repeated
+        // parser-cache locks per run).
+        let mut program_cache: Vec<(FontId, [u8; 4], std::sync::Arc<super::gsub::GsubProgram>)> =
+            Vec::new();
         for (start, end, font_id, script) in runs {
             let lo = (start as i64 + shift).max(0) as usize;
             let hi = (end as i64 + shift).max(0) as usize;
@@ -809,14 +813,21 @@ impl TextLayout {
                 continue;
             };
             let tag = script_tag_for(script).unwrap_or(*b"DFLT");
-            let program = parser.gsub_program(tag);
+            let program = match program_cache
+                .iter()
+                .find(|(f, t, _)| *f == font_id && *t == tag)
+            {
+                Some((_, _, program)) => program.clone(),
+                None => {
+                    let program = parser.gsub_program(tag);
+                    program_cache.push((font_id, tag, program.clone()));
+                    program
+                }
+            };
+            let gdef = parser.table(*b"GDEF").ok().and_then(GdefTable::parse);
             if program.is_empty() {
                 continue;
             }
-            let gdef = parser
-                .table(*b"GDEF")
-                .ok()
-                .and_then(|d| GdefTable::parse(d));
             let before = paragraph.len();
             {
                 let parser_ref = &parser;

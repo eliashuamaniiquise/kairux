@@ -110,6 +110,10 @@ impl LookupGuard {
         }
     }
 
+    pub(crate) fn operations(&self) -> u64 {
+        self.operations
+    }
+
     pub(crate) fn spend(&mut self, operations: u64) -> Result<(), BudgetError> {
         self.operations = self.operations.saturating_add(operations);
         if self.operations > self.budget.max_operations {
