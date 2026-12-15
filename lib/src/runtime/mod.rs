@@ -381,6 +381,10 @@ pub struct Runtime<A: Application> {
     /// Interaction-identity warnings from the last applied
     /// build (M07.2/API-21), surfaced in diagnostics.
     last_interaction_warnings: usize,
+    /// Whether the last committed build registered root
+    /// overlays (M07.4): resizes rebuild immediately then,
+    /// so registered panels never keep stale coordinates.
+    has_registered_overlays: bool,
     application: A,
     frame: Frame,
     root: View,
@@ -1331,6 +1335,40 @@ impl<A: Application> Runtime<A> {
     /// are kept and no state is released (GC only after an
     /// applied build). This is the forced root path: the
     /// planner in `regional.rs` only intercepts `rebuild_root`.
+    /// Wraps `root` with each registered overlay in
+    /// registration order (M07.4): later entries stack
+    /// above earlier ones, each with its own barrier id.
+    fn compose_registered_overlays(
+        root: View,
+        overlays: Vec<crate::widgets::RegisteredOverlay>,
+        diagnostics: &crate::widgets::DiagnosticsInfo,
+    ) -> View {
+        let mut viewport = crate::widgets::ViewportInfo::from_frame(
+            diagnostics.logical_width as f32,
+            diagnostics.logical_height as f32,
+            diagnostics.density,
+            crate::widgets::WindowInsets {
+                top: diagnostics.inset_top,
+                left: diagnostics.inset_left,
+                bottom: diagnostics.inset_bottom,
+                right: diagnostics.inset_right,
+            },
+            diagnostics.keyboard_visible,
+            diagnostics.keyboard_height,
+        );
+        viewport.reduced_motion = diagnostics.reduced_motion;
+        let mut composed = root;
+        for entry in overlays {
+            composed = crate::widgets::overlay_host(
+                composed,
+                &viewport,
+                vec![entry.view],
+                entry.barrier_id,
+            );
+        }
+        composed
+    }
+
     fn rebuild_root_forced(&mut self) -> Result<(), StateError> {
         // A hovered control removed by the last applied
         // build is no longer hovered (Phase 07G): drop the
@@ -1496,10 +1534,22 @@ impl<A: Application> Runtime<A> {
             }
         }
         // Commit the last staged pass atomically.
-        let (root, outcome) = (
+        let (root, mut outcome) = (
             staged_root.expect("rebuild loop runs at least one pass"),
             staged_outcome.expect("rebuild loop runs at least one pass"),
         );
+        // Root overlay composition (M07.4): widgets that
+        // registered anchored panels (Select) float over
+        // the full frame here, after LayoutBuilder passes
+        // settled on the un-composed root. Empty in nearly
+        // every build, so the common path pays one branch.
+        self.has_registered_overlays = !outcome.overlays.is_empty();
+        let root = if outcome.overlays.is_empty() {
+            root
+        } else {
+            let overlays = std::mem::take(&mut outcome.overlays);
+            Self::compose_registered_overlays(root, overlays, &diagnostics)
+        };
         self.root = root;
         // Retained-boundary bookkeeping for the planner (M04.3), computed
         // before outcome fields move into the runtime registries.

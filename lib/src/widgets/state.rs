@@ -225,6 +225,16 @@ impl GestureBinding {
 }
 
 /// Staged pass result: registry replacements and state retention journal.
+/// An overlay view registered by a widget during build
+/// for root composition (M07.4): the Runtime wraps the
+/// built root with `overlay_host` per entry at commit
+/// time, so anchored panels float over the whole frame
+/// with viewport-correct placement and hit areas.
+pub(crate) struct RegisteredOverlay {
+    pub(crate) view: super::overlay::OverlayView,
+    pub(crate) barrier_id: crate::ButtonId,
+}
+
 pub(crate) struct BuildOutcome {
     pub(crate) events: component::EventAllocator,
     pub(crate) retained: HashSet<WidgetKey>,
@@ -288,6 +298,11 @@ pub(crate) struct BuildOutcome {
     /// Layout debug configuration claimed in this build
     /// (Phase 07H.2), if any.
     pub(crate) layout_debug: Option<crate::LayoutDebugConfig>,
+    /// Root overlays registered during this build, in
+    /// registration order (M07.4). Empty for nearly all
+    /// apps; regional rebuild outcomes drop theirs (the
+    /// root composition from the last full build stands).
+    pub(crate) overlays: Vec<RegisteredOverlay>,
     /// Interaction-identity diagnostics raised during this
     /// build (M07.2/API-21): interactive controls built
     /// without the identity they need to receive events.
@@ -924,6 +939,8 @@ pub struct BuildContext<'store> {
     /// (API-21 counter; interior because widget snapshot
     /// builds receive `&BuildContext`).
     interaction_warnings: std::cell::Cell<usize>,
+    /// Root overlays registered this build (M07.4).
+    overlays: Vec<RegisteredOverlay>,
     /// Scroll offsets from the frame used to compute virtual row windows.
     scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
     /// New state staged for this pass. Failure drops these entries.
@@ -1017,6 +1034,7 @@ impl<'store> BuildContext<'store> {
             root_theme: MaterialTheme::light(),
             system_dark: None,
             interaction_warnings: std::cell::Cell::new(0),
+            overlays: Vec::new(),
             theme_stack: Vec::new(),
             scroll_offsets: std::collections::HashMap::new(),
             diagnostics: DiagnosticsInfo::default(),
@@ -1253,6 +1271,22 @@ impl<'store> BuildContext<'store> {
     /// receive events because its required identity was
     /// never supplied. Surfaced via `BuildOutcome` and the
     /// next `DiagnosticsInfo` snapshot; never fails the build.
+    /// Registers a root overlay for composition after
+    /// this build (M07.4): the Runtime wraps the finished
+    /// root with `overlay_host(one entry, barrier_id)`,
+    /// so anchored panels position against the full frame
+    /// and their hit areas cover the final layout. Calls
+    /// during regional rebuilds are captured in the
+    /// outcome but not recomposed there (the last full
+    /// build's composition stands until the next one).
+    pub fn register_overlay(
+        &mut self,
+        view: super::overlay::OverlayView,
+        barrier_id: crate::ButtonId,
+    ) {
+        self.overlays.push(RegisteredOverlay { view, barrier_id });
+    }
+
     pub(crate) fn record_interaction_warning(&self) {
         self.interaction_warnings
             .set(self.interaction_warnings.get() + 1);
@@ -2087,6 +2121,7 @@ impl<'store> BuildContext<'store> {
         let retained_all: HashSet<WidgetKey> =
             self.present.union(&self.retained).cloned().collect();
         Ok(BuildOutcome {
+            overlays: std::mem::take(&mut self.overlays),
             interaction_warnings: self.interaction_warnings.get(),
             events,
             retained: retained_all,

@@ -10,21 +10,28 @@
 //! selection events at `Application::on_click` and can read
 //! the result from `SelectState`.
 //!
-//! Placement note: overlay children paint and hit-test
-//! inside the host node bounds, so while open the select
-//! reserves the panel height in its own layout (the panel
-//! floats over that reserved area, siblings below shift
-//! down). The barrier therefore covers the select rect:
-//! taps inside it (outside the panel) dismiss; taps on
-//! siblings below interact normally and leave the panel
-//! open until toggle, Back/Escape or a pick closes it.
+//! Placement (M07.4 completion): the panel registers as a
+//! root overlay (`BuildContext::register_overlay`), so it
+//! floats over the full frame without displacing ordinary
+//! content. The field captures its frame rect on
+//! press/hover; placement flips above the field when the
+//! space below is insufficient (existing popup placement)
+//! and the panel height is capped by the available space
+//! with internal scrolling. If the viewport changed since
+//! the anchor was captured (rotation/resize), the panel
+//! dismisses safely at the next build instead of keeping
+//! stale coordinates. Keyboard-only openings (no pointer
+//! anchor in the current viewport) use the placement
+//! default position. Regional-rebuild note: registrations
+//! from regional passes are not recomposed until the next
+//! full build (see `register_overlay`).
 
 use super::modifiers::{ViewModifiers, box_modifiers};
-use super::state::{BuildContext, StatefulWidget};
+use super::state::{BuildContext, PointerPhase, StatefulWidget};
 use super::style::{ComponentVariant, ControlState, DANGER_BACKGROUND};
 use super::{
-    Button, Column, Expanded, Icon, IconGlyph, OverlayKind, OverlayView, Row, SizedBox, Surface,
-    SurfaceTone, Text, VerticalScroll, Widget, WidgetKey, overlay_host,
+    Button, Column, Expanded, Icon, IconGlyph, OverlayKind, OverlayView, Row, Surface,
+    SurfaceTone, Text, VerticalScroll, Widget, WidgetKey,
 };
 use crate::runtime::{KeyChord, KeyCode};
 use crate::{ButtonId, ScrollId, View};
@@ -62,12 +69,16 @@ impl<V> SelectOption<V> {
 }
 
 /// Local state of a `Select`: the uncontrolled selection,
-/// popup openness and keyboard highlight.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// popup openness, keyboard highlight and the last pointer
+/// anchor rect (frame-logical `(x, y, w, h)`) with the
+/// viewport dimensions it was captured under.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SelectState<V> {
     selected: Option<V>,
     open: bool,
     highlighted: Option<usize>,
+    anchor: Option<(f32, f32, f32, f32)>,
+    anchor_viewport: (usize, usize),
 }
 
 impl<V> SelectState<V> {
@@ -81,6 +92,12 @@ impl<V> SelectState<V> {
 
     pub fn highlighted(&self) -> Option<usize> {
         self.highlighted
+    }
+
+    /// Last pointer-captured field rect in frame-logical
+    /// px, if any (the popup anchor when present).
+    pub fn anchor(&self) -> Option<(f32, f32, f32, f32)> {
+        self.anchor
     }
 }
 
@@ -276,16 +293,35 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
         let page_theme = ctx.theme().clone();
         let enabled = self.enabled;
 
-        let (selected, open, highlighted) = {
+        let dims = (
+            ctx.diagnostics().logical_width,
+            ctx.diagnostics().logical_height,
+        );
+        let (selected, open, highlighted, anchor) = {
             let state = ctx.state::<SelectState<V>>(&key, || SelectState {
                 selected: initial.clone(),
                 open: false,
                 highlighted: None,
+                anchor: None,
+                anchor_viewport: (0, 0),
             });
+            // Resize safety (M07.4): an anchor captured
+            // under different viewport dimensions cannot
+            // place the panel correctly anymore; dismiss
+            // instead of keeping stale coordinates.
+            if state.open
+                && state.anchor.is_some()
+                && state.anchor_viewport != dims
+                && state.anchor_viewport != (0, 0)
+            {
+                state.open = false;
+                state.highlighted = None;
+            }
             (
                 state.selected.clone(),
                 state.open,
                 state.highlighted,
+                state.anchor,
             )
         };
         let shown_value = match &self.controlled_value {
@@ -302,26 +338,51 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
 
         ctx.register_focus(&key, enabled, Some(self.button_id));
 
-        // Field toggle.
+        // Field toggle through pointer capture: Down/Enter
+        // records the anchor rect for popup placement, Up
+        // toggles (capture keeps the press local even if
+        // the pointer drifts, like the slider contract).
         if enabled {
             let values: Vec<V> = options.iter().map(|option| option.value.clone()).collect();
             let flags: Vec<bool> = options.iter().map(|option| option.enabled).collect();
-            ctx.bind_button(self.button_id, key.clone(), move |state: &mut SelectState<V>| {
-                state.open = !state.open;
-                if state.open {
-                    state.highlighted = state
-                        .selected
-                        .as_ref()
-                        .and_then(|value| {
-                            values
-                                .iter()
-                                .position(|candidate| candidate == value)
-                        })
-                        .filter(|index| flags.get(*index).copied().unwrap_or(false))
-                        .or_else(|| flags.iter().position(|flag| *flag));
-                }
-                true
-            });
+            ctx.bind_pointer(
+                self.button_id,
+                key.clone(),
+                move |state: &mut SelectState<V>, sample| {
+                    let rect = (
+                        sample.rect.0 as f32,
+                        sample.rect.1 as f32,
+                        sample.rect.2 as f32,
+                        sample.rect.3 as f32,
+                    );
+                    match sample.phase {
+                        PointerPhase::Down | PointerPhase::Enter => {
+                            state.anchor = Some(rect);
+                            state.anchor_viewport = dims;
+                            false
+                        }
+                        PointerPhase::Up => {
+                            state.anchor = Some(rect);
+                            state.anchor_viewport = dims;
+                            state.open = !state.open;
+                            if state.open {
+                                state.highlighted = state
+                                    .selected
+                                    .as_ref()
+                                    .and_then(|value| {
+                                        values
+                                            .iter()
+                                            .position(|candidate| candidate == value)
+                                    })
+                                    .filter(|index| flags.get(*index).copied().unwrap_or(false))
+                                    .or_else(|| flags.iter().position(|flag| *flag));
+                            }
+                            true
+                        }
+                        PointerPhase::Move | PointerPhase::Cancel | PointerPhase::Leave => false,
+                    }
+                },
+            );
             // Barrier dismissal and Back/Escape dismissal
             // (existing overlay contracts).
             ctx.bind_button(
@@ -353,6 +414,10 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                 key.clone(),
                 move |state: &mut SelectState<V>| {
                     if !state.open {
+                        if state.anchor_viewport != dims {
+                            state.anchor = None;
+                            state.anchor_viewport = dims;
+                        }
                         state.open = true;
                         state.highlighted = Self::selected_index(
                             &down_options,
@@ -374,6 +439,10 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                 key.clone(),
                 move |state: &mut SelectState<V>| {
                     if !state.open {
+                        if state.anchor_viewport != dims {
+                            state.anchor = None;
+                            state.anchor_viewport = dims;
+                        }
                         state.open = true;
                         state.highlighted = Self::selected_index(
                             &up_options,
@@ -395,7 +464,17 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                 key.clone(),
                 move |state: &mut SelectState<V>| {
                     if !state.open {
-                        return false;
+                        if state.anchor_viewport != dims {
+                            state.anchor = None;
+                            state.anchor_viewport = dims;
+                        }
+                        state.open = true;
+                        state.highlighted = Self::selected_index(
+                            &enter_options,
+                            &state.selected.clone(),
+                        )
+                        .or_else(|| Self::first_enabled(&enter_options));
+                        return state.open;
                     }
                     let Some(index) = state.highlighted else {
                         return false;
@@ -516,14 +595,6 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             );
         }
         column = column.child(field_view);
-        // Reserve the panel height in this node bounds
-        // while open (see the module placement note): the
-        // overlay panel floats over this blank area.
-        if open && enabled {
-            let rows = options.len().min(MAX_VISIBLE_OPTIONS);
-            let reserve = rows * OPTION_ROW_PX + 16;
-            column = column.child(SizedBox::new().height(reserve));
-        }
         if let Some(error) = &self.error_value {
             column = column.child(
                 Text::new(error.clone())
@@ -588,10 +659,12 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             .elevation(2)
             .child(panel_inner)
             .build();
-        let overlay = OverlayView::new(OverlayKind::PopupMenu, panel)
-            .modal(true)
-            .anchor(0.0, 0.0, 280.0, 44.0);
-        overlay_host(base, &ctx.viewport(), vec![overlay], self.barrier_button_id)
+        let mut overlay = OverlayView::new(OverlayKind::PopupMenu, panel).modal(true);
+        if let Some((x, y, w, h)) = anchor {
+            overlay = overlay.anchor(x, y, w, h);
+        }
+        ctx.register_overlay(overlay, self.barrier_button_id);
+        base
     }
 }
 
@@ -607,6 +680,8 @@ impl<V: Clone + PartialEq + Send + 'static> StatefulWidget for Select<V> {
             selected: self.initial.clone(),
             open: false,
             highlighted: None,
+            anchor: None,
+            anchor_viewport: (0, 0),
         }
     }
 

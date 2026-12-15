@@ -302,7 +302,14 @@ impl<A: Application> Runtime<A> {
                 }
             }
         }
-        let (root, outcome) = built;
+        let (root, mut outcome) = built;
+        let has_registered_overlays = !outcome.overlays.is_empty();
+        let root = if outcome.overlays.is_empty() {
+            root
+        } else {
+            let overlays = std::mem::take(&mut outcome.overlays);
+            Self::compose_registered_overlays(root, overlays, &diagnostics)
+        };
         let virtualized_items_constructed: usize = outcome
             .windows
             .values()
@@ -343,6 +350,7 @@ impl<A: Application> Runtime<A> {
         Ok(Self {
             config,
             last_interaction_warnings: 0,
+            has_registered_overlays,
             system_dark: None,
             application,
             frame,

@@ -23,7 +23,7 @@ impl<A: Application> Runtime<A> {
             self.frame.density(),
         );
         let changed = before != after && self.is_active();
-        if changed && !self.virtual_windows.is_empty() {
+        if changed && (!self.virtual_windows.is_empty() || self.has_registered_overlays) {
             // Virtual windows were computed for the previous
             // viewport: rebuild now instead of waiting for the
             // next interaction.

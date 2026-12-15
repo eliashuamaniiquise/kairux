@@ -280,7 +280,8 @@ pub use style::{
 };
 pub(crate) use state::{
     BackBinding, BuildOutcome, ButtonBinding, DetectorRegistration, GestureBinding, KeyBinding,
-    OwnedSubscription, PointerBinding, RetainedRegion, TextBinding, ValueBinding,
+    OwnedSubscription, PointerBinding, RegisteredOverlay, RetainedRegion, TextBinding,
+    ValueBinding,
     dependency_owners_from, regions_from_outcome,
 };
 pub(crate) use gesture_detector::GestureCallbackKind;

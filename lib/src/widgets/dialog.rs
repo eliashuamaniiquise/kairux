@@ -56,7 +56,11 @@ impl DialogAction {
 pub struct Dialog {
     title: Option<String>,
     icon: Option<IconGlyph>,
-    content: Option<View>,
+    /// Deferred content builder: executed inside
+    /// `build`, which `overlay()` wraps in the focus
+    /// scope, so destinations registered by the content
+    /// (text fields, selects) land at overlay depth.
+    content: Option<Box<dyn FnOnce(&mut BuildContext) -> View + 'static>>,
     actions: Vec<DialogAction>,
     kind: OverlayKind,
     dismissible: bool,
@@ -89,17 +93,23 @@ impl Dialog {
         self
     }
 
-    pub fn content(mut self, content: impl Widget) -> Self {
-        self.content = Some(content.build());
+    pub fn content(mut self, content: impl Widget + 'static) -> Self {
+        self.content = Some(Box::new(move |_ctx| content.build()));
         self
     }
 
+    /// Context-built content, deferred until `build` runs
+    /// (inside the overlay focus scope when composed via
+    /// `overlay()`), so nested focusable widgets register
+    /// at overlay depth. The `ctx` parameter is kept for
+    /// call-site symmetry with other builders and is not
+    /// used to build eagerly.
     pub fn content_ctx(
         mut self,
-        ctx: &mut BuildContext,
-        content: impl super::CtxWidget,
+        _ctx: &mut BuildContext,
+        content: impl super::CtxWidget + 'static,
     ) -> Self {
-        self.content = Some(content.build_with_context(ctx));
+        self.content = Some(Box::new(move |ctx| content.build_with_context(ctx)));
         self
     }
 
@@ -173,7 +183,8 @@ impl Dialog {
             column = column.child(header.build());
         }
 
-        if let Some(content) = self.content {
+        if let Some(build_content) = self.content {
+            let content = build_content(ctx);
             let content = match self.scroll_id {
                 Some(scroll_id) => Expanded::new(
                     VerticalScroll::new(scroll_id).child(content).build(),
@@ -208,11 +219,15 @@ impl Dialog {
     }
 
     /// Wraps the panel as a modal `OverlayView` for
-    /// `overlay_host` / `overlay_host_animated`.
+    /// `overlay_host` / `overlay_host_animated`. The panel
+    /// builds inside an overlay focus scope: focus cycling
+    /// stays inside the dialog while it is open, and the
+    /// Runtime restores the previous focus on dismissal
+    /// (Phase 07D scope semantics).
     pub fn overlay(self, ctx: &mut BuildContext) -> OverlayView {
         let kind = self.kind;
         let dismissible = self.dismissible;
-        let panel = self.build(ctx);
+        let panel = ctx.with_overlay_scope(|ctx| self.build(ctx));
         OverlayView::new(kind, panel).dismiss_on_barrier(dismissible)
     }
 }
