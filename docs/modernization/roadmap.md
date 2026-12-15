@@ -1799,6 +1799,14 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.2 (completed, evidence-only — no production change
+justified): layout-cache restoration measured (hit layout
+@10k wide 3.12 ms: streamed hash ≈12 %, rest necessary
+rebind+arrange; miss-pass streamed+fill redundancy ≤3 % by
+fused-walk prototype with exact equivalence). Existing
+implementation retained; fixture `measure_layout_cache`
+permanent in `m082_measure`.
+
 KPA-II.1 (completed): unified frame fingerprint — one
 pre-order walk computes layout+paint identities with
 independent hashers, preserving legacy hash values exactly

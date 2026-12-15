@@ -106,7 +106,17 @@ glyphs, layers and presentation; `vulkan/pipeline.rs` adds
 measured perf defect. Candidate: responsibility split with
 zero behavior change, only when touching those areas anyway.
 
-### P6. Layout-cache restore cost is unmeasured
+### P6. Layout-cache restore cost is unmeasured — MEASURED in KPA-II.2, no production change justified
+Fixture `measure_layout_cache` (m082_measure): hit layout
+@10k = 3.12 ms median (streamed hash 0.38 ms ≈12 %; the rest
+is necessary rebind materialization + arrange); miss-pass
+hash phase streamed 0.38 + fill 1.52 ms @10k, and a fused
+single-walk prototype measured 1.89 vs 1.94 ms (−3 %, within
+noise) with exact value equivalence — mixing and hashmap
+inserts dominate, traversal is minor. Retaining the streamed
+root hash for `fingerprints()` was also evaluated (≤3 % of
+hit-frame total at 10k, new cache↔frame coupling): deferred.
+Existing implementation retained per acceptance policy.
 Hits/misses are counted (35/51 on the bench scene), but
 restore still materializes skeletons (`layout_cache.rs`
 detached-skeleton accounting). No bottleneck is claimed;
