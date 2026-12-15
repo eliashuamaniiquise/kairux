@@ -1,6 +1,7 @@
 [package]
 name = "kairux"
 version = "0.0.2"
+rust-version = "1.88"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 

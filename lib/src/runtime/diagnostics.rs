@@ -100,7 +100,15 @@ impl<A: Application> Runtime<A> {
             gpu_memory_bytes: gpu.memory_bytes,
             gpu_unsupported_ops: gpu.unsupported_ops.clone(),
             gpu_submit_ms: gpu.submit_duration.as_secs_f64() * 1e3,
-            gpu_time_ms: gpu.gpu_time_ns as f64 / 1e6,
+            gpu_time_ms: frame_stats
+                .gpu_execution_duration
+                .map(|d| d.as_secs_f64() * 1e3)
+                .unwrap_or(0.0),
+            gpu_prep_ms: gpu.prep_duration.as_secs_f64() * 1e3,
+            gpu_record_ms: gpu.record_duration.as_secs_f64() * 1e3,
+            gpu_fence_wait_ms: gpu.fence_wait_duration.as_secs_f64() * 1e3,
+            gpu_readback_ms: gpu.readback_duration.as_secs_f64() * 1e3,
+            gpu_errors: gpu.errors,
             gpu_readbacks: gpu.readbacks,
             gpu_present_mode: gpu.present_mode.clone(),
             gpu_swapchain_images: gpu.swapchain_images,
@@ -153,6 +161,13 @@ impl<A: Application> Runtime<A> {
             gpu_execution_ms: frame_stats
                 .gpu_execution_duration
                 .map(|d| d.as_secs_f64() * 1e3),
+            animation_registry_total: self.animation_registry.len(),
+            animation_registry_active: self
+                .animation_registry
+                .values()
+                .filter(|controller| controller.is_active())
+                .count(),
+            scheduler_animation_active: self.scheduler.animation_active(),
             gpu_acquire_ms: frame_stats
                 .gpu_acquire_duration
                 .map(|d| d.as_secs_f64() * 1e3),

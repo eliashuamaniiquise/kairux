@@ -1179,3 +1179,36 @@ fn transformed_elevation_shadow_is_soft_on_gpu() {
     }
     assert!(max_step < 90, "GPU shadow must not cliff: step {max_step}");
 }
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_timestamp_attribution_and_reuse() {
+    let view = Custom::from_paint(Scene).build();
+    let mut gpu =
+        match Frame::with_backend_preference(200, 120, Color(10, 10, 10), BackendPreference::Gpu) {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!("SKIP gpu_timestamp_attribution_and_reuse: no Vulkan device ({error})");
+                return;
+            }
+        };
+    gpu.render(&view).expect("GPU render");
+    let first = gpu.frame_stats();
+    assert_eq!(
+        first.gpu_execution_duration.is_some(),
+        first.gpu_time_ns > 0,
+        "execution availability must agree with the timestamp value: {first:?}"
+    );
+    gpu.render(&view).expect("GPU re-render");
+    let second = gpu.frame_stats();
+    if second.reused_frame {
+        assert_eq!(second.gpu_execution_duration, None, "reuse attributes no execution");
+        assert_eq!(second.gpu_time_ns, 0, "reuse carries no stale timestamp");
+    } else {
+        assert_eq!(
+            second.gpu_execution_duration.is_some(),
+            second.gpu_time_ns > 0,
+            "executed frame stays consistent: {second:?}"
+        );
+    }
+}

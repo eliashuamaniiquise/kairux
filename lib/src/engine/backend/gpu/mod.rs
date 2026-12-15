@@ -1030,6 +1030,11 @@ impl RenderBackend for GpuBackend {
         self.stats.mask_duration = Duration::ZERO;
         self.stats.backdrop_duration = Duration::ZERO;
         self.stats.composite_duration = Duration::ZERO;
+        // Per-frame timestamp attribution (M09.1): cleared
+        // until this frame's read succeeds; an unavailable
+        // read reports no measurement, never the previous
+        // frame's duration.
+        self.stats.gpu_time_ns = 0;
         self.stats.pixels_processed = 0;
         self.stats.target_bytes_peak = 0;
     }

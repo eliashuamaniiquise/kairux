@@ -148,8 +148,8 @@ pub const GALLERY_REGISTRY: &[GalleryEntry] = &[
     entry!("Performance Lab (scenarios)", "Performance Lab"),
     entry!("Performance overlay (metrics)", "Performance Lab"),
     entry!("Frame history sparkline", "Performance Lab"),
-    entry!("FrameMetrics (history percentiles)", "Performance Lab"),
-    entry!("Profiling export (JSON/CSV)", "Performance Lab"),
+    entry!("Frame history percentiles (DiagnosticsInfo)", "Performance Lab"),
+    entry!("Profiling export (Runtime JSON/CSV)", "Performance Lab"),
     // Material
     entry!("MaterialApp", "Material"),
     entry!("Scaffold", "Material"),

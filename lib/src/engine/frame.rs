@@ -1123,35 +1123,63 @@ impl Frame {
             && !self.backend.has_deferred_error()
             && self.backend.retains_frame();
         if can_reuse {
+            // Reuse propagation (M09.1): lifetime counters
+            // and resource gauges carry over from the last
+            // executed frame; per-frame execution fields
+            // reset (nothing executed this frame) and GPU
+            // execution reports unavailable (None), never a
+            // copied duration attributed to this frame.
             let retained_bytes: usize = self.prev_retained_bytes;
-            self.last_stats = FrameStats {
-                frame_id,
-                total_duration: total_started.elapsed(),
-                layout_duration,
-                draw_commands: self.prev_draw_commands,
-                display_list_bytes: retained_bytes,
-                layout_cache_hits,
-                layout_cache_misses,
-                damage_regions,
-                damage_area_percent,
-                damage_full,
-                partial_raster: false,
-                reused_frame: true,
-                commands_reused: self.prev_draw_commands,
-                commands_executed: 0,
-                commands_scanned: 0,
-                commands_skipped: 0,
-                damage_pixels: 0,
-                requested_plan: "reuse",
-                executed_plan: "reuse",
-                fallback_reason: "none",
-                retained_commands: self.prev_retained_commands,
-                retained_bytes,
-                retained_evictions: self.retained_evictions,
-                render_target_generation: self.backend.render_target_generation(),
-                backend_reason: self.backend_reason,
-                ..FrameStats::default()
-            };
+            let mut stats = self.last_stats;
+            stats.frame_id = frame_id;
+            stats.total_duration = total_started.elapsed();
+            stats.layout_duration = layout_duration;
+            stats.composition_duration = Duration::ZERO;
+            stats.raster_duration = Duration::ZERO;
+            stats.draw_commands = self.prev_draw_commands;
+            stats.display_list_bytes = retained_bytes;
+            stats.layers_completed = 0;
+            stats.peak_intermediate_bytes = stats.intermediate_bytes;
+            stats.layer_composite_duration = Duration::ZERO;
+            stats.filter_duration = Duration::ZERO;
+            stats.pixels_processed = 0;
+            stats.backdrop_snapshot_bytes = 0;
+            stats.gpu_draw_calls = 0;
+            stats.gpu_submit_duration = Duration::ZERO;
+            stats.gpu_fence_wait_duration = Duration::ZERO;
+            stats.gpu_readback_duration = Duration::ZERO;
+            stats.gpu_time_ns = 0;
+            stats.gpu_batches = 0;
+            stats.gpu_text_draw_calls = 0;
+            stats.gpu_vector_triangles = 0;
+            stats.gpu_tessellation_duration = Duration::ZERO;
+            stats.gpu_layers_completed = 0;
+            stats.gpu_text_segment_copies_frame = 0;
+            stats.gpu_target_bytes_peak = 0;
+            stats.gpu_execution_duration = None;
+            stats.gpu_acquire_duration = None;
+            stats.gpu_present_duration = Duration::ZERO;
+            stats.layout_cache_hits = layout_cache_hits;
+            stats.layout_cache_misses = layout_cache_misses;
+            stats.damage_regions = damage_regions;
+            stats.damage_area_percent = damage_area_percent;
+            stats.damage_full = damage_full;
+            stats.partial_raster = false;
+            stats.reused_frame = true;
+            stats.commands_reused = self.prev_draw_commands;
+            stats.commands_executed = 0;
+            stats.commands_scanned = 0;
+            stats.commands_skipped = 0;
+            stats.damage_pixels = 0;
+            stats.requested_plan = "reuse";
+            stats.executed_plan = "reuse";
+            stats.fallback_reason = "none";
+            stats.retained_commands = self.prev_retained_commands;
+            stats.retained_bytes = retained_bytes;
+            stats.retained_evictions = self.retained_evictions;
+            stats.render_target_generation = self.backend.render_target_generation();
+            stats.backend_reason = self.backend_reason;
+            self.last_stats = stats;
             return Ok(());
         }
         // Composition runs from here: previous registrations
@@ -1223,16 +1251,20 @@ impl Frame {
         }
         if self.strict_gpu && !self.backend.supports_scene(list.commands()) {
             let gpu = self.backend.gpu_info();
-            self.last_stats = FrameStats {
-                frame_id,
-                total_duration: total_started.elapsed(),
-                layout_duration,
-                composition_duration,
-                draw_commands: list.len(),
-                display_list_bytes: list.estimated_bytes(),
-                gpu_unsupported_count: gpu.unsupported_count + 1,
-                ..FrameStats::default()
-            };
+            let mut stats = self.last_stats;
+            stats.frame_id = frame_id;
+            stats.total_duration = total_started.elapsed();
+            stats.layout_duration = layout_duration;
+            stats.composition_duration = composition_duration;
+            stats.raster_duration = Duration::ZERO;
+            stats.draw_commands = list.len();
+            stats.display_list_bytes = list.estimated_bytes();
+            stats.gpu_unsupported_count = gpu.unsupported_count + 1;
+            stats.gpu_execution_duration = None;
+            stats.gpu_time_ns = 0;
+            stats.commands_executed = 0;
+            stats.reused_frame = false;
+            self.last_stats = stats;
             let op = self
                 .backend
                 .unsupported_op(list.commands())

@@ -239,7 +239,10 @@ impl<A: crate::runtime::Application> crate::runtime::Runtime<A> {
     /// Exports the retained frame history plus current
     /// aggregates as JSON (own emitter, zero dependencies).
     /// Durations are nanoseconds; `null` marks unavailable
-    /// GPU timestamps. No device identifiers are included.
+    /// GPU timestamps. Privacy boundary (M09.1): the GPU
+    /// device identity is redacted to a generic label and
+    /// no user text, widget keys or device identifiers
+    /// are emitted — samples are numeric only.
     pub fn export_profile_json(&self, scenario: &str) -> String {
         let frame = self.frame();
         let gpu = frame.gpu_info();
@@ -283,7 +286,11 @@ impl<A: crate::runtime::Application> crate::runtime::Runtime<A> {
             self.frames_executed,
             self.frames_presented,
             gpu.skipped_frames,
-            escape_json(&gpu.device_name),
+            if gpu.device_name.is_empty() {
+                "none"
+            } else {
+                "gpu-device"
+            },
             escape_json(&gpu.api_version),
             escape_json(&gpu.present_mode),
             escape_json(&gpu.surface_format),
@@ -324,6 +331,15 @@ mod export_tests {
         runtime.render().unwrap();
         let json = runtime.export_profile_json("lab \"quoted\" \\ test");
         assert!(json.contains("kairux_profile_version"));
+        // Privacy boundary (M09.1): the device identity is
+        // redacted to a generic label or absent, never the
+        // raw GPU device name.
+        assert!(
+            json.contains("\"device\":\"gpu-device\"")
+                || json.contains("\"device\":\"none\""),
+            "device identity redacted in export: {json}"
+        );
+        assert!(!json.contains("device_name"), "no device_name key in export");
         assert!(json.contains("lab \\\"quoted\\\" \\\\ test"));
         assert!(json.contains("\"samples\":[{"));
         let csv = runtime.export_profile_csv();

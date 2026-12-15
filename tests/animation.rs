@@ -1197,3 +1197,61 @@ fn retained_animation_ticks_rebuild_regionally_not_root() {
         );
     }
 }
+
+// --- Diagnostic precision (M09.1) --------------------------------------------
+
+struct DiagCaptureApp {
+    snaps: std::sync::Arc<std::sync::Mutex<Vec<kairux::widgets::DiagnosticsInfo>>>,
+}
+
+impl Application for DiagCaptureApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        self.snaps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(ctx.diagnostics().clone());
+        let controller = ctx.animation(
+            &WidgetKey::new("diag", "probe"),
+            AnimationSpec::new(Duration::from_millis(1000), Curve::Linear),
+        );
+        controller.play_if_new();
+        Text::new(format!("P{}", (controller.progress() * 100.0) as u32))
+            .color(theme.colors.on_surface)
+            .build()
+    }
+}
+
+#[test]
+fn diagnostics_fields_propagate_and_gpu_metric_is_canonical() {
+    let snaps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut runtime = Runtime::new(
+        config(320, 200),
+        DiagCaptureApp {
+            snaps: snaps.clone(),
+        },
+    )
+    .unwrap();
+    runtime.render().unwrap();
+    runtime.tick(Instant::now() + Duration::from_millis(33)).unwrap();
+    runtime.render().unwrap();
+    let snaps = snaps.lock().unwrap();
+    let diag = snaps.last().expect("diagnostics captured");
+    assert!(diag.animation_registry_total >= 1, "claimed controller counted");
+    assert!(diag.animation_registry_active >= 1, "playing controller active");
+    assert_eq!(
+        diag.gpu_time_ms,
+        diag.gpu_execution_ms.unwrap_or(0.0),
+        "gpu_time_ms is the canonical projection of gpu_execution_ms"
+    );
+    // CPU backend: durations are measured fields (zero here),
+    // present and well-formed rather than missing.
+    assert!(diag.gpu_prep_ms >= 0.0 && diag.gpu_record_ms >= 0.0);
+    assert!(diag.gpu_fence_wait_ms >= 0.0 && diag.gpu_readback_ms >= 0.0);
+    assert_eq!(diag.gpu_errors, 0, "no GPU errors on the CPU path");
+}

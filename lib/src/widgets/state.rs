@@ -571,8 +571,20 @@ pub struct DiagnosticsInfo {
     pub gpu_unsupported_ops: String,
     /// CPU milliseconds inside vkQueueSubmit (last submit).
     pub gpu_submit_ms: f64,
-    /// GPU execution milliseconds (timestamp queries; 0 = n/a).
+    /// GPU execution milliseconds: compatibility projection
+    /// of `gpu_execution_ms` (0.0 when unavailable); the
+    /// Option field is authoritative (M09.1).
     pub gpu_time_ms: f64,
+    /// CPU milliseconds preparing GPU submissions.
+    pub gpu_prep_ms: f64,
+    /// CPU milliseconds recording GPU command buffers.
+    pub gpu_record_ms: f64,
+    /// CPU milliseconds waiting on GPU fences.
+    pub gpu_fence_wait_ms: f64,
+    /// CPU milliseconds in explicit GPU readbacks.
+    pub gpu_readback_ms: f64,
+    /// GPU backend errors (lifetime).
+    pub gpu_errors: u64,
     /// Explicit GPU readbacks performed (lifetime).
     pub gpu_readbacks: u64,
     /// Presentation mode ("native" swapchain / "cpu-mirror").
@@ -663,7 +675,13 @@ pub struct DiagnosticsInfo {
     /// Last dispatched-event handling duration.
     pub event_ms: f64,
     /// GPU execution (timestamps); `None` = unavailable.
+    /// Canonical GPU execution metric (M09.1).
     pub gpu_execution_ms: Option<f64>,
+    /// Claimed animation controllers (total / active).
+    pub animation_registry_total: usize,
+    pub animation_registry_active: usize,
+    /// Scheduler reports an active animation deadline.
+    pub scheduler_animation_active: bool,
     /// Swapchain acquire CPU time; `None` in mirror mode.
     pub gpu_acquire_ms: Option<f64>,
     /// Present CPU time (native mode; 0 in mirror mode).
