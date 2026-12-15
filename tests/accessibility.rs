@@ -573,11 +573,18 @@ fn reduced_motion_specs_and_runtime_finish() {
     assert!(AnimationSpec::medium(&normal).duration > Duration::ZERO);
     let mut reduced_theme = MaterialTheme::light();
     reduced_theme.tokens.motion.reduced_motion = true;
+    // M08.2 contract: specs keep their nominal durations;
+    // the Runtime predicate collapses decorative motion
+    // when controllers advance, so an explicit override
+    // wins over the theme token in both directions.
     assert_eq!(
         AnimationSpec::medium(&reduced_theme).duration,
-        Duration::ZERO
+        AnimationSpec::medium(&normal).duration
     );
-    assert_eq!(AnimationSpec::fast(&reduced_theme).duration, Duration::ZERO);
+    assert_eq!(
+        AnimationSpec::fast(&reduced_theme).duration,
+        AnimationSpec::fast(&normal).duration
+    );
 
     // Runtime-level: with reduced motion on, a normally
     // animated container lands on its final color on the
