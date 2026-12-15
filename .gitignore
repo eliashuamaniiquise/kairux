@@ -10,6 +10,8 @@ target/
 
 # Generated images
 *.ppm
+# Committed golden-frame references (M09.5) are fixtures, not output
+!tests/fixtures/golden/*.ppm
 
 # Environment
 .env
