@@ -1605,6 +1605,20 @@ keep priority), resize/reduced-motion/interruption
 covered by focused tests. Manual composition proved
 sufficient — no `AnimatedBuilder` or new animated widgets.
 
+M08.5 (completed, Linux-validated): opt-in route-state
+preservation — stable per-entry identity in `Navigator`,
+entry-scoped `route_key` claims, bounded scope-suffix
+retention in the StateStore GC, and scroll/focus snapshot
+restore/clamp in `RoutePreservation`; offstage routes
+build nothing and removed entries reclaim. Gallery demo
+extended (field/check/scroll/focus across push, pop,
+swipe-cancel). M08 is complete: M08.0 planning, M08.1
+vocabulary + Navigator composition, M08.2 reduced-motion
+unity + regional invalidation, M08.3 legacy removal
+(API-30 adapter pending examples migration), M08.4
+gesture-driven navigation, M08.5 preservation. Physical
+Windows/Android acceptance remains pending.
+
 ## M09 — Debug & Developer Tools
 
 Goal: trustworthy diagnostics and test infrastructure.

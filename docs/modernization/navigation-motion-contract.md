@@ -84,14 +84,25 @@ render transform, layout untouched).
    `can_pop` → `Application::on_back` → focus clear.
    Nested navigators delegate innermost-first; a
    navigator that cannot pop returns `false` upward.
-5. **State preservation.** Default: App-owned state
-   (proven). Widget-local state survives only while its
-   keys keep being claimed; documents must say so.
-   Per-route retention through retained boundaries is an
-   M08.x experiment gated on measured pilot need, not a
-   default. `Navigator` may later record per-entry
-   scroll/focus snapshots; that is additive, never
-   required for correctness.
+5. **State preservation (implemented in M08.5).**
+   Default remains App-owned state. Opt-in preservation
+   via `RoutePreservation`: each navigation entry owns a
+   stable id (`Navigator::entry_ids`); widgets built
+   with `route_key(entry, key)` claim disjoint state per
+   entry, including repeated equal route values. The
+   helper snapshots scroll offsets (tracked ids) and
+   logical focus on switch-away, restores them on
+   return (scroll clamped by the frame, focus validated
+   by the registry with the usual safe fallback), and
+   registers scope-suffix retention for at most
+   `max_preserved` most-recent offstage entries — older
+   or removed entries reclaim through the normal
+   StateStore GC. Offstage routes build nothing: no hit
+   areas, focus destinations, accessibility nodes,
+   layout, draw commands, gesture recognition or
+   decorative animation claims; functional/app-owned
+   tasks are untouched. Offstage reactive updates stay
+   stale until the route becomes active again.
 6. **Lifecycle.** No global hooks are added in M08.0.
    The transition record plus completion polling is the
    lifecycle surface; explicit enter/exit callbacks are
@@ -203,10 +214,12 @@ as acceptance references; none begins automatically.
   composition (`transition_pair` + `Transform`/`Tween`)
   proved sufficient; no `AnimatedBuilder`/new animated
   widgets were introduced.
-- **M08.5 — Preservation evaluation.** Measure a
-  per-route retention experiment (retained boundaries
-  keyed by route, scroll/focus snapshots) against the
-  dashboard; adopt only with demonstrated need.
+- **M08.5 — Preservation evaluation. Done:**
+  route-keyed scoped claims + bounded suffix retention
+  + scroll/focus snapshots, demonstrated in the Gallery
+  (text, check, scroll list, focus) with measured
+  reclamation. Dashboard adoption remains a future,
+  separately authorized examples increment.
 
 Exit (unchanged from roadmap): no public `Transition`
 from `motion`; animation frame counts from benchmarks
@@ -282,3 +295,33 @@ eliminating the root build function outside the region,
 which grows with root size. Harness:
 `tests/m082_measure.rs` (ignored; `--release
 --ignored --nocapture`).
+
+
+## 9. M08 final acceptance (M08.0-M08.5)
+
+- M08.0: inventories and this contract (planning).
+- M08.1: unified `SwitchTransition` vocabulary (+
+  `SlideBack`), overlay Scale fixed, Navigator
+  composition (`transition_token`/`switcher`) and formal
+  Back precedence; Gallery migrated.
+- M08.2: single reduced-motion authority with functional
+  exemption; selective regional animation invalidation
+  measured (retained workloads 29 root -> 0 root + 29
+  regional per 30 ticks).
+- M08.3: legacy `motion::Transition` implementation
+  removed (API-30); internal consumers migrated; a
+  `Copy` compatibility adapter remains solely for two
+  published examples pending authorized migration.
+- M08.4: gesture-driven swipe-back (`swipe_back_detector`,
+  progress/velocity settle policy, exactly-once commit),
+  demonstrated in the Gallery.
+- M08.5: opt-in route-state preservation with stable
+  per-entry identity, bounded retention, scroll/focus
+  restoration and reclamation (this section's policy).
+
+Partially resolved: API-30 (adapter retained, above).
+Deferred platform work: physical Windows input
+acceptance, physical Android M07.5/M08 acceptance,
+MSVC verification, advanced IME composition and
+predictive back, dashboard Navigator migration
+(authorization-gated examples work).
