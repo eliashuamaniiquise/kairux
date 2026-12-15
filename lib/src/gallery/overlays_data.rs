@@ -24,6 +24,8 @@ const EMPTY_ACTION_ID: ButtonId = ButtonId(1610);
 const ALERT_DISMISS_ID: ButtonId = ButtonId(1611);
 // DataTable rows occupy 1700..=1899 (200 rows).
 const TABLE_FIRST_ROW_ID: ButtonId = ButtonId(1700);
+// Header buttons occupy 1650..=1652.
+const TABLE_FIRST_HEADER_ID: ButtonId = ButtonId(1650);
 const TABLE_SCROLL: ScrollId = ScrollId(1700);
 const TABLE_H_SCROLL: ScrollId = ScrollId(1701);
 const CIRCULAR_KEY: &str = "gallery-overlays-data";
@@ -31,6 +33,8 @@ const CIRCULAR_KEY: &str = "gallery-overlays-data";
 #[derive(Debug, Clone, Default)]
 struct OverlaysDemoState {
     dialog_open: bool,
+    sort_column: Option<usize>,
+    sort_descending: bool,
     /// Live toasts as (serial, message); bounded to three
     /// by the show handler (oldest drops first).
     toasts: Vec<(u64, String)>,
@@ -51,12 +55,14 @@ pub(super) fn build(
     let viewport = ctx.viewport();
     let key = demo_key();
 
-    let (dialog_open, toasts, last_event) = {
+    let (dialog_open, toasts, last_event, sort_column, sort_descending) = {
         let state = ctx.state::<OverlaysDemoState>(&key, OverlaysDemoState::default);
         (
             state.dialog_open,
             state.toasts.clone(),
             state.last_event.clone(),
+            state.sort_column,
+            state.sort_descending,
         )
     };
     ctx.bind_button(OPEN_DIALOG_ID, key.clone(), |state: &mut OverlaysDemoState| {
@@ -136,9 +142,46 @@ pub(super) fn build(
         state.last_event = "Alert dismissed".to_string();
         true
     });
+    for col in 0..3usize {
+        let header_id = ButtonId(TABLE_FIRST_HEADER_ID.0 + col as u64);
+        ctx.bind_button(header_id, key.clone(), move |state: &mut OverlaysDemoState| {
+            if state.sort_column == Some(col) {
+                state.sort_descending = !state.sort_descending;
+            } else {
+                state.sort_column = Some(col);
+                state.sort_descending = false;
+            }
+            true
+        });
+    }
 
-    let rows: Vec<Vec<String>> = (0..200)
-        .map(|i| {
+    let mut order: Vec<usize> = (0..200).collect();
+    match sort_column {
+        Some(1) => {
+            if sort_descending {
+                order.sort_by(|&a, &b| (b % 3).cmp(&(a % 3)).then(a.cmp(&b)));
+            } else {
+                order.sort_by(|&a, &b| (a % 3).cmp(&(b % 3)).then(a.cmp(&b)));
+            }
+        }
+        Some(2) => {
+            let score = |i: &usize| (i * 37) % 100;
+            if sort_descending {
+                order.sort_by(|&a, &b| score(&b).cmp(&score(&a)).then(a.cmp(&b)));
+            } else {
+                order.sort_by(|&a, &b| score(&a).cmp(&score(&b)).then(a.cmp(&b)));
+            }
+        }
+        Some(0) => {
+            if sort_descending {
+                order.reverse();
+            }
+        }
+        _ => {}
+    }
+    let rows: Vec<Vec<String>> = order
+        .iter()
+        .map(|&i| {
             vec![
                 format!("User {i:03}"),
                 ["Admin", "Editor", "Viewer"][i % 3].to_string(),
@@ -146,11 +189,12 @@ pub(super) fn build(
             ]
         })
         .collect();
+    let row_ids: Vec<String> = order.iter().map(|i| format!("user-{i}")).collect();
     let selected = ctx
         .peek_state::<DataTableState>(&WidgetKey::new(CIRCULAR_KEY, "table"))
         .and_then(|state| state.selected());
     let selected_text = match selected {
-        Some(index) => format!("Selected row: {index}"),
+        Some(id) => format!("Selected row: {id}"),
         None => "No row selected".to_string(),
     };
 
@@ -202,6 +246,18 @@ pub(super) fn build(
                             .align(crate::TextAlign::End),
                     ])
                     .rows(rows)
+                    .row_ids(row_ids)
+                    .sort_state(sort_column.map(|col| {
+                        (
+                            col,
+                            if sort_descending {
+                                crate::widgets::SortDirection::Descending
+                            } else {
+                                crate::widgets::SortDirection::Ascending
+                            },
+                        )
+                    }))
+                    .first_header_button_id(TABLE_FIRST_HEADER_ID)
                     .height(280)
                     .selectable(TABLE_FIRST_ROW_ID)
                     .horizontal_scroll(TABLE_H_SCROLL)

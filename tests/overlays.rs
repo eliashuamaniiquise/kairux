@@ -282,6 +282,67 @@ fn toast_expires_and_stops_scheduling() {
     );
 }
 
+struct AnimApp;
+
+impl Application for AnimApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        ctx.set_theme(theme.clone());
+        let key = WidgetKey::new("anim-test", "demo");
+        let shown = {
+            let state = ctx.state::<bool>(&key, || true);
+            *state
+        };
+        ctx.bind_button(ButtonId(90), key.clone(), move |state: &mut bool| {
+            *state = !*state;
+            true
+        });
+        let mut column = Column::new()
+            .spacing(8)
+            .child(
+                Button::new("Toggle animations")
+                    .id(ButtonId(90))
+                    .variant_with_theme(theme, ComponentVariant::Secondary)
+                    .build_with_context(ctx),
+            );
+        if shown {
+            column = column
+                .child(
+                    Skeleton::new(WidgetKey::new("anim-test", "sk"))
+                        .width(120)
+                        .height(16)
+                        .build(ctx),
+                )
+                .child(
+                    CircularProgress::indeterminate(WidgetKey::new("anim-test", "spin"))
+                        .build_with_context(ctx),
+                );
+        }
+        column.build()
+    }
+}
+
+#[test]
+fn removed_animated_components_release_scheduling() {
+    let mut rt = Runtime::new(config(480, 800), AnimApp).unwrap();
+    rt.render().unwrap();
+    assert!(
+        rt.frame_wait(std::time::Instant::now()).is_some(),
+        "pulse/spinner keep frames scheduled while visible"
+    );
+    assert!(activate(&mut rt, "Toggle animations"));
+    assert_eq!(
+        rt.frame_wait(std::time::Instant::now()),
+        None,
+        "removing the animated components releases their claims"
+    );
+}
+
 #[test]
 fn circular_progress_and_skeleton_paint() {
     // Determinate arc paints the progress color.

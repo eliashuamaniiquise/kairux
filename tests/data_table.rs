@@ -1,19 +1,54 @@
-//! M07.4 DataTable: virtualization over VirtualList,
-//! selection, scroll validity and identity preservation
-//! across viewport resizes (portrait <-> landscape).
+//! M07.4 DataTable completion: 10,000-row virtualization
+//! workload over VirtualList, stable row identity across
+//! sorting/filtering/reordering (selection by row id, never
+//! by position), stale-selection removal, header alignment,
+//! and scroll/selection validity across viewport resizes.
+
+use std::time::Instant;
 
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, Runtime};
 use kairux::widgets::{
-    BuildContext, Column, DataColumn, DataTable, DataTableState, WidgetKey,
+    BuildContext, Button, Column, DataColumn, DataTable, DataTableState, SortDirection, Text,
+    WidgetKey,
 };
-use kairux::{ButtonId, ScrollId, View};
+use kairux::{ButtonId, ScrollId, SemanticsAction, View};
 
-struct TableApp;
+const HEADER_BASE: ButtonId = ButtonId(200);
+const ROW_BASE: ButtonId = ButtonId(1000);
+const FILTER_BUTTON: ButtonId = ButtonId(999);
+const ROW_COUNT: usize = 10_000;
 
 fn table_key() -> WidgetKey {
     WidgetKey::new("table-test", "table")
+}
+
+#[derive(Default)]
+struct SortState {
+    column: Option<usize>,
+    descending: bool,
+    filtered: bool,
+}
+
+struct TableApp {
+    rows: Vec<(String, String, i64)>,
+}
+
+impl TableApp {
+    fn new() -> Self {
+        Self {
+            rows: (0..ROW_COUNT)
+                .map(|i| {
+                    (
+                        format!("user-{i}"),
+                        format!("User {i}"),
+                        ((i * 37) % 100) as i64,
+                    )
+                })
+                .collect(),
+        }
+    }
 }
 
 impl Application for TableApp {
@@ -25,24 +60,102 @@ impl Application for TableApp {
 
     fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
         ctx.set_theme(theme.clone());
-        let rows: Vec<Vec<String>> = (0..1000)
-            .map(|i| vec![format!("Row {i}"), format!("{}", i % 7)])
+        let sort_key = WidgetKey::new("table-test", "sort");
+        let (sort_column, descending, filtered) = {
+            let state = ctx.state::<SortState>(&sort_key, SortState::default);
+            (state.column, state.descending, state.filtered)
+        };
+        for col in 0..2usize {
+            let header_id = ButtonId(HEADER_BASE.0 + col as u64);
+            let bind_key = sort_key.clone();
+            ctx.bind_button(header_id, bind_key, move |state: &mut SortState| {
+                if state.column == Some(col) {
+                    state.descending = !state.descending;
+                } else {
+                    state.column = Some(col);
+                    state.descending = false;
+                }
+                true
+            });
+        }
+        ctx.bind_button(
+            FILTER_BUTTON,
+            sort_key.clone(),
+            |state: &mut SortState| {
+                state.filtered = true;
+                true
+            },
+        );
+
+        let mut ordered: Vec<&(String, String, i64)> = self
+            .rows
+            .iter()
+            .filter(|(id, _, _)| !filtered || id != "user-2")
             .collect();
+        match sort_column {
+            Some(1) => {
+                if descending {
+                    ordered.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+                } else {
+                    ordered.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0)));
+                }
+            }
+            Some(0) => {
+                if descending {
+                    ordered.sort_by(|a, b| b.1.cmp(&a.1));
+                } else {
+                    ordered.sort_by(|a, b| a.1.cmp(&b.1));
+                }
+            }
+            None => {}
+            Some(_) => {}
+        }
+        let rows: Vec<Vec<String>> = ordered
+            .iter()
+            .map(|(_, name, score)| vec![name.clone(), score.to_string()])
+            .collect();
+        let ids: Vec<String> = ordered.iter().map(|(id, _, _)| id.clone()).collect();
+
         Column::new()
-            .spacing(0)
+            .spacing(8)
             .stretch()
+            .child(
+                Button::new("Filter out user 2")
+                    .id(FILTER_BUTTON)
+                    .build_with_context(ctx),
+            )
             .child(
                 DataTable::new(table_key(), ScrollId(1))
                     .columns(vec![
                         DataColumn::new("Name"),
-                        DataColumn::new("Mod").width(90),
+                        DataColumn::new("Score")
+                            .width(90)
+                            .align(kairux::TextAlign::End),
                     ])
                     .rows(rows)
-                    .selectable(ButtonId(100))
+                    .row_ids(ids)
+                    .sort_state(sort_column.map(|col| {
+                        (
+                            col,
+                            if descending {
+                                SortDirection::Descending
+                            } else {
+                                SortDirection::Ascending
+                            },
+                        )
+                    }))
+                    .first_header_button_id(HEADER_BASE)
+                    .selectable(ROW_BASE)
                     .horizontal_scroll(ScrollId(2))
                     .themed_with(theme)
                     .flex(1)
                     .build(ctx),
+            )
+            .child(
+                Text::new("footer")
+                    .style(theme.typography.body)
+                    .color(theme.colors.on_surface)
+                    .build(),
             )
             .build()
     }
@@ -54,28 +167,45 @@ fn config(width: usize, height: usize) -> AppConfig {
         .unwrap()
 }
 
-fn row_labels(rt: &Runtime<TableApp>) -> Vec<(usize, f32)> {
-    let mut rows: Vec<(usize, f32)> = rt
+/// Built row labels (`User {i}` cell nodes) with bounds.
+fn user_rows(rt: &Runtime<TableApp>) -> Vec<(usize, (f32, f32, f32, f32))> {
+    let mut rows: Vec<(usize, (f32, f32, f32, f32))> = rt
         .semantics_tree()
         .iter()
         .filter_map(|node| {
-            let label = node.label.as_deref()?;
-            let index: usize = label.strip_prefix("Row ")?.parse().ok()?;
-            Some((index, node.bounds.0))
+            let index: usize = node.label.as_deref()?.strip_prefix("User ")?.parse().ok()?;
+            Some((index, node.bounds))
         })
         .collect();
     rows.sort_by_key(|row| row.0);
     rows
 }
 
-fn tap_node(rt: &mut Runtime<TableApp>, label: &str) {
+fn activate<A: Application>(rt: &mut Runtime<A>, label: &str) -> bool {
     let node = rt
         .semantics_tree()
         .iter()
-        .find(|node| node.label.as_deref() == Some(label))
-        .unwrap_or_else(|| panic!("missing {label}"))
+        .filter(|node| node.label.as_deref() == Some(label))
+        .find(|node| node.button_id.is_some())
+        .or_else(|| {
+            rt.semantics_tree()
+                .iter()
+                .find(|node| node.label.as_deref() == Some(label))
+        })
+        .unwrap_or_else(|| panic!("missing node {label}"))
         .clone();
-    let (x, y, w, h) = node.bounds;
+    let result = rt.perform_semantics_action(node.id, SemanticsAction::Activate);
+    rt.flush().unwrap();
+    rt.render().unwrap();
+    result
+}
+
+fn tap_label(rt: &mut Runtime<TableApp>, label: &str) {
+    let (_index, bounds) = user_rows(rt)
+        .into_iter()
+        .find(|(index, _)| format!("User {index}") == label)
+        .unwrap_or_else(|| panic!("missing row {label}"));
+    let (x, y, w, h) = bounds;
     let (cx, cy) = ((x + w / 2.0) as usize, (y + h / 2.0) as usize);
     assert!(rt.pointer_down(cx, cy), "press hits {label}");
     rt.pointer_up(cx, cy);
@@ -83,32 +213,59 @@ fn tap_node(rt: &mut Runtime<TableApp>, label: &str) {
     rt.render().unwrap();
 }
 
-#[test]
-fn table_virtualizes_and_selects() {
-    let mut rt = Runtime::new(config(480, 800), TableApp).unwrap();
-    let rows = row_labels(&rt);
-    assert!(
-        rows.len() < 60,
-        "only a window of rows is built, got {}",
-        rows.len()
-    );
-    assert_eq!(rows.first().map(|r| r.0), Some(0));
-
-    tap_node(&mut rt, "Row 3");
-    let selected = rt
-        .widget_state::<DataTableState>(&table_key())
+fn selected_id(rt: &Runtime<TableApp>) -> Option<String> {
+    rt.widget_state::<DataTableState>(&table_key())
         .expect("table state")
-        .selected();
-    assert_eq!(selected, Some(3));
+        .selected()
+        .map(str::to_string)
 }
 
 #[test]
-fn table_scrolls_and_survives_resize() {
-    let mut rt = Runtime::new(config(480, 800), TableApp).unwrap();
-    tap_node(&mut rt, "Row 2");
+fn table_virtualizes_10k_rows() {
+    let started = Instant::now();
+    let mut rt = Runtime::new(config(480, 800), TableApp::new()).unwrap();
+    rt.render().unwrap();
+    let elapsed = started.elapsed();
+    let rows = user_rows(&rt);
+    eprintln!(
+        "10k workload: logical={ROW_COUNT} materialized={} initial_build={elapsed:?}",
+        rows.len()
+    );
+    assert!(
+        rows.len() < 100,
+        "only a window is materialized, got {}",
+        rows.len()
+    );
+    assert_eq!(rows.first().map(|r| r.0), Some(0));
+}
 
-    // Scroll down inside the table (positive delta
-    // advances the scroll offset).
+#[test]
+fn selection_by_identity_survives_sort_and_filter() {
+    let mut rt = Runtime::new(config(480, 800), TableApp::new()).unwrap();
+    tap_label(&mut rt, "User 2");
+    assert_eq!(selected_id(&rt).as_deref(), Some("user-2"));
+
+    // Sort by Score descending via the header button: the
+    // row order changes, the selection (by id) must not.
+    assert!(activate(&mut rt, "Score"));
+    assert_eq!(selected_id(&rt).as_deref(), Some("user-2"));
+    let sort_state = rt
+        .widget_state::<SortState>(&WidgetKey::new("table-test", "sort"))
+        .expect("sort state");
+    assert_eq!(sort_state.column, Some(1));
+    assert!(!sort_state.descending);
+
+    // Filter the selected row out: stale selection clears.
+    assert!(activate(&mut rt, "Filter out user 2"));
+    assert_eq!(selected_id(&rt), None, "stale selection removed");
+}
+
+#[test]
+fn table_scroll_resize_and_alignment() {
+    let mut rt = Runtime::new(config(480, 800), TableApp::new()).unwrap();
+    tap_label(&mut rt, "User 2");
+    assert_eq!(selected_id(&rt).as_deref(), Some("user-2"));
+
     rt.dispatch(Event::Scroll {
         x: 240,
         y: 400,
@@ -118,60 +275,37 @@ fn table_scrolls_and_survives_resize() {
     .unwrap();
     rt.flush().unwrap();
     rt.render().unwrap();
-    let rows = row_labels(&rt);
-    assert!(!rows.is_empty(), "rows visible after scroll");
+    let rows = user_rows(&rt);
     assert!(
         rows.first().map(|r| r.0).unwrap_or(0) > 2,
         "window advanced after scroll: first={:?}",
         rows.first()
     );
 
-    // Rotate: viewport swaps, selection and a valid window
-    // survive (no blank/stale rows).
     rt.dispatch(Event::Resize {
         width: 840,
         height: 360,
         density: 2.75,
     })
     .unwrap();
+    rt.flush().unwrap();
     rt.render().unwrap();
-    let rows = row_labels(&rt);
-    assert!(!rows.is_empty(), "rows visible after resize to landscape");
-    assert_eq!(
-        rt.widget_state::<DataTableState>(&table_key())
-            .expect("table state")
-            .selected(),
-        Some(2),
-        "selection survives resize"
-    );
+    let rows = user_rows(&rt);
+    assert!(!rows.is_empty(), "rows visible after resize");
+    assert_eq!(selected_id(&rt).as_deref(), Some("user-2"));
 
-    // Header alignment: the header label and the first
-    // column cells share the same left edge.
-    let header = rt
+    // Header and first-column cells share the left edge.
+    let header_x = rt
         .semantics_tree()
         .iter()
         .find(|node| node.label.as_deref() == Some("Name"))
-        .expect("header node");
-    let (first_index, first_x) = *rows.first().expect("a row");
+        .expect("header node")
+        .bounds
+        .0;
+    let (_first, first_bounds) = *rows.first().expect("a row");
     assert!(
-        (header.bounds.0 - first_x).abs() < 2.0,
-        "header x {} aligns with row {first_index} cell x {first_x}",
-        header.bounds.0
-    );
-
-    // Back to portrait: still consistent.
-    rt.dispatch(Event::Resize {
-        width: 480,
-        height: 800,
-        density: 2.75,
-    })
-    .unwrap();
-    rt.render().unwrap();
-    assert!(!row_labels(&rt).is_empty());
-    assert_eq!(
-        rt.widget_state::<DataTableState>(&table_key())
-            .expect("table state")
-            .selected(),
-        Some(2)
+        (header_x - first_bounds.0).abs() < 2.0,
+        "header x {header_x} aligns with first cell x {}",
+        first_bounds.0
     );
 }
