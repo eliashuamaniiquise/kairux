@@ -123,6 +123,14 @@ pub struct FontParser<'a> {
             >,
         >,
     >,
+    gpos_programs: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                [u8; 4],
+                std::sync::Arc<crate::typography::gpos::GposProgram>,
+            >,
+        >,
+    >,
 }
 
 impl<'a> FontParser<'a> {
@@ -181,6 +189,9 @@ impl<'a> FontParser<'a> {
             gsub_programs: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
+            gpos_programs: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         };
 
         parser.read_metadata()?;
@@ -200,7 +211,31 @@ impl<'a> FontParser<'a> {
             horizontal_metric_count: parsed.horizontal_metric_count,
             kern_cache: parsed.kern_cache.clone(),
             gsub_programs: parsed.gsub_programs.clone(),
+            gpos_programs: parsed.gpos_programs.clone(),
         }
+    }
+
+    /// GPOS execution program for `script_tag` (KTE.3C),
+    /// parsed once per font+script and shared.
+    pub(crate) fn gpos_program(
+        &self,
+        script_tag: [u8; 4],
+    ) -> std::sync::Arc<crate::typography::gpos::GposProgram> {
+        if let Ok(cache) = self.gpos_programs.lock()
+            && let Some(p) = cache.get(&script_tag)
+        {
+            return p.clone();
+        }
+        let program = crate::typography::gpos::build_gpos_program(self, script_tag);
+        if let Ok(mut cache) = self.gpos_programs.lock() {
+            cache.insert(script_tag, program.clone());
+        }
+        program
+    }
+
+    /// Retained GSUB+GPOS program bytes for this font.
+    pub(crate) fn gsub_retained_bytes(&self) -> usize {
+        crate::typography::ParsedFont::retained_ot_bytes(&self.gsub_programs, &self.gpos_programs)
     }
 
     /// GSUB execution program for `script_tag` (KTE.3B),
@@ -616,6 +651,14 @@ pub struct ParsedFont {
             >,
         >,
     >,
+    gpos_programs: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                [u8; 4],
+                std::sync::Arc<crate::typography::gpos::GposProgram>,
+            >,
+        >,
+    >,
 }
 
 impl ParsedFont {
@@ -629,6 +672,44 @@ impl ParsedFont {
                 .map(|p| p.retained_bytes())
                 .sum(),
         }
+    }
+
+    /// Retained GPOS program bytes.
+    pub(crate) fn gpos_retained_bytes(&self) -> usize {
+        match self.gpos_programs.lock() {
+            Ok(cache) => cache.values().map(|p| p.retained_bytes()).sum(),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .values()
+                .map(|p| p.retained_bytes())
+                .sum(),
+        }
+    }
+
+    /// Combined OT retained bytes (GSUB + GPOS).
+    pub(crate) fn retained_ot_bytes(
+        gsub: &std::sync::Mutex<
+            std::collections::HashMap<
+                [u8; 4],
+                std::sync::Arc<crate::typography::gsub::GsubProgram>,
+            >,
+        >,
+        gpos: &std::sync::Mutex<
+            std::collections::HashMap<
+                [u8; 4],
+                std::sync::Arc<crate::typography::gpos::GposProgram>,
+            >,
+        >,
+    ) -> usize {
+        let g = match gsub.lock() {
+            Ok(c) => c.values().map(|p| p.retained_bytes()).sum::<usize>(),
+            Err(e) => e.into_inner().values().map(|p| p.retained_bytes()).sum(),
+        };
+        let p = match gpos.lock() {
+            Ok(c) => c.values().map(|p| p.retained_bytes()).sum::<usize>(),
+            Err(e) => e.into_inner().values().map(|p| p.retained_bytes()).sum(),
+        };
+        g + p
     }
 }
 
@@ -644,6 +725,7 @@ impl ParsedFont {
             horizontal_metric_count: parser.horizontal_metric_count,
             kern_cache: parser.kern_cache.clone(),
             gsub_programs: parser.gsub_programs.clone(),
+            gpos_programs: parser.gpos_programs.clone(),
         }))
     }
 }

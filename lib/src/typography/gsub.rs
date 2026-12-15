@@ -34,6 +34,12 @@ pub(crate) struct GlyphItem {
     /// by ligature substitution (0 = not a ligature product);
     /// consumed by future mark-to-ligature positioning.
     pub components: u16,
+    /// GPOS placement offsets in px (KTE.3C): x right,
+    /// y up-positive (compose subtracts from baseline).
+    pub x_offset: f32,
+    pub y_offset: f32,
+    /// GPOS yAdvance accumulated on this glyph (px, up+).
+    pub y_advance: f32,
     /// Stable identity within one layout call (KTE.3B-H
     /// exact contextual remapping): survives substitutions
     /// that keep the item, never reused after removal.
@@ -217,7 +223,7 @@ pub(crate) enum ClassPlan {
 
 impl ClassPlan {
     #[allow(dead_code)] // contextual matching lands in KTE.3B.4
-    fn class_of(&self, gid: u16) -> u16 {
+    pub(crate) fn class_of(&self, gid: u16) -> u16 {
         match self {
             Self::Format1 { start, classes } => match gid.checked_sub(*start) {
                 Some(i) => classes.get(i as usize).copied().unwrap_or(0),
@@ -1309,7 +1315,7 @@ struct Applied {
 /// Per-execution glyph-class cache: (glyph, class, attach class).
 pub(crate) type ClassCache = Vec<(u16, Option<GlyphClass>, u16)>;
 
-fn glyph_classes(
+pub(crate) fn glyph_classes(
     cache: &mut ClassCache,
     gdef: Option<&GdefTable<'_>>,
     gid: u16,
@@ -1338,7 +1344,7 @@ fn glyph_classes(
 /// Lookup-flag filtering for non-current glyphs in a match
 /// (spec: flags never filter the current glyph). Missing
 /// GDEF conservatively ignores nothing.
-fn is_ignored(
+pub(crate) fn is_ignored(
     gid: u16,
     flags: LookupFlags,
     mark_set: Option<u16>,
@@ -1379,23 +1385,18 @@ fn is_ignored(
 }
 
 /// Next index >= from (and < hi) not filtered out by flags.
-fn next_unignored(
+pub(crate) fn next_unignored(
     seg: &[GlyphItem],
     from: usize,
     hi: usize,
-    plan: &LookupPlan,
+    flags: LookupFlags,
+    mark_filtering_set: Option<u16>,
     gdef: Option<&GdefTable<'_>>,
     cache: &mut ClassCache,
 ) -> Option<usize> {
     let mut i = from;
     while i < hi {
-        if !is_ignored(
-            seg[i].id.0,
-            plan.flags,
-            plan.mark_filtering_set,
-            gdef,
-            cache,
-        ) {
+        if !is_ignored(seg[i].id.0, flags, mark_filtering_set, gdef, cache) {
             return Some(i);
         }
         i += 1;
@@ -1511,7 +1512,15 @@ fn match_input(
     let mut cursor = start;
     for m in &matchers[1..] {
         state.guard.spend(1).ok()?;
-        let next = next_unignored(seg, cursor + 1, hi, plan, gdef, classes)?;
+        let next = next_unignored(
+            seg,
+            cursor + 1,
+            hi,
+            plan.flags,
+            plan.mark_filtering_set,
+            gdef,
+            classes,
+        )?;
         if !m.matches(seg[next].id.0, class_plan) {
             return None;
         }
@@ -1582,7 +1591,15 @@ fn match_lookahead(
         if state.guard.spend(1).is_err() {
             return false;
         }
-        match next_unignored(seg, cursor + 1, hi, plan, gdef, classes) {
+        match next_unignored(
+            seg,
+            cursor + 1,
+            hi,
+            plan.flags,
+            plan.mark_filtering_set,
+            gdef,
+            classes,
+        ) {
             Some(idx) if m.matches(seg[idx].id.0, class_plan) => cursor = idx,
             _ => return false,
         }
@@ -1752,7 +1769,15 @@ fn apply_at(
                     let mut cursor = pos;
                     let mut matched = true;
                     for &comp in &entry.components[1..] {
-                        match next_unignored(seg, cursor + 1, hi, plan, gdef, classes) {
+                        match next_unignored(
+                            seg,
+                            cursor + 1,
+                            hi,
+                            plan.flags,
+                            plan.mark_filtering_set,
+                            gdef,
+                            classes,
+                        ) {
                             Some(nidx) if seg[nidx].id.0 == comp => {
                                 indices.push(nidx);
                                 cursor = nidx;
@@ -2008,7 +2033,15 @@ fn apply_at(
                 let mut cursor = pos;
                 let mut la_ok = true;
                 for cov in &sub.lookahead_coverages {
-                    match next_unignored(seg, cursor + 1, hi, plan, gdef, classes) {
+                    match next_unignored(
+                        seg,
+                        cursor + 1,
+                        hi,
+                        plan.flags,
+                        plan.mark_filtering_set,
+                        gdef,
+                        classes,
+                    ) {
                         Some(nidx) if cov.binary_search(&seg[nidx].id.0).is_ok() => {
                             cursor = nidx;
                         }
@@ -2038,13 +2071,13 @@ fn apply_at(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::typography::{Font, FontFamily, FontParser};
 
     const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
 
-    pub(super) fn coverage_fmt1(glyphs: &[u16]) -> Vec<u8> {
+    pub(crate) fn coverage_fmt1(glyphs: &[u16]) -> Vec<u8> {
         let mut v = vec![1u16, glyphs.len() as u16];
         for g in glyphs {
             v.push(*g);
@@ -2100,7 +2133,7 @@ mod tests {
 
     /// Assemble GSUB with one 'test' feature referencing every
     /// lookup; subtables appended after lookup headers.
-    pub(super) fn build_gsub(lookups: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    pub(crate) fn build_gsub(lookups: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
         let mut b: Vec<u8> = Vec::new();
         let put = |b: &mut Vec<u8>, v: u16| b.extend(v.to_be_bytes());
         // header 10 bytes
@@ -2165,7 +2198,7 @@ mod tests {
         b
     }
 
-    pub(super) fn item(gid: u16, byte_index: usize) -> GlyphItem {
+    pub(crate) fn item(gid: u16, byte_index: usize) -> GlyphItem {
         GlyphItem {
             id: GlyphId(gid),
             font_id: super::super::FontId(7),
@@ -2174,6 +2207,9 @@ mod tests {
             byte_end: byte_index + 1,
             advance: 10.0,
             components: 3,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            y_advance: 0.0,
             uid: byte_index as u32,
         }
     }

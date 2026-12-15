@@ -196,6 +196,8 @@ pub struct CacheStats {
     /// Retained GSUB program bytes across registered fonts
     /// (KTE.3B-H accounting; separate from the glyph budget).
     pub gsub_bytes: usize,
+    /// Retained GPOS program bytes (KTE.3C accounting).
+    pub gpos_bytes: usize,
 }
 
 impl CacheStats {
@@ -570,6 +572,7 @@ impl GlyphCache {
             used_bytes: self.used_bytes,
             max_bytes: self.max_bytes,
             gsub_bytes: 0,
+            gpos_bytes: 0,
         }
     }
 

@@ -36,6 +36,7 @@ impl<A: Application> Runtime<A> {
             glyph_entries: stats.entries,
             glyph_used_bytes: stats.used_bytes,
             gsub_program_bytes: stats.gsub_bytes,
+            gpos_program_bytes: stats.gpos_bytes,
             glyph_hits: stats.hits,
             glyph_misses: stats.misses,
             pending_invalidation: format!("{:?}", self.pending_now()),

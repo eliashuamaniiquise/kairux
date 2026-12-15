@@ -245,6 +245,7 @@ impl LayoutResult {
 }
 
 /// GlyphItem lives in `gsub` (KTE.3B single shaping stream).
+use super::gpos::apply_gpos_program;
 use super::gsub::{ExecState, GlyphItem, apply_program};
 use super::opentype::{ExecutionBudget, GdefTable, script_tag_for};
 
@@ -550,6 +551,15 @@ impl TextLayout {
                     &mut scale_cache,
                     &mut exec_state,
                 );
+                Self::apply_gpos(
+                    lookup,
+                    &mut paragraph,
+                    &script_runs,
+                    font_size,
+                    &mut scale_cache,
+                    &mut exec_state,
+                    config.kerning,
+                );
                 Self::compose_paragraph(
                     lookup,
                     &grapheme_bounds,
@@ -659,6 +669,15 @@ impl TextLayout {
             &mut scale_cache,
             &mut exec_state,
         );
+        Self::apply_gpos(
+            lookup,
+            &mut paragraph,
+            &script_runs,
+            font_size,
+            &mut scale_cache,
+            &mut exec_state,
+            config.kerning,
+        );
         Self::compose_paragraph(
             lookup,
             &grapheme_bounds,
@@ -745,6 +764,9 @@ impl TextLayout {
                 byte_end,
                 advance,
                 components: 0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                y_advance: 0.0,
                 uid,
             });
         }
@@ -784,6 +806,72 @@ impl TextLayout {
     /// collapsed item keeps the first character's byte index
     /// and character, so cursor/selection geometry stays exact;
     /// the following item starts after the consumed chars.
+    /// Generalized GPOS execution over the paragraph's
+    /// (font, script) shaping ranges (KTE.3C), sharing the
+    /// paragraph ExecState with GSUB. Legacy kern-table
+    /// fallback applies only when the font has no kern
+    /// feature lookups (pre-KTE.3C contract).
+    #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
+    fn apply_gpos(
+        lookup: &mut FontLookup<'_>,
+        paragraph: &mut Vec<GlyphItem>,
+        script_runs: &[ScriptRun],
+        font_size: f32,
+        scale_cache: &mut Vec<(FontId, f32)>,
+        state: &mut ExecState,
+        kerning_enabled: bool,
+    ) {
+        let mut runs: Vec<(usize, usize, FontId, super::unicode_props::ScriptId)> = Vec::new();
+        for (idx, item) in paragraph.iter().enumerate() {
+            let script = script_at(script_runs, item.byte_index)
+                .unwrap_or_else(|| super::unicode_props::script(item.character));
+            match runs.last_mut() {
+                Some(last) if last.2 == item.font_id && last.3 == script => {
+                    last.1 = idx + 1;
+                }
+                _ => runs.push((idx, idx + 1, item.font_id, script)),
+            }
+        }
+        for (lo, hi, font_id, script) in runs {
+            let Some(parser) = lookup.parser_for(font_id) else {
+                continue;
+            };
+            let scale = Self::scale_for(scale_cache, &parser, font_id, font_size);
+            let tag = script_tag_for(script).unwrap_or(*b"DFLT");
+            let program = parser.gpos_program(tag);
+            let gdef = parser
+                .table(*b"GDEF")
+                .ok()
+                .and_then(|d| GdefTable::parse(d));
+            if !program.is_empty() {
+                apply_gpos_program(
+                    paragraph,
+                    lo,
+                    hi,
+                    &program,
+                    state,
+                    scale,
+                    gdef.as_ref(),
+                    kerning_enabled,
+                );
+            }
+            if kerning_enabled && !program.has_kern {
+                // Legacy kern-table fallback (same-font pairs
+                // only, as the segment is one run).
+                for i in lo..hi.saturating_sub(1) {
+                    if state.guard.spend(1).is_err() {
+                        break;
+                    }
+                    let (left, right) = (paragraph[i].id, paragraph[i + 1].id);
+                    let delta = Kerning::kern_table_adjustment(&parser, left, right) as f32 * scale;
+                    if delta.is_finite() && delta != 0.0 {
+                        paragraph[i].advance += delta;
+                    }
+                }
+            }
+        }
+    }
+
     /// Generalized GSUB execution over the paragraph's
     /// (font, script) shaping ranges (KTE.3B). Legacy
     /// ligature sweep runs after this until 3B.3 folds it in.
@@ -855,29 +943,21 @@ impl TextLayout {
 
     /// Calculates the spacing between two glyphs.
     fn spacing(
-        lookup: &mut FontLookup<'_>,
+        _lookup: &mut FontLookup<'_>,
         previous: Option<GlyphItem>,
-        next: GlyphItem,
-        size: f32,
+        _next: GlyphItem,
+        _size: f32,
         letter_spacing: f32,
-        kerning: bool,
+        _kerning: bool,
     ) -> Result<f32, LayoutError> {
-        let Some(previous) = previous else {
-            return Ok(0.0);
-        };
-
-        // Kerning applies only within one font (M06.5 fallback
-        // runs never kern across a font switch).
-        let adjustment = if kerning && previous.font_id == next.font_id {
-            match lookup.parser_for(next.font_id) {
-                Some(parser) => Kerning::pixels(&parser, previous.id, next.id, size)?,
-                None => 0.0,
-            }
+        // KTE.3C: GPOS execution (including kern) runs in the
+        // shaping phase; compose only adds letter spacing
+        // between glyphs (never before the first glyph).
+        Ok(if previous.is_some() {
+            letter_spacing
         } else {
             0.0
-        };
-
-        Ok(letter_spacing + adjustment)
+        })
     }
 
     /// Composes a paragraph applying its wrapping mode.
@@ -1253,9 +1333,14 @@ impl TextLayout {
 
         let mut glyphs = Vec::with_capacity(builder.items.len());
 
+        // KTE.3C: GPOS placement offsets fold in here
+        // (x right, y up-positive against the baseline);
+        // yAdvance accumulates down the pen for later glyphs.
+        let mut pen_y = 0.0f32;
         for (item, x) in builder.items.into_iter().zip(builder.positions) {
-            let x = x + offset_x;
-            let y = baseline;
+            let x = x + offset_x + item.x_offset;
+            let y = baseline - item.y_offset - pen_y;
+            pen_y += item.y_advance;
 
             let position = SubpixelPosition::new(x, y).ok_or(LayoutError::InvalidPosition)?;
 

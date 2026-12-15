@@ -125,6 +125,20 @@ impl Kerning {
     // KERN TABLE
     // -------------------------------------------------
 
+    /// Legacy kern-table adjustment in font units (0 when
+    /// the table is absent or malformed); GPOS fallback for
+    /// fonts without a kern feature (KTE.3C contract).
+    pub(crate) fn kern_table_adjustment(
+        parser: &FontParser<'_>,
+        left: GlyphId,
+        right: GlyphId,
+    ) -> i32 {
+        match parser.table(*b"kern") {
+            Ok(data) => Self::kern_adjustment(data, left, right).unwrap_or(0),
+            Err(_) => 0,
+        }
+    }
+
     fn kern_adjustment(data: &[u8], left: GlyphId, right: GlyphId) -> Option<i32> {
         let reader = Reader::new(data);
 

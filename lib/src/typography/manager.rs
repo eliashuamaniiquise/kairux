@@ -937,6 +937,12 @@ impl FontManager {
             .values()
             .map(|p| p.gsub_retained_bytes())
             .sum();
+        stats.gpos_bytes = self
+            .parsed_fonts
+            .borrow()
+            .values()
+            .map(|p| p.gpos_retained_bytes())
+            .sum();
         stats
     }
 
@@ -1306,8 +1312,10 @@ mod tests {
         assert_eq!(managed.layout.glyph_count(), 6);
         assert_eq!(managed.layout.font_size, 32.0);
         assert_eq!(manager.cache_stats().entries, 0);
+        let font = manager.font(managed.font_id).unwrap().clone();
+        let parser = FontParser::parse(&font).unwrap();
         for line in &managed.layout.lines {
-            for positioned in &line.glyphs {
+            for (i, positioned) in line.glyphs.iter().enumerate() {
                 let glyph = manager
                     .glyph_at(
                         managed.font_id,
@@ -1318,7 +1326,27 @@ mod tests {
                     .unwrap();
                 assert_eq!(glyph.id(), positioned.id);
                 assert_eq!(glyph.coverage().len(), glyph.width() * glyph.height());
-                assert!((glyph.advance_x() - positioned.advance_x).abs() < 0.001);
+                // KTE.3C: positioned advance is effective
+                // (GPOS-adjusted); raster advance is raw font
+                // advance. They differ exactly by the kern
+                // adjustment to the following glyph.
+                let kern_delta = match line.glyphs.get(i + 1) {
+                    Some(next) => crate::typography::Kerning::pixels(
+                        &parser,
+                        positioned.id,
+                        next.id,
+                        managed.layout.font_size,
+                    )
+                    .unwrap_or(0.0),
+                    None => 0.0,
+                };
+                assert!(
+                    ((glyph.advance_x() + kern_delta) - positioned.advance_x).abs() < 0.001,
+                    "advance mismatch for {:?}: raster {} + kern {kern_delta} != positioned {}",
+                    positioned.character,
+                    glyph.advance_x(),
+                    positioned.advance_x
+                );
             }
         }
         assert!(manager.cache_stats().entries > 0);
