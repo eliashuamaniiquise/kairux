@@ -608,6 +608,15 @@ struct BuildShared {
     /// Host-reported system appearance for this build
     /// (M07.1 ThemeMode::System resolution input).
     system_dark: Option<bool>,
+    /// Scroll offsets snapshot for this build.
+    scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
+    /// Painted button rects snapshot for this build
+    /// (keyboard-opened Select anchoring, M07.5).
+    painted_rects: std::sync::Arc<
+        std::collections::HashMap<crate::ButtonId, (f32, f32, f32, f32)>,
+    >,
+    /// Focused widget key snapshot for this build.
+    focused: Option<WidgetKey>,
 }
 
 fn build_with_store<A: Application>(
@@ -615,11 +624,6 @@ fn build_with_store<A: Application>(
     theme: &MaterialTheme,
     store: &mut StateStore,
     diagnostics: DiagnosticsInfo,
-    scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
-    painted_rects: std::sync::Arc<
-        std::collections::HashMap<crate::ButtonId, (f32, f32, f32, f32)>,
-    >,
-    focused: Option<WidgetKey>,
     shared: &BuildShared,
 ) -> Result<(View, BuildOutcome), StateError> {
     let mut ctx = BuildContext::new(store);
@@ -630,9 +634,9 @@ fn build_with_store<A: Application>(
     ctx.set_task_hub(shared.hub.clone());
     ctx.set_services(shared.services.clone());
     ctx.set_diagnostics(diagnostics);
-    ctx.set_scroll_offsets(scroll_offsets);
-    ctx.set_painted_rects(painted_rects);
-    ctx.set_focused_snapshot(focused);
+    ctx.set_scroll_offsets(shared.scroll_offsets.clone());
+    ctx.set_painted_rects(shared.painted_rects.clone());
+    ctx.set_focused_snapshot(shared.focused.clone());
     ctx.set_pointer_snapshot(
         shared.hovered,
         shared.pressed,
@@ -1426,9 +1430,6 @@ impl<A: Application> Runtime<A> {
                 self.config.theme(),
                 &mut store,
                 diagnostics.clone(),
-                scroll_offsets.clone(),
-                painted_rects.clone(),
-                focused,
                 &BuildShared {
                     pending: self.pending.clone(),
                     dirty: self.dirty_signals.clone(),
@@ -1447,6 +1448,9 @@ impl<A: Application> Runtime<A> {
                         .collect(),
                     scroll_metrics: self.scroll_metrics_map(),
                     system_dark: self.system_dark,
+                    scroll_offsets: scroll_offsets.clone(),
+                    painted_rects: painted_rects.clone(),
+                    focused,
                 }
             );
             self.last_build_duration = build_started.elapsed();

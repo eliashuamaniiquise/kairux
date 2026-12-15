@@ -243,6 +243,8 @@ impl<A: Application> Runtime<A> {
         let dirty_signals = std::sync::Arc::new(std::sync::Mutex::new(
             std::collections::HashSet::new(),
         ));
+        let painted_rects =
+            std::sync::Arc::new(frame.button_rects_snapshot());
         let shared = |builder_constraints: &std::sync::Arc<
             std::collections::HashMap<WidgetKey, crate::BoxConstraints>,
         >| BuildShared {
@@ -259,15 +261,15 @@ impl<A: Application> Runtime<A> {
             previous_detectors: std::collections::HashMap::new(),
             scroll_metrics: std::collections::HashMap::new(),
             system_dark: None,
+            scroll_offsets: scroll_offsets.clone(),
+            painted_rects: painted_rects.clone(),
+            focused: None,
         };
         let mut built = build_with_store(
             &application,
             config.theme(),
             &mut store,
             diagnostics.clone(),
-            scroll_offsets.clone(),
-            std::sync::Arc::new(frame.button_rects_snapshot()),
-            None,
             &shared(&builder_constraints),
         )
         .map_err(state_io)?;
@@ -287,9 +289,6 @@ impl<A: Application> Runtime<A> {
                         config.theme(),
                         &mut store,
                         diagnostics.clone(),
-                        scroll_offsets.clone(),
-                        std::sync::Arc::new(frame.button_rects_snapshot()),
-                        None,
                         &shared(&builder_constraints),
                     )
                     .map_err(state_io)?;
