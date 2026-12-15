@@ -823,6 +823,25 @@ fn graphics_lab(
                 .build(),
         )
         .child(row(theme, "Raster (last)", fmt_ms(d.raster_ms)))
+        .child({
+            // KMF.1/KMF.2 live math checks (real calls).
+            let big = crate::Vector::new(1e20, 1e20).normalized();
+            let tiny = crate::Vector::new(1e-30, -1e-30).normalized();
+            let inv = crate::Transform2D::from_scale(1e20, 1e20).inverse();
+            let mut origin_path = crate::Path::new();
+            origin_path.move_to(crate::Point::new(0.0, 0.0));
+            origin_path.line_to(crate::Point::new(5.0, 5.0));
+            let b = origin_path.bounds();
+            row(
+                theme,
+                "Math checks (KMF.1/2)",
+                format!(
+                    "norm(1e20)={big:?} norm(1e-30)={tiny:?} inv(scale1e20).a={:?} origin_bounds=({}, {}, {}, {})",
+                    inv.map(|t| t.a),
+                    b.x, b.y, b.width, b.height
+                ),
+            )
+        })
         .child(row(theme, "Composition (last)", fmt_ms(d.composition_ms)))
         .child(row(theme, "Frame total (last)", fmt_ms(d.frame_total_ms)))
         .child(row(theme, "Draw commands", d.draw_commands.to_string()));
@@ -849,6 +868,7 @@ fn vulkan_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
         ("Device", d.gpu_device_name.clone()),
         ("Device type", d.gpu_device_type.clone()),
         ("API", d.gpu_api_version.clone()),
+        ("Compute limits", d.gpu_compute_limits.clone()),
         ("Backend", d.backend.clone()),
         ("Present mode", d.gpu_present_mode.clone()),
         ("Swapchain images", d.gpu_swapchain_images.to_string()),

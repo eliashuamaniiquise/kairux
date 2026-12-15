@@ -484,3 +484,58 @@ the old formula). Primary-only advances are bit-identical
 before/after; layout timing unchanged within noise
 (2000-layout samples: primary-only 25.6→26.9ms,
 mixed 26.0→26.7ms, same workload).
+
+## KMF.1/KMF.2/KMF.8A implemented (Mathematical Consolidation I)
+
+- **MAT-01 (KMF.1)**: `Vector::length`/`Point::distance_to`
+  use `hypot` (no spurious overflow/underflow);
+  `normalized` uses maximum-component scaling — succeeds
+  whenever the direction is representable, e.g.
+  (1e20,1e20) → (0.7071, 0.7071) and (1e-30,-1e-30)
+  likewise; zero/NaN/Inf still `None`. `length_squared`
+  semantics unchanged (may overflow — representability
+  limit, documented).
+- **MAT-02 (KMF.1)**: `Transform2D::inverse` computes in
+  f64 intermediates and narrows with representability
+  checks; scale(1e20) and scale(1e-25) invert correctly;
+  unrepresentable inverses (≥1e39) return `None`; no
+  arbitrary determinant threshold. Roundtrip precision
+  limits from f32 input storage documented and tested
+  with scale-aware tolerances vs f64 references.
+- **MAT-03 (KMF.2)**: `Path::bounds` accumulates min/max
+  manually over an `Option` (no `Rect::union` routing, so
+  the origin is never lost); `Rect::union` semantics
+  unchanged for its other callers (damage/map-rect).
+  Non-finite points are skipped (documented change);
+  empty/all-non-finite → `Rect::EMPTY`. MAT-14 residual:
+  `command_device_bounds` now covers origin-starting
+  paths (pinned by test); damage/scroll/incremental
+  suites green, no new bounds authority.
+- **MAT-12 (KMF.8A)**: coverage dispatch validates
+  against *queried* device limits
+  (`maxComputeWorkGroupCount` read from
+  `VkPhysicalDeviceLimits` offsets 296+224..; verified on
+  RADV 610M: [65535, 65535, 1024] groups, 1024
+  invocations, size [1024,1024,8]). Zero-work dispatches
+  are explicit no-ops; group math is checked ceiling
+  division; caller edge/word conversions are fallible
+  (`try_from` + `checked_add`) mapping to the existing
+  `Unsupported` fallback-eligible class. Aggregate work
+  estimate is checked-overflow only — no universal time
+  budget is claimed; per-submit work remains bounded by
+  the existing 64-job chunking and aggregate admission
+  caps (REN-08). Limits surface in `GpuInfo`/
+  `DiagnosticsInfo` and the Vulkan Lab.
+- **Future KMF.9/KGA implications**: Vec3/Mat4 inversion
+  and normalization should reuse the f64-intermediate +
+  representability-check pattern and max-component
+  scaling; normal matrices derive from the same inverse;
+  GPU work limits generalize per-dispatch (groups ×
+  local size checked against queried limits). No 3D
+  types introduced here; 2D sizes unchanged
+  (`PositionedGlyph` still 48 B).
+- **GSUB memory/differential debt carried to KTE.3D**
+  (from KTE.3B-H): plan accounting now exists
+  (`gsub_bytes`); differential shaping validation vs an
+  independent reference remains open (no hb-shape in the
+  environment).

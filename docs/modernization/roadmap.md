@@ -1833,6 +1833,13 @@ preserved bit-identically; logical order only (no bidi/
 joining/shaping). Typography Lab shows live runs.
 KTE.3 requirements recorded in typography-architecture.md.
 
+KMF.1/KMF.2/KMF.8A (completed, Mathematical Consolidation
+I): hypot + max-component normalization, f64-intermediate
+affine inversion with representability checks, origin-
+preserving path bounds (MAT-14 residual pinned), and
+Vulkan coverage dispatch validated against queried
+device compute limits with checked conversions.
+
 KMF.5 (completed): MAT-08 mixed-font metric defect fixed
 — advances and ligatures now scale with the owning
 font's unitsPerEm; deterministic UPM fixtures (2048
