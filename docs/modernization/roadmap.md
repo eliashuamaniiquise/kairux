@@ -1739,6 +1739,33 @@ Vulkan: with readback 4.58 ms vs 1.04 ms without at 1280x720
 (1000 rects) — mirror readback, not device execution, is the
 headless cost; native presentation avoids it where accepted.
 
+R06.1 retained-surface findings (evidence only): baseline
+reproduced (integer shift raster 3.18 ms vs R06 3.06 ms).
+Invalidation mechanism on CPU: any transform/geometry change
+alters the paint key (layout+paint+scroll hashes), so frame
+reuse is rejected (`binding-changed`), transformed content
+forces conservative damage, and the executed plan is full —
+the CPU backend has no retained-layer *content* cache (only
+pooled surface buffers). Identical frames reuse fully
+(30/30, raster 0); integer and fractional translation cost
+the same (3.18 vs 3.17 ms); opacity changes go partial with
+real layers; clip/elevation/density/viewport changes execute
+full. The GPU backend does retain layers keyed by
+(content hash, width, height, format), bounded to 32 entries
+in a 256 MB target pool, filterless/backdrop-free only.
+Rounded-fill discrepancy resolved: `fill_fast_path` requires
+an identity canvas transform, so custom paint under
+`canvas.translate` falls back to path tessellation
+(5.07 ms raster, edge AA differing on 3,032 px at identical
+coverage); the same commands with offsets baked into rect
+geometry measure 0.39 ms in the fixture (prototype). Proposed
+minimal production step for a future increment: admit
+integral axis translations in the fill fast path by
+transforming the rect (fractional/rotated transforms stay on
+the path route). CPU retained-layer reuse is not proposed.
+M10.1 Windows acceptance: pending physical hardware/MSVC;
+procedure updated in `platforms/windows/README.md`.
+
 Goal: every declared platform honest about its state.
 Findings: SEC-01…11 (SEC-07 after REN-03), PLA-01…03 (tick/wake/keyboard/
 wheel/resize completion or explicit partial declaration), TYP-10/11/12
