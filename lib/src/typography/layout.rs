@@ -814,7 +814,7 @@ impl TextLayout {
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn apply_gpos(
         lookup: &mut FontLookup<'_>,
-        paragraph: &mut Vec<GlyphItem>,
+        paragraph: &mut [GlyphItem],
         script_runs: &[ScriptRun],
         font_size: f32,
         scale_cache: &mut Vec<(FontId, f32)>,
@@ -839,10 +839,7 @@ impl TextLayout {
             let scale = Self::scale_for(scale_cache, &parser, font_id, font_size);
             let tag = script_tag_for(script).unwrap_or(*b"DFLT");
             let program = parser.gpos_program(tag);
-            let gdef = parser
-                .table(*b"GDEF")
-                .ok()
-                .and_then(|d| GdefTable::parse(d));
+            let gdef = parser.table(*b"GDEF").ok().and_then(GdefTable::parse);
             if !program.is_empty() {
                 apply_gpos_program(
                     paragraph,

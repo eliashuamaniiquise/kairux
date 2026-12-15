@@ -52,7 +52,7 @@ pub(crate) fn read_value_record(
     let size = value_record_size(format)?;
     reader.bytes(pos, size)?;
     let mut at = pos;
-    let mut take = |bit: u16, reader: &Reader<'_>, at: &mut usize| -> u16 {
+    let take = |bit: u16, reader: &Reader<'_>, at: &mut usize| -> u16 {
         if format & bit != 0 {
             let v = reader.u16(*at).unwrap_or(0);
             *at += 2;
@@ -857,7 +857,7 @@ fn abs_y(seg: &[GlyphItem], lo: usize, idx: usize) -> f32 {
 /// Line direction adjusts the first glyph's advance;
 /// cross-stream adjusts per RIGHT_TO_LEFT (see spec).
 fn apply_cursive_pair(
-    seg: &mut Vec<GlyphItem>,
+    seg: &mut [GlyphItem],
     lo: usize,
     pos: usize,
     sub: &CursiveSub,
@@ -902,7 +902,7 @@ fn apply_cursive_pair(
 /// Execute GPOS plans over `seg[lo..hi]` (single run font).
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 pub(crate) fn apply_gpos_program(
-    seg: &mut Vec<GlyphItem>,
+    seg: &mut [GlyphItem],
     lo: usize,
     hi: usize,
     program: &GposProgram,
@@ -1037,7 +1037,7 @@ fn find_base(
 /// valid; returns cursor after the input sequence.
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn apply_records_gpos(
-    seg: &mut Vec<GlyphItem>,
+    seg: &mut [GlyphItem],
     lo: usize,
     hi: usize,
     positions: &[usize],
@@ -1075,7 +1075,7 @@ fn apply_records_gpos(
 
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn apply_at_gpos(
-    seg: &mut Vec<GlyphItem>,
+    seg: &mut [GlyphItem],
     lo: usize,
     hi: usize,
     pos: usize,
@@ -1433,7 +1433,7 @@ fn apply_at_gpos(
                 let effective = if part_count == 0 {
                     comp_idx
                 } else {
-                    comp_idx.min((part_count as usize).saturating_sub(1))
+                    comp_idx.min(part_count.saturating_sub(1))
                 };
                 let Some(Some(base_anchor)) = comps
                     .get(effective)
@@ -1534,6 +1534,7 @@ mod tests {
         u16s_bytes(&v)
     }
 
+    #[allow(clippy::type_complexity)] // synthetic table builder
     fn pair_fmt1(
         firsts: &[u16],
         sets: &[Vec<(u16, Vec<i16>, Vec<i16>)>],
@@ -1564,6 +1565,7 @@ mod tests {
         v
     }
 
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)] // synthetic table builder
     fn pair_fmt2(
         coverage: &[u16],
         c1: &[(u16, u16, u16)],
@@ -1606,7 +1608,7 @@ mod tests {
         program
     }
 
-    fn exec(seg: &mut Vec<GlyphItem>, program: &GposProgram, scale: f32) -> ExecState {
+    fn exec(seg: &mut [GlyphItem], program: &GposProgram, scale: f32) -> ExecState {
         let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
         state.reset_paragraph(seg);
         apply_gpos_program(seg, 0, seg.len(), program, &mut state, scale, None, true);
@@ -1669,7 +1671,7 @@ mod tests {
     fn pair_fmt2_class_records() {
         // classes: 10->1, 11->2 ; record[1][2] xAdvance=-40.
         let mut records: Vec<Vec<i16>> = vec![vec![0, 0]; 9];
-        records[1 * 3 + 2] = vec![-40, 0];
+        records[5] = vec![-40, 0]; // class1=1, class2=2, stride 3
         let data = build_gsub(&[(
             2,
             0,
@@ -1878,6 +1880,7 @@ mod mark_tests {
         v
     }
 
+    #[allow(clippy::type_complexity)] // synthetic table builder
     fn marklig_sub(
         mark_cov: &[u16],
         lig_cov: &[u16],
@@ -1958,7 +1961,7 @@ mod mark_tests {
         program
     }
 
-    fn exec(seg: &mut Vec<GlyphItem>, program: &GposProgram, scale: f32) -> ExecState {
+    fn exec(seg: &mut [GlyphItem], program: &GposProgram, scale: f32) -> ExecState {
         let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
         state.reset_paragraph(seg);
         apply_gpos_program(seg, 0, seg.len(), program, &mut state, scale, None, true);
@@ -2032,6 +2035,7 @@ mod mark_tests {
         assert_eq!(seg[2].x_offset, 15.0);
         assert_eq!(seg[2].y_offset, 25.0);
     }
+    #[allow(clippy::type_complexity)] // synthetic table builder
     fn cursive_sub(
         coverage: &[u16],
         records: &[(Option<(i16, i16)>, Option<(i16, i16)>)],

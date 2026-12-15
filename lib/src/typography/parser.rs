@@ -233,11 +233,6 @@ impl<'a> FontParser<'a> {
         program
     }
 
-    /// Retained GSUB+GPOS program bytes for this font.
-    pub(crate) fn gsub_retained_bytes(&self) -> usize {
-        crate::typography::ParsedFont::retained_ot_bytes(&self.gsub_programs, &self.gpos_programs)
-    }
-
     /// GSUB execution program for `script_tag` (KTE.3B),
     /// parsed once per font+script and shared.
     pub(crate) fn gsub_program(
@@ -684,32 +679,6 @@ impl ParsedFont {
                 .map(|p| p.retained_bytes())
                 .sum(),
         }
-    }
-
-    /// Combined OT retained bytes (GSUB + GPOS).
-    pub(crate) fn retained_ot_bytes(
-        gsub: &std::sync::Mutex<
-            std::collections::HashMap<
-                [u8; 4],
-                std::sync::Arc<crate::typography::gsub::GsubProgram>,
-            >,
-        >,
-        gpos: &std::sync::Mutex<
-            std::collections::HashMap<
-                [u8; 4],
-                std::sync::Arc<crate::typography::gpos::GposProgram>,
-            >,
-        >,
-    ) -> usize {
-        let g = match gsub.lock() {
-            Ok(c) => c.values().map(|p| p.retained_bytes()).sum::<usize>(),
-            Err(e) => e.into_inner().values().map(|p| p.retained_bytes()).sum(),
-        };
-        let p = match gpos.lock() {
-            Ok(c) => c.values().map(|p| p.retained_bytes()).sum::<usize>(),
-            Err(e) => e.into_inner().values().map(|p| p.retained_bytes()).sum(),
-        };
-        g + p
     }
 }
 

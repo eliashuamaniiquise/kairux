@@ -754,3 +754,57 @@ Requirements carried from KTE.3B contracts:
   paragraph program cache, binary-searched glyph-class
   cache. Repeated medians vs pre-3B tree are reported
   in the KTE.3B-H final report.
+
+## KTE.3C implemented — generalized GPOS execution
+
+- **`typography/gpos.rs`**: validated owned plans for
+  GPOS types 1 (Single fmt1 shared / fmt2 per-glyph),
+  2 (Pair fmt1 specific / fmt2 class-based, both records),
+  3 (Cursive entry/exit anchors, RIGHT_TO_LEFT flag
+  semantics — never bidi), 4 (Mark-to-Base), 5
+  (Mark-to-Ligature using KTE.3B-H component associations),
+  6 (Mark-to-Mark chains), 7 (Contextual fmt1/2/3 reusing
+  GSUB matchers), 8 (Chained fmt1/2/3), 9 (Extension
+  dispatch to the same handlers). ValueRecord device/
+  variation offsets are parsed and skipped (adjustments
+  not applied; variable fonts out of scope). Anchor
+  formats 1/2/3 use their explicit x/y coordinates
+  (contour-point index and device offsets documented as
+  not applied).
+- **Offsets model**: `GlyphItem` gains `x_offset`,
+  `y_offset`, `y_advance` (px, owner scale applied exactly
+  once by the executor). Composition folds them into
+  `PositionedGlyph` origins; `PositionedGlyph` size is
+  unchanged (48 B). Advances mutated by GPOS are the
+  effective advances (KMF.5 raw-advance fixtures verified
+  unchanged where no GPOS adjustment applies).
+- **Kern migration**: layout `spacing()` no longer applies
+  kerning; the GPOS executor applies kern-feature PairPos
+  in LookupList order, with the legacy kern table only
+  when the font has no kern lookups (never both).
+  `config.kerning=false` skips kern plans and the legacy
+  fallback. `Kerning::pixels` remains as a public utility.
+- **Budgets/accounting**: same paragraph `ExecState`
+  (GSUB+GPOS aggregate, input-relative output cap —
+  GPOS never grows the stream); matching steps charge
+  operations. `GposProgram::retained_bytes()` rolls into
+  `CacheStats.gpos_bytes` and `DiagnosticsInfo`.
+- **Performance** (interleaved 5 samples vs pre-3C tree,
+  release medians): ASCII short −0.6%, ASCII long −1.2%,
+  kerning-heavy +0.5%, ligature-heavy −3.4%, combining
+  +1.4%, mixed-fonts +7.8%, cached-warm −4.9%; width
+  accumulators bit-identical on every workload.
+
+## KTE.3D readiness (integrated OpenType acceptance)
+
+Remaining before claiming integrated GSUB+GPOS shaping:
+differential validation against an independent reference
+(hb-shape unavailable in the current environment —
+install or CI job needed), shaping-plan memory ceilings
+(accounting exists; hard caps not yet enforced),
+contextual mutation exactness beyond tested fixtures
+(nested ligature collapse remapping), device/variation
+anchor adjustments, feature scheduling beyond the
+current default-on sets, and directional (bidi/RTL)
+architecture. GPOS execution itself is complete for
+types 1–9 within the documented limitations.

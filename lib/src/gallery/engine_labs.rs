@@ -271,6 +271,95 @@ impl FontMetricsDemo {
                 "Executed today: GSUB (types 1-8 bounded), GPOS kern pair. Others: parsed only."
                     .to_string(),
             );
+            // KTE.3C GPOS execution traces on real Roboto glyphs.
+            {
+                use crate::typography::gsub::ExecState;
+                use crate::typography::opentype::ExecutionBudget;
+                let gdef_table = plain
+                    .table(*b"GDEF")
+                    .ok()
+                    .and_then(crate::typography::opentype::GdefTable::parse);
+                let gprogram = plain.gpos_program(*b"latn");
+                let feat_tags: Vec<String> = if let Ok(gpos) = plain.table(*b"GPOS") {
+                    crate::typography::opentype::LayoutTable::parse(gpos)
+                        .map(|t| {
+                            t.feature_tags()
+                                .iter()
+                                .map(|t| String::from_utf8_lossy(t).trim().to_string())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                lines.push(format!(
+                    "GPOS features ({}): {}",
+                    feat_tags.len(),
+                    feat_tags.join(", ")
+                ));
+                let mk_item =
+                    |gid: u16, byte_index: usize, ch: char| crate::typography::gsub::GlyphItem {
+                        id: crate::typography::GlyphId(gid),
+                        font_id: crate::typography::FontId(1),
+                        character: ch,
+                        byte_index,
+                        byte_end: byte_index + ch.len_utf8(),
+                        advance: plain
+                            .horizontal_metrics(crate::typography::GlyphId(gid))
+                            .map(|h| f32::from(h.advance_width) * plain.scale(20.0))
+                            .unwrap_or(0.0),
+                        components: 0,
+                        x_offset: 0.0,
+                        y_offset: 0.0,
+                        y_advance: 0.0,
+                        uid: byte_index as u32,
+                    };
+                let gid_of = |ch: char| plain.glyph_id(ch).ok().flatten().map(|g| g.0).unwrap_or(0);
+                // Kerning pair trace.
+                let (a_gid, v_gid) = (gid_of('A'), gid_of('V'));
+                let mut seg = vec![mk_item(a_gid, 0, 'A'), mk_item(v_gid, 1, 'V')];
+                let raw_a = seg[0].advance;
+                let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
+                state.reset_paragraph(&seg);
+                crate::typography::gpos::apply_gpos_program(
+                    &mut seg,
+                    0,
+                    2,
+                    &gprogram,
+                    &mut state,
+                    plain.scale(20.0),
+                    gdef_table.as_ref(),
+                    true,
+                );
+                lines.push(format!(
+                    "GPOS exec 'AV': A advance {:.3} -> {:.3} (delta {:.3}) ops={}",
+                    raw_a,
+                    seg[0].advance,
+                    seg[0].advance - raw_a,
+                    state.guard.operations()
+                ));
+                // Combining-mark trace (offsets after GPOS).
+                let (e_gid, acute_gid) = (gid_of('e'), gid_of('\u{301}'));
+                let mut comb = vec![mk_item(e_gid, 0, 'e'), mk_item(acute_gid, 1, '\u{301}')];
+                let mut state2 = ExecState::new(ExecutionBudget::default(), comb.len());
+                state2.reset_paragraph(&comb);
+                crate::typography::gpos::apply_gpos_program(
+                    &mut comb,
+                    0,
+                    2,
+                    &gprogram,
+                    &mut state2,
+                    plain.scale(20.0),
+                    gdef_table.as_ref(),
+                    true,
+                );
+                lines.push(format!(
+                    "GPOS exec 'e+acute': mark offset=({:.3}, {:.3}) ops={}",
+                    comb[1].x_offset,
+                    comb[1].y_offset,
+                    state2.guard.operations()
+                ));
+            }
             // KTE.3B execution trace on real Roboto glyphs:
             // "fi" through the latn GSUB program.
             {

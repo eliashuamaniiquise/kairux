@@ -1808,6 +1808,13 @@ with matching-step operation charging, and profiling-led
 performance assessment (precheck/memo rejected on
 evidence; sorted class cache retained).
 
+KTE.3C (completed): generalized GPOS execution (types
+1-9 incl. marks, cursive and contextual), kern migrated
+onto the shared executor with legacy fallback only when
+no kern feature exists, offsets folded at composition
+without growing PositionedGlyph, GPOS plan accounting.
+KTE.3D requirements recorded; not started.
+
 KTE.3B (completed): generalized bounded GSUB execution
 (types 1-8 incl. contextual/chained/reverse and extension
 dispatch), script-aware feature selection with LookupList
