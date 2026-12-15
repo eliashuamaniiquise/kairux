@@ -34,6 +34,10 @@ pub(crate) struct GlyphItem {
     /// by ligature substitution (0 = not a ligature product);
     /// consumed by future mark-to-ligature positioning.
     pub components: u16,
+    /// Stable identity within one layout call (KTE.3B-H
+    /// exact contextual remapping): survives substitutions
+    /// that keep the item, never reused after removal.
+    pub uid: u32,
 }
 
 /// Default-on GSUB features (KTE.3B policy): required-for-
@@ -49,6 +53,15 @@ pub(crate) struct ExecState {
     pub guard: LookupGuard,
     /// Current total output glyph count across the paragraph.
     pub output_glyphs: usize,
+    /// Effective output cap for the current paragraph:
+    /// min(budget ceiling, input-relative bound).
+    output_cap: usize,
+    /// Glyph-count limit of the current run's font.
+    pub glyph_count: u16,
+    next_uid: u32,
+    /// Ligature component byte spans by item uid (KTE.3C
+    /// mark-to-ligature contract), paragraph-scoped.
+    pub ligature_parts: std::collections::HashMap<u32, std::sync::Arc<[(usize, usize)]>>,
     budget: ExecutionBudget,
 }
 
@@ -57,13 +70,45 @@ impl ExecState {
         Self {
             guard: LookupGuard::new(budget),
             output_glyphs: initial_glyphs,
+            output_cap: budget.max_output_glyphs,
+            glyph_count: u16::MAX,
+            next_uid: 0,
+            ligature_parts: std::collections::HashMap::new(),
             budget,
         }
     }
 
+    /// Reset per-paragraph counters: input-relative output
+    /// cap = min(ceiling, max(4 * input, 65536)) and uid
+    /// allocator seeded above all existing item uids.
+    pub(crate) fn reset_paragraph(&mut self, paragraph: &[GlyphItem]) {
+        self.output_glyphs = paragraph.len();
+        let relative = (paragraph.len() * 4).max(65536);
+        self.output_cap = self
+            .budget
+            .max_output_glyphs
+            .min(relative.max(paragraph.len()));
+        self.next_uid = paragraph
+            .iter()
+            .map(|i| i.uid)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(0);
+        self.ligature_parts.clear();
+    }
+
+    fn fresh_uid(&mut self) -> Result<u32, BudgetError> {
+        let uid = self.next_uid;
+        self.next_uid = self
+            .next_uid
+            .checked_add(1)
+            .ok_or(BudgetError::OperationsExceeded)?;
+        Ok(uid)
+    }
+
     fn grow(&mut self, delta: i64) -> Result<(), BudgetError> {
         let next = (self.output_glyphs as i64 + delta).max(0) as usize;
-        if next > self.budget.max_output_glyphs {
+        if next > self.output_cap {
             return Err(BudgetError::OperationsExceeded);
         }
         self.output_glyphs = next;
@@ -329,8 +374,15 @@ fn plan_for_lookup(
     table: &LayoutTable<'_>,
     id: u16,
     info: &super::opentype::LookupInfo,
+    glyph_count: u16,
 ) -> Option<LookupPlan> {
-    let kind = parse_kind(table, id, info.lookup_type, info.subtable_count)?;
+    let kind = parse_kind(
+        table,
+        id,
+        info.lookup_type,
+        info.subtable_count,
+        glyph_count,
+    )?;
     Some(LookupPlan {
         id,
         flags: info.flags,
@@ -344,6 +396,7 @@ fn parse_kind(
     id: u16,
     lookup_type: u16,
     subtable_count: u16,
+    glyph_count: u16,
 ) -> Option<PlanKind> {
     match lookup_type {
         1 => {
@@ -364,6 +417,9 @@ fn parse_kind(
                         let mut substitutes = Vec::with_capacity(count);
                         for i in 0..count {
                             substitutes.push(sub.u16(6 + i * 2)?);
+                        }
+                        if substitutes.iter().any(|&g| g >= glyph_count) {
+                            return None;
                         }
                         SingleSub::Map {
                             coverage: cov,
@@ -400,6 +456,9 @@ fn parse_kind(
                     for j in 0..n {
                         glyphs.push(seq.u16(2 + j * 2)?);
                     }
+                    if glyphs.is_empty() || glyphs.iter().any(|&g| g >= glyph_count) {
+                        return None;
+                    }
                     sequences.push(glyphs);
                 }
                 subs.push(MultipleSub {
@@ -428,6 +487,9 @@ fn parse_kind(
                     let mut glyphs = Vec::with_capacity(n);
                     for j in 0..n {
                         glyphs.push(set.u16(2 + j * 2)?);
+                    }
+                    if glyphs.iter().any(|&g| g >= glyph_count) {
+                        return None;
                     }
                     sets.push(glyphs);
                 }
@@ -465,6 +527,9 @@ fn parse_kind(
                         let mut seq = vec![*first];
                         for c in 0..components - 1 {
                             seq.push(rec.u16(4 + c * 2)?);
+                        }
+                        if glyph >= glyph_count || seq.iter().any(|&g| g >= glyph_count) {
+                            return None;
                         }
                         entries.push(LigatureEntry {
                             components: seq,
@@ -506,7 +571,7 @@ fn parse_kind(
             }
             // Parse each extension subtable under its inner type
             // by borrowing the resolved subtable readers.
-            parse_extension_kind(table, id, inner, subtable_count)
+            parse_extension_kind(table, id, inner, subtable_count, glyph_count)
         }
         8 => {
             let subs: Vec<Reader<'_>> = (0..subtable_count)
@@ -523,6 +588,7 @@ fn parse_extension_kind(
     id: u16,
     inner_type: u16,
     subtable_count: u16,
+    glyph_count: u16,
 ) -> Option<PlanKind> {
     // Reuse per-type parsing by constructing the kind from
     // resolved subtable readers (same code paths as direct).
@@ -550,6 +616,9 @@ fn parse_extension_kind(
                         let mut substitutes = Vec::with_capacity(count);
                         for i in 0..count {
                             substitutes.push(sub.u16(6 + i * 2)?);
+                        }
+                        if substitutes.iter().any(|&g| g >= glyph_count) {
+                            return None;
                         }
                         SingleSub::Map {
                             coverage: cov,
@@ -580,6 +649,9 @@ fn parse_extension_kind(
                     for j in 0..n {
                         glyphs.push(seq.u16(2 + j * 2)?);
                     }
+                    if glyphs.is_empty() || glyphs.iter().any(|&g| g >= glyph_count) {
+                        return None;
+                    }
                     sequences.push(glyphs);
                 }
                 out.push(MultipleSub {
@@ -607,6 +679,9 @@ fn parse_extension_kind(
                     let mut glyphs = Vec::with_capacity(n);
                     for j in 0..n {
                         glyphs.push(set.u16(2 + j * 2)?);
+                    }
+                    if glyphs.iter().any(|&g| g >= glyph_count) {
+                        return None;
                     }
                     sets.push(glyphs);
                 }
@@ -643,6 +718,9 @@ fn parse_extension_kind(
                         let mut seq = vec![*first];
                         for c in 0..components - 1 {
                             seq.push(rec.u16(4 + c * 2)?);
+                        }
+                        if glyph >= glyph_count || seq.iter().any(|&g| g >= glyph_count) {
+                            return None;
                         }
                         entries.push(LigatureEntry {
                             components: seq,
@@ -1081,7 +1159,7 @@ pub(crate) fn build_program(
     let mut by_id = HashMap::new();
     for id in ids {
         if let Some(info) = table.lookup(id)
-            && let Some(plan) = plan_for_lookup(&table, id, &info)
+            && let Some(plan) = plan_for_lookup(&table, id, &info, parser.metrics().glyph_count)
         {
             by_id.insert(id, plans.len());
             plans.push(plan);
@@ -1380,7 +1458,11 @@ fn apply_records(
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
 ) -> (usize, i64) {
-    let mut pos_map: Vec<usize> = positions.to_vec();
+    // Exact identity tracking (KTE.3B-H): snapshot uids are
+    // relocated after every nested mutation; a record whose
+    // target item was consumed (e.g. by a ligature collapse)
+    // is skipped instead of hitting a wrong glyph.
+    let snap_uids: Vec<u32> = positions.iter().map(|&i| seg[i].uid).collect();
     let mut total_delta: i64 = 0;
     let mut cur_hi = hi;
     for rec in records {
@@ -1391,12 +1473,12 @@ fn apply_records(
             continue;
         };
         let nested = nested.clone();
-        let Some(&target) = pos_map.get(usize::from(rec.sequence_index)) else {
+        let Some(&target_uid) = snap_uids.get(usize::from(rec.sequence_index)) else {
             continue;
         };
-        if target < lo || target >= cur_hi || target >= seg.len() {
+        let Some(target) = (lo..cur_hi).find(|&i| seg[i].uid == target_uid) else {
             continue;
-        }
+        };
         if state.guard.enter(nested.id).is_err() {
             continue;
         }
@@ -1406,19 +1488,20 @@ fn apply_records(
         state.guard.leave(nested.id);
         if let Some(ap) = res {
             cur_hi = (cur_hi as i64 + ap.delta).max(lo as i64) as usize;
-            for p in pos_map.iter_mut() {
-                if *p > target {
-                    *p = (*p as i64 + ap.delta).max(0) as usize;
-                }
-            }
             total_delta += ap.delta;
         }
     }
-    let next = pos_map.last().map(|&p| p + 1).unwrap_or(lo);
+    // Cursor: after the last surviving input item.
+    let mut next = lo;
+    for &uid in snap_uids.iter().rev() {
+        if let Some(idx) = (lo..cur_hi).find(|&i| seg[i].uid == uid) {
+            next = idx + 1;
+            break;
+        }
+    }
     (next, total_delta)
 }
 
-#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn apply_at(
     seg: &mut Vec<GlyphItem>,
     lo: usize,
@@ -1436,11 +1519,14 @@ fn apply_at(
         PlanKind::Single(subs) => {
             let item = seg[pos];
             for sub in subs {
-                if let Some(new_gid) = sub.apply(item.id.0) {
+                if let Some(new_gid) = sub.apply(item.id.0)
+                    && new_gid < state.glyph_count
+                {
                     let it = &mut seg[pos];
                     it.id = GlyphId(new_gid);
                     it.advance = adv(it.font_id, GlyphId(new_gid));
                     it.components = 0;
+                    state.ligature_parts.remove(&it.uid);
                     return Some(Applied {
                         next: pos + 1,
                         delta: 0,
@@ -1459,15 +1545,21 @@ fn apply_at(
                     if state.grow(delta).is_err() {
                         return None;
                     }
-                    let replacements: Vec<GlyphItem> = seq
-                        .iter()
-                        .map(|&g| GlyphItem {
+                    let mut replacements: Vec<GlyphItem> = Vec::with_capacity(seq.len());
+                    for &g in seq {
+                        let uid = match state.fresh_uid() {
+                            Ok(u) => u,
+                            Err(_) => return None,
+                        };
+                        replacements.push(GlyphItem {
                             id: GlyphId(g),
                             advance: adv(item.font_id, GlyphId(g)),
                             components: 0,
+                            uid,
                             ..item
-                        })
-                        .collect();
+                        });
+                    }
+                    state.ligature_parts.remove(&item.uid);
                     let next = pos + replacements.len();
                     seg.splice(pos..pos + 1, replacements);
                     return Some(Applied { next, delta });
@@ -1483,11 +1575,13 @@ fn apply_at(
             for sub in subs {
                 if let Ok(idx) = sub.coverage.binary_search(&item.id.0)
                     && let Some(Some(alt)) = sub.sets.get(idx).map(|s| s.first())
+                    && *alt < state.glyph_count
                 {
                     let it = &mut seg[pos];
                     it.id = GlyphId(*alt);
                     it.advance = adv(it.font_id, GlyphId(*alt));
                     it.components = 0;
+                    state.ligature_parts.remove(&it.uid);
                     return Some(Applied {
                         next: pos + 1,
                         delta: 0,
@@ -1530,6 +1624,13 @@ fn apply_at(
                     if state.grow(delta).is_err() {
                         return None;
                     }
+                    let parts: Vec<(usize, usize)> = indices
+                        .iter()
+                        .map(|&ci| (seg[ci].byte_index, seg[ci].byte_end))
+                        .collect();
+                    state
+                        .ligature_parts
+                        .insert(first.uid, std::sync::Arc::from(parts));
                     seg[pos] = GlyphItem {
                         id: GlyphId(entry.glyph),
                         advance: adv(first.font_id, GlyphId(entry.glyph)),
@@ -1751,6 +1852,7 @@ fn apply_at(
                 it.id = GlyphId(new_gid);
                 it.advance = adv(it.font_id, GlyphId(new_gid));
                 it.components = 0;
+                state.ligature_parts.remove(&it.uid);
                 return Some(Applied {
                     next: pos,
                     delta: 0,
@@ -1898,6 +2000,7 @@ mod tests {
             byte_end: byte_index + 1,
             advance: 10.0,
             components: 3,
+            uid: byte_index as u32,
         }
     }
 
@@ -1906,7 +2009,7 @@ mod tests {
         let mut program = GsubProgram::default();
         for id in table.all_feature_lookups(b"test").unwrap() {
             let info = table.lookup(id).unwrap();
-            let plan = plan_for_lookup(&table, id, &info).unwrap();
+            let plan = plan_for_lookup(&table, id, &info, u16::MAX).unwrap();
             program.by_id.insert(id, program.plans.len());
             program.plans.push(plan);
         }
@@ -1981,7 +2084,7 @@ mod tests {
         let data = build_gsub(&[(1, 0, sub)]);
         let table = LayoutTable::parse(&data).unwrap();
         let info = table.lookup(0).unwrap();
-        assert!(plan_for_lookup(&table, 0, &info).is_none());
+        assert!(plan_for_lookup(&table, 0, &info, u16::MAX).is_none());
     }
     fn context_fmt3(coverages: &[Vec<u16>], records: &[(u16, u16)]) -> Vec<u8> {
         // format3, glyphCount, lookupCount, coverageOffsets..., records
@@ -2200,14 +2303,166 @@ mod tests {
         apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
         assert_eq!(seg[0].id.0, 13);
     }
-}
+    #[test]
+    fn multiple_empty_sequence_is_rejected_normatively() {
+        // Spec: deletion via Multiple is prohibited (glyphCount > 0).
+        let data = build_gsub(&[(2, 0, super::multiple_tests::multiple_fmt1(&[10], &[vec![]]))]);
+        let table = LayoutTable::parse(&data).unwrap();
+        let info = table.lookup(0).unwrap();
+        assert!(plan_for_lookup(&table, 0, &info, 100).is_none());
+    }
 
+    #[test]
+    fn invalid_output_glyph_ids_rejected_at_parse() {
+        // Single fmt2 substitute >= glyph_count.
+        let data = build_gsub(&[(1, 0, single_fmt2(&[10], &[100]))]);
+        let table = LayoutTable::parse(&data).unwrap();
+        let info = table.lookup(0).unwrap();
+        assert!(plan_for_lookup(&table, 0, &info, 100).is_none());
+        let data = build_gsub(&[(1, 0, single_fmt2(&[10], &[99]))]);
+        let table = LayoutTable::parse(&data).unwrap();
+        let info = table.lookup(0).unwrap();
+        assert!(plan_for_lookup(&table, 0, &info, 100).is_some());
+        // Multiple output >= glyph_count.
+        let data = build_gsub(&[(
+            2,
+            0,
+            super::multiple_tests::multiple_fmt1(&[10], &[vec![150]]),
+        )]);
+        let table = LayoutTable::parse(&data).unwrap();
+        let info = table.lookup(0).unwrap();
+        assert!(plan_for_lookup(&table, 0, &info, 100).is_none());
+        // Alternate set >= glyph_count.
+        let data = build_gsub(&[(3, 0, alternate_fmt1(&[10], &[vec![100]]))]);
+        let table = LayoutTable::parse(&data).unwrap();
+        let info = table.lookup(0).unwrap();
+        assert!(plan_for_lookup(&table, 0, &info, 100).is_none());
+    }
+
+    #[test]
+    fn delta_overflow_skipped_at_execution() {
+        let data = build_gsub(&[(1, 0, single_fmt1(&[10], 100))]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 1);
+        state.glyph_count = 50;
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
+        assert_eq!(seg[0].id.0, 10, "out-of-range delta result must not apply");
+    }
+
+    fn ligature_fmt1(first: u16, lig_glyph: u16, components_rest: &[u16]) -> Vec<u8> {
+        // header: fmt, covOff, setCount, setOff | coverage | set | ligature
+        let cov = coverage_fmt1(&[first]);
+        let header_len = 8;
+        let cov_off = header_len as u16;
+        let set_off = (header_len + cov.len()) as u16;
+        let lig_off_rel = 4u16; // within set: count(2)+offset(2)
+        let mut v: Vec<u8> = vec![1u16, cov_off, 1, set_off]
+            .iter()
+            .flat_map(|x| x.to_be_bytes())
+            .collect::<Vec<u8>>();
+        v.extend(cov);
+        v.extend(1u16.to_be_bytes());
+        v.extend(lig_off_rel.to_be_bytes());
+        v.extend(lig_glyph.to_be_bytes());
+        v.extend(((components_rest.len() + 1) as u16).to_be_bytes());
+        for g in components_rest {
+            v.extend(g.to_be_bytes());
+        }
+        v
+    }
+
+    #[test]
+    fn contextual_multiple_then_single_remaps_exactly() {
+        // Context [10,11]: record0 = Multiple(10->[20,21]),
+        // record1 = Single(11->99). After expansion the
+        // original 11 item must still be the target (uid map).
+        let data = build_gsub(&[
+            (5, 0, context_fmt3(&[vec![10], vec![11]], &[(0, 1), (1, 2)])),
+            (
+                2,
+                0,
+                super::multiple_tests::multiple_fmt1(&[10], &[vec![20, 21]]),
+            ),
+            (1, 0, single_fmt2(&[11], &[99])),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(11, 1)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 2);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 2, &program, &mut state, &mut adv, None);
+        assert_eq!(
+            seg.iter().map(|i| i.id.0).collect::<Vec<_>>(),
+            vec![20, 21, 99]
+        );
+    }
+
+    #[test]
+    fn contextual_record_on_consumed_glyph_is_skipped() {
+        // Context [10,11]: record0 = Ligature(10+11->30),
+        // record1 = Single(11->99) must skip (item consumed).
+        let data = build_gsub(&[
+            (5, 0, context_fmt3(&[vec![10], vec![11]], &[(0, 1), (1, 2)])),
+            (4, 0, ligature_fmt1(10, 30, &[11])),
+            (1, 0, single_fmt2(&[11], &[99])),
+        ]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(11, 1)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 2);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 2, &program, &mut state, &mut adv, None);
+        assert_eq!(seg.iter().map(|i| i.id.0).collect::<Vec<_>>(), vec![30]);
+        assert_eq!(seg[0].components, 2);
+        let parts = state
+            .ligature_parts
+            .get(&seg[0].uid)
+            .expect("parts recorded");
+        assert_eq!(parts.as_ref(), &[(0, 1), (1, 2)]);
+    }
+
+    fn synthetic_gdef_marks() -> Vec<u8> {
+        // GDEF 1.2: glyphClassDef fmt2 {[10..11]=1,[30]=3}
+        let mut gdef: Vec<u8> = Vec::new();
+        let put = |b: &mut Vec<u8>, v: u16| b.extend(v.to_be_bytes());
+        put(&mut gdef, 1);
+        put(&mut gdef, 2);
+        for _ in 0..5 {
+            put(&mut gdef, 0);
+        }
+        let class_at = gdef.len();
+        for v in [2u16, 2, 10, 11, 1, 30, 30, 3] {
+            put(&mut gdef, v);
+        }
+        gdef[4..6].copy_from_slice(&(class_at as u16).to_be_bytes());
+        gdef
+    }
+
+    #[test]
+    fn ligature_preserves_skipped_marks_and_records_parts() {
+        // Seg: base10, mark30, base11. Ligature 10+11->40 with
+        // IGNORE_MARKS: mark survives after the ligature and
+        // component parts exclude it.
+        let data = build_gsub(&[(4, 0x0008, ligature_fmt1(10, 40, &[11]))]);
+        let program = program_for(&data);
+        let gdef_bytes = synthetic_gdef_marks();
+        let gdef = GdefTable::parse(&gdef_bytes).unwrap();
+        let mut seg = vec![item(10, 0), item(30, 1), item(11, 2)];
+        let mut state = ExecState::new(ExecutionBudget::default(), 3);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 3, &program, &mut state, &mut adv, Some(&gdef));
+        assert_eq!(seg.iter().map(|i| i.id.0).collect::<Vec<_>>(), vec![40, 30]);
+        let parts = state.ligature_parts.get(&seg[0].uid).expect("parts");
+        assert_eq!(parts.as_ref(), &[(0, 1), (2, 3)]);
+        assert_eq!(seg[0].components, 2);
+    }
+}
 #[cfg(test)]
 mod multiple_tests {
     use super::tests::{build_gsub, coverage_fmt1, item, program_for};
     use super::*;
 
-    fn multiple_fmt1(glyphs: &[u16], seqs: &[Vec<u16>]) -> Vec<u8> {
+    pub(super) fn multiple_fmt1(glyphs: &[u16], seqs: &[Vec<u16>]) -> Vec<u8> {
         // format, coverageOff, sequenceCount, offsets..., coverage, sequences
         let header_len = 6 + glyphs.len() * 2;
         let cov_off = header_len as u16;

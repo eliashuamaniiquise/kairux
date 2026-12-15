@@ -288,6 +288,7 @@ impl FontMetricsDemo {
                         byte_end: 1,
                         advance: 0.0,
                         components: 0,
+                        uid: 0,
                     },
                     GlyphItem {
                         id: crate::typography::GlyphId(i_gid),
@@ -297,6 +298,7 @@ impl FontMetricsDemo {
                         byte_end: 2,
                         advance: 0.0,
                         components: 0,
+                        uid: 1,
                     },
                 ];
                 let mut state = ExecState::new(ExecutionBudget::default(), seg.len());

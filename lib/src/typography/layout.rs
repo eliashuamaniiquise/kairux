@@ -525,6 +525,7 @@ impl TextLayout {
         let mut scale_cache: Vec<(FontId, f32)> = Vec::new();
         // KTE.3B: paragraph-scoped GSUB execution budget.
         let mut exec_state = ExecState::new(ExecutionBudget::default(), 0);
+        let mut next_uid: u32 = 0;
 
         // Shaping sweep by grapheme cluster (KPA-04B): the
         // first character resolves through the full ordered
@@ -594,6 +595,7 @@ impl TextLayout {
                         lookup,
                         &mut paragraph,
                         &mut scale_cache,
+                        &mut next_uid,
                         fid,
                         gid,
                         mapped,
@@ -612,6 +614,7 @@ impl TextLayout {
                 lookup,
                 &mut paragraph,
                 &mut scale_cache,
+                &mut next_uid,
                 cluster_font,
                 first_gid,
                 first_mapped,
@@ -636,6 +639,7 @@ impl TextLayout {
                     lookup,
                     &mut paragraph,
                     &mut scale_cache,
+                    &mut next_uid,
                     fid,
                     gid,
                     mapped,
@@ -707,10 +711,12 @@ impl TextLayout {
     /// Pushes one shaped character (tab expands to four
     /// spaces, as before) with metrics from its owning font.
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
+    #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn push_glyph_item(
         lookup: &mut FontLookup<'_>,
         paragraph: &mut Vec<GlyphItem>,
         scale_cache: &mut Vec<(FontId, f32)>,
+        next_uid: &mut u32,
         font_id: FontId,
         id: GlyphId,
         mapped: char,
@@ -730,6 +736,8 @@ impl TextLayout {
         let scale = Self::scale_for(scale_cache, &parser, font_id, font_size);
         let advance = f32::from(horizontal.advance_width) * scale;
         for _ in 0..repetitions {
+            let uid = *next_uid;
+            *next_uid = next_uid.saturating_add(1);
             paragraph.push(GlyphItem {
                 id,
                 font_id,
@@ -738,6 +746,7 @@ impl TextLayout {
                 byte_end,
                 advance,
                 components: 0,
+                uid,
             });
         }
         Ok(())
@@ -788,7 +797,7 @@ impl TextLayout {
         scale_cache: &mut Vec<(FontId, f32)>,
         state: &mut ExecState,
     ) {
-        state.output_glyphs = paragraph.len();
+        state.reset_paragraph(paragraph);
         // Snapshot (font, script) runs over the paragraph.
         let mut runs: Vec<(usize, usize, FontId, super::unicode_props::ScriptId)> = Vec::new();
         for (idx, item) in paragraph.iter().enumerate() {
@@ -812,6 +821,7 @@ impl TextLayout {
             let Some(parser) = lookup.parser_for(font_id) else {
                 continue;
             };
+            state.glyph_count = parser.metrics().glyph_count;
             let tag = script_tag_for(script).unwrap_or(*b"DFLT");
             let program = match program_cache
                 .iter()
