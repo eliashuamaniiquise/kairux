@@ -1,0 +1,196 @@
+# Navigation & Motion Contract (M08.0)
+
+Status: architecture planning for M08. This document
+classifies what exists today (audited at `0fd3ff1`),
+fixes one unified contract on top of the existing
+infrastructure, and sequences the minimum implementation
+increments. It introduces no code by itself and must not
+be read as implemented behavior.
+
+## 1. Navigation inventory
+
+| Capability | State | Evidence |
+|---|---|---|
+| Typed stack (`Navigator<S, R>`: push/pop/replace/pop_to/pop_to_root, results, history) | Complete (pure value; no Runtime integration) | `widgets/navigation.rs` |
+| Route identity & parameters | Complete as Rust enum values (payloads allowed); no `Route` type, names, deep links, guards | `navigation.rs:3-9` documents the intentional absence |
+| Transition record (`NavTransition{kind,from,to}`) + `AnimatedSwitcher`/`transition_pair` | Complete but manual wiring | `widgets/animation.rs`; gallery demo wires it by hand |
+| Back chain: IME → `bind_back` (reverse) → `on_back` → focus clear; Escape/Android entry points | Complete | `runtime/pointer.rs` dispatch_back; `tests/navigation.rs` |
+| Overlay-over-route Back precedence | Requires consolidation (per-app convention, not enforced) | gallery/dashboard re-implement it in handlers |
+| `OverlayStack` + barrier/placement/animated host | Complete | `widgets/overlay.rs` |
+| Focus trap at deepest scope, single-slot return-focus restore, non-wrapping Tab | Complete for single-level modal; incomplete for nested scopes (ambient depth counter, one restore slot, no auto-first-focus) | `runtime/focus.rs` |
+| Per-route state/scroll/focus preservation | Missing/incomplete: one global StateStore with claim-or-GC; preservation today via continuous claiming or App-owned state | `tests/navigation.rs:164` pattern |
+| Route lifecycle hooks | Missing (no enter/exit/mount/dispose anywhere) | grep over `lib/src` |
+| Retained component boundaries | Complete as rebuild optimization; not a navigation mechanism (focus users fall back to root) | `widgets/state/component.rs` |
+| Gallery main navigation | Missing: ad-hoc `State<GalleryScreen>` replace, no history, system Back unhandled | `gallery/mod.rs` |
+| Dashboard section navigation | Missing: ad-hoc `Section` field replace, Back ignores sections | `kairux-ejemplos/dashboard` |
+| Named routes / deep links / guards / serialization / tab coordinator / nested delegation | Missing | — |
+| Spatial focus navigation, semantics `ScrollTo` | Deferred | `docs/phase-06-designs.md`; `runtime/pointer.rs` returns `false` |
+
+Parallel mechanisms to consolidate (M08 scope, not new
+subsystems): screen switching exists three ways
+(`Navigator` demos, Gallery enum, dashboard field);
+overlay ownership three ways (`OverlayStack`,
+`Dialog`/`Toast::overlay`, `register_overlay`); Back is
+fused manually per app from two layers (`bind_back`,
+`on_back`); focus scoping is an ambient depth counter
+separate from overlay entry identity.
+
+## 2. Motion inventory
+
+| Capability | State | Evidence |
+|---|---|---|
+| `AnimationController` (Once/Loop/PingPong/Times; play/pause/resume/seek/reverse/restart/finish), `Curve` (bezier + analytic spring), `AnimationSpec`, `Tween`/`Interpolate` | Complete; no listeners/callbacks, no delays/stagger/sequencing helpers | `widgets/animation.rs` |
+| Declarative widgets (`AnimatedContainer/Opacity/Size/Padding/Translation`, `AnimatedSwitcher`) and setter macros (API-19) | Complete setters; build state machines hand-duplicated; no `AnimatedBuilder`; no `Widget`/`CtxWidget` impls; nested stateful children lose context | `widgets/animation.rs` |
+| Scheduling: claim-by-key, wholesale registry replacement, monotonic tick, frame-grid pacing, suspend discards the gap, unmount reclamation | Complete | `runtime/scheduler.rs`, `runtime/mod.rs` |
+| Reduced motion | Incomplete: three mechanisms (runtime finish-all, theme-token durations, per-widget claim skips); Toast expiry intentionally exempt | `scheduler.rs`, `animation.rs`, `skeleton.rs`, `progress.rs` |
+| Transforms/opacity substrate (`Transform`, `View::opacity`) | Complete (M06.2); no `AnimatedScale/Rotation/Transform` widgets (manual via `Transform`+`Tween`) | `widgets/transform.rs`, `core/vector.rs` |
+| Overlay animated host errors | `Fade` and `Scale` both map to opacity-only, inconsistent with `transition_wrap` Scale | `widgets/overlay.rs` |
+| Four transition concepts (API-07): `motion::Transition`, `SwitchTransition`/`transition_pair`, `NavTransition`, overlay transitions | Duplicate — consolidation is the M08 goal; `motion::Transition` removal is API-30 | `motion.rs`, `widgets/navigation.rs`, findings |
+| Parallel motion: scroll physics (`ScrollActivity`), `KeyboardScroll` | Complete separately; consolidation decision deferred (see §4) | `runtime/scroll.rs`, `runtime/keyboard_scroll.rs` |
+| Gesture-driven progress | Infrastructure complete (`GestureDetector`, `seek`); binding manual via signals; no scrub helper | `runtime/gesture.rs`, gallery demos |
+| Animation benchmarks / KPA scheduling contract | Deferred (M08 exit criteria, RT-22 staging) | roadmap M08 |
+
+Cost classes that every transition must declare:
+**layout-affecting** (`AnimatedSize/Padding`, Slide
+spacers: full relayout per frame), **paint-only**
+(opacity, container color/radius/elevation: layout cache
+reusable, but ticking still forces Rebuild invalidation
+today), **transform-only** (`AnimatedTranslation`, Scale:
+render transform, layout untouched).
+
+## 3. Unified contract
+
+1. **One stack.** `Navigator<S, R>` remains the only
+   navigation stack. No second Navigator, no global
+   route registry. Apps own instances (one per tab or
+   section where needed); the Runtime stays unaware.
+2. **Typed routes.** Route identity and parameters are
+   the enum payloads of `S`. String names, deep links
+   and guards are out of scope unless a future increment
+   proves need through the Gallery/dashboard.
+3. **One transition vocabulary.** `SwitchTransition`
+   (`Fade|Slide|Scale|None`) rendered by
+   `transition_pair`/`AnimatedSwitcher` is the single
+   screen-transition vocabulary; the overlay host uses
+   the same mapping (its `Scale` must actually scale).
+   `NavKind` maps to direction: Push → incoming from the
+   end edge, Pop → incoming from the start edge,
+   Replace → Fade default. A composition helper binds
+   `Navigator` current + `take_transition()` to the
+   switcher so apps stop hand-wiring `switch_key`.
+4. **Back precedence (enforced by convention helper).**
+   IME-active editor → topmost overlay (`bind_back`
+   reverse order) → deepest focused `Navigator` with
+   `can_pop` → `Application::on_back` → focus clear.
+   Nested navigators delegate innermost-first; a
+   navigator that cannot pop returns `false` upward.
+5. **State preservation.** Default: App-owned state
+   (proven). Widget-local state survives only while its
+   keys keep being claimed; documents must say so.
+   Per-route retention through retained boundaries is an
+   M08.x experiment gated on measured pilot need, not a
+   default. `Navigator` may later record per-entry
+   scroll/focus snapshots; that is additive, never
+   required for correctness.
+6. **Lifecycle.** No global hooks are added in M08.0.
+   The transition record plus completion polling is the
+   lifecycle surface; explicit enter/exit callbacks are
+   a candidate M08.x increment only if a consumer
+   (Gallery/dashboard) demonstrates the need.
+7. **Focus ownership.** During a transition only the
+   incoming screen's destinations are enabled (existing
+   `AnimatedSwitcher` behavior). Focus restoration on
+   completion returns to the incoming route's last
+   focused destination when registered; until then the
+   existing single-slot overlay restore governs modals.
+8. **Interruption and retargeting.** A new `switch_key`
+   mid-transition captures the current incoming view as
+   the outgoing snapshot and restarts from current
+   progress (existing controller retarget semantics);
+   Back during a transition follows rule 4 and retargets
+   rather than queueing. Resize during a transition is
+   safe: transforms are fractional and layout-affecting
+   spacers recompute per frame; no rects are cached
+   across frames.
+9. **Sequential/parallel.** Parallel motion is multiple
+   claimed controllers in one build (existing).
+   Sequential motion today is completion polling in app
+   code; a controller completion callback is the
+   candidate M08.x addition if proven necessary.
+10. **Gesture-driven progress.** `GestureDetector`
+    callbacks drive `AnimationController::seek` (or
+    signals, as today) for scrubbing; release velocity
+    completes or reverses. Swipe-back is composed from
+    the pan recognizer + the navigation helper, not a
+    new gesture subsystem.
+11. **Reduced motion: one source.** The Runtime's
+    reduced-motion predicate (host override, else theme
+    token) is the only authority. Token-duration
+    collapsing and per-widget skips become consumers of
+    that predicate; functional timers (Toast expiry)
+    remain exempt by design.
+12. **Resource reclamation.** Controllers are owned by
+    the Runtime registry (wholesale replacement per
+    build); external `Arc` clones are observers.
+    Unmount drops claims from the registry and the
+    StateStore; no dispose hook exists or is promised.
+13. **Legacy removal.** `motion::Transition` (API-30)
+    is removed only after its two consumers
+    (keyboard-scroll reveal, gallery legacy demo) move
+    to `AnimationController`-based equivalents, with
+    gallery evidence. Scroll physics (`ScrollActivity`)
+    is not folded into `AnimationController` by default:
+    it is evaluated on measured behavior first.
+
+Dependency record (shared with WIN-01): keyboard focus
+(Win32 `WM_SETFOCUS`/`WM_KILLFOCUS` → Runtime
+window-focus) gates text dispatch; Back precedence
+consumes focus state before overlays; route transitions
+must not strand focus in the outgoing screen; the
+navigation helper registers its Back binding at the
+owner's depth so regional rebuilds swap it atomically.
+
+## 4. Canonical M08 sequence
+
+Minimum functional increments, in order. Each keeps the
+existing suites green and uses the Gallery and dashboard
+as acceptance references; none begins automatically.
+
+- **M08.1 — Vocabulary unification + Navigator wiring.**
+  Fix overlay-host `Scale`; add the
+  Navigator→switcher composition helper with NavKind
+  direction mapping and the Back-precedence helper;
+  migrate Gallery main navigation and dashboard section
+  switching onto `Navigator` (history + system Back).
+- **M08.2 — Reduced-motion consolidation + paint-only
+  invalidation.** Single predicate; paint-only ticks
+  stop forcing Rebuild (measured against RT-22 staging
+  and animation frame counts before/after).
+- **M08.3 — `motion::Transition` removal (API-30).**
+  Migrate keyboard-scroll reveal and the gallery legacy
+  demo; delete the public legacy type.
+- **M08.4 — Gesture-driven transitions.** Scrub helper
+  (pan → `seek`, velocity complete/reverse) demonstrated
+  as swipe-back in the Gallery; `AnimatedBuilder` /
+  `AnimatedScale`/`AnimatedRotation` only if the demo
+  proves the manual pattern insufficient.
+- **M08.5 — Preservation evaluation.** Measure a
+  per-route retention experiment (retained boundaries
+  keyed by route, scroll/focus snapshots) against the
+  dashboard; adopt only with demonstrated need.
+
+Exit (unchanged from roadmap): no public `Transition`
+from `motion`; animation frame counts from benchmarks
+before/after; navigation/overlay suites green.
+
+## 5. Recommended M08.1 scope
+
+Vocabulary unification plus Navigator wiring (§4):
+overlay Scale fix, composition + Back helpers, and the
+Gallery/dashboard migrations as acceptance evidence.
+Estimated surface: `widgets/overlay.rs`,
+`widgets/navigation.rs` (helper only),
+`widgets/animation.rs` (mapping only), gallery and
+dashboard call sites, `tests/navigation.rs` /
+`tests/animation.rs` additions. No Runtime scheduler,
+StateStore, or layout changes.
