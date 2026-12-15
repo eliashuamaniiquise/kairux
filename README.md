@@ -74,7 +74,7 @@ on it:
 | Example | What it shows |
 |---|---|
 | `../kairux-ejemplos/proyecto-ejemplo/` | Minimal counter: `MaterialApp`, `Scaffold`, `AppBar`, `Center`, card with `State<u32>` state, add/subtract/reset buttons. The historical project (no `kairux.toml`), so the CLI does not restrict it by platforms. |
-| `../kairux-ejemplos/widget-gallery/` → `kairux::gallery::GalleryApp` | The **Widget Gallery**, official lab: 91 registered demos in 13 navigable categories (plus the cover). The app lives in this library (`lib/src/gallery/`); that crate is only the desktop launcher. It is also the app the Android host packages by default, so one implementation is tested on desktop and on the phone. |
+| `../kairux-ejemplos/widget-gallery/` → `kairux::gallery::GalleryApp` | The **Widget Gallery**, official lab: 180 registered demos in 22 navigable categories (plus the cover), including an **Engine Labs** section with live performance, scroll-reuse, graphics, Vulkan, runtime, layout, typography and memory diagnostics. The app lives in this library (`lib/src/gallery/`); that crate is only the desktop launcher. It is also the app the Android host packages by default, so one implementation is tested on desktop and on the phone. |
 | `../kairux-ejemplos/brasa-cine/` | Fictional movie catalog: scrolling list, `AppBar`, its own RGB images (`RgbImage`/`Image` cover), list↔detail navigation and tick animations. A project generated with `kairux new` (`android` + `linux` in its `kairux.toml`). |
 | `../kairux-ejemplos/panel-escolar/` | Attendance panel: expandable cards with `Transition`+`reveal` per row. Also generated with `kairux new` (`android` + `linux`). |
 
@@ -265,9 +265,9 @@ buffer. Current scope differs per host:
 
 | Platform | Host | Status |
 |---|---|---|
-| **Linux** | X11 (`platforms/linux/`) | Window with **real resizing** (layout and click areas recompute), primary mouse + wheel, and **full physical keyboard**: text, editing commands and focus (next/previous/clear). Without `DISPLAY` it opens no window (but `--ppm` works). |
+| **Linux** | X11 (`platforms/linux/`) | Window with **real resizing** (layout and click areas recompute), primary mouse + wheel, **full physical keyboard** (text, editing commands, focus) and an X11 CLIPBOARD selection provider (UTF8_STRING/STRING). Native Vulkan swapchain presentation when the window is accepted, CPU mirror otherwise. Without `DISPLAY` it opens no window (but `--ppm` works). Wayland has no native host yet (X11/XWayland only). |
 | **macOS** | AppKit (`platforms/macos/`) | **Fixed-size** window (its configuration × scale), primary pointer. The current host does not yet translate wheel, keyboard or resizing. |
-| **Windows** | Win32/GDI (`platforms/windows/`) | Same as macOS: fixed size and primary pointer; no wheel, keyboard or resizing in the current host. |
+| **Windows** | Win32/GDI (`platforms/windows/`) | GDI mirror presentation with resizable window and DPI-aware sizing; full keyboard translation (including AltGr and dead keys), committed IME text and a `CF_UNICODETEXT` clipboard provider. Physical Windows/MSVC acceptance is still pending — treat Windows as implemented-in-source, not yet physically validated. |
 | **Android** | `NativeActivity` + Java IME glue (`platforms/android/host/`) | Signed ARM64 APK; RGBA presentation honoring stride and safe rect; primary touch with drag vertical scroll and `Slider` capture; full IME (commit, composition, selection, surrounding deletion) over `TextField`; lifecycle, suspend and `Choreographer` frames. Validation on a **physical device only** (see the policy in `AGENTS.md`). |
 | **iOS** | — | **Pending.** No host or packaging exists; the CLI recognizes it and fails explaining so. |
 
@@ -513,9 +513,10 @@ shown on the [official website](https://kairux.dev).
 - **Editing.** `TextEditingController` (in `lib/src/editing/`)
   is the platform-independent model: the buffer is a UTF-8
   `String` and cursor/selection are **byte** offsets, always
-  on char boundaries; movement operates over **Unicode scalar
-  values**, not graphemes (a combining sequence or ZWJ emoji
-  is walked scalar by scalar, with no UAX #29 segmentation).
+  on char boundaries; movement and deletion operate over
+  **grapheme clusters** (UAX #29 segmentation, Unicode
+  15.0.0 tables), so combining sequences and ZWJ emoji move
+  as single units.
   It includes the IME composition range. `TextField` exposes
   it as local state and accepts focus, visible cursor,
   selection, composition, read-only and disabled; the field's
@@ -1064,8 +1065,9 @@ done
 
 - **iOS:** no host; only the platform name in the CLI.
 - **Desktop:** only the current platform's host (no
-  cross-compilation from the CLI), and macOS/Windows do not yet
-  translate resize, wheel or keyboard (fixed size).
+  cross-compilation from the CLI). Windows translates
+  keyboard/clipboard/resize in source but physical acceptance
+  is pending; macOS remains a fixed-size pointer-only host.
 - **Android:** the host passes pointer IDs to the runtime. Insets
   still come from the `NativeActivity` content rectangle. The
   packaging pipeline uses Cargo, aapt2, zipalign, d8 and apksigner.
@@ -1073,8 +1075,8 @@ done
   exists on Android (virtual nodes over the internal
   semantics tree; TalkBack validation pending a device with
   the service installed) but not yet on Linux (AT-SPI
-  deferred); editing by Unicode scalars (not UAX #29
-  graphemes); form validation is the app's job.
+  deferred); editing is grapheme-cluster aware (UAX #29);
+  form validation is the app's job.
 - **Fonts:** only Roboto with 5 embedded variants by default;
   the repo's other `.ttf` files are not auto-embedded.
 - **Navigation and persistence:** navigation, overlays and
