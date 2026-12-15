@@ -1342,6 +1342,11 @@ fn typography_lab(
         for (i, line) in m.ot_lines.iter().enumerate() {
             col = col.child(row(theme, &format!("OT {i}"), line.clone()));
         }
+        col = col.child(row(
+            theme,
+            "GSUB programs retained (runtime bytes)",
+            format!("{}", d.gsub_program_bytes),
+        ));
     }
     section(
         theme,

@@ -927,9 +927,17 @@ impl FontManager {
             .insert((character as u32, primary, fallbacks_hash), choice);
     }
 
-    /// Estadísticas del caché.
+    /// Estadísticas del caché (glyph cache + GSUB program
+    /// retained bytes accounted separately, KTE.3B-H).
     pub fn cache_stats(&self) -> CacheStats {
-        self.cache.stats()
+        let mut stats = self.cache.stats();
+        stats.gsub_bytes = self
+            .parsed_fonts
+            .borrow()
+            .values()
+            .map(|p| p.gsub_retained_bytes())
+            .sum();
+        stats
     }
 
     /// Modifica el presupuesto del caché.

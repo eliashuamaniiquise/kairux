@@ -323,6 +323,136 @@ pub(crate) struct GsubProgram {
 }
 
 impl GsubProgram {
+    /// Retained heap estimate for this program's plans
+    /// (vec capacities + headers + id-index estimate).
+    /// Same accounting class as the layout-cache byte
+    /// budget: logical retained bytes, not peak heap.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        fn vb<T>(v: &Vec<T>) -> usize {
+            std::mem::size_of::<Vec<T>>() + v.capacity() * std::mem::size_of::<T>()
+        }
+        fn matcher_bytes(m: &PosMatcher) -> usize {
+            std::mem::size_of::<PosMatcher>()
+                + match m {
+                    PosMatcher::Coverage(list) => vb(list),
+                    _ => 0,
+                }
+        }
+        fn class_bytes(c: &ClassPlan) -> usize {
+            match c {
+                ClassPlan::Format1 { classes, .. } => vb(classes),
+                ClassPlan::Format2 { ranges, .. } => vb(ranges),
+            }
+        }
+        let mut total = vb(&self.plans) + self.by_id.len() * 48;
+        for plan in &self.plans {
+            total += std::mem::size_of::<LookupPlan>();
+            match &plan.kind {
+                PlanKind::Single(subs) => {
+                    for sub in subs {
+                        total += std::mem::size_of::<SingleSub>();
+                        match sub {
+                            SingleSub::Delta { coverage, .. } => total += vb(coverage),
+                            SingleSub::Map {
+                                coverage,
+                                substitutes,
+                            } => total += vb(coverage) + vb(substitutes),
+                        }
+                    }
+                }
+                PlanKind::Multiple(subs) => {
+                    for sub in subs {
+                        total += vb(&sub.coverage) + vb(&sub.sequences);
+                        total += sub.sequences.iter().map(vb).sum::<usize>();
+                    }
+                }
+                PlanKind::Alternate(subs) => {
+                    for sub in subs {
+                        total += vb(&sub.coverage) + vb(&sub.sets);
+                        total += sub.sets.iter().map(vb).sum::<usize>();
+                    }
+                }
+                PlanKind::Ligature(subs) => {
+                    for sub in subs {
+                        total += vb(&sub.coverage) + vb(&sub.sets);
+                        for set in &sub.sets {
+                            total += vb(set);
+                            total += set
+                                .iter()
+                                .map(|e| std::mem::size_of::<LigatureEntry>() + vb(&e.components))
+                                .sum::<usize>();
+                        }
+                    }
+                }
+                PlanKind::Context(subs) => {
+                    for sub in subs {
+                        let (cov, rules): (&Vec<u16>, Vec<&ContextRule>) = match sub {
+                            ContextSub::GlyphRules {
+                                coverage,
+                                rule_sets,
+                            } => (coverage, rule_sets.iter().flat_map(|s| s.iter()).collect()),
+                            ContextSub::ClassRules {
+                                coverage,
+                                class_def,
+                                rule_sets,
+                            } => {
+                                total += class_bytes(class_def);
+                                (coverage, rule_sets.iter().flat_map(|s| s.iter()).collect())
+                            }
+                            ContextSub::CoverageRule(rule) => (&Vec::new(), vec![rule]),
+                        };
+                        total += vb(cov);
+                        for r in rules {
+                            total += vb(&r.input) + vb(&r.records);
+                            total += r.input.iter().map(matcher_bytes).sum::<usize>();
+                        }
+                    }
+                }
+                PlanKind::Chained(subs) => {
+                    for sub in subs {
+                        let rules: Vec<&ChainedRule> = match sub {
+                            ChainedSub::GlyphRules { rule_sets, .. } => {
+                                rule_sets.iter().flat_map(|s| s.iter()).collect()
+                            }
+                            ChainedSub::ClassRules {
+                                coverage: _,
+                                backtrack_def,
+                                input_def,
+                                lookahead_def,
+                                rule_sets,
+                            } => {
+                                total += class_bytes(backtrack_def)
+                                    + class_bytes(input_def)
+                                    + class_bytes(lookahead_def);
+                                rule_sets.iter().flat_map(|s| s.iter()).collect()
+                            }
+                            ChainedSub::CoverageRule(rule) => vec![rule],
+                        };
+                        for r in rules {
+                            total +=
+                                vb(&r.backtrack) + vb(&r.input) + vb(&r.lookahead) + vb(&r.records);
+                            total += r
+                                .backtrack
+                                .iter()
+                                .chain(r.input.iter())
+                                .chain(r.lookahead.iter())
+                                .map(matcher_bytes)
+                                .sum::<usize>();
+                        }
+                    }
+                }
+                PlanKind::Reverse(subs) => {
+                    for sub in subs {
+                        total += vb(&sub.coverage) + vb(&sub.substitutes);
+                        total += sub.backtrack_coverages.iter().map(vb).sum::<usize>();
+                        total += sub.lookahead_coverages.iter().map(vb).sum::<usize>();
+                    }
+                }
+            }
+        }
+        total
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.plans.is_empty()
     }
@@ -1362,6 +1492,7 @@ fn match_input(
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
     class_plan: &ClassPlan,
+    state: &mut ExecState,
 ) -> Option<Vec<usize>> {
     if matchers.is_empty() || start >= hi {
         return None;
@@ -1372,6 +1503,7 @@ fn match_input(
     let mut indices = vec![start];
     let mut cursor = start;
     for m in &matchers[1..] {
+        state.guard.spend(1).ok()?;
         let next = next_unignored(seg, cursor + 1, hi, plan, gdef, classes)?;
         if !m.matches(seg[next].id.0, class_plan) {
             return None;
@@ -1394,9 +1526,13 @@ fn match_backtrack(
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
     class_plan: &ClassPlan,
+    state: &mut ExecState,
 ) -> bool {
     let mut cursor = start;
     for m in matchers {
+        if state.guard.spend(1).is_err() {
+            return false;
+        }
         // Walk down skipping ignored glyphs.
         let mut found = None;
         let mut i = cursor;
@@ -1432,9 +1568,13 @@ fn match_lookahead(
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
     class_plan: &ClassPlan,
+    state: &mut ExecState,
 ) -> bool {
     let mut cursor = from;
     for m in matchers {
+        if state.guard.spend(1).is_err() {
+            return false;
+        }
         match next_unignored(seg, cursor + 1, hi, plan, gdef, classes) {
             Some(idx) if m.matches(seg[idx].id.0, class_plan) => cursor = idx,
             _ => return false,
@@ -1681,9 +1821,17 @@ fn apply_at(
                     ContextSub::CoverageRule(rule) => (std::slice::from_ref(rule), &empty_plan),
                 };
                 for rule in rules {
-                    let Some(positions) =
-                        match_input(seg, pos, hi, &rule.input, plan, gdef, classes, class_plan)
-                    else {
+                    let Some(positions) = match_input(
+                        seg,
+                        pos,
+                        hi,
+                        &rule.input,
+                        plan,
+                        gdef,
+                        classes,
+                        class_plan,
+                        state,
+                    ) else {
                         continue;
                     };
                     let (next, delta) = apply_records(
@@ -1753,13 +1901,30 @@ fn apply_at(
                     ),
                 };
                 for rule in rules {
-                    let Some(positions) =
-                        match_input(seg, pos, hi, &rule.input, plan, gdef, classes, in_plan)
-                    else {
+                    let Some(positions) = match_input(
+                        seg,
+                        pos,
+                        hi,
+                        &rule.input,
+                        plan,
+                        gdef,
+                        classes,
+                        in_plan,
+                        state,
+                    ) else {
                         continue;
                     };
-                    if !match_backtrack(seg, pos, lo, &rule.backtrack, plan, gdef, classes, bt_plan)
-                    {
+                    if !match_backtrack(
+                        seg,
+                        pos,
+                        lo,
+                        &rule.backtrack,
+                        plan,
+                        gdef,
+                        classes,
+                        bt_plan,
+                        state,
+                    ) {
                         continue;
                     }
                     let input_end = *positions.last().expect("input matched");
@@ -1772,6 +1937,7 @@ fn apply_at(
                         gdef,
                         classes,
                         la_plan,
+                        state,
                     ) {
                         continue;
                     }
@@ -2455,6 +2621,44 @@ mod tests {
         let parts = state.ligature_parts.get(&seg[0].uid).expect("parts");
         assert_eq!(parts.as_ref(), &[(0, 1), (2, 3)]);
         assert_eq!(seg[0].components, 2);
+    }
+    #[test]
+    fn gsub_program_memory_accounted() {
+        use crate::typography::{FontManager, LayoutConfig, TextStyle};
+        let font = Font::new(FontFamily::Roboto, ROBOTO);
+        let parser = FontParser::parse(&font).unwrap();
+        let program = parser.gsub_program(*b"latn");
+        assert!(!program.is_empty());
+        let bytes = program.retained_bytes();
+        assert!(bytes > 0, "Roboto latn program must retain bytes");
+        let mut mgr = FontManager::new();
+        let pid = mgr.register(Font::new(FontFamily::Roboto, ROBOTO)).unwrap();
+        let _ = mgr
+            .layout_with_font(
+                pid,
+                "fi office",
+                &TextStyle::new(20.0),
+                &LayoutConfig::default(),
+            )
+            .unwrap();
+        let stats = mgr.cache_stats();
+        assert!(
+            stats.gsub_bytes >= bytes,
+            "manager accounting {} < program {}",
+            stats.gsub_bytes,
+            bytes
+        );
+    }
+
+    #[test]
+    fn input_relative_output_cap_binds() {
+        // Paragraph of 200k glyphs: relative cap =
+        // min(1_000_000, max(4*200k, 65536)) = 800_000.
+        let paragraph = vec![item(1, 0); 200_000];
+        let mut state = ExecState::new(ExecutionBudget::default(), 0);
+        state.reset_paragraph(&paragraph);
+        assert!(state.grow(600_000).is_ok());
+        assert!(state.grow(1).is_err());
     }
 }
 #[cfg(test)]

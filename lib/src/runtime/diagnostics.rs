@@ -35,6 +35,7 @@ impl<A: Application> Runtime<A> {
                 .saturating_mul(3),
             glyph_entries: stats.entries,
             glyph_used_bytes: stats.used_bytes,
+            gsub_program_bytes: stats.gsub_bytes,
             glyph_hits: stats.hits,
             glyph_misses: stats.misses,
             pending_invalidation: format!("{:?}", self.pending_now()),

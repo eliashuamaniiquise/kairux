@@ -203,6 +203,19 @@ impl<'a> FontParser<'a> {
         }
     }
 
+    /// Retained GSUB program bytes for this font (KTE.3B-H
+    /// accounting; programs built so far only).
+    pub(crate) fn gsub_retained_bytes(&self) -> usize {
+        match self.gsub_programs.lock() {
+            Ok(cache) => cache.values().map(|p| p.retained_bytes()).sum(),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .values()
+                .map(|p| p.retained_bytes())
+                .sum(),
+        }
+    }
+
     /// GSUB execution program for `script_tag` (KTE.3B),
     /// parsed once per font+script and shared.
     pub(crate) fn gsub_program(
@@ -616,6 +629,20 @@ pub struct ParsedFont {
             >,
         >,
     >,
+}
+
+impl ParsedFont {
+    /// Retained GSUB program bytes (shared cache with parsers).
+    pub(crate) fn gsub_retained_bytes(&self) -> usize {
+        match self.gsub_programs.lock() {
+            Ok(cache) => cache.values().map(|p| p.retained_bytes()).sum(),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .values()
+                .map(|p| p.retained_bytes())
+                .sum(),
+        }
+    }
 }
 
 impl ParsedFont {

@@ -528,6 +528,8 @@ pub struct DiagnosticsInfo {
     pub framebuffer_bytes: usize,
     pub glyph_entries: usize,
     pub glyph_used_bytes: usize,
+    /// Retained GSUB program bytes (KTE.3B-H accounting).
+    pub gsub_program_bytes: usize,
     pub glyph_hits: u64,
     pub glyph_misses: u64,
     /// Debug representations of pending invalidation and lifecycle.
