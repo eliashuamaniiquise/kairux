@@ -1799,6 +1799,15 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KTE.3B-H (completed): normative Multiple validation
+(empty sequences rejected), glyph-ID bounds at parse and
+execution, exact uid-based contextual remapping, ligature
+component spans for KTE.3C, GSUB plan memory accounting in
+CacheStats/DiagnosticsInfo, input-relative output budgets
+with matching-step operation charging, and profiling-led
+performance assessment (precheck/memo rejected on
+evidence; sorted class cache retained).
+
 KTE.3B (completed): generalized bounded GSUB execution
 (types 1-8 incl. contextual/chained/reverse and extension
 dispatch), script-aware feature selection with LookupList

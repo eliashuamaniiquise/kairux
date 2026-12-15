@@ -1649,6 +1649,7 @@ fn apply_records(
     (next, total_delta)
 }
 
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn apply_at(
     seg: &mut Vec<GlyphItem>,
     lo: usize,
@@ -2531,7 +2532,7 @@ mod tests {
         let cov_off = header_len as u16;
         let set_off = (header_len + cov.len()) as u16;
         let lig_off_rel = 4u16; // within set: count(2)+offset(2)
-        let mut v: Vec<u8> = vec![1u16, cov_off, 1, set_off]
+        let mut v: Vec<u8> = [1u16, cov_off, 1, set_off]
             .iter()
             .flat_map(|x| x.to_be_bytes())
             .collect::<Vec<u8>>();

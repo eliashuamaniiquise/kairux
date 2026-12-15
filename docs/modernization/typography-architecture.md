@@ -721,3 +721,36 @@ Requirements carried from KTE.3B contracts:
   only, never bidi.
 - **Budgets**: same paragraph-scoped `ExecutionBudget`/
   `LookupGuard` shared across GSUB+GPOS stages.
+
+## KTE.3B-H hardening (post-acceptance)
+
+- **Multiple validation (normative)**: empty sequences are
+  rejected at parse (spec prohibits deletion via Multiple);
+  output glyph IDs validated `< numGlyphs` at parse for
+  Multiple/Alternate/Ligature/Single-map, and delta/map
+  results re-checked at execution against the run font's
+  glyph count.
+- **Exact contextual remapping**: `GlyphItem` carries a
+  stable `uid` (layout-assigned, executor-fresh for
+  inserted glyphs); nested records relocate targets by
+  uid after every mutation, and records whose target was
+  consumed are skipped (pinned: Multiple-then-Single and
+  Ligature-then-Single fixtures).
+- **Ligature associations**: per-component source byte
+  spans are recorded in `ExecState.ligature_parts` keyed
+  by uid (skipped marks excluded, preserved in stream);
+  contract documented for KTE.3C mark-to-ligature.
+- **Accounting**: `GsubProgram::retained_bytes()` rolls
+  into `CacheStats.gsub_bytes` via `FontManager` and
+  `DiagnosticsInfo.gsub_program_bytes` (Gallery row).
+- **Budgets**: input-relative output cap
+  `min(ceiling, max(4*input, 65536))` per paragraph;
+  matching steps now spend operations (not only scans).
+- **Performance**: breakdown probe (GSUB-disabled font):
+  executor overhead ≈1.1µs/short-layout, ≈87ns/glyph
+  long text. Attempted optimizations measured and
+  rejected: disjoint-plan precheck and Single/Alternate
+  memoization (no gain beyond noise); retained: per-
+  paragraph program cache, binary-searched glyph-class
+  cache. Repeated medians vs pre-3B tree are reported
+  in the KTE.3B-H final report.

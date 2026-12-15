@@ -711,7 +711,6 @@ impl TextLayout {
     /// Pushes one shaped character (tab expands to four
     /// spaces, as before) with metrics from its owning font.
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
-    #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn push_glyph_item(
         lookup: &mut FontLookup<'_>,
         paragraph: &mut Vec<GlyphItem>,
