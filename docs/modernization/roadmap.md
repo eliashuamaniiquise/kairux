@@ -1766,6 +1766,27 @@ the path route). CPU retained-layer reuse is not proposed.
 M10.1 Windows acceptance: pending physical hardware/MSVC;
 procedure updated in `platforms/windows/README.md`.
 
+M10.2 (completed, Linux-validated; Android physical pending):
+native clipboard providers behind the single
+`ClipboardService` — X11 CLIPBOARD selection owner in the
+Linux host loop (TARGETS/UTF8_STRING/STRING, bounded
+conversion, no PRIMARY, no INCR, oversized refused) with a
+live X-server round-trip test, and an Android provider via
+`ImeActivity` ClipboardManager JNI (cross-compiled +
+javac-clean; device validation pending owner assistance).
+R06.2: `fill_fast_path` now admits pure integral
+translations by baking them into the emitted rect —
+pixel-identical to identity rendering by construction
+(8 equivalence tests incl. negative/nested/gradient/clip/
+fractional-density; fractional/scale/opacity keep the
+general path). Fixture: translated-canvas raster
+5.16 ms -> 0.40 ms median (≈ baked-identity control);
+one bench checksum changed (rotados-1000 AA unification,
+regenerated explicitly). Integrated dashboard A/B
+(baseline vs candidate, isolated copies): parity within
+variance — no integrated improvement demonstrated (the
+dashboard does not exercise translated custom-paint fills).
+
 Goal: every declared platform honest about its state.
 Findings: SEC-01…11 (SEC-07 after REN-03), PLA-01…03 (tick/wake/keyboard/
 wheel/resize completion or explicit partial declaration), TYP-10/11/12

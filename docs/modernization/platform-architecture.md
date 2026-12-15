@@ -19,7 +19,7 @@ physical validation.
 | Keyboard translation | Implemented (pure, unit-tested) | `keyboard.rs` |
 | Committed text via XIM | Implemented, commit-only (`XIMPreeditNothing`) | `keyboard.rs` module doc; TYP-12 |
 | IME preedit / candidate spot | **Incomplete** (no spot geometry/preedit) | TYP-12 |
-| Clipboard provider | **Incomplete**: host registers no `ClipboardService`; Ctrl+C/X/V are inert on Linux | no Selection owner in `x11.rs`/`mod.rs` |
+| Clipboard provider | Implemented (M10.2): X11 CLIPBOARD owner serving TARGETS/UTF8_STRING/STRING in the event loop; bounded conversion with stashed-event replay | `platforms/linux/clipboard.rs` (live round-trip test on a real X server) |
 | System appearance | Incomplete (no host reporting found) | — |
 | Accessibility bridge (AT-SPI) | Deferred by design (A11Y-02) | internal semantics only |
 | Wayland native host | **Deferred** (X11 only; XWayland runs implicitly, unvalidated) | no Wayland code |
@@ -66,7 +66,7 @@ expected before that evidence.
 | Native Back | Implemented legacy path (`onBackPressed` → single `nativeBackPressed`) | `ImeActivity.java:135-151` |
 | Predictive Back | **Deferred** (no `OnBackPressedCallback` progress) | comment at `ImeActivity.java:135` |
 | System appearance (dark uiMode) | Implemented (host-reported) | `nativeReportSystemDark` |
-| Clipboard provider | **Incomplete**: Android host registers no `ClipboardService` | grep: only Windows provides it |
+| Clipboard provider | Implemented (M10.2): `ClipboardService` over the activity ClipboardManager via `ImeActivity` JNI methods (main-thread hop, bounded); **physical device validation pending** | `jni_bridge.rs` AndroidClipboard; cross-compiled `aarch64-linux-android` + javac clean |
 | Accessibility (TalkBack) | Bridge implemented (`AccessibilityNodeProvider`); spoken validation **pending** (A11Y-01, device service absent on test ROM) | `ImeActivity.java` SemanticsProvider |
 | Manifest security contracts | Implemented in host manifest (no-title-bar theme, extraction rules) | `platforms/android/` |
 
@@ -99,7 +99,7 @@ translate. No duplicate input systems exist or are needed:
 - Pointer/gesture: `PointerDown/Up/Move/Cancel`, `Hover`, `PointerLeave`, `Scroll`, `Resize`, `FocusRequested`.
 - Keyboard/text: `Key { chord }`, `TextInput` (via hosts' committed-text paths), `EditCommand`.
 - IME: `ImeCommitText`, `ImeSetComposing`, `ImeSetComposingRegion`, `ImeFinishComposing`, `ImeCancelComposing`, `ImeSetSelection`, `ImeDeleteSurrounding(+CodePoints)`, `ImeEditorAction`. The contract is richer than the hosts: Windows feeds commit only, Linux commit only, Android feeds composing/selection with the TYP-10/11 gaps.
-- Clipboard: core `ClipboardService`/`Clipboard` trait used centrally (Ctrl+C/X/V); providers exist only on Windows today.
+- Clipboard: core `ClipboardService`/`Clipboard` trait used centrally (Ctrl+C/X/V); providers now exist on Windows, Linux (X11) and Android (physical validation pending on Android/Windows).
 - Lifecycle: `Suspended`/`Resumed`/`CloseRequested` events; window insets (`WindowInsets` → SafeArea) reported by Android.
 - Preferences: system appearance (`set_system_appearance`) and reduced motion (single Runtime predicate: explicit override > theme token, M08.2).
 - Back: Runtime precedence IME → overlay → Navigator → `on_back` (M08); Android legacy Back enters the same path.
@@ -170,7 +170,7 @@ Windows: no hardware/MSVC absent; macOS: no hardware.
 | Launch + native render | ✅ dev machine | 🟡 cross-compiled | 🟡 partial (earlier increments) | ⛔ compile-only |
 | Input (pointer/keyboard) | ✅ | 🟡 WIN-01 code-complete | 🟡 (touch paths exercised historically) | ⛔ mouse-only stub |
 | Text editing (incl. multiline) | 🟡 commit-only IME | 🟡 commit-only IME | 🟡 TYP-10/11 gaps | ⛔ absent |
-| Clipboard | ⛔ no provider | 🟡 implemented, pending physical | ⛔ no provider | ⛔ absent |
+| Clipboard | 🟡 implemented (M10.2), live round-trip on dev X server | 🟡 implemented, pending physical | 🟡 implemented (M10.2), pending physical device | ⛔ absent |
 | Focus traversal | ✅ | 🟡 | 🟡 | ⛔ |
 | Navigation + Back | ✅ | 🟡 | 🟡 predictive Back deferred | ⛔ |
 | Overlays (Dialog/Select/Toast) | ✅ | 🟡 | 🟡 rotation reopening pending | ⛔ |
