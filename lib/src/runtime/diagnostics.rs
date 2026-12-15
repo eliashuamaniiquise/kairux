@@ -213,6 +213,7 @@ impl<A: Application> Runtime<A> {
             damage_area_percent: frame_stats.damage_area_percent,
             damage_full: frame_stats.damage_full,
             partial_raster: frame_stats.partial_raster,
+            scroll_blit: frame_stats.scroll_blit,
             reused_frame: frame_stats.reused_frame,
             commands_reused: frame_stats.commands_reused,
             commands_executed: frame_stats.commands_executed,

@@ -1,0 +1,846 @@
+//! Engine Labs (KPA-II.4B/II.5 follow-up): interactive
+//! demonstrations of the engine work behind KPA-I, M09 and
+//! KPA-II, driven only by real diagnostics (`DiagnosticsInfo`,
+//! `RuntimeSnapshot`, `FrameStats` via ctx) and public widget
+//! APIs. Metrics refresh when this screen rebuilds (selector
+//! buttons, lab actions, navigation); nothing polls.
+
+use super::GalleryApp;
+use super::diagnostics::{fmt_ms, fmt_opt_ms};
+use super::section;
+use crate::material::MaterialTheme;
+use crate::widgets::{
+    BuildContext, Button, Card, Column, Custom, Expanded, LinearProgressIndicator, Row,
+    ScrollController, Signal, Text, TextField, Widget, WidgetKey,
+};
+use crate::{
+    ButtonId, Color, CustomPaint, LayoutDebugConfig, Paint, PaintSink, Point, Rect, ScrollId, View,
+};
+
+#[derive(Clone)]
+struct LabsState {
+    lab: u32,
+    prim: u32,
+    prim_count: usize,
+    fractional: bool,
+    fixed_header: bool,
+    root_counter: u32,
+    regional_signal: Signal<u32>,
+    show_states: bool,
+    inspector_on: bool,
+    controller: ScrollController,
+}
+
+impl Default for LabsState {
+    fn default() -> Self {
+        Self {
+            lab: 0,
+            prim: 0,
+            prim_count: 1000,
+            fractional: false,
+            fixed_header: false,
+            root_counter: 0,
+            regional_signal: Signal::new(0),
+            show_states: false,
+            inspector_on: false,
+            controller: ScrollController::new(ScrollId(2100)),
+        }
+    }
+}
+
+fn row(theme: &MaterialTheme, label: &str, value: String) -> View {
+    Text::new(format!("{label}: {value}"))
+        .color(theme.colors.on_surface)
+        .wrap(crate::TextWrap::Word)
+        .build()
+}
+
+fn hint(theme: &MaterialTheme, text: &str) -> View {
+    Text::new(text.to_string())
+        .color(theme.colors.on_surface_variant)
+        .wrap(crate::TextWrap::Word)
+        .build()
+}
+
+pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+    let _ = app;
+    let key = WidgetKey::new("gallery-labs", "state");
+    let state = ctx.state::<LabsState>(&key, LabsState::default).clone();
+    const LABS: [&str; 8] = [
+        "Overview",
+        "Scroll",
+        "Graphics",
+        "Vulkan",
+        "Runtime",
+        "Layout",
+        "Typography",
+        "Memory",
+    ];
+    for (index, _) in LABS.iter().enumerate() {
+        let lab = index as u32;
+        ctx.bind_button(ButtonId(2100 + index as u64), key.clone(), move |s: &mut LabsState| {
+            s.lab = lab;
+            true
+        });
+    }
+    let mut selector = Column::new().spacing(4);
+    for chunk in LABS.chunks(4) {
+        let mut r = Row::new().spacing(6);
+        for label in chunk.iter() {
+            let index = LABS.iter().position(|l| l == label).unwrap_or(0);
+            let suffix = if state.lab as usize == index { " ●" } else { "" };
+            r = r.child(
+                Button::new(format!("{label}{suffix}")).id(ButtonId(2100 + index as u64)),
+            );
+        }
+        selector = selector.child(r.build());
+    }
+    // Runtime snapshot is converted at commit while Engine
+    // Labs is visible (diagnostics-only screen; the toggle in
+    // Engine Diagnostics remains the global opt-in).
+    ctx.set_runtime_inspection_enabled(true);
+
+    let content = match state.lab {
+        1 => scroll_lab(theme, ctx, &state, &key),
+        2 => graphics_lab(theme, ctx, &state, &key),
+        3 => vulkan_lab(theme, ctx),
+        4 => runtime_lab(theme, ctx, &state, &key),
+        5 => layout_lab(theme, ctx, &state, &key),
+        6 => typography_lab(theme, ctx),
+        7 => memory_lab(theme, ctx, &state, &key),
+        _ => overview_lab(theme, ctx),
+    };
+
+    Column::new()
+        .spacing(12)
+        .stretch()
+        .child(section(
+            theme,
+            "Engine Labs",
+            "Interactive diagnostics over the live engine: every value comes from FrameStats, DiagnosticsInfo or the Runtime & Memory snapshot of the last built frame.",
+            selector.build(),
+        ))
+        .child(content)
+        .build()
+}
+
+fn overview_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+    let d = ctx.diagnostics();
+    let mut col = Column::new().spacing(4);
+    for (label, value) in [
+        ("Backend", d.backend.clone()),
+        ("Frame total (last)", fmt_ms(d.frame_total_ms)),
+        ("Build (last)", fmt_ms(d.build_ms)),
+        ("Event dispatch (last)", fmt_ms(d.event_ms)),
+        ("Layout", fmt_ms(d.layout_ms)),
+        ("Composition", fmt_ms(d.composition_ms)),
+        ("Rasterization", fmt_ms(d.raster_ms)),
+        ("Executed plan", d.executed_plan.clone()),
+        ("Requested plan", d.requested_plan.clone()),
+        ("Fallback reason", d.fallback_reason.clone()),
+        (
+            "Damage regions / area / full",
+            format!(
+                "{} / {:.1}% / {}",
+                d.damage_regions,
+                d.damage_area_percent,
+                if d.damage_full { "yes" } else { "no" }
+            ),
+        ),
+        ("Damage pixels", d.damage_pixels.to_string()),
+        ("Partial raster this frame", if d.partial_raster { "yes".into() } else { "no".into() }),
+        ("Scroll-blit applied", if d.scroll_blit { "yes".into() } else { "no".into() }),
+        (
+            "Commands scanned/executed/skipped",
+            format!("{}/{}/{}", d.commands_scanned, d.commands_executed, d.commands_skipped),
+        ),
+        ("Draw commands", d.draw_commands.to_string()),
+        ("DisplayList retained", format!("{} B", d.display_list_bytes)),
+        (
+            "Root / regional builds (session)",
+            format!("{} / {}", d.root_build_executions, d.regional_build_executions),
+        ),
+        (
+            "History median / p95 / p99 (ms)",
+            format!(
+                "{:.3} / {:.3} / {:.3}",
+                d.history_median_ms, d.history_p95_ms, d.history_p99_ms
+            ),
+        ),
+        ("History samples", d.history_count.to_string()),
+        (
+            "GPU execution (async, attributed)",
+            fmt_opt_ms(d.gpu_execution_ms, "unavailable (no valid GPU timestamp)"),
+        ),
+        (
+            "GPU execution submission",
+            d.gpu_execution_submission
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "unavailable".into()),
+        ),
+    ] {
+        col = col.child(row(theme, label, value));
+    }
+    section(
+        theme,
+        "Performance overview",
+        "Last-frame and bounded-history metrics from the existing profiler path. GPU execution is asynchronous device time for its submission — never summed with CPU durations and never converted to FPS.",
+        col.build(),
+    )
+}
+
+fn scroll_lab(
+    theme: &MaterialTheme,
+    ctx: &mut BuildContext,
+    state: &LabsState,
+    key: &WidgetKey,
+) -> View {
+    let dy = if state.fractional { 37.5 } else { 37.0 };
+    ctx.bind_button(ButtonId(2201), key.clone(), {
+        let controller = state.controller.clone();
+        move |_s: &mut LabsState| {
+            controller.scroll_by_xy(0.0, dy);
+            true
+        }
+    });
+    ctx.bind_button(ButtonId(2202), key.clone(), {
+        let controller = state.controller.clone();
+        move |_s: &mut LabsState| {
+            controller.scroll_by_xy(0.0, -dy);
+            true
+        }
+    });
+    ctx.bind_button(ButtonId(2203), key.clone(), move |s: &mut LabsState| {
+        s.fractional = !s.fractional;
+        true
+    });
+    ctx.bind_button(ButtonId(2204), key.clone(), move |s: &mut LabsState| {
+        s.fixed_header = !s.fixed_header;
+        true
+    });
+    let d = ctx.diagnostics();
+
+    let mut cards = Column::new().spacing(10);
+    for n in 0..30 {
+        let content = Column::new()
+            .spacing(6)
+            .stretch()
+            .child(
+                Row::new()
+                    .spacing(8)
+                    .child(
+                        Expanded::new(
+                            Text::new(format!("Scroll card {n}"))
+                                .style(theme.typography.label)
+                                .color(theme.colors.on_surface)
+                                .build(),
+                        )
+                        .build(),
+                    )
+                    .child(
+                        Text::new(format!("{}%", 20 + (n * 7) % 80))
+                            .style(theme.typography.supporting)
+                            .color(theme.colors.on_surface_variant)
+                            .build(),
+                    )
+                    .build(),
+            )
+            .child(
+                LinearProgressIndicator::new(((n * 13) % 100) as f32 / 100.0)
+                    .progress_color(theme.colors.primary)
+                    .track_color(theme.colors.primary_container)
+                    .build(),
+            )
+            .build();
+        cards = cards.child(Card::new().themed(theme).child(content).build());
+    }
+    let mut list_col = Column::new().spacing(8);
+    if state.fixed_header {
+        list_col = list_col.child(
+            Text::new("Fixed header (does not scroll)")
+                .style(theme.typography.title)
+                .color(theme.colors.on_surface)
+                .build(),
+        );
+    }
+    list_col = list_col.child(
+        crate::widgets::SizedBox::new()
+            .height(200)
+            .child(
+                crate::widgets::ScrollView::new(ScrollId(2101))
+                    .controller(state.controller.clone())
+                    .child(cards.build()),
+            )
+            .build(),
+    );
+
+    let mut col = Column::new().spacing(4);
+    for (label, value) in [
+        ("Scroll-blit applied", if d.scroll_blit { "yes".into() } else { "no".into() }),
+        ("Executed plan", d.executed_plan.clone()),
+        ("Fallback reason", d.fallback_reason.clone()),
+        (
+            "Damage regions / area / full",
+            format!(
+                "{} / {:.1}% / {}",
+                d.damage_regions,
+                d.damage_area_percent,
+                if d.damage_full { "yes" } else { "no" }
+            ),
+        ),
+        ("Damage pixels", d.damage_pixels.to_string()),
+        (
+            "Commands executed/skipped",
+            format!("{}/{}", d.commands_executed, d.commands_skipped),
+        ),
+        ("Raster (last)", fmt_ms(d.raster_ms)),
+        ("Frame total (last)", fmt_ms(d.frame_total_ms)),
+    ] {
+        col = col.child(row(theme, label, value));
+    }
+    col = col
+        .child(
+            Row::new()
+                .spacing(6)
+                .child(Button::new(format!("Scroll +{dy}")).id(ButtonId(2201)))
+                .child(Button::new(format!("Scroll -{dy}")).id(ButtonId(2202)))
+                .build(),
+        )
+        .child(
+            Row::new()
+                .spacing(6)
+                .child(
+                    Button::new(if state.fractional {
+                        "Step 37.5 (fractional)"
+                    } else {
+                        "Step 37 (integer)"
+                    })
+                    .id(ButtonId(2203)),
+                )
+                .child(
+                    Button::new(if state.fixed_header {
+                        "Fixed header: ON"
+                    } else {
+                        "Fixed header: OFF"
+                    })
+                    .id(ButtonId(2204)),
+                )
+                .build(),
+        )
+        .child(list_col.build());
+    section(
+        theme,
+        "Scroll reuse lab",
+        "Real ScrollView over shadowed cards. Integer steps are scroll-blit eligible when command sequences match under translation; fractional steps, fixed headers and content changes exercise damage/fallback. Virtualized matching limits from KPA-II.5 apply to large lists.",
+        col.build(),
+    )
+}
+
+struct PrimScene {
+    kind: u32,
+    count: usize,
+}
+
+impl CustomPaint for PrimScene {
+    fn measure(&self) -> (usize, usize) {
+        (460, 240)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        let solid = Paint::solid(Color(40, 110, 220));
+        let stroke = Paint {
+            style: crate::PaintStyle::Stroke,
+            stroke_width: 3.0,
+            ..Paint::solid(Color(30, 30, 30))
+        };
+        let cols = 24usize;
+        for i in 0..self.count {
+            let gx = (i % cols) as f32;
+            let gy = (i / cols) as f32;
+            let x = 16.0 + gx * 19.0;
+            let y = 16.0 + gy * 19.0;
+            match self.kind {
+                0 => canvas.draw_circle(Point::new(x, y), 6.0, &solid),
+                1 => canvas.draw_ellipse(Point::new(x, y), 8.0, 4.0, &solid),
+                2 => canvas.draw_line(Point::new(x - 8.0, y), Point::new(x + 8.0, y), &stroke),
+                3 => canvas.draw_line(Point::new(x, y - 8.0), Point::new(x, y + 8.0), &stroke),
+                4 => canvas.draw_line(
+                    Point::new(x - 6.0, y - 6.0),
+                    Point::new(x + 6.0, y + 6.0),
+                    &stroke,
+                ),
+                _ => {
+                    canvas.save();
+                    canvas.translate(crate::Vector::new(x, y));
+                    canvas.rotate(0.4);
+                    canvas.clip_rect(Rect::new(-9.0, -9.0, 18.0, 18.0));
+                    canvas.draw_rect(
+                        Rect::new(-14.0, -14.0, 28.0, 28.0),
+                        &Paint {
+                            brush: crate::Brush::LinearGradient {
+                                from: Point::new(-14.0, -14.0),
+                                to: Point::new(14.0, 14.0),
+                                top: Color(220, 60, 40),
+                                bottom: Color(40, 80, 220),
+                            },
+                            ..Paint::default()
+                        },
+                    );
+                    canvas.restore();
+                }
+            }
+        }
+    }
+}
+
+fn graphics_lab(
+    theme: &MaterialTheme,
+    ctx: &mut BuildContext,
+    state: &LabsState,
+    key: &WidgetKey,
+) -> View {
+    const KINDS: [&str; 6] = [
+        "Circles",
+        "Ellipses",
+        "Lines H",
+        "Lines V",
+        "Lines diag",
+        "Grad+clip+rot",
+    ];
+    for (index, _) in KINDS.iter().enumerate() {
+        let prim = index as u32;
+        ctx.bind_button(ButtonId(2300 + index as u64), key.clone(), move |s: &mut LabsState| {
+            s.prim = prim;
+            true
+        });
+    }
+    for (index, count) in [100usize, 1000, 10000].into_iter().enumerate() {
+        ctx.bind_button(ButtonId(2310 + index as u64), key.clone(), move |s: &mut LabsState| {
+            s.prim_count = count;
+            true
+        });
+    }
+    let d = ctx.diagnostics();
+    let mut kind_row = Row::new().spacing(6);
+    for (index, label) in KINDS.iter().enumerate() {
+        kind_row = kind_row.child(Button::new(*label).id(ButtonId(2300 + index as u64)));
+    }
+    let mut col = Column::new().spacing(6);
+    col = col
+        .child(kind_row.build())
+        .child(
+            Row::new()
+                .spacing(6)
+                .child(Button::new("100").id(ButtonId(2310)))
+                .child(Button::new("1,000").id(ButtonId(2311)))
+                .child(Button::new("10,000").id(ButtonId(2312)))
+                .build(),
+        )
+        .child(
+            crate::widgets::SizedBox::new()
+                .height(240)
+                .child(
+                    Custom::from_paint(PrimScene {
+                        kind: state.prim,
+                        count: state.prim_count,
+                    })
+                    .build(),
+                )
+                .build(),
+        )
+        .child(row(theme, "Raster (last)", fmt_ms(d.raster_ms)))
+        .child(row(theme, "Composition (last)", fmt_ms(d.composition_ms)))
+        .child(row(theme, "Frame total (last)", fmt_ms(d.frame_total_ms)))
+        .child(row(theme, "Draw commands", d.draw_commands.to_string()));
+    section(
+        theme,
+        "CPU graphics lab",
+        "Live CustomPaint primitives through the real rasterizer. Circles/ellipses keep the general tessellated path (accepted AA contract); axis-aligned strokes take the rect fast path (KPA-II.5).",
+        col.build(),
+    )
+}
+
+fn vulkan_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+    let d = ctx.diagnostics();
+    let mut col = Column::new().spacing(4);
+    for (label, value) in [
+        ("Vulkan available", if d.gpu_available { "yes".into() } else { "no".into() }),
+        ("Device", d.gpu_device_name.clone()),
+        ("Device type", d.gpu_device_type.clone()),
+        ("API", d.gpu_api_version.clone()),
+        ("Backend", d.backend.clone()),
+        ("Present mode", d.gpu_present_mode.clone()),
+        ("Swapchain images", d.gpu_swapchain_images.to_string()),
+        (
+            "GPU execution (async, attributed)",
+            fmt_opt_ms(d.gpu_execution_ms, "unavailable"),
+        ),
+        (
+            "Execution submission",
+            d.gpu_execution_submission
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "unavailable".into()),
+        ),
+        ("Submit CPU (last)", fmt_ms(d.gpu_submit_ms)),
+        ("Prep (last)", fmt_ms(d.gpu_prep_ms)),
+        ("Record (last)", fmt_ms(d.gpu_record_ms)),
+        ("Fence wait (last)", fmt_ms(d.gpu_fence_wait_ms)),
+        ("Readback (last)", fmt_ms(d.gpu_readback_ms)),
+        ("Submissions (session)", d.gpu_submissions.to_string()),
+        ("Draw calls (last)", d.gpu_draw_calls.to_string()),
+        ("GPU memory (logical)", format!("{} B", d.gpu_memory_bytes)),
+        ("Intermediate surfaces (last)", format!("{} B", d.intermediate_bytes)),
+        ("Textures", d.gpu_textures.to_string()),
+        (
+            "Atlas glyphs/pages",
+            format!("{}/{}", d.gpu_atlas_glyphs, d.gpu_atlas_pages),
+        ),
+        ("GPU errors (session)", d.gpu_errors.to_string()),
+    ] {
+        col = col.child(row(theme, label, value));
+    }
+    section(
+        theme,
+        "Vulkan diagnostics",
+        "Offscreen timings include mirror readback when pixels are requested; native presentation (swapchain) avoids the mirror. Device timestamps are never summed with CPU wall-clock.",
+        col.build(),
+    )
+}
+
+fn runtime_lab(
+    theme: &MaterialTheme,
+    ctx: &mut BuildContext,
+    state: &LabsState,
+    key: &WidgetKey,
+) -> View {
+    ctx.bind_button(ButtonId(2401), key.clone(), move |s: &mut LabsState| {
+        s.root_counter += 1;
+        true
+    });
+    let signal = state.regional_signal.clone();
+    ctx.bind_button(ButtonId(2402), key.clone(), move |s: &mut LabsState| {
+        let next = s.regional_signal.get() + 1;
+        signal.set(next);
+        // No root rebuild: the signal invalidation commits
+        // regionally against the retained region below.
+        false
+    });
+    let regional_signal = state.regional_signal.clone();
+    let ink = theme.colors.on_surface;
+    let region = ctx.retained("labs-regional", move |ctx| {
+        let value = ctx.observe(&regional_signal);
+        Text::new(format!("Regional counter: {value}"))
+            .color(ink)
+            .wrap(crate::TextWrap::Word)
+            .build()
+    });
+    let d = ctx.diagnostics();
+    let snap = ctx.runtime_snapshot().cloned();
+    let mut col = Column::new().spacing(4);
+    for (label, value) in [
+        ("Root counter (app state)", state.root_counter.to_string()),
+        (
+            "Root builds (session)",
+            d.root_build_executions.to_string(),
+        ),
+        (
+            "Regional builds (session)",
+            d.regional_build_executions.to_string(),
+        ),
+        ("Retained states", d.retained_states.to_string()),
+        (
+            "State entries (snapshot)",
+            snap.as_ref()
+                .map(|s| s.state_entries.to_string())
+                .unwrap_or_else(|| "unavailable".into()),
+        ),
+        (
+            "Subscriptions total/regional",
+            snap.as_ref()
+                .map(|s| format!("{}/{}", s.subscriptions_total, s.subscriptions_regional))
+                .unwrap_or_else(|| "unavailable".into()),
+        ),
+        (
+            "Animations total/active",
+            snap.as_ref()
+                .map(|s| format!("{}/{}", s.animations_total, s.animations_active))
+                .unwrap_or_else(|| "unavailable".into()),
+        ),
+    ] {
+        col = col.child(row(theme, label, value));
+    }
+    col = col
+        .child(
+            Row::new()
+                .spacing(6)
+                .child(Button::new("Root update").id(ButtonId(2401)))
+                .child(Button::new("Regional update").id(ButtonId(2402)))
+                .build(),
+        )
+        .child(region);
+    section(
+        theme,
+        "Runtime & reactivity lab",
+        "Root updates rebuild this screen; the regional button only signals the retained region (watch regional builds vs root builds). Unchanged frames reuse via the paint key.",
+        col.build(),
+    )
+}
+
+fn layout_lab(
+    theme: &MaterialTheme,
+    ctx: &mut BuildContext,
+    state: &LabsState,
+    key: &WidgetKey,
+) -> View {
+    ctx.bind_button(ButtonId(2501), key.clone(), move |s: &mut LabsState| {
+        s.inspector_on = !s.inspector_on;
+        true
+    });
+    ctx.set_layout_debug_config(LayoutDebugConfig {
+        overflow: state.inspector_on,
+        bounds: state.inspector_on,
+        padding: state.inspector_on,
+        safe_area: state.inspector_on,
+        hit_regions: state.inspector_on,
+        constraints: state.inspector_on,
+        baselines: state.inspector_on,
+        damage: state.inspector_on,
+    });
+    ctx.set_inspector_enabled(state.inspector_on);
+    let snapshot_cache = ctx.inspector_snapshot().cloned();
+    let d = ctx.diagnostics();
+
+    let sizing = Row::new()
+        .spacing(6)
+        .child(
+            crate::widgets::Container::new()
+                .child(Text::new("Fixed 72").color(theme.colors.on_surface).build())
+                .background(theme.colors.primary_container)
+                .width(72)
+                .height(36)
+                .build(),
+        )
+        .child(
+            crate::widgets::Container::new()
+                .child(Text::new("Auto").color(theme.colors.on_surface).build())
+                .background(theme.colors.secondary_container)
+                .height(36)
+                .build(),
+        )
+        .child(
+            Expanded::new(
+                crate::widgets::Container::new()
+                    .child(Text::new("Fill (expanded)").color(theme.colors.on_surface).build())
+                    .background(theme.colors.tertiary_container)
+                    .height(36)
+                    .build(),
+            )
+            .build(),
+        )
+        .build();
+
+    let mut col = Column::new().spacing(4);
+    col = col
+        .child(sizing)
+        .child(row(
+            theme,
+            "Layout cache hits/misses (last)",
+            format!("{}/{}", d.layout_cache_hits, d.layout_cache_misses),
+        ))
+        .child(row(
+            theme,
+            "Overflow reports (last)",
+            d.overflow_reports.to_string(),
+        ))
+        .child(
+            Button::new(if state.inspector_on {
+                "Layout inspector: ON"
+            } else {
+                "Layout inspector: OFF"
+            })
+            .id(ButtonId(2501)),
+        );
+    if let Some(snapshot) = &snapshot_cache {
+        for node in snapshot.nodes.iter().take(5) {
+            col = col.child(row(
+                theme,
+                &format!("node {}", node.kind),
+                format!(
+                    "measured {:?} allocated ({:.0},{:.0},{:.0},{:.0})",
+                    node.measured,
+                    node.logical_bounds.0,
+                    node.logical_bounds.1,
+                    node.logical_bounds.2,
+                    node.logical_bounds.3
+                ),
+            ));
+        }
+    } else {
+        col = col.child(hint(
+            theme,
+            "Inspector snapshot unavailable this frame (enable the toggle and rebuild).",
+        ));
+    }
+    section(
+        theme,
+        "Layout & constraints lab",
+        "Fixed/Auto/Fill sizing plus the existing Layout Inspector (measured vs allocated geometry, constraints, overflow). Debug builds capture the tree; release builds report it unavailable.",
+        col.build(),
+    )
+}
+
+fn typography_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+    let field_key = WidgetKey::new("gallery-labs", "type-field");
+    let field = TextField::new(field_key, ButtonId(2601))
+        .placeholder("Type here (multiline editing in Forms lab)")
+        .build(ctx);
+    let d = ctx.diagnostics();
+    let mut col = Column::new().spacing(6);
+    col = col
+        .child(
+            Text::new("ASCII: The quick brown fox jumps over the lazy dog 0123456789.")
+                .color(theme.colors.on_surface)
+                .wrap(crate::TextWrap::Word),
+        )
+        .child(
+            Text::new("Accents: El veloz murciélago hindú comía feliz cardillo y kiwi. ¡Qué éxito! ¿Cómo?")
+                .color(theme.colors.on_surface)
+                .wrap(crate::TextWrap::Word),
+        )
+        .child(
+            Text::new("Combining: e\u{301} o\u{308} n\u{303} (e + combining acute renders as one cluster)")
+                .color(theme.colors.on_surface)
+                .wrap(crate::TextWrap::Word),
+        )
+        .child(hint(
+            theme,
+            "Fallback sample (CJK): \u{4f60}\u{597d}\u{4e16}\u{754c} — needs a CJK fallback face; embedded Roboto shows .notdef.",
+        ))
+        .child(hint(
+            theme,
+            "Arabic/Indic/bidi shaping: not implemented yet (KTE program) — samples would render without joining or reordering.",
+        ))
+        .child(field)
+        .child(row(
+            theme,
+            "Glyph cache entries / hits / misses",
+            format!("{} / {} / {}", d.glyph_entries, d.glyph_hits, d.glyph_misses),
+        ))
+        .child(row(
+            theme,
+            "Glyph cache bytes (recorded)",
+            format!("{} B", d.glyph_used_bytes),
+        ));
+    section(
+        theme,
+        "Typography lab",
+        "Currently supported shaping: Latin, accents and combining clusters over the shared glyph cache. International-script samples state their limitations explicitly instead of pretending support.",
+        col.build(),
+    )
+}
+
+fn memory_lab(
+    theme: &MaterialTheme,
+    ctx: &mut BuildContext,
+    state: &LabsState,
+    key: &WidgetKey,
+) -> View {
+    ctx.bind_button(ButtonId(2701), key.clone(), move |s: &mut LabsState| {
+        s.show_states = !s.show_states;
+        true
+    });
+    // Claims live in a retained region so they persist while
+    // this lab is shown (root claims alone would be collected
+    // at the same commit that converts the snapshot).
+    let mut claims_region = None;
+    if state.show_states {
+        claims_region = Some(ctx.retained("labs-memory-claims", move |ctx| {
+            for i in 0..100 {
+                let entry_key = WidgetKey::new("gallery-labs-memory", format!("entry-{i}"));
+                let _ = ctx.state::<u32>(&entry_key, || 0);
+            }
+            Text::new("100 state entries claimed in the retained region below.")
+                .color(crate::Color(40, 40, 40))
+                .wrap(crate::TextWrap::Word)
+                .build()
+        }));
+    }
+    let snap = ctx.runtime_snapshot().cloned();
+    let mut col = Column::new().spacing(4);
+    match &snap {
+        Some(snap) => {
+            for (label, value) in [
+                ("State entries", snap.state_entries.to_string()),
+                ("GC reclaimed (session)", snap.gc_reclaimed_total.to_string()),
+                (
+                    "Root-claimed entries",
+                    snap.root_claimed_entries.to_string(),
+                ),
+                (
+                    "Retained regions",
+                    snap.retained_regions.len().to_string(),
+                ),
+                (
+                    "Retained-region claims",
+                    snap.retained_regions
+                        .iter()
+                        .map(|r| r.claimed)
+                        .sum::<usize>()
+                        .to_string(),
+                ),
+                (
+                    "Subscriptions total/regional",
+                    format!("{}/{}", snap.subscriptions_total, snap.subscriptions_regional),
+                ),
+                (
+                    "Animations total/active",
+                    format!("{}/{}", snap.animations_total, snap.animations_active),
+                ),
+                (
+                    "Tasks submitted/delivered",
+                    format!("{}/{}", snap.tasks_submitted, snap.tasks_delivered),
+                ),
+                (
+                    "Glyph cache (recorded exact)",
+                    format!("{} B", snap.glyph_cache_bytes),
+                ),
+                (
+                    "Framebuffer (estimated w*h*3)",
+                    format!("{} B", snap.framebuffer_bytes_estimate),
+                ),
+                (
+                    "Retained commands (estimated)",
+                    format!("{} B", snap.retained_commands_bytes_estimate),
+                ),
+                (
+                    "GPU logical memory",
+                    format!("{} B", snap.gpu_memory_bytes),
+                ),
+            ] {
+                col = col.child(row(theme, label, value));
+            }
+        }
+        None => {
+            col = col.child(hint(
+                theme,
+                "Runtime snapshot unavailable (converted at commit while labs are visible).",
+            ));
+        }
+    }
+    col = col.child(
+        Button::new(if state.show_states {
+            "Drop 100 state entries"
+        } else {
+            "Claim 100 state entries"
+        })
+        .id(ButtonId(2701)),
+    );
+    if let Some(region) = claims_region {
+        col = col.child(region);
+    }
+    section(
+        theme,
+        "Memory & resources lab",
+        "Exact recorded bytes vs labeled estimates (RuntimeSnapshot classification). Claim/drop the 100 entries to watch GC reclamation move. Process RSS stays in external benchmarks, never shown as framework-owned memory.",
+        col.build(),
+    )
+}

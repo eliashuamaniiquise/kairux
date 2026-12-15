@@ -768,6 +768,9 @@ pub struct DiagnosticsInfo {
     pub damage_area_percent: f64,
     pub damage_full: bool,
     pub partial_raster: bool,
+    /// True when the last executed frame reused retained
+    /// pixels through an integral scroll blit (KPA-II.4B).
+    pub scroll_blit: bool,
     /// Last frame reused previous pixels wholesale (06C).
     pub reused_frame: bool,
     pub commands_reused: usize,
