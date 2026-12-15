@@ -424,6 +424,16 @@ live-region patching `runtime/mod.rs:1356-1370`, hashes, layout cache) but
 `observe()` records no element owner and builders aren't retained. Staged
 path in framework-audit §6 / roadmap M04. Acceptance per stage defined there.
 
+M08.2 addendum: animation ticks no longer force whole-root
+rebuilds when every changed controller is claimed inside a
+retained boundary — the tick queues those regions for the
+existing regional planner (same per-target safety checks,
+conservative root fallback otherwise). Measured: retained
+workloads go from 29 root builds to 0 root + 29 regional
+per 30 ticks (release, CPU headless); root-owned animations
+keep the root path. Layout measurement for paint/transform
+workloads was already cache-served (0 misses).
+
 **RT-23 — Android vsync chain dies on a tick error (P2, confirmed, M06.6).**
 Location: `platforms/android/host/src/activity.rs` `on_frame`: the `Err`
 arm logged but never re-armed, while the `Ok` arm and `after_outcome`

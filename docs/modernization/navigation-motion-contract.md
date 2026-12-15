@@ -125,10 +125,17 @@ render transform, layout untouched).
     new gesture subsystem.
 11. **Reduced motion: one source.** The Runtime's
     reduced-motion predicate (host override, else theme
-    token) is the only authority. Token-duration
-    collapsing and per-widget skips become consumers of
-    that predicate; functional timers (Toast expiry)
-    remain exempt by design.
+    token) is the only authority, exposed to builds as
+    `BuildContext::reduced_motion()`. It is applied when
+    controllers advance: decorative animations land on
+    their final state immediately, while functional
+    timers (`AnimationSpec::functional`, e.g. Toast
+    expiry) advance by real elapsed time unaffected.
+    Theme-token durations never collapse on their own
+    (an explicit override wins in both directions), and
+    per-widget claim skips (Skeleton, CircularProgress)
+    consult the same predicate for their static forms.
+    Scroll programmatic jumps already used it.
 12. **Resource reclamation.** Controllers are owned by
     the Runtime registry (wholesale replacement per
     build); external `Arc` clones are observers.
@@ -220,3 +227,36 @@ Estimated surface: `widgets/overlay.rs`,
 dashboard call sites, `tests/navigation.rs` /
 `tests/animation.rs` additions. No Runtime scheduler,
 StateStore, or layout changes.
+
+
+## 6. M08.2 delivered — classification and measured baseline
+
+Invalidation classification (verified against the
+diagnostics counters, release, CPU headless, 480x800,
+density 1.0, 30 ticks of 33 ms over a 1000 ms spec):
+
+| Workload | Class | Root builds (before) | Root builds (after) | Regional (after) | Layout misses |
+|---|---|---|---|---|---|
+| Opacity 1/10/100 (root-owned) | paint-only | 29 | 29 | 0 | 0 |
+| Color 1/10/100 (root-owned) | paint-only | 29 | 29 | 0 | 0 |
+| Translation/Scale/Rotation (root-owned) | transform-only | 29 | 29 | 0 | 0 |
+| Same modes (retained-owned) | paint/transform | 29 | 0 | 29 | 0 |
+| Size (layout-affecting) | layout | 29 | 29 root / 0 retained | 0 / 29 retained | 87 |
+| Navigation Slide (retained) | transform | 29 | 0 | 29 | 4 |
+| Overlay Scale (root-owned) | transform+opacity | 29 | 29 | 0 | 10 |
+
+Findings: layout measurement was already cached for
+paint/transform workloads (0 misses); the demonstrated
+unnecessary work was whole-root rebuilds for animations
+claimed inside retained boundaries. The tick now maps
+changed controller keys to their owning regions
+(`RetainedRegion.animation_keys`) and queues them for
+the existing regional planner (identical per-target
+safety checks); any root-owned controller or blocker
+keeps the conservative root path. Frame times for
+subtree-dominated fixtures are within noise before/after
+(the animated subtree itself dominates); the saving is
+eliminating the root build function outside the region,
+which grows with root size. Harness:
+`tests/m082_measure.rs` (ignored; `--release
+--ignored --nocapture`).
