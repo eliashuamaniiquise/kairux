@@ -398,3 +398,70 @@ implementation in II.9H):
 - **Acceptance**: deterministic regeneration, pinned
   version consistency across all tables, lookup unit
   tests green, existing typography suites unchanged.
+
+## KTE.1 implemented — Unicode data foundation (15.0.0)
+
+Scope delivered: property *data and lookup only*. No bidi
+algorithm, itemization, joining/shaping, or UAX #14 line
+breaking was implemented; existing rendering/editing
+behavior is unchanged (grapheme segmentation, simple
+space/hyphen wrapping, GSUB liga + kern).
+
+- **Version**: Unicode **15.0.0** everywhere (existing
+  grapheme tables verified at 15.0.0; no mixed versions).
+- **Vendored sources** (`scripts/ucd/15.0.0/`, SHA-256 in
+  `SHA256SUMS`, license in `UNICODE-LICENSE.txt`):
+  `DerivedBidiClass.txt` and `DerivedJoiningType.txt` come
+  from `ucd/extracted/` in the official 15.0.0 tree; the
+  rest from `ucd/` root. Generated-table header records
+  every source checksum.
+- **Generator**: `python3 scripts/gen_unicode_props.py`
+  (stdlib only, no network). Verifies checksums, validates
+  ranges/values/duplicates, cross-checks Bidi_Class against
+  `UnicodeData.txt` field 5 for assigned records, joining
+  types against `ArabicShaping.txt`, bracket-pair symmetry,
+  and mirroring-set membership. Re-running produces
+  byte-identical output (verified).
+- **Precedence/defaults**: full-partition tables fold
+  `@missing` directives in file order (later wins), then
+  explicit records (DerivedBidiClass has 24 `@missing`
+  lines; unassigned code points in RTL blocks default to
+  R/AL, currency to ET — not a universal default).
+  Script_Extensions falls back to Script. Joining_Type
+  defaults U, Joining_Group `No_Joining_Group`,
+  Line_Break XX, East_Asian_Width N, script Unknown.
+- **Representation**: sorted non-overlapping inclusive
+  ranges + binary search over static tables; zero startup
+  allocation. Sizes: Bidi_Class 1,199 ranges, Script 1,657,
+  Script_Extensions 154 records + 707-entry pool,
+  Joining_Type 506, Joining_Group 211, paired brackets
+  128, mirrored 114 ranges / 553 code points, mirroring
+  glyph 428, Line_Break 3,490, East_Asian_Width 597.
+  Logical rodata ≈ 101 KB ranges/pool + ≈ 7 KB names;
+  generated source 230,021 bytes. Widget Gallery binary
+  (release, vulkan): 6,061,368 → 6,181,808 B (+120,440 B
+  incl. demo code). Lookup latency (release): sequential
+  sweep 4 properties × 1,114,112 code points ≈ 13–15 ns
+  per lookup; mixed-script sample ≈ 27 ns/lookup.
+- **API**: crate-internal only (`pub(crate)` in
+  `typography::unicode_props`): `bidi_class`, `script`,
+  `script_extensions`, `joining_type`, `joining_group`,
+  `bidi_paired_bracket`, `bidi_mirrored`,
+  `bidi_mirroring_glyph`, `line_break_class`,
+  `east_asian_width`. No public API change before M11.
+- **Gallery**: Typography Lab gained a Unicode Properties
+  demonstration (Prev/Next sample over Latin, Greek,
+  Cyrillic, Hebrew, Arabic, Devanagari, Han, combining,
+  emoji, mirrored bracket) driven by the real lookups,
+  with an explicit "property lookup only" disclaimer.
+- **Security**: generator rejects malformed ranges,
+  reversed/out-of-range code points, unknown property
+  values, overlapping/conflicting records and checksum
+  mismatches (tamper-verified). Lookups are total over u32
+  (surrogates/out-of-range fall back to defaults) and use
+  no unsafe code.
+- **Limitations**: properties ≠ algorithms. BidiTest /
+  BidiCharacterTest are *not* claimed (no UAX #9 yet);
+  property correctness is pinned by spot checks derived
+  from the official files plus structural invariants
+  (full 0..=10FFFF coverage) and generator cross-checks.

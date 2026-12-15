@@ -1799,6 +1799,16 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KTE.1 (completed): Unicode 15.0.0 property data foundation
+— vendored checked UCD sources, deterministic generator,
+generated tables for Bidi_Class/Script/Script_Extensions/
+Joining_Type+Group/paired brackets/mirroring/Line_Break/
+East_Asian_Width with @missing defaults folded in,
+crate-internal lookups (no public API change), Typography
+Lab Unicode Properties demo. No algorithm changes; existing
+text behavior preserved. Details and measurements in
+typography-architecture.md (KTE.1 section).
+
 KPA-II.9 (completed, final acceptance): consolidated gate
 green on the candidate (workspace 1,035 tests, clippy
 default+Vulkan, rustdoc, fmt blocking, bench checksum gate,
