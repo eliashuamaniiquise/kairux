@@ -459,21 +459,48 @@ impl Transform2D {
         self.a * self.d - self.b * self.c
     }
 
-    /// Inverse transform, or `None` when singular/non-finite.
+    /// Inverse transform, or `None` when singular,
+    /// non-finite, or when any inverse component is not
+    /// representable in f32.
+    ///
+    /// Determinant, reciprocal, coefficients and inverse
+    /// translation are computed in f64 intermediates
+    /// (KMF.1/MAT-02): uniform scales like 1e20 or 1e-25
+    /// invert correctly even though their f32 determinant
+    /// over/underflows. No arbitrary determinant threshold
+    /// is applied — near-singular matrices invert whenever
+    /// the result is representable; precision loss from
+    /// f32 storage of the *input* remains (documented).
     pub fn inverse(self) -> Option<Transform2D> {
-        let det = self.determinant();
-        if !det.is_finite() || det == 0.0 {
+        if !self.is_finite() {
+            return None;
+        }
+        let (a, b, c, d, e, f) = (
+            f64::from(self.a),
+            f64::from(self.b),
+            f64::from(self.c),
+            f64::from(self.d),
+            f64::from(self.e),
+            f64::from(self.f),
+        );
+        let det = a * d - b * c;
+        if det == 0.0 || !det.is_finite() {
             return None;
         }
         let inv = 1.0 / det;
-        let (a, b, c, d) = (self.d * inv, -self.b * inv, -self.c * inv, self.a * inv);
+        let (ia, ib, ic, id) = (d * inv, -b * inv, -c * inv, a * inv);
+        let (ie, if_) = (-(ia * e + ic * f), -(ib * e + id * f));
+        let narrow = |v: f64| -> Option<f32> {
+            let v = v as f32;
+            v.is_finite().then_some(v)
+        };
         Some(Transform2D {
-            a,
-            b,
-            c,
-            d,
-            e: -(a * self.e + c * self.f),
-            f: -(b * self.e + d * self.f),
+            a: narrow(ia)?,
+            b: narrow(ib)?,
+            c: narrow(ic)?,
+            d: narrow(id)?,
+            e: narrow(ie)?,
+            f: narrow(if_)?,
         })
     }
 
@@ -939,5 +966,99 @@ mod tests {
         let d = Point::new(-1e20, 0.0).distance_to(Point::new(1e20, 0.0));
         assert!(d.is_finite());
         assert!((d - 2e20).abs() / 2e20 < 1e-5);
+    }
+    fn rel_err(actual: f64, expected: f64) -> f64 {
+        (actual - expected).abs() / expected.abs().max(1.0)
+    }
+
+    #[test]
+    fn mat02_extreme_scales_invert() {
+        // det overflows f32 (1e40) but inverse is representable.
+        let inv = Transform2D::from_scale(1e20, 1e20)
+            .inverse()
+            .expect("invertible in f64");
+        assert!(rel_err(f64::from(inv.a), 1e-20) < 1e-5);
+        assert!(rel_err(f64::from(inv.d), 1e-20) < 1e-5);
+        // det underflows f32 (1e-50) but inverse is representable.
+        let inv = Transform2D::from_scale(1e-25, 1e-25)
+            .inverse()
+            .expect("invertible in f64");
+        assert!(rel_err(f64::from(inv.a), 1e25) < 1e-5);
+        // 1e-23 inverts to 1e23 (representable); 1e-39 (subnormal)
+        // would need 1e39 > f32::MAX and is correctly rejected.
+        assert!(Transform2D::from_scale(1e-23, 1e-23).inverse().is_some());
+        assert!(Transform2D::from_scale(1e-39, 1e-39).inverse().is_none());
+        // Anisotropic extreme.
+        let ok = Transform2D::from_scale(1e18, 1e-18)
+            .inverse()
+            .expect("mixed extremes");
+        assert!(rel_err(f64::from(ok.a), 1e-18) < 1e-5);
+        assert!(rel_err(f64::from(ok.d), 1e18) < 1e-5);
+    }
+
+    #[test]
+    fn mat02_roundtrip_against_f64_reference() {
+        let cases: Vec<Transform2D> = vec![
+            Transform2D::IDENTITY,
+            Transform2D::from_translation(120.5, -40.25),
+            Transform2D::from_rotation(0.7),
+            Transform2D::from_scale(-2.0, 3.0),
+            Transform2D::from_skew(0.3, -0.2),
+            Transform2D::from_scale(1e15, 1.0),
+            Transform2D::from_translation(1e6, 2e6).then(Transform2D::from_rotation(-0.4)),
+        ];
+        let p = Point::new(12.5, -3.75);
+        for t in cases {
+            let inv = t.inverse().expect("invertible");
+            let back = inv.map_point(t.map_point(p));
+            // Scale-aware: tolerance relative to |p| and the
+            // transform's translation magnitude (f32 storage
+            // of inputs already lost sub-ulp detail there).
+            let tol = 1e-4 * (p.x.abs() + p.y.abs() + t.e.abs() + t.f.abs() + 1.0);
+            assert!(
+                (back.x - p.x).abs() <= tol && (back.y - p.y).abs() <= tol,
+                "roundtrip {t:?} -> {back:?} vs {p:?}"
+            );
+            // Composition ≈ identity in f64 reference.
+            let idm = t.then(inv);
+            assert!(rel_err(f64::from(idm.a), 1.0) < 1e-4);
+            assert!(rel_err(f64::from(idm.d), 1.0) < 1e-4);
+        }
+    }
+
+    #[test]
+    fn mat02_singular_and_nonfinite_rejected() {
+        assert!(Transform2D::from_scale(0.0, 1.0).inverse().is_none());
+        assert!(Transform2D::from_scale(1.0, 0.0).inverse().is_none());
+        let zero_row = Transform2D {
+            a: 1.0,
+            b: 2.0,
+            c: 2.0,
+            d: 4.0,
+            e: 0.0,
+            f: 0.0,
+        };
+        assert!(zero_row.inverse().is_none());
+        let nan_t = Transform2D {
+            a: f32::NAN,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: 0.0,
+            f: 0.0,
+        };
+        assert!(nan_t.inverse().is_none());
+        let inf_t = Transform2D {
+            a: f32::INFINITY,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: 0.0,
+            f: 0.0,
+        };
+        assert!(inf_t.inverse().is_none());
+        // Nearly singular but representable: det = 1e-12.
+        let near = Transform2D::from_scale(1e-6, 1e-6);
+        assert!(near.inverse().is_some());
     }
 }
