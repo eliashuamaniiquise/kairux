@@ -16,10 +16,8 @@ use std::sync::Arc;
 use super::GlyphId;
 use super::kerning::Reader;
 use super::opentype::{
-    BudgetError, ExecutionBudget, GdefTable, GlyphClass, LayoutTable, LookupFlags, LookupGuard,
-    coverage_glyphs,
+    BudgetError, ExecutionBudget, GdefTable, LayoutTable, LookupFlags, LookupGuard, coverage_glyphs,
 };
-use super::unicode_props::ScriptId;
 
 /// Glyph item in the transient shaping stream (single
 /// authoritative storage shared with final layout runs).
@@ -154,6 +152,7 @@ pub(crate) enum PosMatcher {
 }
 
 impl PosMatcher {
+    #[allow(dead_code)] // contextual matching lands in KTE.3B.4
     fn matches(&self, gid: u16, classes: &ClassPlan) -> bool {
         match self {
             Self::Glyph(g) => *g == gid,
@@ -171,6 +170,7 @@ pub(crate) enum ClassPlan {
 }
 
 impl ClassPlan {
+    #[allow(dead_code)] // contextual matching lands in KTE.3B.4
     fn class_of(&self, gid: u16) -> u16 {
         match self {
             Self::Format1 { start, classes } => match gid.checked_sub(*start) {
@@ -1095,7 +1095,7 @@ fn apply_at(
     adv: &mut dyn FnMut(super::FontId, GlyphId) -> f32,
     gdef: Option<&GdefTable<'_>>,
 ) -> Option<Applied> {
-    let _ = (lo, hi, program, state, gdef);
+    let _ = (lo, hi, program, gdef);
     match &plan.kind {
         PlanKind::Single(subs) => {
             let item = seg[pos];
@@ -1109,6 +1109,32 @@ fn apply_at(
                         next: pos + 1,
                         delta: 0,
                     });
+                }
+            }
+            None
+        }
+        PlanKind::Multiple(subs) => {
+            let item = seg[pos];
+            for sub in subs {
+                if let Ok(idx) = sub.coverage.binary_search(&item.id.0) {
+                    let seq = &sub.sequences[idx];
+                    let delta = seq.len() as i64 - 1;
+                    // Budget validated before any mutation.
+                    if state.grow(delta).is_err() {
+                        return None;
+                    }
+                    let replacements: Vec<GlyphItem> = seq
+                        .iter()
+                        .map(|&g| GlyphItem {
+                            id: GlyphId(g),
+                            advance: adv(item.font_id, GlyphId(g)),
+                            components: 0,
+                            ..item
+                        })
+                        .collect();
+                    let next = pos + replacements.len();
+                    seg.splice(pos..pos + 1, replacements);
+                    return Some(Applied { next, delta });
                 }
             }
             None
@@ -1145,7 +1171,7 @@ mod tests {
 
     const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
 
-    fn coverage_fmt1(glyphs: &[u16]) -> Vec<u8> {
+    pub(super) fn coverage_fmt1(glyphs: &[u16]) -> Vec<u8> {
         let mut v = vec![1u16, glyphs.len() as u16];
         for g in glyphs {
             v.push(*g);
@@ -1153,7 +1179,7 @@ mod tests {
         v.iter().flat_map(|x| x.to_be_bytes()).collect()
     }
 
-    fn single_fmt1(glyphs: &[u16], delta: i16) -> Vec<u8> {
+    pub(super) fn single_fmt1(glyphs: &[u16], delta: i16) -> Vec<u8> {
         let mut v = vec![1u16, 6, delta as u16]
             .iter()
             .flat_map(|x| x.to_be_bytes())
@@ -1162,7 +1188,7 @@ mod tests {
         v
     }
 
-    fn single_fmt2(glyphs: &[u16], subs: &[u16]) -> Vec<u8> {
+    pub(super) fn single_fmt2(glyphs: &[u16], subs: &[u16]) -> Vec<u8> {
         let cov_off = 6 + subs.len() * 2;
         let mut hdr = vec![2u16, cov_off as u16, glyphs.len() as u16];
         hdr.extend_from_slice(subs);
@@ -1171,7 +1197,7 @@ mod tests {
         v
     }
 
-    fn alternate_fmt1(glyphs: &[u16], sets: &[Vec<u16>]) -> Vec<u8> {
+    pub(super) fn alternate_fmt1(glyphs: &[u16], sets: &[Vec<u16>]) -> Vec<u8> {
         // header: format, coverageOff, altSetCount, offsets...
         let header_len = 6 + sets.len() * 2;
         let cov_off = header_len as u16;
@@ -1201,7 +1227,7 @@ mod tests {
 
     /// Assemble GSUB with one 'test' feature referencing every
     /// lookup; subtables appended after lookup headers.
-    fn build_gsub(lookups: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    pub(super) fn build_gsub(lookups: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
         let mut b: Vec<u8> = Vec::new();
         let put = |b: &mut Vec<u8>, v: u16| b.extend(v.to_be_bytes());
         // header 10 bytes
@@ -1266,7 +1292,7 @@ mod tests {
         b
     }
 
-    fn item(gid: u16, byte_index: usize) -> GlyphItem {
+    pub(super) fn item(gid: u16, byte_index: usize) -> GlyphItem {
         GlyphItem {
             id: GlyphId(gid),
             font_id: super::super::FontId(7),
@@ -1278,7 +1304,7 @@ mod tests {
         }
     }
 
-    fn program_for(data: &[u8]) -> GsubProgram {
+    pub(super) fn program_for(data: &[u8]) -> GsubProgram {
         let table = LayoutTable::parse(data).unwrap();
         let mut program = GsubProgram::default();
         for id in table.all_feature_lookups(b"test").unwrap() {
@@ -1359,5 +1385,77 @@ mod tests {
         let table = LayoutTable::parse(&data).unwrap();
         let info = table.lookup(0).unwrap();
         assert!(plan_for_lookup(&table, 0, &info).is_none());
+    }
+}
+
+#[cfg(test)]
+mod multiple_tests {
+    use super::tests::{build_gsub, coverage_fmt1, item, program_for};
+    use super::*;
+
+    fn multiple_fmt1(glyphs: &[u16], seqs: &[Vec<u16>]) -> Vec<u8> {
+        // format, coverageOff, sequenceCount, offsets..., coverage, sequences
+        let header_len = 6 + glyphs.len() * 2;
+        let cov_off = header_len as u16;
+        let mut v: Vec<u8> = vec![1u16, cov_off, glyphs.len() as u16]
+            .iter()
+            .flat_map(|x| x.to_be_bytes())
+            .collect();
+        let cov = coverage_fmt1(glyphs);
+        let mut offsets = Vec::new();
+        let mut cur = header_len + cov.len();
+        let mut body: Vec<u8> = Vec::new();
+        for seq in seqs {
+            offsets.push(cur as u16);
+            let mut sb = vec![seq.len() as u16];
+            sb.extend(seq.iter().copied());
+            let bytes: Vec<u8> = sb.iter().flat_map(|x| x.to_be_bytes()).collect();
+            cur += bytes.len();
+            body.extend(bytes);
+        }
+        for o in offsets {
+            v.extend(o.to_be_bytes());
+        }
+        v.extend(cov);
+        v.extend(body);
+        v
+    }
+
+    #[test]
+    fn multiple_expands_with_shared_cluster_span() {
+        let data = build_gsub(&[(2, 0, multiple_fmt1(&[10], &[vec![11, 12, 13]]))]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 5)];
+        seg[0].byte_end = 7;
+        let mut state = ExecState::new(ExecutionBudget::default(), 1);
+        let mut adv = |_f: super::super::FontId, g: GlyphId| g.0 as f32;
+        apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
+        assert_eq!(seg.len(), 3);
+        assert_eq!(
+            seg.iter().map(|i| i.id.0).collect::<Vec<_>>(),
+            vec![11, 12, 13]
+        );
+        assert!(seg.iter().all(|i| i.byte_index == 5 && i.byte_end == 7));
+        assert_eq!(seg[1].advance, 12.0);
+        assert_eq!(state.output_glyphs, 3);
+    }
+
+    #[test]
+    fn multiple_budget_abort_leaves_stream_untouched() {
+        let data = build_gsub(&[(2, 0, multiple_fmt1(&[10], &[vec![11, 12]]))]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0)];
+        let mut state = ExecState::new(
+            ExecutionBudget {
+                max_operations: 1_000_000,
+                max_depth: 8,
+                max_output_glyphs: 1,
+            },
+            1,
+        );
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 1, &program, &mut state, &mut adv, None);
+        assert_eq!(seg.len(), 1);
+        assert_eq!(seg[0].id.0, 10);
     }
 }
