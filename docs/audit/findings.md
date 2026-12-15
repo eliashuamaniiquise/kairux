@@ -1334,6 +1334,12 @@ never called; no wake callback installed), macOS equivalent
 wheel/keyboard/resize but not missing tick/wake. Fix: timer/`frame_wait`
 loop + wake + key/wheel/resize translation like Linux. Acceptance: animation
 progresses without input; async completion repaints without click.
+Resolution note (M10.0 inventory): the Windows half is superseded by
+WIN-01 — the Win32 host now pumps messages with tick/wake, full
+keyboard translation, wheel/resize/focus handling. Physical and
+MSVC validation remain pending (see platform-architecture.md).
+The macOS half stands: the AppKit host is still a minimal
+window/mouse/bitmap loop without keyboard or resize.
 
 **PLA-02 — Windows bitmap prop lifetime by ordering (P4, potential, M10).**
 `platforms/windows/mod.rs:99-108,122-140,201,237-241`: correct only by
