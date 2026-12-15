@@ -16,7 +16,7 @@ use crate::{ColorA, CustomPaint, Paint, PaintSink, View};
 /// One symbol from the initial catalog (M07.2 §6): small,
 /// justified set drawn from simple original geometry on a
 /// 24-unit grid. Extensible by applications through
-/// [`Icon::custom`] geometry callbacks is intentionally not
+/// `Icon::custom` geometry callbacks is intentionally not
 /// offered; new symbols are added as variants here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IconGlyph {

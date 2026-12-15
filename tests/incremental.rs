@@ -2,6 +2,9 @@
 //! vs the full reference measure path must produce identical
 //! pixels, hit areas and state across mutation sequences.
 
+#[path = "common/mod.rs"]
+mod common;
+
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
@@ -310,17 +313,14 @@ fn custom_paint_change_is_never_reused() {
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_offscreen_reuse_previous() {
-    use kairux::{BackendPreference, Frame};
     let view = {
         use kairux::widgets::{Column, Text};
         Column::new()
             .child(Text::new("hello retained world").build())
             .build()
     };
-    let mut gpu =
-        match Frame::with_backend_preference(240, 200, Color(12, 12, 16), BackendPreference::Gpu) {
-            Ok(f) => f,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_offscreen_reuse_previous") else {
+            return;
         };
     gpu.render(&view).unwrap();
     let first = gpu.pixels().to_vec();

@@ -2,7 +2,7 @@
 //!
 //! Generated from the official Unicode Character Database
 //! files `GraphemeBreakProperty.txt` and `emoji-data.txt`
-//! (Unicode 15.0.0, https://www.unicode.org/Public/15.0.0/ucd/),
+//! (Unicode 15.0.0, <https://www.unicode.org/Public/15.0.0/ucd/>),
 //! merged into sorted, non-overlapping ranges. Regenerate by
 //! re-running the same extraction against a newer pinned
 //! release and updating the segmentation tests together.

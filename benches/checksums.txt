@@ -1,0 +1,28 @@
+# Expected pipeline_bench pixel checksums (CPU backend).
+# Regenerate explicitly with:
+#   cargo bench --bench pipeline_bench > bench.txt 2>/dev/null
+#   python3 scripts/check_bench_checksums.py --input bench.txt --write-expected
+# Review the diff before committing; never auto-update on failure.
+1280x720 = 611571262
+1920x1080 = 1280794019
+2560x1440 = 2158029066
+640x420 = 218888843
+incremental-layout 1280x720 = 611571262
+vector backdrop-regions-100 = 1169160067
+vector bezier-1000 = 594202769
+vector blur-regions-100 = 869836688
+vector circulos-100 = 280942372
+vector circulos-1000 = 503265652
+vector circulos-10000 = 1745097634
+vector clipping-1000 = 288839444
+vector combined-layers-100 = 1410010711
+vector layers-10 = 271631364
+vector layers-100 = 412920750
+vector layers-1000 = 1361820055
+vector mask-layers-1000 = 1392891863
+vector nested-layers-100 = 617363099
+vector radial-gradients-1000 = 1022501611
+vector rotados-1000 = 1093180066
+vector shadow-layers-100 = 627173770
+vector transformed-clips-1000 = 320784897
+vector translucent-strokes-1000 = 674151428

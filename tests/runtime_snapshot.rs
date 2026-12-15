@@ -5,19 +5,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kairux::app::{AppConfig, Application};
+#[path = "common/mod.rs"]
+mod common;
+
+use kairux::app::Application;
+use common::config;
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Runtime, TaskHub};
 use kairux::widgets::{
     BuildContext, Button, Column, Navigator, RoutePreservation, Signal, Text, WidgetKey,
 };
 use kairux::{ButtonId, View};
-
-fn config() -> AppConfig {
-    "width = 480\nheight = 800\ntheme = light\nfont = roboto\nbackend = cpu"
-        .parse()
-        .unwrap()
-}
 
 struct CountApp {
     drop_half: Arc<AtomicBool>,
@@ -87,7 +85,7 @@ fn count_app() -> CountFixture {
     let cache_seen = Arc::new(Mutex::new(Vec::new()));
     let signals = (0..3).map(|_| Signal::new(0u32)).collect();
     let runtime = Runtime::new(
-        config(),
+        config(480, 800),
         CountApp {
             drop_half: drop_half.clone(),
             inspect_on: inspect_on.clone(),
@@ -194,7 +192,7 @@ fn task_hub_counts_are_observable_without_consuming() {
         hub: Arc::new(Mutex::new(None)),
     };
     let hub_slot = app.hub.clone();
-    let mut runtime = Runtime::new(config(), app).unwrap();
+    let mut runtime = Runtime::new(config(480, 800), app).unwrap();
     runtime.render().unwrap();
     let hub = hub_slot
         .lock()
@@ -292,7 +290,7 @@ fn click_button(runtime: &mut Runtime<PreserveMiniApp>, id: ButtonId) {
 #[test]
 fn preserved_route_entries_observe_bound_and_reclaim() {
     let mut runtime = Runtime::new(
-        config(),
+        config(480, 800),
         PreserveMiniApp {
             preservation: RoutePreservation::new(1, Vec::new()),
         },

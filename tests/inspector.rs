@@ -3,7 +3,11 @@
 //! transform/focus/overlay joins, truncation lifecycle
 //! and disabled-state non-interference.
 
-use kairux::app::{AppConfig, Application};
+#[path = "common/mod.rs"]
+mod common;
+
+use kairux::app::Application;
+use common::config;
 use kairux::material::MaterialTheme;
 use kairux::runtime::Runtime;
 use kairux::widgets::{
@@ -11,12 +15,6 @@ use kairux::widgets::{
     TextField, Transform, WidgetKey,
 };
 use kairux::{BoxConstraints, ButtonId, Color, View};
-
-fn config(width: usize, height: usize) -> AppConfig {
-    format!("width = {width}\nheight = {height}\ntheme = light\nfont = roboto\nbackend = cpu")
-        .parse()
-        .unwrap()
-}
 
 fn key(name: &str) -> WidgetKey {
     WidgetKey::new("insp", name)
@@ -92,8 +90,8 @@ fn click_node(runtime: &mut Runtime<InspApp>, button_id: ButtonId) {
         .clone();
     let (x, y, w, h) = node.bounds;
     let (cx, cy) = ((x + w / 2.0) as usize, (y + h / 2.0) as usize);
-    assert!(runtime.pointer_down(cx, cy), "press hits {button_id:?}");
-    runtime.pointer_up(cx, cy);
+    assert!(common::pointer_down(runtime, cx, cy, 1_000_000), "press hits {button_id:?}");
+    common::pointer_up(runtime, cx, cy, 1_000_001);
 }
 
 fn inspect_runtime(app: InspApp, w: usize, h: usize) -> Runtime<InspApp> {

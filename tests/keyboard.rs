@@ -9,17 +9,18 @@
 //! fija el contrato de extremo a extremo: pulsaciones →
 //! TextInput/EditCommand/Focus → estado del editor.
 
-use kairux::app::{AppConfig, Application};
+#[path = "common/mod.rs"]
+mod common;
+
+use kairux::app::Application;
 use kairux::editing::EditCommand;
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, Runtime};
 use kairux::widgets::{BuildContext, Column, TextField, TextFieldState, WidgetKey};
 use kairux::{ButtonId, View};
 
-fn config() -> AppConfig {
-    "width = 400\nheight = 400\ntheme = light\nfont = roboto"
-        .parse()
-        .unwrap()
+fn config() -> kairux::app::AppConfig {
+    common::config(400, 400)
 }
 
 fn key(name: &str) -> WidgetKey {
@@ -65,17 +66,7 @@ impl Application for KbApp {
 }
 
 fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize, usize) {
-    let (width, height) = runtime.dimensions();
-    for y in 0..height {
-        for x in 0..width {
-            runtime.pointer_down(x, y);
-            if runtime.pressed_button() == Some(id) {
-                runtime.pointer_cancel();
-                return (x, y);
-            }
-        }
-    }
-    panic!("botón {id:?} no encontrado");
+    common::find_button_point(runtime, id)
 }
 
 fn click_field<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
@@ -94,14 +85,12 @@ fn text_of<A: Application>(runtime: &Runtime<A>, name: &str) -> String {
 
 fn type_text<A: Application>(runtime: &mut Runtime<A>, text: &str) {
     // Un TextInput por pulsación confirmada, como emite el adaptador.
-    runtime
-        .dispatch(Event::TextInput(text.to_string()))
-        .unwrap();
+    common::type_text(runtime, text);
     runtime.render().unwrap();
 }
 
 fn command<A: Application>(runtime: &mut Runtime<A>, command: EditCommand) {
-    runtime.dispatch(Event::EditCommand(command)).unwrap();
+    common::edit_command(runtime, command);
     runtime.render().unwrap();
 }
 

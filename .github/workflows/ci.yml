@@ -36,6 +36,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (Vulkan feature, warnings denied)
         run: cargo clippy --workspace --all-targets --features vulkan -- -D warnings
+      - name: Check (release profile)
+        run: cargo check --release --workspace --all-targets
+      - name: Documentation (warnings denied)
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
       - name: Test (default features)
         run: |
           set +e
@@ -76,6 +80,18 @@ jobs:
           grep -E '^test .* FAILED$' test-msrv.log | sed 's/^/::error title=Failing framework test::/' || true
           grep -E 'FAILED|panicked|^error|could not compile' test-msrv.log | head -30 | sed 's/^/::error title=Test failure detail::/' || true
           exit $status
+
+  bench-checksums:
+    name: Benchmark checksum gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the X11 development library
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch tip at pin time
+      - name: Validate deterministic bench checksums (timings not asserted)
+        run: python3 scripts/check_bench_checksums.py
 
   compile-portable:
     name: Compile (${{ matrix.os }})

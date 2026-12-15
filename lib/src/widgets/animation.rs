@@ -160,7 +160,7 @@ impl Curve {
         }
     }
 
-    /// Maps normalized progress t in [0,1] (clamped) to an
+    /// Maps normalized progress t in \[0,1\] (clamped) to an
     /// eased value. Output is not clamped: bezier/spring
     /// curves may overshoot, which `lerp` extrapolates.
     pub fn transform(&self, t: f32) -> f32 {
@@ -587,8 +587,8 @@ impl AnimationController {
 }
 
 /// Typed interpolation between two values of the same type.
-/// `t` may exceed [0,1] for overshooting curves (spring /
-/// bezier y outside [0,1]); implementations extrapolate
+/// `t` may exceed \[0,1\] for overshooting curves (spring /
+/// bezier y outside \[0,1\]); implementations extrapolate
 /// linearly and clamp where the type requires it (colors).
 pub trait Interpolate: Clone + Send + Sync + Sized {
     fn lerp(start: Self, end: Self, t: f32) -> Self;
@@ -620,7 +620,7 @@ impl Interpolate for usize {
 
 /// Color interpolation is per-channel in (gamma-encoded)
 /// RGB space, matching how colors are authored here;
-/// channels are rounded and clamped to [0,255] after
+/// channels are rounded and clamped to \[0,255\] after
 /// extrapolation.
 impl Interpolate for Color {
     fn lerp(start: Self, end: Self, t: f32) -> Self {

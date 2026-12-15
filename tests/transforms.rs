@@ -3,6 +3,9 @@
 //! hit testing, scroll composition, CustomPaint local bounds,
 //! state preservation, `ui!` integration, and CPU/Vulkan parity.
 
+#[path = "common/mod.rs"]
+mod common;
+
 use kairux::prelude::*;
 use kairux::runtime::{Event, KeyModifiers, PointerButton, PointerDevice, PointerId};
 use kairux::widgets::{
@@ -519,14 +522,10 @@ fn transformed_scene_cpu_gpu_parity() {
         .build();
     let mut cpu = kairux::Frame::new(240, 180, BG).unwrap();
     cpu.render(&view).unwrap();
-    let mut gpu = match kairux::Frame::with_backend_preference(
-        240,
-        180,
-        BG,
-        kairux::BackendPreference::Gpu,
-    ) {
-        Ok(frame) => frame,
-        Err(_) => return,
+    let Some(mut gpu) =
+        common::gpu_frame(240, 180, BG, "transformed_scene_cpu_gpu_parity")
+    else {
+        return;
     };
     gpu.render(&view).expect("GPU transformed render");
     let (mut sum, mut over, mut n) = (0u64, 0u64, 0u64);

@@ -176,6 +176,10 @@ pub(crate) struct RawCapture {
     nodes: Vec<RawInspectorNode>,
 }
 
+// Capture accumulates only under `debug_assertions`
+// (see the frame composition walk); in release builds
+// the type stays for the empty-capture plumbing.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 impl RawCapture {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
@@ -324,6 +328,8 @@ pub(crate) fn convert_inspector_snapshot(
 }
 
 /// Presented AABB of a logical rect under `transform`.
+// Only called by the debug-only inspector walk.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 pub(crate) fn presented_aabb(
     transform: Transform2D,
     logical: (f32, f32, f32, f32),

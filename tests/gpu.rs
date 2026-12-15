@@ -7,8 +7,14 @@
 //! CPU backend with explicit tolerances (SDF analytic AA vs
 //! painter coverage differ legitimately at edges): mean
 //! error per channel < 2, under 2% of samples beyond 8.
-//! On machines without a Vulkan loader/device, creation
-//! error is the documented outcome and the test passes.
+//! On machines without a Vulkan loader/device, GPU
+//! creation goes through `common::gpu_frame`: it prints
+//! an explicit SKIP line and returns (TST-09). With
+//! `KAIRUX_STRICT_GPU=1` the same failure is a hard FAIL,
+//! so a skipped test is never reported as executed.
+
+#[path = "common/mod.rs"]
+mod common;
 
 #[allow(unused_imports)] // Column/Text used only in vulkan-gated tests
 use kairux::widgets::{Column, Custom, Text, Widget};
@@ -99,10 +105,8 @@ fn cpu_preference_and_auto_stay_on_cpu() {
 #[test]
 fn gpu_offscreen_render_matches_cpu_within_tolerance() {
     let view = Custom::from_paint(Scene).build();
-    let mut gpu =
-        match Frame::with_backend_preference(200, 120, Color(10, 10, 10), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return, // documented outcome on Vulkan-less machines
+    let Some(mut gpu) = common::gpu_frame(200, 120, Color(10, 10, 10), "gpu_offscreen_render_matches_cpu_within_tolerance") else {
+            return;
         };
     let info = gpu.gpu_info();
     assert!(info.available, "GPU backend must report availability");
@@ -215,10 +219,8 @@ impl CustomPaint for VectorScene {
 #[test]
 fn gpu_vector_and_transformed_clip_match_cpu() {
     let view = Custom::from_paint(VectorScene).build();
-    let mut gpu =
-        match Frame::with_backend_preference(240, 200, Color(12, 12, 16), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_vector_and_transformed_clip_match_cpu") else {
+            return;
         };
     gpu.render(&view).expect("GPU vector render");
     let info = gpu.gpu_info();
@@ -295,10 +297,8 @@ fn gpu_text_matches_cpu_and_persists_across_frames() {
                 .build(),
         )
         .build();
-    let mut gpu =
-        match Frame::with_backend_preference(320, 120, Color(10, 10, 10), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(320, 120, Color(10, 10, 10), "gpu_text_matches_cpu_and_persists_across_frames") else {
+            return;
         };
     gpu.render(&view).expect("GPU text render");
     let info = gpu.gpu_info();
@@ -363,10 +363,8 @@ impl CustomPaint for BlendScene {
 #[test]
 fn gpu_strict_rejects_unsupported_blend_path() {
     let view = Custom::from_paint(BlendScene).build();
-    let mut gpu =
-        match Frame::with_backend_preference(80, 60, Color(10, 10, 10), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(80, 60, Color(10, 10, 10), "gpu_strict_rejects_unsupported_blend_path") else {
+            return;
         };
     let result = gpu.render(&view);
     assert!(
@@ -494,10 +492,8 @@ fn gpu_layers_effects_match_cpu() {
                 .opacity(180),
         )
         .build();
-    let mut gpu =
-        match Frame::with_backend_preference(240, 330, Color(12, 12, 16), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(240, 330, Color(12, 12, 16), "gpu_layers_effects_match_cpu") else {
+            return;
         };
     gpu.render(&view).expect("GPU layers render");
     let info = gpu.gpu_info();
@@ -565,10 +561,8 @@ impl CustomPaint for DeepLayerScene {
 #[test]
 fn gpu_strict_rejects_excessive_layer_depth() {
     let view = Custom::from_paint(DeepLayerScene).build();
-    let mut gpu =
-        match Frame::with_backend_preference(240, 200, Color(12, 12, 16), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_strict_rejects_excessive_layer_depth") else {
+            return;
         };
     assert!(
         gpu.render(&view).is_err(),
@@ -599,10 +593,8 @@ fn cpu_backend_rejects_native_surface_attach() {
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_detach_without_attach_is_noop() {
-    let mut gpu =
-        match Frame::with_backend_preference(64, 64, Color(12, 12, 16), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(64, 64, Color(12, 12, 16), "gpu_detach_without_attach_is_noop") else {
+            return;
         };
     gpu.clear_native_surface();
     assert!(!gpu.presents_natively());
@@ -680,10 +672,8 @@ impl CustomPaint for ChurnScene {
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_sustained_churn_stays_bounded() {
-    let mut gpu =
-        match Frame::with_backend_preference(240, 200, Color(12, 12, 16), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_sustained_churn_stays_bounded") else {
+            return;
         };
     let mut warm_memory = 0usize;
     for i in 0..2000u32 {
@@ -761,10 +751,8 @@ impl CustomPaint for BackdropScene {
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_backdrop_is_deterministic_across_frames() {
-    let mut gpu =
-        match Frame::with_backend_preference(240, 200, Color(12, 12, 16), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(240, 200, Color(12, 12, 16), "gpu_backdrop_is_deterministic_across_frames") else {
+            return;
         };
     // Alternate two different scenes: stale pooled texels
     // from the other scene must never leak into the blur.
@@ -823,10 +811,8 @@ impl CustomPaint for ManyLayersScene {
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_retained_layer_eviction_never_recycles_live_entries() {
-    let mut gpu =
-        match Frame::with_backend_preference(320, 240, Color(12, 12, 16), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return,
+    let Some(mut gpu) = common::gpu_frame(320, 240, Color(12, 12, 16), "gpu_retained_layer_eviction_never_recycles_live_entries") else {
+            return;
         };
     let view = Custom::from_paint(ManyLayersScene).build();
     gpu.render(&view).unwrap();
@@ -923,17 +909,12 @@ fn gpu_coverage_matches_hybrid_and_cpu() {
     let mut cpu = Frame::new(320, 240, Color(14, 14, 18)).unwrap();
     cpu.render(&view).unwrap();
     let make_gpu = |mode: VectorRasterMode| {
-        // Documented outcome on Vulkan-less machines (see the module
-        // header): creation error skips the comparison, as in the
-        // other GPU tests above. Devices that do appear must then
-        // support compute, asserted below.
-        let mut gpu = Frame::with_backend_preference(
-            320,
-            240,
-            Color(14, 14, 18),
-            BackendPreference::Gpu,
-        )
-        .ok()?;
+        // TST-09 contract (see the module header): creation
+        // error is an explicit SKIP (or a hard FAIL under
+        // KAIRUX_STRICT_GPU=1), never a silent pass. Devices
+        // that do appear must then support compute, asserted below.
+        let mut gpu =
+            common::gpu_frame(320, 240, Color(14, 14, 18), "gpu_coverage_matches_hybrid_and_cpu")?;
         gpu.set_vector_raster_mode(mode);
         gpu.render(&view).expect("gpu render");
         Some(gpu)
@@ -1057,10 +1038,8 @@ fn gpu_same_size_resize_keeps_mirror_after_reused_frame() {
         .child(Text::new("hello world hello world"))
         .child(Text::new("second line of text"))
         .build();
-    let mut gpu =
-        match Frame::with_backend_preference(200, 120, Color(10, 10, 10), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(_) => return, // documented outcome on Vulkan-less machines
+    let Some(mut gpu) = common::gpu_frame(200, 120, Color(10, 10, 10), "auto_backend_transitions_to_cpu_on_unsupported_scene") else {
+            return;
         };
     gpu.render(&view).expect("GPU render");
     let rendered = gpu.pixels().to_vec();
@@ -1121,7 +1100,6 @@ fn oversized_glyph_is_never_silently_dropped() {
 fn transformed_elevation_shadow_is_soft_on_gpu() {
     // M06.6 parity for the CPU regression in tests/transforms.rs:
     // a rotated elevation shadow must blur, not cliff, on GPU.
-    use kairux::BackendPreference;
     use kairux::widgets::{Container, Row, SizedBox, Transform, Widget as _};
 
     let view = Column::new()
@@ -1143,10 +1121,9 @@ fn transformed_elevation_shadow_is_soft_on_gpu() {
         .build();
     let bgc = Color(241, 244, 240);
 
-    let mut frame = match Frame::with_backend_preference(480, 640, bgc, BackendPreference::Gpu) {
-        Ok(frame) => frame,
-        Err(_) => return,
-    };
+    let Some(mut frame) = common::gpu_frame(480, 640, bgc, "transformed_elevation_shadow_is_soft_on_gpu") else {
+            return;
+        };
     frame.render(&view).unwrap();
     let pixels = frame.pixels();
     let width = 480usize;
@@ -1184,14 +1161,14 @@ fn transformed_elevation_shadow_is_soft_on_gpu() {
 #[test]
 fn gpu_timestamp_attribution_and_reuse() {
     let view = Custom::from_paint(Scene).build();
-    let mut gpu =
-        match Frame::with_backend_preference(200, 120, Color(10, 10, 10), BackendPreference::Gpu) {
-            Ok(frame) => frame,
-            Err(error) => {
-                eprintln!("SKIP gpu_timestamp_attribution_and_reuse: no Vulkan device ({error})");
-                return;
-            }
-        };
+    let Some(mut gpu) = common::gpu_frame(
+        200,
+        120,
+        Color(10, 10, 10),
+        "gpu_timestamp_attribution_and_reuse",
+    ) else {
+        return;
+    };
     gpu.render(&view).expect("GPU render");
     let first = gpu.frame_stats();
     assert_eq!(
