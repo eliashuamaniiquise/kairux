@@ -359,3 +359,42 @@ R06.2 fast path, glyph-cache budgets, inspectors/profiler,
 golden/checksum gates and strict-GPU mode are unchanged by
 this design increment. No production typography code was
 modified.
+
+## KTE.1 readiness (data foundation, next increment)
+
+Scope prepared for a separately authorized KTE.1 (no
+implementation in II.9H):
+
+- **Pinned Unicode version**: remain on **15.0.0** for the
+  data foundation (existing grapheme tables already at
+  15.0.0; upgrading every table atomically is a separate
+  decision, not bundled here).
+- **New official data files** (same generation discipline
+  as `unicode_tables.rs`: pinned source files, sorted
+  non-overlapping ranges, license header, tests regenerated
+  together): `DerivedBidiClass.txt`,
+  `UnicodeData.txt` (mirrored property for paired
+  brackets), `BidiPairedBracket.txt` + `BidiPairedBracketType.txt`,
+  `Scripts.txt`, `ScriptExtensions.txt`,
+  `DerivedJoiningType.txt` + `ArabicShaping.txt` (joining
+  groups, consumed by KTE.5 later), `DerivedLineBreak.txt`
+  (consumed by KTE.7; generating now keeps one data
+  generation step), `EastAsianWidth.txt`.
+- **Generation**: a new deterministic script under
+  `scripts/` (Python stdlib only, like the bench gate)
+  emitting the table modules with provenance headers;
+  re-running it on the pinned inputs must produce
+  byte-identical output (verified in CI by regeneration
+  diff in the KTE.1 increment itself — not done here).
+- **Runtime shape**: compact sorted-range tables +
+  binary search, mirroring `unicode_tables.rs` patterns;
+  zero behavior change to existing layout in KTE.1
+  (lookup APIs + conformance fixtures only).
+- **Conformance fixtures**: official `BidiTest.txt`
+  (subset vectors parsed by test code), script-property
+  spot checks from `Scripts.txt` samples, joining-type
+  boundary samples. No bidi algorithm or shaping code in
+  KTE.1.
+- **Acceptance**: deterministic regeneration, pinned
+  version consistency across all tables, lookup unit
+  tests green, existing typography suites unchanged.

@@ -375,3 +375,47 @@ synced at `ea7d4db` era; re-verify at bump time),
 (4) examples need no change (relative path deps), (5) web
 capability copy refresh (ECO-01). No release artifacts are
 produced by this increment.
+
+## Distribution readiness (II.9H preparation, no publication)
+
+Candidate: final stabilized HEAD (see git log; `release.toml`
+still records the distributed pin `ea7d4db…`, 63 commits
+behind at the time of writing). Exact coordinated sequence
+for a future authorized publication:
+
+1. **Framework**: choose the candidate code commit `C`
+   (tree-identical to publication HEAD except metadata).
+   Land a metadata-only commit on `main` setting
+   `release.toml` `framework_revision = C` — per the
+   contract's own rule, a commit cannot contain its own
+   hash, so the bump commit necessarily differs from `C`
+   and consumers pin `C`'s tree. Verify CI green (workspace
+   tests, clippy default+Vulkan, rustdoc, blocking rustfmt,
+   bench-checksum gate, strict GPU where available).
+2. **CLI** (separate repo/authorization): bump `SDK_REV`
+   to `C`, re-verify generated templates against the
+   framework tree at `C` (Android manifest theme/insets
+   contract, no-title-bar, data-extraction rules), update
+   the workflow's framework-contract checkout semantics if
+   the contract schema changed (it has not: schema 2), and
+   run the CLI matrix (fmt/clippy/test/install/new+check).
+   Workflow hardening recommended from the II.9H review:
+   pin action SHAs, add `permissions: contents: read`,
+   pin the toolchain explicitly (match 1.100.1).
+3. **Examples** (separate repo): no code changes required
+   (relative path dependencies); verify dashboard and
+   widget-gallery build and the pilot suite against `C`.
+4. **Web**: refresh capability copy against the candidate
+   (ECO-01): current features (Engine Labs, clipboard
+   providers, scroll reuse, compact View), honest platform
+   matrix from `platform-architecture.md`, supported
+   typography scope (no bidi/Indic/Arabic claims).
+
+Compatibility assessment: no public API breaks are known
+between `ea7d4db` and the candidate (additive diagnostics
+fields, internal representation changes only; the one
+rendering-output change is the documented AA unification
+for transformed fills/strokes in II.4B/II.5, reflected in
+one regenerated bench checksum). Version stays `0.0.2`
+until the owner chooses a release strategy; no tags are
+created by this plan.
