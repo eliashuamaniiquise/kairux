@@ -471,15 +471,36 @@ pub fn overlay_host_animated(
             if overlay.closing && controller.is_completed() {
                 continue;
             }
-            let t = spec.curve.transform(controller.progress());
+            let t = spec.curve.transform(controller.progress()).clamp(0.0, 1.0);
             overlay.content = match overlay.transition {
-                SwitchTransition::Fade | SwitchTransition::Scale => overlay
-                    .content
-                    .opacity((t.clamp(0.0, 1.0) * 255.0).round() as u8),
+                SwitchTransition::Fade => overlay.content.opacity((t * 255.0).round() as u8),
+                SwitchTransition::Scale => {
+                    // Real scale about the panel center (the
+                    // Transform default origin resolves
+                    // against the arranged rect, so resizing
+                    // keeps it centered), combined with the
+                    // entrance fade. Hit testing stays exact:
+                    // the compositor inverts the transform.
+                    let factor = 0.85 + 0.15 * t;
+                    let scaled = if (factor - 1.0).abs() < f32::EPSILON {
+                        overlay.content
+                    } else {
+                        super::Transform::new()
+                            .scale(factor)
+                            .child_view(overlay.content)
+                            .build()
+                    };
+                    scaled.opacity((t * 255.0).round() as u8)
+                }
                 SwitchTransition::Slide => Column::new()
                     .spacing(0)
                     .child(overlay.content)
                     .child(SizedBox::new().height(((1.0 - t) * 48.0).max(0.0) as usize))
+                    .build(),
+                SwitchTransition::SlideBack => Column::new()
+                    .spacing(0)
+                    .child(SizedBox::new().height(((1.0 - t) * 48.0).max(0.0) as usize))
+                    .child(overlay.content)
                     .build(),
                 SwitchTransition::None => overlay.content,
             };

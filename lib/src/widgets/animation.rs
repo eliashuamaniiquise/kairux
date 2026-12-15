@@ -20,7 +20,7 @@ use crate::material::MaterialTheme;
 use crate::{Color, Point, Size, Transform2D, Vector};
 
 use super::state::BuildContext;
-use super::{Container, Padding, Row, SizedBox, Widget, WidgetKey};
+use super::{Container, Padding, SizedBox, Widget, WidgetKey};
 use crate::View;
 use crate::core::{Content, Flow};
 
@@ -1048,14 +1048,21 @@ impl AnimatedTranslation {
     }
 }
 
-/// Transition style for [`AnimatedSwitcher`] and
-/// [`transition_pair`]. `Scale` applies a real subtree scale
-/// (0.85 → 1.0 toward the incoming view) via the M06.2 render
-/// transform; `Fade` remains opacity-only.
+/// Transition style for [`AnimatedSwitcher`],
+/// [`transition_pair`] and animated overlays: the single
+/// public transition vocabulary (API-07, M08.1). `Scale`
+/// applies a real subtree scale (0.85 → 1.0 toward the
+/// incoming view) via the M06.2 render transform around
+/// the subtree center; `Fade` remains opacity-only;
+/// `Slide` enters from the end edge and `SlideBack` from
+/// the start edge, both as render translations (no layout
+/// pass is affected). Navigator-derived kinds map here
+/// through `Navigator::transition_token`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchTransition {
     Fade,
     Slide,
+    SlideBack,
     Scale,
     None,
 }
@@ -1077,13 +1084,25 @@ fn transition_wrap(view: View, kind: SwitchTransition, alpha: f32, slide_in: boo
         SwitchTransition::Fade => {
             view.opacity((alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
         }
-        SwitchTransition::Slide => {
+        SwitchTransition::Slide | SwitchTransition::SlideBack => {
             if slide_in {
-                Row::new()
-                    .spacing(0)
-                    .child(SizedBox::new().width(((1.0 - alpha) * 64.0).max(0.0) as usize))
-                    .child(view)
-                    .build()
+                // Transform-only entrance: the incoming view
+                // starts 64px past its edge (end for Slide,
+                // start for SlideBack) and settles to rest.
+                let remaining = 1.0 - alpha.clamp(0.0, 1.0);
+                let offset = if matches!(kind, SwitchTransition::Slide) {
+                    remaining * 64.0
+                } else {
+                    -remaining * 64.0
+                };
+                if offset.abs() < f32::EPSILON {
+                    view
+                } else {
+                    super::Transform::new()
+                        .translation(offset, 0.0)
+                        .child_view(view)
+                        .build()
+                }
             } else {
                 view.opacity((alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
             }

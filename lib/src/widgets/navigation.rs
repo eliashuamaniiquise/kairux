@@ -26,8 +26,22 @@
 //! Consecutive operations simply overwrite the record and
 //! retarget the switcher from the current incoming view;
 //! Back goes through the same `pop` path.
+//!
+//! M08.1 composition: [`Navigator::transition_token`]
+//! derives the single `SwitchTransition` vocabulary and
+//! a monotonic switch token from the last operation
+//! (Push → `Slide`, Pop → `SlideBack`, Replace →
+//! `Fade`), and [`Navigator::switcher`] wires both into
+//! an `AnimatedSwitcher`. [`bind_navigator_back`]
+//! registers the navigator's pop in the Runtime Back
+//! chain (after IME and topmost-overlay bindings by
+//! registration order, before `Application::on_back`).
 
 use std::sync::Mutex;
+
+use super::animation::{AnimatedSwitcher, AnimationSpec, SwitchTransition};
+use super::state::BuildContext;
+use super::{Widget, WidgetKey};
 
 /// A typed stack of screens with an optional result slot.
 ///
@@ -55,6 +69,11 @@ pub struct Navigator<S, R = ()> {
     stack: Vec<S>,
     result: Mutex<Option<R>>,
     transition: Mutex<Option<NavTransition<S>>>,
+    /// Monotonic operations counter backing
+    /// `transition_token` (M08.1): every recorded
+    /// operation bumps it, so switchers see a fresh
+    /// key exactly once per operation.
+    transition_seq: Mutex<u64>,
 }
 
 impl<S, R> Clone for Navigator<S, R>
@@ -67,6 +86,7 @@ where
             stack: self.stack.clone(),
             result: Mutex::new(self.lock_result().clone()),
             transition: Mutex::new(self.lock_transition().clone()),
+            transition_seq: Mutex::new(*self.lock_seq()),
         }
     }
 }
@@ -78,11 +98,53 @@ impl<S: Clone + PartialEq, R: Send> Navigator<S, R> {
             stack: vec![root],
             result: Mutex::new(None),
             transition: Mutex::new(None),
+            transition_seq: Mutex::new(0),
         }
     }
 
     fn record(&self, kind: NavKind, from: S, to: S) {
         *self.lock_transition() = Some(NavTransition { kind, from, to });
+        let mut seq = self.lock_seq();
+        *seq = seq.wrapping_add(1);
+    }
+
+    /// `(switch_key, transition)` for [`AnimatedSwitcher`]
+    /// derived from the last recorded operation (M08.1):
+    /// Push → `Slide`, Pop → `SlideBack`, Replace →
+    /// `Fade`. The token is stable across builds until
+    /// the next operation (peek semantics: it does not
+    /// consume the record), and `0` with `None` before
+    /// the first operation.
+    pub fn transition_token(&self) -> (u64, SwitchTransition) {
+        let kind = match self.lock_transition().as_ref() {
+            None => SwitchTransition::None,
+            Some(recorded) => match recorded.kind {
+                NavKind::Push => SwitchTransition::Slide,
+                NavKind::Pop => SwitchTransition::SlideBack,
+                NavKind::Replace => SwitchTransition::Fade,
+            },
+        };
+        (*self.lock_seq(), kind)
+    }
+
+    /// A configured [`AnimatedSwitcher`] for the current
+    /// screen: token and transition derived by
+    /// [`Navigator::transition_token`]; the caller builds
+    /// it with `.build(ctx)`. The incoming screen is
+    /// live/hit-tested; the outgoing one is a snapshot
+    /// until the transition completes.
+    pub fn switcher(
+        &self,
+        key: WidgetKey,
+        spec: AnimationSpec,
+        child: impl Widget,
+    ) -> AnimatedSwitcher {
+        let (token, kind) = self.transition_token();
+        AnimatedSwitcher::new(key)
+            .spec(spec)
+            .transition(kind)
+            .switch_key(token)
+            .child(child)
     }
 
     /// Takes the last recorded transition, if any (read
@@ -216,6 +278,12 @@ impl<S, R: Send> Navigator<S, R> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn lock_seq(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.transition_seq
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn lock_result(&self) -> std::sync::MutexGuard<'_, Option<R>> {
         self.result
             .lock()
@@ -234,4 +302,25 @@ impl<S: Clone, R: Clone + Send> Navigator<S, R> {
     pub fn peek_result(&self) -> Option<R> {
         self.lock_result().clone()
     }
+}
+
+/// Registers this navigator's `pop` in the Runtime Back
+/// chain for the state claimed under `key` (M08.1):
+/// the handler runs in reverse registration order among
+/// `bind_back` bindings, so register overlays after it
+/// to let them take precedence (the canonical order is
+/// IME → topmost overlay → deepest navigator →
+/// `Application::on_back`). Consumed at most once per
+/// Back press: returns `true` exactly when a screen was
+/// popped.
+pub fn bind_navigator_back<S, R, State>(
+    ctx: &mut BuildContext,
+    key: WidgetKey,
+    mut extract: impl FnMut(&mut State) -> &mut Navigator<S, R> + Send + 'static,
+) where
+    S: Clone + PartialEq,
+    R: Send,
+    State: 'static,
+{
+    ctx.bind_back(key, move |state: &mut State| extract(state).pop().is_some());
 }

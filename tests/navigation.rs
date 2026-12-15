@@ -572,3 +572,175 @@ fn breakpoints_gate_the_host_size_class() {
         SizeClass::Expanded
     );
 }
+
+#[test]
+fn navigator_transition_token_maps_direction_and_sequence() {
+    use kairux::widgets::SwitchTransition;
+
+    let mut nav: Navigator<Screen> = Navigator::new(Screen::Home);
+    assert_eq!(nav.transition_token(), (0, SwitchTransition::None));
+
+    nav.push(Screen::Detail("a".to_string()));
+    let first = nav.transition_token();
+    assert_eq!(first.1, SwitchTransition::Slide, "Push derives Slide");
+    assert!(first.0 >= 1, "token advanced on push");
+    // Peek semantics: stable until the next operation.
+    assert_eq!(nav.transition_token(), first);
+
+    nav.push(Screen::Settings);
+    let second = nav.transition_token();
+    assert!(second.0 > first.0, "each operation bumps the token");
+
+    nav.pop();
+    let popped = nav.transition_token();
+    assert_eq!(popped.1, SwitchTransition::SlideBack, "Pop derives SlideBack");
+    assert!(popped.0 > second.0);
+
+    nav.replace(Screen::Home);
+    let replaced = nav.transition_token();
+    assert_eq!(replaced.1, SwitchTransition::Fade, "Replace derives Fade");
+
+    // pop_to records a Pop (back direction).
+    nav.push(Screen::Detail("b".to_string()));
+    assert!(nav.pop_to(&Screen::Home));
+    assert_eq!(nav.transition_token().1, SwitchTransition::SlideBack);
+
+    // Clones carry the sequence (state snapshots stay coherent).
+    let cloned = nav.clone();
+    assert_eq!(cloned.transition_token(), nav.transition_token());
+}
+
+// --- Back precedence with the navigator helper (M08.1) ---------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum BackScreen {
+    Home,
+    Detail,
+}
+
+struct BackState {
+    nav: Navigator<BackScreen>,
+    overlay_open: bool,
+}
+
+struct BackApp {
+    on_back_called: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Application for BackApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let viewport = ctx.viewport();
+        let key = key("back-nav");
+        let (screen, overlay_open) = {
+            let state = ctx.state::<BackState>(&key, || BackState {
+                nav: Navigator::new(BackScreen::Home),
+                overlay_open: false,
+            });
+            (*state.nav.current(), state.overlay_open)
+        };
+        ctx.bind_button(ButtonId(10), key.clone(), |s: &mut BackState| {
+            s.nav.push(BackScreen::Detail);
+            true
+        });
+        ctx.bind_button(ButtonId(11), key.clone(), |s: &mut BackState| {
+            s.overlay_open = true;
+            true
+        });
+        // Canonical order: navigator registered first,
+        // overlay closer second (wins reverse dispatch).
+        kairux::widgets::bind_navigator_back(ctx, key.clone(), |s: &mut BackState| &mut s.nav);
+        ctx.bind_back(key.clone(), |s: &mut BackState| {
+            if s.overlay_open {
+                s.overlay_open = false;
+                true
+            } else {
+                false
+            }
+        });
+        ctx.bind_button(BARRIER_ID, key.clone(), |s: &mut BackState| {
+            if s.overlay_open {
+                s.overlay_open = false;
+                true
+            } else {
+                false
+            }
+        });
+
+        let label = match screen {
+            BackScreen::Home => "Home",
+            BackScreen::Detail => "Detail",
+        };
+        let base = Column::new()
+            .spacing(8)
+            .child(Text::new(label).color(theme.colors.on_surface))
+            .child(Button::new("Push").id(ButtonId(10)))
+            .child(Button::new("Open").id(ButtonId(11)))
+            .build();
+        let views = if overlay_open {
+            vec![OverlayView::new(
+                OverlayKind::Dialog,
+                Text::new("OverlayPanel").color(theme.colors.on_surface).build(),
+            )]
+        } else {
+            Vec::new()
+        };
+        overlay_host(base, &viewport, views, BARRIER_ID)
+    }
+
+    fn on_back(&mut self) -> bool {
+        self.on_back_called
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+}
+
+fn has_semantics_label<A: Application>(runtime: &Runtime<A>, label: &str) -> bool {
+    runtime
+        .semantics_tree()
+        .iter()
+        .any(|node| node.label.as_deref() == Some(label))
+}
+
+#[test]
+fn back_precedence_overlay_then_navigator_then_on_back() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let called = Arc::new(AtomicBool::new(false));
+    let mut runtime = Runtime::new(
+        config(320, 300),
+        BackApp {
+            on_back_called: called.clone(),
+        },
+    )
+    .unwrap();
+
+    click(&mut runtime, ButtonId(10)); // Push Detail
+    assert!(has_semantics_label(&runtime, "Detail"));
+    click(&mut runtime, ButtonId(11)); // Open overlay
+    assert!(has_semantics_label(&runtime, "OverlayPanel"));
+
+    // Back 1: overlay closes; navigator and on_back untouched.
+    runtime.dispatch(Event::BackRequested).unwrap();
+    runtime.render().unwrap();
+    assert!(!has_semantics_label(&runtime, "OverlayPanel"), "overlay consumed Back");
+    assert!(has_semantics_label(&runtime, "Detail"), "navigator not popped yet");
+    assert!(!called.load(Ordering::SeqCst));
+
+    // Back 2: navigator pops to Home.
+    runtime.dispatch(Event::BackRequested).unwrap();
+    runtime.render().unwrap();
+    assert!(has_semantics_label(&runtime, "Home"), "navigator consumed Back");
+    assert!(!called.load(Ordering::SeqCst));
+
+    // Back 3: only Application::on_back remains.
+    runtime.dispatch(Event::BackRequested).unwrap();
+    runtime.render().unwrap();
+    assert!(called.load(Ordering::SeqCst), "on_back reached last");
+}

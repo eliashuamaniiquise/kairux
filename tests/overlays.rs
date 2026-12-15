@@ -373,3 +373,147 @@ fn circular_progress_and_skeleton_paint() {
         "skeleton block painted"
     );
 }
+
+// --- Animated overlay Scale (M08.1) -----------------------------------------
+
+const SCALE_OPEN_ID: ButtonId = ButtonId(30);
+const SCALE_BARRIER_ID: ButtonId = ButtonId(31);
+const SCALE_RED: Color = Color(220, 40, 40);
+
+#[derive(Default)]
+struct ScaleState {
+    open: bool,
+}
+
+struct ScaleApp;
+
+impl Application for ScaleApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        use kairux::widgets::{
+            AnimationSpec, Curve, OverlayKind, OverlayView, SizedBox, SwitchTransition,
+            overlay_host_animated,
+        };
+        ctx.set_theme(theme.clone());
+        let viewport = ctx.viewport();
+        let key = WidgetKey::new("overlay-scale", "demo");
+        let open = ctx.state::<ScaleState>(&key, ScaleState::default).open;
+        ctx.bind_button(SCALE_OPEN_ID, key.clone(), |s: &mut ScaleState| {
+            s.open = true;
+            true
+        });
+        ctx.bind_button(SCALE_BARRIER_ID, key.clone(), |s: &mut ScaleState| {
+            if s.open {
+                s.open = false;
+                true
+            } else {
+                false
+            }
+        });
+        let base = Column::new()
+            .spacing(8)
+            .child(Button::new("Open scale").id(SCALE_OPEN_ID))
+            .build();
+        let views = if open {
+            vec![OverlayView::new(
+                OverlayKind::Dialog,
+                SizedBox::new()
+                    .size(200, 100)
+                    .background(SCALE_RED)
+                    .build(),
+            )
+            .animated(
+                WidgetKey::new("overlay-scale", "anim"),
+                AnimationSpec::new(std::time::Duration::from_millis(1000), Curve::Linear),
+                SwitchTransition::Scale,
+            )]
+        } else {
+            Vec::new()
+        };
+        overlay_host_animated(base, ctx, &viewport, views, SCALE_BARRIER_ID)
+    }
+}
+
+fn scale_pixel(runtime: &Runtime<ScaleApp>, x: usize, y: usize) -> Color {
+    let (width, _) = runtime.dimensions();
+    runtime.frame().pixels()[y * width + x]
+}
+
+#[test]
+fn overlay_scale_transition_scales_about_center_with_fade() {
+    use std::time::{Duration, Instant};
+
+    let config: AppConfig =
+        "width = 480\nheight = 800\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse()
+            .unwrap();
+    let mut runtime = Runtime::new(config, ScaleApp).unwrap();
+    runtime.render().unwrap();
+
+    // Open the panel (200x100 centered: x 140..340, y 350..450).
+    let open = runtime
+        .semantics_tree()
+        .iter()
+        .find(|node| node.label.as_deref() == Some("Open scale"))
+        .expect("open button")
+        .clone();
+    let (x, y, w, h) = open.bounds;
+    assert!(runtime.pointer_down((x + w / 2.0) as usize, (y + h / 2.0) as usize));
+    runtime.pointer_up((x + w / 2.0) as usize, (y + h / 2.0) as usize);
+    runtime.render().unwrap();
+
+    // Mid-transition (~40%): scaled about the panel center
+    // (factor ~0.91), so layout x=145 is painted away while
+    // the center still shows the fading red.
+    runtime.tick(Instant::now() + Duration::from_millis(400)).unwrap();
+    runtime.render().unwrap();
+    let corner = scale_pixel(&runtime, 470, 790);
+    let edge = scale_pixel(&runtime, 145, 400);
+    let center = scale_pixel(&runtime, 240, 400);
+    assert_eq!(edge, corner, "scaled-away edge shows only the barrier");
+    assert!(center.0 > corner.0 + 20, "center fades in over the barrier: {center:?} vs {corner:?}");
+
+    // Completed: full panel at layout bounds, pure red.
+    runtime.tick(Instant::now() + Duration::from_millis(2_000)).unwrap();
+    runtime.render().unwrap();
+    assert_eq!(scale_pixel(&runtime, 145, 400), SCALE_RED, "completed panel reaches layout edge");
+    assert_eq!(scale_pixel(&runtime, 240, 400), SCALE_RED);
+
+    // Reduced motion: the transition lands immediately.
+    assert!(runtime.frame_wait(Instant::now()).is_none(), "claims released at rest");
+}
+
+#[test]
+fn overlay_scale_respects_reduced_motion() {
+    use std::time::{Duration, Instant};
+
+    let config: AppConfig =
+        "width = 480\nheight = 800\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse()
+            .unwrap();
+    let mut runtime = Runtime::new(config, ScaleApp).unwrap();
+    runtime.set_reduced_motion(true);
+    runtime.render().unwrap();
+    let open = runtime
+        .semantics_tree()
+        .iter()
+        .find(|node| node.label.as_deref() == Some("Open scale"))
+        .expect("open button")
+        .clone();
+    let (x, y, w, h) = open.bounds;
+    assert!(runtime.pointer_down((x + w / 2.0) as usize, (y + h / 2.0) as usize));
+    runtime.pointer_up((x + w / 2.0) as usize, (y + h / 2.0) as usize);
+    runtime.tick(Instant::now() + Duration::from_millis(16)).unwrap();
+    runtime.render().unwrap();
+    assert_eq!(
+        scale_pixel(&runtime, 145, 400),
+        SCALE_RED,
+        "reduced motion lands the panel at full scale/opacity"
+    );
+    assert!(runtime.frame_wait(Instant::now()).is_none());
+}

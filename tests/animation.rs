@@ -878,3 +878,121 @@ fn gallery_animation_screen_animates_and_rests() {
         "curve bars painted at full width"
     );
 }
+
+// --- Navigator switcher: interruption + resize (M08.1) --------------------
+
+#[derive(Clone, Debug, PartialEq)]
+enum SwitchScreen {
+    Root,
+    Detail,
+    Settings,
+}
+
+struct SwitchState {
+    nav: kairux::widgets::Navigator<SwitchScreen>,
+}
+
+struct SwitchApp;
+
+const SWITCH_PUSH: ButtonId = ButtonId(10);
+const SWITCH_PUSH2: ButtonId = ButtonId(11);
+
+impl Application for SwitchApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        use kairux::widgets::Navigator;
+        let key = WidgetKey::new("switch-test", "state");
+        let current = {
+            let state = ctx.state::<SwitchState>(&key, || SwitchState {
+                nav: Navigator::new(SwitchScreen::Root),
+            });
+            state.nav.current().clone()
+        };
+        ctx.bind_button(SWITCH_PUSH, key.clone(), |s: &mut SwitchState| {
+            s.nav.push(SwitchScreen::Detail);
+            true
+        });
+        ctx.bind_button(SWITCH_PUSH2, key.clone(), |s: &mut SwitchState| {
+            s.nav.push(SwitchScreen::Settings);
+            true
+        });
+        let label = match current {
+            SwitchScreen::Root => "RootScreen",
+            SwitchScreen::Detail => "DetailScreen",
+            SwitchScreen::Settings => "SettingsScreen",
+        };
+        let panel = Column::new()
+            .spacing(4)
+            .child(Text::new(label).color(theme.colors.on_surface))
+            .build();
+        let switcher = {
+            let state = ctx
+                .peek_state::<SwitchState>(&key)
+                .expect("switch state claimed above");
+            state.nav.switcher(
+                WidgetKey::new("switch-test", "switcher"),
+                AnimationSpec::new(Duration::from_millis(1000), Curve::Linear),
+                panel,
+            )
+        }
+        .build(ctx);
+        Column::new()
+            .spacing(8)
+            .child(Button::new("Push detail").id(SWITCH_PUSH))
+            .child(Button::new("Push settings").id(SWITCH_PUSH2))
+            .child(switcher)
+            .build()
+    }
+}
+
+fn switch_has<A: Application>(runtime: &Runtime<A>, label: &str) -> bool {
+    runtime
+        .semantics_tree()
+        .iter()
+        .any(|node| node.label.as_deref() == Some(label))
+}
+
+#[test]
+fn navigator_switcher_interruption_and_resize_settle() {
+    use kairux::runtime::Event;
+
+    let mut runtime = Runtime::new(config(480, 800), SwitchApp).unwrap();
+    runtime.render().unwrap();
+    assert!(switch_has(&runtime, "RootScreen"));
+
+    click(&mut runtime, SWITCH_PUSH);
+    // Mid-transition, then resize to a fractional-density
+    // narrow viewport: the transition must survive it.
+    runtime
+        .tick(Instant::now() + Duration::from_millis(300))
+        .unwrap();
+    runtime
+        .dispatch(Event::Resize {
+            width: 393,
+            height: 840,
+            density: 2.75,
+        })
+        .unwrap();
+    runtime.render().unwrap();
+
+    // Interrupt: push again before settling. The outgoing
+    // snapshot retargets to the newest screen only.
+    click(&mut runtime, SWITCH_PUSH2);
+    runtime
+        .tick(Instant::now() + Duration::from_millis(2_000))
+        .unwrap();
+    runtime.render().unwrap();
+
+    assert!(switch_has(&runtime, "SettingsScreen"), "newest screen settled");
+    assert!(!switch_has(&runtime, "DetailScreen"), "interrupted outgoing released");
+    assert!(!switch_has(&runtime, "RootScreen"), "original outgoing released");
+    assert!(
+        runtime.frame_wait(Instant::now()).is_none(),
+        "scheduling terminates when the transition completes"
+    );
+}

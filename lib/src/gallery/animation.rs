@@ -14,11 +14,11 @@ use super::{responsive_row, section, wrapped_text};
 use crate::core::{Paint, PaintSink, Point, Rect, Vector};
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize, AnimatedSwitcher,
+    AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
     AnimatedTranslation, AnimationController, AnimationSpec, BuildContext, Button, Column,
     Container, Curve, Custom, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack,
-    OverlayView, Row, SwitchTransition, Text, Tween, Widget, WidgetKey, overlay_host_animated,
-    reveal, sized_box,
+    OverlayView, Row, SwitchTransition, Text, Tween, Widget, WidgetKey, bind_navigator_back,
+    overlay_host_animated, reveal, sized_box,
 };
 use crate::{ButtonId, Color, CustomPaint, View};
 
@@ -72,14 +72,6 @@ impl AnimDemoState {
 
 fn demo_key() -> WidgetKey {
     WidgetKey::new(DEMO_KEY, "demo")
-}
-
-fn screen_id(screen: &DemoScreen) -> u64 {
-    match screen {
-        DemoScreen::Root => 0,
-        DemoScreen::Detail => 1,
-        DemoScreen::Settings => 2,
-    }
 }
 
 fn screen_label(screen: &DemoScreen) -> &'static str {
@@ -189,6 +181,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         transition_cycle,
         nav_current,
         nav_history,
+        nav_transition,
         overlay_snapshot,
     ) = {
         let state = ctx.state::<AnimDemoState>(&key, AnimDemoState::new);
@@ -222,6 +215,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             state.overlays.retain(|entry| !done.contains(&entry.id));
         }
         let current = state.nav.current().clone();
+        let (_, nav_transition) = state.nav.transition_token();
         let history = state
             .nav
             .history()
@@ -243,6 +237,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             state.transition_cycle,
             current,
             history,
+            nav_transition,
             snapshot,
         )
     };
@@ -359,13 +354,14 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             _ => false,
         },
     );
+    bind_navigator_back(ctx, key.clone(), |state: &mut AnimDemoState| &mut state.nav);
     ctx.bind_back(key.clone(), |state: &mut AnimDemoState| {
         match state.overlays.top() {
             Some(top) if !top.closing => {
                 let id = top.id;
                 state.overlays.begin_close(id)
             }
-            _ => state.nav.pop().is_some(),
+            _ => false,
         }
     });
 
@@ -396,7 +392,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     let angle = transform_ctl.value(&Tween::new(0.0f32, std::f32::consts::PI * 0.5));
     let scale = transform_ctl.value(&Tween::new(0.6f32, 1.25f32));
 
-    // Animated overlay views.
+    // Animated overlay views. The cycle button selects
+    // their transition kind; navigation transitions are
+    // derived from the Navigator operation instead.
+    let overlay_kind = match transition_cycle % 4 {
+        0 => SwitchTransition::Fade,
+        1 => SwitchTransition::Slide,
+        2 => SwitchTransition::Scale,
+        _ => SwitchTransition::None,
+    };
     let mut overlay_views = Vec::new();
     for (id, data, closing) in overlay_snapshot {
         let anim_key = WidgetKey::new(DEMO_KEY, format!("overlay-{id:?}"));
@@ -442,18 +446,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         };
         overlay_views.push(
             OverlayView::new(kind, content)
-                .animated(anim_key, overlay_spec, SwitchTransition::Fade)
+                .animated(anim_key, overlay_spec, overlay_kind)
                 .closing(closing),
         );
     }
 
-    // Navigation transition panel.
-    let transition_kind = match transition_cycle % 4 {
-        0 => SwitchTransition::Fade,
-        1 => SwitchTransition::Slide,
-        2 => SwitchTransition::Scale,
-        _ => SwitchTransition::None,
-    };
+    // Navigation transition panel (helper-derived).
     let nav_panel = match nav_current {
         DemoScreen::Root => Container::new()
             .child(wrapped_text(theme, "Pantalla Root"))
@@ -474,15 +472,17 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             .padding(16)
             .build(),
     };
-    let switcher = AnimatedSwitcher::new(WidgetKey::new(DEMO_KEY, "switcher"))
-        .spec(AnimationSpec::new(
-            Duration::from_millis(450),
-            Curve::EaseInOut,
-        ))
-        .transition(transition_kind)
-        .switch_key(screen_id(&nav_current))
-        .child(nav_panel)
-        .build(ctx);
+    let switcher = {
+        let state = ctx
+            .peek_state::<AnimDemoState>(&key)
+            .expect("demo state claimed above");
+        state.nav.switcher(
+            WidgetKey::new(DEMO_KEY, "switcher"),
+            AnimationSpec::new(Duration::from_millis(450), Curve::EaseInOut),
+            nav_panel,
+        )
+    }
+    .build(ctx);
 
     // Legacy Transition demo (pre-07F).
     let value = app.transition.value();
@@ -663,11 +663,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             theme,
             "Transición de navegación",
             format!(
-                "Actual: {} · Historial: {nav_history} · Tipo: {} (la pantalla entrante recibe eventos; la saliente es una foto hasta terminar)",
+                "Actual: {} · Historial: {nav_history} · Tipo derivado: {} (la pantalla entrante recibe eventos; la saliente es una foto hasta terminar)",
                 screen_label(&nav_current),
-                match transition_kind {
+                match nav_transition {
                     SwitchTransition::Fade => "Fade",
                     SwitchTransition::Slide => "Slide",
+                    SwitchTransition::SlideBack => "SlideBack",
                     SwitchTransition::Scale => "Scale",
                     SwitchTransition::None => "None",
                 }

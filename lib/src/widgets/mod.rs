@@ -220,7 +220,7 @@ pub use divider::Divider;
 pub use expandable::ExpandableTile;
 pub use gallery::{GALLERY_COUNTER_IDS, GALLERY_TILE_ID, component_gallery};
 pub use list_tile::ListTile;
-pub use navigation::{NavKind, NavTransition, Navigator};
+pub use navigation::{NavKind, NavTransition, Navigator, bind_navigator_back};
 pub use overlay::{
     OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, overlay_host,
     overlay_host_animated,
