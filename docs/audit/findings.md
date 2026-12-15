@@ -529,6 +529,11 @@ and overflow reads 0: Row/Column sums exceeding the viewport at root or in a
 stretch parent escape detection; single-child leaves double-report the Box.
 Fix: also compare extent to `local_constraints` maxes/viewport in debug.
 Acceptance: 500px Row content at 393px root reports.
+M09.2 note: the inspector snapshot now exposes measured
+vs allocated geometry, actual local constraints and
+per-node overflow amounts, so this false-negative class
+is visible on demand; the engine's detection attribution
+itself is unchanged.
 
 **LAY-05 — Left/Top attribution mostly dead (P3, confirmed, M09).**
 Location: `compositor.rs:739-771` (first child of aligned Box only; excess

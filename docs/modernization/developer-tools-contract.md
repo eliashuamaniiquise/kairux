@@ -43,6 +43,19 @@ renderer, state manager, or visual tree.
 
 ## 2. Widget & Layout Inspector contract
 
+Status (M09.2, implemented): on-demand capture during
+the debug composition walk (pre-order, including
+clip-culled laid-out nodes), bounded by a configurable
+node limit with explicit truncation, converted at the
+Runtime boundary with focus/hit/retained joins under
+snapshot-local identities. Capture is compiled out in
+release builds (explicit enable is stored but inert
+there, exactly like the layout overlays). Gallery: live
+tree with selection-by-path, parent navigation, focused
+markers, per-family overlay toggles, and structured
+overflow reports (labels redacted).
+
+
 One read-only snapshot, captured on demand from data
 the frame already produced — never a second retained
 visual tree:
@@ -237,3 +250,45 @@ Deferred beyond M09: bench budgets (M12), host-loop
 test coverage and platform acceptance (M10), API-30
 adapter retirement (examples authorization), advanced
 IME/predictive back (platform contracts).
+
+
+## 10. Integrated performance research reconciliation
+
+Evidence categories are preserved verbatim in reports:
+VERIFIED SOURCE (read in-tree), VERIFIED DOCUMENTATION,
+REPORTED MEASUREMENT (historical, conditions recorded),
+SIMULATED, and PROPOSED TARGET (never presented as
+achieved). No competitive superiority is claimed without
+equivalent reproducible workloads.
+
+Historical integrated baseline (REPORTED MEASUREMENT,
+M07.5 dashboard, 10,000 projects, Linux, CPU backend,
+release, headless, 480x800, 60 scroll samples; final
+M07.5 acceptance): construction+first render 28.3 ms,
+warm render 2.2 ms, scroll P50 10 ms / P95 12 ms,
+localized update 9 ms, search/filter 7.3 ms, sorting
+19.2 ms at 1280x800, idle render 1.6 ms, RSS ~31 MB.
+These predate M08.2/M08.4/M08.5 and are not current
+claims. Aspirational values (warm 1.8 ms, scroll P95
+6.5 ms, localized 3 ms, search 5 ms, sorting 12 ms,
+construction 20 ms) remain PROPOSED TARGETS, not gates.
+
+Workstream mapping (no parallel roadmap):
+R01 frame-cost attribution → M09.3 (phase counters exist;
+proposed layout sub-counters evaluated there, not
+committed as public fields here);
+R02 regional invalidation → delivered M08.2;
+R03 virtualized scroll cost → inspector visible-node
+counts (M09.2) plus M09.3 counters;
+R04 allocation/ownership → M09.4;
+R05 paint-only motion → delivered M08.2/M08.4.
+Competitive references (Flutter, GPUI, Slint, Makepad,
+Iced, egui) are research-only; no external engine,
+layout, typography, allocator or reactive framework is
+adopted. Every future optimization follows: reproducible
+baseline → identified bottleneck → explicit hypothesis →
+minimal justified implementation → equivalent
+post-change measurement → focused correctness regression.
+A reproducible integrated dashboard benchmark vs the
+M07.5 baseline is prepared in M09.5 and requires owner
+authorization to touch the examples repository.

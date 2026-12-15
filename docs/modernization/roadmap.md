@@ -1645,6 +1645,19 @@ redaction, Gallery registry wording correction, and
 `rust-version = "1.88"` in both manifests. No new tools
 surfaces; inspector work remains M09.2.
 
+M09.2 (completed, Linux-validated): read-only Widget &
+Layout Inspector — on-demand bounded snapshot captured
+during the debug composition walk (hierarchy, measured
+vs allocated, actual LayoutBuilder constraints,
+transforms, effective clip, overflow amounts, hit rects
+joined at the Runtime boundary, focus/overlay depth,
+retained ownership by local index), text/identity
+redaction at capture, Gallery live tree with
+selection-by-path and per-family overlay toggles plus
+structured overflow reports. Release builds compile
+capture out (explicit enable inert there); disabled
+frames are pixel-identical.
+
 Goal: trustworthy diagnostics and test infrastructure.
 Findings: LAY-04/05/07/13 (inspector vs constraints, zero-height scroll
 report, reveal probe), RT-16 (live-patch pruning), API-32 (`live_layout`
