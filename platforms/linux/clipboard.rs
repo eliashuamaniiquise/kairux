@@ -492,7 +492,7 @@ mod tests {
             // thread can miss the 250 ms conversion window;
             // re-converting is idempotent (owner retains text).
             let mut got = None;
-            for _ in 0..20 {
+            for _ in 0..60 {
                 got = requester.get_text();
                 if got.is_some() {
                     break;

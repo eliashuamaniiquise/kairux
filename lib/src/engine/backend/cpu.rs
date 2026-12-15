@@ -776,6 +776,38 @@ impl RenderBackend for CpuBackend {
         (self.partial_executed, self.partial_skipped)
     }
 
+    /// Vertical framebuffer translation by memmove
+    /// (KPA-II.4B): row ranges overlap safely via
+    /// `copy_within`. Horizontal deltas and whole-frame
+    /// displacements are refused (conservative fallback);
+    /// pixels in the exposed strip are stale until the
+    /// caller's partial replay redraws them.
+    fn scroll_blit(&mut self, dx: i64, dy: i64) -> bool {
+        if dx != 0 || dy == 0 {
+            return false;
+        }
+        let (w, h) = self.surface.pixel_dimensions();
+        let Some(dy_abs) = dy.checked_abs() else {
+            return false;
+        };
+        if dy_abs >= h as i64 {
+            return false;
+        }
+        let d = dy_abs as usize;
+        let pixels = self.surface.pixels_mut();
+        if pixels.len() != w.saturating_mul(h) {
+            return false;
+        }
+        if dy < 0 {
+            // Content moves up: row r takes row r + d.
+            pixels.copy_within(d * w..w * h, 0);
+        } else {
+            // Content moves down: row r takes row r - d.
+            pixels.copy_within(0..(h - d) * w, d * w);
+        }
+        true
+    }
+
     fn execute(
         &mut self,
         commands: &[DrawCommand],

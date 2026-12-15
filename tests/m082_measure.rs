@@ -1243,10 +1243,9 @@ fn measure_typography_baseline() {
     );
 }
 
-// --- Scroll-blit prototype (KPA-II.4, research only) -------------------------
-// Fixture-level simulation: integer scroll by copying the
-// previous frame's pixels plus a newly exposed strip render.
-// Not production code; measures equivalence + blit/strip cost.
+// --- Scroll reuse production path (KPA-II.4B) --------------------------------
+// Measures the integrated Frame scroll-blit on the card workload:
+// exactness vs fresh full renders plus blit-frame timings.
 
 #[test]
 #[ignore = "measurement harness: run --release --ignored --nocapture"]
@@ -1309,83 +1308,53 @@ fn measure_scroll_blit_prototype() {
             .child(col.build())
             .build()
     };
-    let render = |offset: f32, w: usize, h: usize| -> Frame {
-        let mut frame = Frame::new(w, h, bg).unwrap();
+    let reference = |offset: f32| -> Vec<Color> {
+        let mut frame = Frame::new(W, H, bg).unwrap();
         frame.render(&shifted(offset)).unwrap();
-        frame
+        frame.pixels().to_vec()
     };
 
-    let ref1 = render(0.0, W, H);
-    let ref2 = render(37.0, W, H);
-    let mut composite: Vec<Color> = ref1.pixels().to_vec();
-    composite.copy_within(37 * W..H * W, 0);
-    let strip = render(800.0, W, 37);
-    composite[(H - 37) * W..].copy_from_slice(strip.pixels());
-    let (mut diff, mut max_delta) = (0usize, 0u8);
-    for (a, b) in composite.iter().zip(ref2.pixels().iter()) {
-        if a != b {
-            diff += 1;
-            for d in [a.0.abs_diff(b.0), a.1.abs_diff(b.1), a.2.abs_diff(b.2)] {
-                max_delta = max_delta.max(d);
-            }
+    // Production sequence: blit frames after the first.
+    let mut frame = Frame::new(W, H, bg).unwrap();
+    let (mut totals, mut rasters, mut blit_frames) = (Vec::new(), Vec::new(), 0usize);
+    for step in 0..30usize {
+        let offset = (step as f32) * 37.0;
+        frame.render(&shifted(offset)).unwrap();
+        let stats = frame.frame_stats();
+        if stats.scroll_blit {
+            blit_frames += 1;
+            totals.push(stats.total_duration);
+            rasters.push(stats.raster_duration);
         }
+        let reference = reference(offset);
+        let diff = frame
+            .pixels()
+            .iter()
+            .zip(reference.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(diff, 0, "step {step} offset {offset} must be exact");
     }
+    let (t_med, t_p95) = median_p95(totals.clone());
+    let (r_med, r_p95) = median_p95(rasters);
     eprintln!(
-        "MEASURE blit int-up-37: differing_pixels={diff} max_delta={max_delta}"
+        "MEASURE scroll-blit production: frames={} blit_frames={blit_frames} total_med={t_med:?} total_p95={t_p95:?} raster_med={r_med:?} raster_p95={r_p95:?}",
+        totals.len()
     );
 
-    // Fractional shift must not match a 37px blit.
-    let ref_frac = render(37.5, W, H);
-    let mut composite_frac: Vec<Color> = ref1.pixels().to_vec();
-    composite_frac.copy_within(37 * W..H * W, 0);
-    let (mut diff_f, mut max_f) = (0usize, 0u8);
-    for (i, (a, b)) in composite_frac.iter().zip(ref_frac.pixels().iter()).enumerate() {
-        if i >= (H - 37) * W {
-            break;
-        }
-        if a != b {
-            diff_f += 1;
-            for d in [a.0.abs_diff(b.0), a.1.abs_diff(b.1), a.2.abs_diff(b.2)] {
-                max_f = max_f.max(d);
-            }
-        }
-    }
-    eprintln!(
-        "MEASURE blit frac-37.5-by-37: differing_pixels={diff_f} max_delta={max_f} (ineligible)"
-    );
-
-    // Timings: full re-render vs blit memmove + strip render.
-    let mut full_frame = Frame::new(W, H, bg).unwrap();
+    // Full-render baseline on the same sequence (fresh frames).
     let (mut full_totals, mut full_rasters) = (Vec::new(), Vec::new());
-    for i in 0..30 {
-        let view = shifted((i as f32) * 37.0);
+    for step in 0..30usize {
+        let offset = (step as f32) * 37.0;
+        let mut fresh = Frame::new(W, H, bg).unwrap();
         let started = Instant::now();
-        full_frame.render(&view).unwrap();
+        fresh.render(&shifted(offset)).unwrap();
         full_totals.push(started.elapsed());
-        full_rasters.push(full_frame.frame_stats().raster_duration);
+        full_rasters.push(fresh.frame_stats().raster_duration);
     }
-    let src: Vec<Color> = ref1.pixels().to_vec();
-    let mut blit_times = Vec::new();
-    for _ in 0..50 {
-        let mut v = src.clone();
-        let started = Instant::now();
-        v.copy_within(37 * W..H * W, 0);
-        blit_times.push(started.elapsed());
-        std::hint::black_box(&v);
-    }
-    let mut strip_frame = Frame::new(W, 37, bg).unwrap();
-    let mut strip_rasters = Vec::new();
-    for i in 0..30 {
-        let view = shifted(800.0 + (i % 2) as f32);
-        strip_frame.render(&view).unwrap();
-        strip_rasters.push(strip_frame.frame_stats().raster_duration);
-    }
-    let (ft_med, _) = median_p95(full_totals);
-    let (fr_med, _) = median_p95(full_rasters);
-    let (bt_med, _) = median_p95(blit_times.clone());
-    let (sr_med, _) = median_p95(strip_rasters);
+    let (ft_med, ft_p95) = median_p95(full_totals);
+    let (fr_med, fr_p95) = median_p95(full_rasters);
     eprintln!(
-        "MEASURE blit timing: full_total_med={ft_med:?} full_raster_med={fr_med:?} blit_med={bt_med:?} strip_raster_med={sr_med:?} blit_plus_strip_med={:?}",
-        bt_med + sr_med
+        "MEASURE scroll-blit baseline-full: total_med={ft_med:?} total_p95={ft_p95:?} raster_med={fr_med:?} raster_p95={fr_p95:?}"
     );
 }

@@ -92,6 +92,31 @@ impl<'list> Compositor<'list> {
             self.list.push(DrawCommand::FillRoundedRect { rect, top, bottom });
             return;
         }
+        // KPA-II.4B: pure integral translation takes the same
+        // span-fill path with the rect baked to device space,
+        // pixel-identical to identity rendering at that
+        // position (mirrors the canvas R06.2 contract).
+        if to_device.a == 1.0
+            && to_device.d == 1.0
+            && to_device.b == 0.0
+            && to_device.c == 0.0
+            && to_device.e.is_finite()
+            && to_device.f.is_finite()
+            && to_device.e.fract() == 0.0
+            && to_device.f.fract() == 0.0
+        {
+            let moved = RoundedRect {
+                x: rect.x + to_device.e as i128,
+                y: rect.y + to_device.f as i128,
+                ..rect
+            };
+            self.list.push(DrawCommand::FillRoundedRect {
+                rect: moved,
+                top,
+                bottom,
+            });
+            return;
+        }
         let mut path = Path::new();
         path.add_rounded_rect(
             Rect::new(

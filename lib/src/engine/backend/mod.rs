@@ -357,6 +357,15 @@ pub(super) trait RenderBackend {
         (0, 0)
     }
 
+    /// Shifts the retained framebuffer by a device-pixel
+    /// delta (vertical scroll reuse, KPA-II.4B). Returns false
+    /// on backends without a CPU-accessible retained frame;
+    /// callers must treat false as "no pixels moved" and fall
+    /// back to the ordinary plans.
+    fn scroll_blit(&mut self, _dx: i64, _dy: i64) -> bool {
+        false
+    }
+
     /// Monotonic render-target generation: increments whenever
     /// retained pixels are invalidated (resize, surface or
     /// swapchain recreation, device loss). Diagnostics only;

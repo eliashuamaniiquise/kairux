@@ -240,6 +240,10 @@ pub struct FrameStats {
     /// True when this frame was actually rasterized partially
     /// (06C: CPU partial / GPU persistent-target present).
     pub partial_raster: bool,
+    /// True when this frame reused retained pixels through an
+    /// integral scroll blit plus exposed-strip partial replay
+    /// (KPA-II.4B). False on every other plan.
+    pub scroll_blit: bool,
     /// True when the previous frame's pixels were reused
     /// wholesale (no backend execution this frame).
     pub reused_frame: bool,
@@ -560,6 +564,19 @@ pub struct Frame {
     prev_retained_commands: usize,
     prev_retained_bytes: usize,
     prev_paint_key: Option<(u64, u64, u64, u64, u64, u8)>,
+    /// Previous executed frame's command list, retained for
+    /// scroll-blit equivalence checks (KPA-II.4B). Moved (not
+    /// cloned) after successful execution under the same
+    /// count/byte budget as paint-key retention; dropped on
+    /// any invalidation that clears `prev_paint_key` for
+    /// backend/resource reasons.
+    prev_commands: Option<super::display_list::DisplayList>,
+    /// Physical dimensions + density bits of the frame that
+    /// produced `prev_commands` (blit eligibility).
+    prev_blit_dims: Option<(usize, usize, u32)>,
+    /// Font generation of the frame that produced
+    /// `prev_commands` (blit eligibility).
+    prev_font_generation: u64,
     /// Command count of the last executed frame (valid even
     /// when retention was evicted by the byte budget).
     prev_draw_commands: usize,
@@ -705,6 +722,8 @@ impl Frame {
         self.prev_retained_commands = 0;
         self.prev_retained_bytes = 0;
         self.prev_paint_key = None;
+        self.prev_commands = None;
+        self.prev_blit_dims = None;
         self.prev_draw_commands = 0;
         self.prev_bounds.clear();
     }
@@ -742,6 +761,9 @@ impl Frame {
             prev_retained_commands: 0,
             prev_retained_bytes: 0,
             prev_paint_key: None,
+            prev_commands: None,
+            prev_blit_dims: None,
+            prev_font_generation: 0,
             prev_draw_commands: 0,
             retained_evictions: 0,
             prev_scroll_offsets: HashMap::new(),
@@ -1028,6 +1050,8 @@ impl Frame {
         self.prev_retained_commands = 0;
         self.prev_retained_bytes = 0;
         self.prev_paint_key = None;
+        self.prev_commands = None;
+        self.prev_blit_dims = None;
         self.prev_scroll_offsets.clear();
     }
 
@@ -1110,7 +1134,7 @@ impl Frame {
         let scroll_changed = self.prev_scroll_offsets != self.scroll_states;
         // Damage vs previous frame: computed from the arranged
         // tree in device space (transform-aware since M06.3).
-        let (damage_regions, damage_area_percent, damage_full, damage_rects) =
+        let (mut damage_regions, mut damage_area_percent, mut damage_full, mut damage_rects) =
             self.compute_damage(&layout, width, height);
         // Paint key (06C, computed before composition since
         // M06.3): fingerprints are independent of emission, so
@@ -1208,6 +1232,7 @@ impl Frame {
             stats.damage_full = damage_full;
             stats.partial_raster = false;
             stats.reused_frame = true;
+            stats.scroll_blit = false;
             stats.commands_reused = self.prev_draw_commands;
             stats.commands_executed = 0;
             stats.commands_scanned = 0;
@@ -1343,6 +1368,76 @@ impl Frame {
             .commands()
             .iter()
             .any(|c| matches!(c, DrawCommand::PushTransformedClip { .. }));
+        // KPA-II.4B scroll reuse: when the current command list
+        // is the previous list translated by a pure integral
+        // vertical delta (plus viewport-confined entering/
+        // leaving commands), shift the retained CPU
+        // framebuffer and replay only the exposed strip and
+        // entering/leaving bounds via the existing partial
+        // path. Any doubt falls back to the ordinary plans
+        // below (pixels untouched here).
+        let prev_commands = self.prev_commands.take();
+        let mut scroll_blit_applied = false;
+        let density = f64::from(self.density());
+        let viewport = (width as f64 / density, height as f64 / density);
+        if !has_custom
+            && !self.backend.is_gpu_backend()
+            && self.backend.supports_partial()
+            && self.backend.retains_frame()
+            && self.prev_paint_key.is_some()
+            && self.prev_font_generation == self.typography.generation()
+            && self.prev_blit_dims == Some((width, height, self.density().to_bits()))
+            && let Some(prev) = &prev_commands
+            && let Some((dy, extra)) =
+                scroll_blit_plan(prev.commands(), list.commands(), viewport)
+        {
+            {
+                    let dy_device = dy as f64 * density;
+                    if dy_device.fract() == 0.0 && dy_device != 0.0 {
+                        let dy_device = dy_device as i64;
+                        if dy_device.unsigned_abs() < height as u64
+                            && self.backend.scroll_blit(0, dy_device)
+                        {
+                            scroll_blit_applied = true;
+                            let (w_i, h_i) = (
+                                i32::try_from(width).unwrap_or(i32::MAX),
+                                i32::try_from(height).unwrap_or(i32::MAX),
+                            );
+                            let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
+                            if dy_device > 0 {
+                                rects.push((0, 0, w_i, dy_device as i32));
+                            } else {
+                                rects.push((0, h_i + dy_device as i32, w_i, h_i));
+                            }
+                            for (x0, y0, x1, y1) in extra {
+                                let rx0 = ((x0 * density).floor() as i64).clamp(0, width as i64);
+                                let ry0 = ((y0 * density).floor() as i64).clamp(0, height as i64);
+                                let rx1 = ((x1 * density).ceil() as i64).clamp(0, width as i64);
+                                let ry1 = ((y1 * density).ceil() as i64).clamp(0, height as i64);
+                                if rx1 > rx0 && ry1 > ry0 {
+                                    rects.push((
+                                        rx0 as i32,
+                                        ry0 as i32,
+                                        rx1 as i32,
+                                        ry1 as i32,
+                                    ));
+                                }
+                            }
+                            damage_area_percent = rects
+                                .iter()
+                                .map(|r| {
+                                    (r.2 - r.0) as f64 * (r.3 - r.1) as f64
+                                })
+                                .sum::<f64>()
+                                * 100.0
+                                / ((width * height).max(1) as f64);
+                            damage_full = false;
+                            damage_regions = rects.len();
+                            damage_rects = rects;
+                        }
+                    }
+            }
+        }
         let requested_plan = if self.prev_paint_key.is_some() && damage_regions == 0 {
             "reuse"
         } else if self.prev_paint_key.is_some() && !damage_full && damage_regions > 0 {
@@ -1480,6 +1575,7 @@ impl Frame {
         } else {
             result
         };
+        let mut retain_list = false;
         if result.is_ok() {
             // Retain an owned copy of what was executed, bounded
             // by count and bytes: over-budget scenes drop
@@ -1492,6 +1588,7 @@ impl Frame {
                 .map(super::commands::borrowed_retained_bytes)
                 .sum();
             if list.len() <= MAX_RETAINED_COMMANDS && estimated_bytes <= MAX_RETAINED_BYTES {
+                retain_list = true;
                 self.prev_retained_commands = list.len();
                 self.prev_retained_bytes = estimated_bytes;
                 self.prev_paint_key = Some(paint_key);
@@ -1559,6 +1656,7 @@ impl Frame {
             damage_area_percent,
             damage_full,
             partial_raster,
+            scroll_blit: scroll_blit_applied,
             reused_frame: false,
             commands_reused: 0,
             commands_executed,
@@ -1591,6 +1689,11 @@ impl Frame {
             vector_edges: gpu.vector_edges,
             backend_reason: self.backend_reason,
         };
+        if retain_list {
+            self.prev_commands = Some(list);
+            self.prev_blit_dims = Some((width, height, self.density().to_bits()));
+            self.prev_font_generation = self.typography.generation();
+        }
         result
     }
 
@@ -2524,4 +2627,487 @@ mod layout_fit_tests {
         assert!(natural.width > 300, "intrinsic probe keeps natural width");
         let _ = &mut frame;
     }
+}
+
+/// Axis-aligned rect in logical px (x0, y0, x1, y1).
+type DamageRectF = (f64, f64, f64, f64);
+
+/// Conservative device-space bounds (logical px) for damage
+/// confinement checks. Overestimates are safe (they only make
+/// eligibility stricter); `None` means "cannot bound", which
+/// makes unmatched commands ineligible.
+fn command_bounds(cmd: &DrawCommand) -> Option<DamageRectF> {
+    use super::commands::DrawCommand as C;
+    match cmd {
+        C::Clear(_) => None,
+        C::FillRoundedRect { rect, .. } => Some((
+            rect.x as f64,
+            rect.y as f64,
+            (rect.x + rect.width as i128) as f64,
+            (rect.y + rect.height as i128) as f64,
+        )),
+        C::DrawShadow { rect, depth } => {
+            let m = f64::from(*depth) * 2.0 + 8.0;
+            Some((
+                rect.x as f64 - m,
+                rect.y as f64 - m,
+                (rect.x + rect.width as i128) as f64 + m,
+                (rect.y + rect.height as i128) as f64 + m,
+            ))
+        }
+        C::DrawImage {
+            rect, transform, ..
+        } => {
+            let r = crate::core::Rect::new(
+                rect.x as f32,
+                rect.y as f32,
+                rect.width as f32,
+                rect.height as f32,
+            );
+            let m = transform.map_rect(r);
+            Some((
+                f64::from(m.x),
+                f64::from(m.y),
+                f64::from(m.x + m.width),
+                f64::from(m.y + m.height),
+            ))
+        }
+        C::DrawText {
+            x,
+            y,
+            value,
+            style,
+            max_width,
+            transform,
+            ..
+        } => {
+            let origin = transform.map_point(crate::core::Point::new(*x as f32, *y as f32));
+            let width_est = max_width.unwrap_or_else(|| {
+                value.chars().count() as f32 * style.size * 2.0
+            });
+            let height_est = style.size * 2.0;
+            Some((
+                f64::from(origin.x - width_est),
+                f64::from(origin.y - height_est),
+                f64::from(origin.x + width_est),
+                f64::from(origin.y + height_est),
+            ))
+        }
+        C::DrawPath {
+            path, transform, ..
+        } => {
+            let b = path.bounds();
+            let m = transform.map_rect(b);
+            Some((
+                f64::from(m.x),
+                f64::from(m.y),
+                f64::from(m.x + m.width),
+                f64::from(m.y + m.height),
+            ))
+        }
+        C::PushClip(_) | C::PushTransformedClip { .. } => clip_device_rect(cmd),
+        _ => None,
+    }
+}
+
+/// Device-space rect of a clip command, when it is
+/// axis-aligned (plain clip, or a transformed clip under a
+/// pure translation). `None` for non-axis clips.
+fn clip_device_rect(cmd: &DrawCommand) -> Option<DamageRectF> {
+    use super::commands::DrawCommand as C;
+    match cmd {
+        C::PushClip(clip) => Some((
+            clip.left as f64,
+            clip.top as f64,
+            clip.right as f64,
+            clip.bottom as f64,
+        )),
+        C::PushTransformedClip { rect, transform } => {
+            if transform.a == 1.0
+                && transform.d == 1.0
+                && transform.b == 0.0
+                && transform.c == 0.0
+                && transform.e.is_finite()
+                && transform.f.is_finite()
+            {
+                let x0 = f64::from(rect.x + transform.e);
+                let y0 = f64::from(rect.y + transform.f);
+                let x1 = f64::from(rect.x + rect.width + transform.e);
+                let y1 = f64::from(rect.y + rect.height + transform.f);
+                Some((x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether two commands are the same paint translated by
+/// `(0, dy)` under the supported classes (KPA-II.4B).
+/// Rect geometry is device-space for fills/shadows (baked by
+/// the compositor) and layout-space for text/images/paths
+/// (the translation lives in their transform). Clips must be
+/// identical; layers/backdrop/masks are ineligible.
+fn commands_match_shifted(p: &DrawCommand, c: &DrawCommand, dy: i128) -> bool {
+    use super::commands::DrawCommand as C;
+    fn transform_ok(p: &crate::core::Transform2D, c: &crate::core::Transform2D, dy: i128) -> bool {
+        p.a == c.a
+            && p.b == c.b
+            && p.c == c.c
+            && p.d == c.d
+            && p.e == c.e
+            && (c.f - p.f) == dy as f32
+    }
+    fn rect_shifted(
+        pr: &super::painter::RoundedRect,
+        cr: &super::painter::RoundedRect,
+        dy: i128,
+    ) -> bool {
+        pr.x == cr.x
+            && pr.width == cr.width
+            && pr.height == cr.height
+            && pr.radius == cr.radius
+            && cr.y - pr.y == dy
+    }
+    match (p, c) {
+        (C::Clear(a), C::Clear(b)) => a == b,
+        (
+            C::FillRoundedRect {
+                rect: pr,
+                top: pt,
+                bottom: pb,
+            },
+            C::FillRoundedRect {
+                rect: cr,
+                top: ct,
+                bottom: cb,
+            },
+        ) => pt == ct && pb == cb && rect_shifted(pr, cr, dy),
+        (
+            C::DrawShadow {
+                rect: pr,
+                depth: pd,
+            },
+            C::DrawShadow {
+                rect: cr,
+                depth: cd,
+            },
+        ) => pd == cd && rect_shifted(pr, cr, dy),
+        (
+            C::DrawImage {
+                image: pi,
+                rect: pr,
+                opacity: po,
+                transform: pt,
+            },
+            C::DrawImage {
+                image: ci,
+                rect: cr,
+                opacity: co,
+                transform: ct,
+            },
+        ) => {
+            pi.pixels.as_ptr() == ci.pixels.as_ptr()
+                && pi.pixels.len() == ci.pixels.len()
+                && pi.width == ci.width
+                && pi.height == ci.height
+                && po == co
+                && pr.x == cr.x
+                && pr.width == cr.width
+                && pr.height == cr.height
+                && pr.radius == cr.radius
+                && transform_ok(pt, ct, dy)
+        }
+        (
+            C::DrawText {
+                x: px,
+                y: py,
+                value: pv,
+                color: pc,
+                family: pf,
+                style: ps,
+                wrap: pw,
+                align: pa,
+                max_width: pm,
+                transform: pt,
+            },
+            C::DrawText {
+                x: cx,
+                y: cy,
+                value: cv,
+                color: cc,
+                family: cf,
+                style: cs,
+                wrap: cw,
+                align: ca,
+                max_width: cm,
+                transform: ct,
+            },
+        ) => {
+            px == cx
+                && py == cy
+                && pv == cv
+                && pc == cc
+                && pf == cf
+                && ps == cs
+                && pw == cw
+                && pa == ca
+                && pm == cm
+                && transform_ok(pt, ct, dy)
+        }
+        (
+            C::DrawPath {
+                path: pp,
+                transform: pt,
+                paint: pa,
+            },
+            C::DrawPath {
+                path: cp,
+                transform: ct,
+                paint: ca,
+            },
+        ) => pp.verbs() == cp.verbs() && pa == ca && transform_ok(pt, ct, dy),
+        (C::PushClip(a), C::PushClip(b)) => {
+            a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+        }
+        // Axis clips vs transformed clips (KPA-II.4B): under a
+        // pure translation the compositor emits transformed
+        // clips whose device rect is the axis clip shifted by
+        // the translation — equivalent by construction.
+        (C::PushClip(_), C::PushTransformedClip { .. })
+        | (C::PushTransformedClip { .. }, C::PushClip(_))
+        | (
+            C::PushTransformedClip { .. },
+            C::PushTransformedClip { .. },
+        ) => match (clip_device_rect(p), clip_device_rect(c)) {
+            (Some(pr), Some(cr)) => {
+                pr.0 == cr.0 && pr.2 == cr.2 && (cr.1 - pr.1) == dy as f64 && (cr.3 - pr.3) == dy as f64
+            }
+            _ => false,
+        }
+        (C::PopClip, C::PopClip) => true,
+        _ => false,
+    }
+}
+
+/// Candidate vertical dy values from the first few
+/// geometrically comparable command pairs.
+fn dy_candidates(prev: &[DrawCommand], cur: &[DrawCommand]) -> Vec<i128> {
+    use super::commands::DrawCommand as C;
+    fn pair_dy(p: &DrawCommand, c: &DrawCommand) -> Option<i128> {
+        match (p, c) {
+            (
+                C::FillRoundedRect { rect: pr, .. },
+                C::FillRoundedRect { rect: cr, .. },
+            ) => Some(cr.y - pr.y),
+            (
+                C::DrawShadow {
+                    rect: pr, ..
+                },
+                C::DrawShadow {
+                    rect: cr, ..
+                },
+            ) => Some(cr.y - pr.y),
+            (
+                C::DrawText { transform: pt, .. },
+                C::DrawText { transform: ct, .. },
+            )
+            | (
+                C::DrawImage { transform: pt, .. },
+                C::DrawImage { transform: ct, .. },
+            )
+            | (
+                C::DrawPath { transform: pt, .. },
+                C::DrawPath { transform: ct, .. },
+            ) => {
+                let d = ct.f - pt.f;
+                if d.is_finite() && d.fract() == 0.0 {
+                    Some(d as i128)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+    let mut out: Vec<i128> = Vec::new();
+    for p in prev.iter().take(8) {
+        for c in cur.iter().take(8) {
+            if let Some(d) = pair_dy(p, c)
+                && d != 0
+                && !out.contains(&d)
+            {
+                out.push(d);
+            }
+        }
+    }
+    out
+}
+
+/// Scroll-blit plan (KPA-II.4B): when `cur` is `prev`
+/// translated by `(0, dy)` plus viewport-confined
+/// entering/leaving commands, returns `(dy, extra_damage)`
+/// where extra_damage (logical px) covers the bounds of
+/// unmatched commands (entering: current coords; leaving:
+/// shifted coords). `None` on any doubt — callers fall back
+/// to the ordinary plans with pixels untouched.
+fn scroll_blit_plan(
+    prev: &[DrawCommand],
+    cur: &[DrawCommand],
+    viewport: (f64, f64),
+) -> Option<(i128, Vec<DamageRectF>)> {
+    use super::commands::DrawCommand as C;
+    if prev.is_empty() || cur.is_empty() {
+        return None;
+    }
+    let (vw, vh) = viewport;
+    if !(vw > 0.0 && vh > 0.0 && vw.is_finite() && vh.is_finite()) {
+        return None;
+    }
+    for dy in dy_candidates(prev, cur) {
+        if dy.unsigned_abs() as f64 >= vh {
+            continue;
+        }
+        // Region of the new frame covered by shifted old pixels.
+        let (mut i, mut j) = (0usize, 0usize);
+        let mut extra: Vec<DamageRectF> = Vec::new();
+        let mut matched_any = false;
+        let mut ok = true;
+        // Unmatched clip pushes skipped on each side; their
+        // PopClips may then be skipped without bounds.
+        let (mut cur_push_depth, mut prev_push_depth) = (0usize, 0usize);
+        while i < prev.len() && j < cur.len() {
+            if commands_match_shifted(&prev[i], &cur[j], dy) {
+                matched_any = true;
+                i += 1;
+                j += 1;
+                continue;
+            }
+            // Current-only (entering) command: its bounds join
+            // the damage set (partial replay redraws it over
+            // the blitted pixels exactly).
+            match &cur[j] {
+                C::PopClip if cur_push_depth > 0 => {
+                    cur_push_depth -= 1;
+                    j += 1;
+                    continue;
+                }
+                C::PushClip(_) | C::PushTransformedClip { .. } => {
+                    if command_bounds(&cur[j]).is_some() {
+                        cur_push_depth += 1;
+                        j += 1;
+                        continue;
+                    }
+                }
+                _ => {
+                    if let Some(b) = command_bounds(&cur[j]) {
+                        extra.push(b);
+                        j += 1;
+                        continue;
+                    }
+                }
+            }
+            // Previous-only (leaving) command: shifted bounds
+            // join the damage set (stale pixels there are
+            // cleared and repainted by the partial replay).
+            match &prev[i] {
+                C::PopClip if prev_push_depth > 0 => {
+                    prev_push_depth -= 1;
+                    i += 1;
+                    continue;
+                }
+                C::PushClip(_) | C::PushTransformedClip { .. } => {
+                    if command_bounds(&prev[i]).is_some() {
+                        prev_push_depth += 1;
+                        i += 1;
+                        continue;
+                    }
+                }
+                _ => {
+                    if let Some(b) = command_bounds(&prev[i]) {
+                        extra.push((b.0, b.1 + dy as f64, b.2, b.3 + dy as f64));
+                        i += 1;
+                        continue;
+                    }
+                }
+            }
+            ok = false;
+            break;
+        }
+        if !ok || !matched_any {
+            continue;
+        }
+        // Tails: same damage/depth rules.
+        while j < cur.len() && ok {
+            match &cur[j] {
+                C::PopClip if cur_push_depth > 0 => {
+                    cur_push_depth -= 1;
+                    j += 1;
+                }
+                C::PushClip(_) | C::PushTransformedClip { .. } => {
+                    if command_bounds(&cur[j]).is_some() {
+                        cur_push_depth += 1;
+                        j += 1;
+                    } else {
+                        ok = false;
+                    }
+                }
+                _ => match command_bounds(&cur[j]) {
+                    Some(b) => {
+                        extra.push(b);
+                        j += 1;
+                    }
+                    None => ok = false,
+                },
+            }
+        }
+        while i < prev.len() && ok {
+            match &prev[i] {
+                C::PopClip if prev_push_depth > 0 => {
+                    prev_push_depth -= 1;
+                    i += 1;
+                }
+                C::PushClip(_) | C::PushTransformedClip { .. } => {
+                    if command_bounds(&prev[i]).is_some() {
+                        prev_push_depth += 1;
+                        i += 1;
+                    } else {
+                        ok = false;
+                    }
+                }
+                _ => match command_bounds(&prev[i]) {
+                    Some(b) => {
+                        extra.push((b.0, b.1 + dy as f64, b.2, b.3 + dy as f64));
+                        i += 1;
+                    }
+                    None => ok = false,
+                },
+            }
+        }
+        if !ok {
+            continue;
+        }
+        // Profitability: total damage (strips + unmatched
+        // bounds, clamped to the viewport, overlaps counted
+        // twice) must stay below half the viewport; otherwise
+        // the ordinary plans are cheaper than blit + replay.
+        let strip_area = dy.unsigned_abs() as f64 * vw;
+        let extra_area: f64 = extra
+            .iter()
+            .map(|b| {
+                let w = (b.2.min(vw) - b.0.max(0.0)).max(0.0);
+                let h = (b.3.min(vh) - b.1.max(0.0)).max(0.0);
+                w * h
+            })
+            .sum();
+        if strip_area + extra_area >= 0.5 * vw * vh {
+            continue;
+        }
+        if ok {
+            let _ = C::Clear(crate::Color(0, 0, 0));
+            return Some((dy, extra));
+        }
+    }
+    None
 }
