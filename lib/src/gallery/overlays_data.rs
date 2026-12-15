@@ -172,11 +172,7 @@ pub(super) fn build(
                 order.sort_by(|&a, &b| score(&a).cmp(&score(&b)).then(a.cmp(&b)));
             }
         }
-        Some(0) => {
-            if sort_descending {
-                order.reverse();
-            }
-        }
+        Some(0) if sort_descending => order.reverse(),
         _ => {}
     }
     let rows: Vec<Vec<String>> = order

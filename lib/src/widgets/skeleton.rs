@@ -103,8 +103,10 @@ mod tests {
     fn reduced_motion_claims_no_animation() {
         let mut store = StateStore::default();
         let mut ctx = BuildContext::new(&mut store);
-        let mut diagnostics = DiagnosticsInfo::default();
-        diagnostics.reduced_motion = true;
+        let diagnostics = DiagnosticsInfo {
+            reduced_motion: true,
+            ..DiagnosticsInfo::default()
+        };
         ctx.set_diagnostics(diagnostics);
         let view = Skeleton::new(WidgetKey::new("test", "sk")).build(&mut ctx);
         let outcome = ctx.finish(&view).expect("build finishes");

@@ -50,6 +50,10 @@ impl DialogAction {
     }
 }
 
+/// Deferred content builder executed at panel build
+/// time (inside the overlay focus scope via `overlay()`).
+type ContentBuilder = Box<dyn FnOnce(&mut BuildContext) -> View + 'static>;
+
 /// Modal dialog panel (see the module docs for the
 /// ownership contract). Defaults: dismissible by barrier
 /// tap, no actions, content required for a useful dialog.
@@ -60,7 +64,7 @@ pub struct Dialog {
     /// `build`, which `overlay()` wraps in the focus
     /// scope, so destinations registered by the content
     /// (text fields, selects) land at overlay depth.
-    content: Option<Box<dyn FnOnce(&mut BuildContext) -> View + 'static>>,
+    content: Option<ContentBuilder>,
     actions: Vec<DialogAction>,
     kind: OverlayKind,
     dismissible: bool,
