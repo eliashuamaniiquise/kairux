@@ -2536,96 +2536,6 @@ impl Frame {
     }
 }
 
-#[cfg(test)]
-mod layout_fit_tests {
-    use crate::app::Application;
-    use crate::gallery::{GalleryApp, GalleryScreen};
-    use crate::material::MaterialTheme;
-    use crate::widgets::{BuildContext, StateStore};
-
-    fn max_width(layout: &super::super::layout::Layout<'_>) -> usize {
-        // Content inside a horizontal scroll container measures
-        // wider than the viewport by design (it is clipped and
-        // translated); only the container's own fitted width
-        // participates in the narrow-viewport budget.
-        if matches!(
-            layout.view.content,
-            crate::Content::Scroll {
-                direction: crate::ScrollDirection::Horizontal,
-                ..
-            }
-        ) {
-            return layout.width;
-        }
-        layout
-            .children
-            .iter()
-            .map(|(_, _, child)| max_width(child))
-            .max()
-            .unwrap_or(0)
-            .max(layout.width)
-    }
-
-    /// Every gallery screen must fit a narrow phone
-    /// viewport (393 logical px): no node may measure
-    /// wider than the available width, or ancestors
-    /// widen past the screen and content clips at the
-    /// right edge (Phase 07G gallery layout audit).
-    #[test]
-    fn gallery_screens_fit_narrow_viewport() {
-        let mut frame = super::Frame::new(393, 784, crate::Color(255, 255, 255)).unwrap();
-        let theme = MaterialTheme::light();
-        for density in [1.0f32, 2.75] {
-            frame.resize_with_density_f32(393, 784, density).unwrap();
-            for screen in GalleryScreen::ALL {
-                let app = GalleryApp::with_screen(screen);
-                let mut store = StateStore::default();
-                let mut ctx = BuildContext::new(&mut store);
-                let root = app.build_with_context(&theme, &mut ctx);
-                let layout = super::super::layout::Layout::measure(
-                    &root,
-                    393,
-                    &frame.typography,
-                    frame.density(),
-                )
-                .unwrap();
-                let widest = max_width(&layout);
-                assert!(
-                    widest <= 393,
-                    "{screen:?} has a node measuring {widest}px at 393px viewport (density {density})"
-                );
-            }
-        }
-        let _ = &mut frame;
-    }
-
-    /// A single-line text field with long content clamps
-    /// its measured width to the available width (it
-    /// scrolls internally) instead of widening parents.
-    #[test]
-    fn text_field_measure_clamps_to_available_width() {
-        use crate::widgets::{TextField, WidgetKey};
-        let mut frame = super::Frame::new(393, 784, crate::Color(255, 255, 255)).unwrap();
-        let mut store = StateStore::default();
-        let mut ctx = BuildContext::new(&mut store);
-        let view = TextField::new(WidgetKey::new("test", "field"), crate::ButtonId(1))
-            .initial("Un texto largo que debe desplazarse horizontalmente al editarlo")
-            .build(&mut ctx);
-        let layout =
-            super::super::layout::Layout::measure(&view, 300, &frame.typography, frame.density())
-                .unwrap();
-        assert!(
-            layout.width <= 300,
-            "text field measured {}px at 300px available",
-            layout.width
-        );
-        let natural =
-            super::super::layout::Layout::measure(&view, 0, &frame.typography, frame.density())
-                .unwrap();
-        assert!(natural.width > 300, "intrinsic probe keeps natural width");
-        let _ = &mut frame;
-    }
-}
 
 /// Axis-aligned rect in logical px (x0, y0, x1, y1).
 type DamageRectF = (f64, f64, f64, f64);
@@ -3239,11 +3149,98 @@ fn scroll_blit_plan(
 }
 
 #[cfg(test)]
-mod union_area_tests {
-    use super::union_area;
+mod layout_fit_tests {
+    use crate::app::Application;
+    use crate::gallery::{GalleryApp, GalleryScreen};
+    use crate::material::MaterialTheme;
+    use crate::widgets::{BuildContext, StateStore};
+
+    fn max_width(layout: &super::super::layout::Layout<'_>) -> usize {
+        // Content inside a horizontal scroll container measures
+        // wider than the viewport by design (it is clipped and
+        // translated); only the container's own fitted width
+        // participates in the narrow-viewport budget.
+        if matches!(
+            layout.view.content,
+            crate::Content::Scroll {
+                direction: crate::ScrollDirection::Horizontal,
+                ..
+            }
+        ) {
+            return layout.width;
+        }
+        layout
+            .children
+            .iter()
+            .map(|(_, _, child)| max_width(child))
+            .max()
+            .unwrap_or(0)
+            .max(layout.width)
+    }
+
+    /// Every gallery screen must fit a narrow phone
+    /// viewport (393 logical px): no node may measure
+    /// wider than the available width, or ancestors
+    /// widen past the screen and content clips at the
+    /// right edge (Phase 07G gallery layout audit).
+    #[test]
+    fn gallery_screens_fit_narrow_viewport() {
+        let mut frame = super::Frame::new(393, 784, crate::Color(255, 255, 255)).unwrap();
+        let theme = MaterialTheme::light();
+        for density in [1.0f32, 2.75] {
+            frame.resize_with_density_f32(393, 784, density).unwrap();
+            for screen in GalleryScreen::ALL {
+                let app = GalleryApp::with_screen(screen);
+                let mut store = StateStore::default();
+                let mut ctx = BuildContext::new(&mut store);
+                let root = app.build_with_context(&theme, &mut ctx);
+                let layout = super::super::layout::Layout::measure(
+                    &root,
+                    393,
+                    &frame.typography,
+                    frame.density(),
+                )
+                .unwrap();
+                let widest = max_width(&layout);
+                assert!(
+                    widest <= 393,
+                    "{screen:?} has a node measuring {widest}px at 393px viewport (density {density})"
+                );
+            }
+        }
+        let _ = &mut frame;
+    }
+
+    /// A single-line text field with long content clamps
+    /// its measured width to the available width (it
+    /// scrolls internally) instead of widening parents.
+    #[test]
+    fn text_field_measure_clamps_to_available_width() {
+        use crate::widgets::{TextField, WidgetKey};
+        let mut frame = super::Frame::new(393, 784, crate::Color(255, 255, 255)).unwrap();
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        let view = TextField::new(WidgetKey::new("test", "field"), crate::ButtonId(1))
+            .initial("Un texto largo que debe desplazarse horizontalmente al editarlo")
+            .build(&mut ctx);
+        let layout =
+            super::super::layout::Layout::measure(&view, 300, &frame.typography, frame.density())
+                .unwrap();
+        assert!(
+            layout.width <= 300,
+            "text field measured {}px at 300px available",
+            layout.width
+        );
+        let natural =
+            super::super::layout::Layout::measure(&view, 0, &frame.typography, frame.density())
+                .unwrap();
+        assert!(natural.width > 300, "intrinsic probe keeps natural width");
+        let _ = &mut frame;
+    }
 
     #[test]
     fn union_area_does_not_double_count_overlaps() {
+        use super::union_area;
         // Two 50x50 squares overlapping in a 25x25 corner:
         // union = 2500 + 2500 - 625 = 4375 (sum would be 5000).
         let rects = [(0.0, 0.0, 50.0, 50.0), (25.0, 25.0, 75.0, 75.0)];

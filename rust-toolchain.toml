@@ -1,0 +1,6 @@
+# Pinned primary toolchain for development and CI (KPA-II.9H).
+# The MSRV job overrides this explicitly with 1.88; `cargo +1.88`
+# also takes precedence over this file for local MSRV checks.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -213,6 +214,45 @@ fn layout_cache_key(
         kerning: config.kerning,
         fallbacks_hash,
     }
+}
+
+/// Bounded font-file collection for discovery (II.9H): follows
+/// directory symlinks but never revisits a canonical directory
+/// (symlink cycles terminate), and caps both visited dirs and
+/// collected files so hostile trees cannot force unbounded
+/// traversal work or allocation.
+fn collect_font_files(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    use std::collections::HashSet;
+    const MAX_VISITED_DIRS: usize = 4096;
+    const MAX_FILES: usize = 8192;
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut stack = dirs;
+    while let Some(dir) = stack.pop() {
+        let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        if !visited.insert(canonical) {
+            continue;
+        }
+        if visited.len() > MAX_VISITED_DIRS {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if files.len() < MAX_FILES
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("ttf"))
+            {
+                files.push(path);
+            }
+        }
+    }
+    files
 }
 
 impl FontManager {
@@ -456,24 +496,7 @@ impl FontManager {
         if let Some(root) = std::env::var_os("SystemRoot") {
             dirs.push(PathBuf::from(root).join("Fonts"));
         }
-        let mut files: Vec<PathBuf> = Vec::new();
-        let mut stack = dirs;
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path
-                    .extension()
-                    .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("ttf"))
-                {
-                    files.push(path);
-                }
-            }
-        }
+        let mut files = collect_font_files(dirs);
         files.sort();
         // Filesystem sizes bound registration memory: skip
         // oversized faces (full CJK TTCs are .ttc and already
@@ -1325,4 +1348,26 @@ mod tests {
             .unwrap();
         assert_eq!(manager.raster_config().quality(), RasterQuality::High);
     }
+    #[cfg(unix)]
+    #[test]
+    fn discovery_traversal_terminates_on_symlink_cycle() {
+        // II.9H: a directory symlink cycle must not loop the
+        // bounded collection forever (visited-canonical set).
+        let base = std::env::temp_dir().join(format!(
+            "kairux-font-cycle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let sub = base.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("Fake.ttf"), b"not a real font").unwrap();
+        std::os::unix::fs::symlink(&sub, sub.join("loop")).unwrap();
+        let files = collect_font_files(vec![base.clone()]);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(files.len(), 1, "cycle must terminate with the one font");
+    }
+
 }

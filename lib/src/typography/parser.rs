@@ -710,6 +710,57 @@ mod tests {
     }
 
     #[test]
+    fn truncated_fonts_never_panic() {
+        // II.9H adversarial sweep: every sampled truncation of a
+        // real font must parse or fail with a typed error —
+        // never panic, overflow, or allocate unboundedly.
+        const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
+        let mut lens: Vec<usize> = (0..64).collect();
+        lens.extend((64..ROBOTO.len()).step_by(997));
+        lens.push(ROBOTO.len());
+        for len in lens {
+            let font = Font::new(FontFamily::Roboto, &ROBOTO[..len]);
+            let _ = cmap_coverage_ranges(&font);
+            if let Ok(parser) = FontParser::parse(&font) {
+                let _ = parser.metrics();
+                let _ = parser.glyph_id('A');
+            }
+        }
+    }
+
+    #[test]
+    fn corrupted_table_directory_never_panics() {
+        // II.9H: extreme directory offsets/lengths in the first
+        // records must fail closed, never read out of bounds.
+        const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
+        for record in 0..6usize {
+            for (off_delta, len_value) in [(0u32, u32::MAX), (usize::MAX as u32, 16u32)] {
+                let mut data = ROBOTO.to_vec();
+                let entry = 12 + record * 16;
+                if entry + 16 > data.len() {
+                    continue;
+                }
+                let off_at = entry + 8;
+                let orig: u32 = u32::from_be_bytes([
+                    data[off_at],
+                    data[off_at + 1],
+                    data[off_at + 2],
+                    data[off_at + 3],
+                ]);
+                let mutated = orig.wrapping_add(off_delta);
+                data[off_at..off_at + 4].copy_from_slice(&mutated.to_be_bytes());
+                data[entry + 12..entry + 16].copy_from_slice(&len_value.to_be_bytes());
+                let font = Font::new(FontFamily::Roboto, data.as_slice());
+                let _ = cmap_coverage_ranges(&font);
+                if let Ok(parser) = FontParser::parse(&font) {
+                    let _ = parser.metrics();
+                    let _ = parser.glyph_id('A');
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cmap_record_huge_declared_length_is_rejected() {
         // Declared 2 GiB cmap at a valid offset in a 28-byte
         // file: must fail on bounds, never on allocation.

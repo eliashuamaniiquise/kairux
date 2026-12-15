@@ -1087,6 +1087,39 @@ mod tests {
     }
 
     #[test]
+    fn composite_self_reference_is_rejected_not_hung() {
+        // II.9H: a composite glyph whose first component refers
+        // to itself must fail with a typed error (visited-set
+        // cycle guard), never recurse forever or panic.
+        const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let mut target: Option<(GlyphId, usize)> = None;
+        for index in 0..parser.metrics().glyph_count {
+            let id = GlyphId(index);
+            let data = parser.glyph_data(id).unwrap();
+            if data.len() >= 12 && i16::from_be_bytes([data[0], data[1]]) == -1 {
+                // Font copies bytes into its Arc on construction;
+                // offsets are relative to that allocation, which
+                // preserves indices of the source bytes verbatim.
+                let offset = (data.as_ptr() as usize) - (font.data().as_ptr() as usize);
+                target = Some((id, offset));
+                break;
+            }
+        }
+        let (id, offset) = target.expect("roboto has composite glyphs");
+        let mut mutated = ROBOTO.to_vec();
+        // First component record: flags(2) at +10, glyphIndex(2) at +12.
+        mutated[offset + 12..offset + 14].copy_from_slice(&(id.0 as u16).to_be_bytes());
+        let font2 = crate::typography::Font::new(crate::typography::FontFamily::Roboto, mutated.as_slice());
+        let parser2 = FontParser::parse(&font2).unwrap();
+        assert!(
+            Rasterizer::rasterize(&parser2, id, 24.0).is_err(),
+            "self-referencing composite must be a typed error"
+        );
+    }
+
+    #[test]
     fn composite_glyph_multiple_sizes() {
         let font = roboto();
         let parser = FontParser::parse(&font).unwrap();
