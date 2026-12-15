@@ -506,3 +506,69 @@ samples (Latin+Common digits, Inherited combining
 marks, Hebrew/Arabic/Devanagari spans), run-boundary
 stability under cache reuse, existing layout suites
 unchanged for single-script text.
+
+## KTE.2 implemented — script itemization & glyph runs
+
+Delivered (logical order only; no direction, bidi,
+joining, or new shaping):
+
+- **`typography/itemize.rs`**: `itemize_scripts_with_bounds`
+  splits text into resolved-script runs aligned to
+  grapheme clusters (never splits a cluster). Policy:
+  cluster script = first scalar's Script; Inherited/
+  Unknown adopt nearest strong neighbour (Script_Extensions
+  disambiguates differing neighbours); Common adopts on
+  neighbour agreement, single SCX match, or text edge,
+  both-in-SCX ties go to the preceding script, otherwise
+  Common is preserved unresolved. ASCII fast path (single
+  Latin/Common run) and OnceLock-cached special ids keep
+  Latin workloads at parity. Script is never read as
+  direction.
+- **`GlyphRun`** (crate-internal, 48 B): per-line maximal
+  spans of equal (font, resolved script) with source byte
+  range (ligature spans cover all consumed chars via
+  item `byte_end`), glyph range, font id, script, and
+  owner scale. Lives on `TextLine.runs`; `PositionedGlyph`
+  (48 B) and `LayoutResult` shapes unchanged. Font
+  selection unchanged (script never selects fonts);
+  ligature sweep additionally breaks at script
+  boundaries; scale computed once per font per layout
+  (KMF.5 values bit-identical: A 13.047, Omega fallback
+  27.240, fi fallback 22.700, line height 23.438).
+- **Performance** (release, 2000 iters, identical outputs):
+  ASCII short 8.43→8.38ms, ASCII long 34.2→35.3ms,
+  ligature-heavy 22.2→23.1ms, mixed-font 12.0→14.1ms,
+  cached-warm 228→228µs (base = pre-KTE.2 tree,
+  candidate = KTE.2; single samples, mixed-script cold
+  layout pays itemization). Gallery binary (vulkan):
+  6,184,808 (KTE.1 era) → 6,423,496 B.
+- **Gallery**: Typography Lab gained "Script & glyph
+  runs" rows from the real layout (5 runs / 9 glyphs on
+  the fixture), alongside KTE.1 properties and KMF.5
+  metrics demos.
+
+## KTE.3 readiness (next increment, not implemented)
+
+Requirements before advanced OpenType processing:
+
+- **ScriptList/LangSys**: parse `script` table; select
+  default LangSys + requested language (language source
+  still best-effort in KTE.2 runs).
+- **FeatureList/LookupList/GDEF**: indexed access with
+  the existing bounded Reader discipline; malformed
+  offsets must fail soft per font (never panic).
+- **GSUB execution**: beyond current `liga` single-
+  substitution matching — lookup flags (ignore marks/
+  ligatures), contextual/chaining rules, feature
+  scheduling per script run (scriptsNow from KTE.2 runs,
+  not from glyphs).
+- **GPOS execution**: pair positioning generalization
+  from today's kern path, mark attachment later;
+  cluster propagation must preserve byte ranges
+  (ligature byte_end contract from KTE.2).
+- **Bounded execution**: per-font lookup/coverage caps
+  and time-bounded sweeps consistent with parser
+  hardening (MAX_* budgets); no unbounded recursion.
+- **Feature scheduling**: `locl`, `rlig`, `ccmp` etc.
+  only where script runs justify them; Latin `liga`
+  behavior must not regress (golden/checksum gates).

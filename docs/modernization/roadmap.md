@@ -1799,6 +1799,15 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KTE.2 (completed): script itemization (grapheme-aligned,
+Common/Inherited/Unknown resolution with Script_Extensions
+tie-breaks, ASCII fast path) and crate-internal GlyphRun
+representation per line (font+script spans, owner scale
+once per font, ligature byte spans). KMF.5 metrics
+preserved bit-identically; logical order only (no bidi/
+joining/shaping). Typography Lab shows live runs.
+KTE.3 requirements recorded in typography-architecture.md.
+
 KMF.5 (completed): MAT-08 mixed-font metric defect fixed
 — advances and ligatures now scale with the owning
 font's unitsPerEm; deterministic UPM fixtures (2048
