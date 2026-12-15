@@ -177,12 +177,21 @@ pub(crate) struct MarkMarkSub {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CursiveSub {
+    pub coverage: Vec<u16>,
+    /// Per coverage index entry/exit anchors (None = NULL).
+    pub entry: Vec<Option<Anchor>>,
+    pub exit: Vec<Option<Anchor>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum GposKind {
     Single(Vec<SinglePosSub>),
     Pair(Vec<PairPosSub>),
     MarkBase(Vec<MarkBaseSub>),
     MarkLig(Vec<MarkLigSub>),
     MarkMark(Vec<MarkMarkSub>),
+    Cursive(Vec<CursiveSub>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,6 +253,11 @@ impl GposProgram {
                             .iter()
                             .map(|comps| comps.iter().map(vb).sum::<usize>() + vb(comps))
                             .sum::<usize>();
+                    }
+                }
+                GposKind::Cursive(subs) => {
+                    for sub in subs {
+                        total += vb(&sub.coverage) + vb(&sub.entry) + vb(&sub.exit);
                     }
                 }
                 GposKind::MarkMark(subs) => {
@@ -557,6 +571,43 @@ fn parse_markmark_subs(subs: &[Reader<'_>]) -> Option<Vec<MarkMarkSub>> {
     Some(out)
 }
 
+fn parse_cursive_subs(subs: &[Reader<'_>]) -> Option<Vec<CursiveSub>> {
+    let mut out = Vec::new();
+    for sub in subs {
+        if sub.u16(0)? != 1 {
+            return None;
+        }
+        let cov = coverage_vec(sub, 2)?;
+        let count = usize::from(sub.u16(4)?);
+        if count != cov.len() {
+            return None;
+        }
+        let mut entry = Vec::with_capacity(count);
+        let mut exit = Vec::with_capacity(count);
+        for i in 0..count {
+            let rec = 6 + i * 4;
+            let e_off = usize::from(sub.u16(rec)?);
+            let x_off = usize::from(sub.u16(rec + 2)?);
+            entry.push(if e_off == 0 {
+                None
+            } else {
+                Some(read_anchor(&sub.sub(e_off)?)?)
+            });
+            exit.push(if x_off == 0 {
+                None
+            } else {
+                Some(read_anchor(&sub.sub(x_off)?)?)
+            });
+        }
+        out.push(CursiveSub {
+            coverage: cov,
+            entry,
+            exit,
+        });
+    }
+    Some(out)
+}
+
 fn subs_of<'a>(table: &LayoutTable<'a>, id: u16, count: u16) -> Option<Vec<Reader<'a>>> {
     (0..count)
         .map(|s| table.subtable(id, s))
@@ -591,6 +642,11 @@ fn plan_for_lookup(
             id,
             info.subtable_count,
         )?)?),
+        3 => GposKind::Cursive(parse_cursive_subs(&subs_of(
+            table,
+            id,
+            info.subtable_count,
+        )?)?),
         9 => {
             // Extension: inner type uniform across subtables.
             let first = table.subtable(id, 0)?;
@@ -613,6 +669,7 @@ fn plan_for_lookup(
                 4 => GposKind::MarkBase(parse_markbase_subs(&resolved)?),
                 5 => GposKind::MarkLig(parse_marklig_subs(&resolved)?),
                 6 => GposKind::MarkMark(parse_markmark_subs(&resolved)?),
+                3 => GposKind::Cursive(parse_cursive_subs(&resolved)?),
                 _ => return None,
             }
         }
@@ -710,6 +767,57 @@ struct AppliedG {
     next: usize,
 }
 
+/// Absolute up-positive y of glyph `idx` within the segment.
+fn abs_y(seg: &[GlyphItem], lo: usize, idx: usize) -> f32 {
+    seg[idx].y_offset + seg[lo..idx].iter().map(|i| i.y_advance).sum::<f32>()
+}
+
+/// One cursive pair adjustment between consecutive glyphs.
+/// Line direction adjusts the first glyph's advance;
+/// cross-stream adjusts per RIGHT_TO_LEFT (see spec).
+fn apply_cursive_pair(
+    seg: &mut Vec<GlyphItem>,
+    lo: usize,
+    pos: usize,
+    sub: &CursiveSub,
+    scale: f32,
+    rtl: bool,
+) -> bool {
+    let Ok(ai) = sub.coverage.binary_search(&seg[pos].id.0) else {
+        return false;
+    };
+    let Ok(bi) = sub.coverage.binary_search(&seg[pos + 1].id.0) else {
+        return false;
+    };
+    let (Some(exit), Some(entry)) = (sub.exit[ai], sub.entry[bi]) else {
+        return false;
+    };
+    let new_advance = seg[pos].advance + (f32::from(entry.x) - f32::from(exit.x)) * scale;
+    if !new_advance.is_finite() {
+        return false;
+    }
+    if rtl {
+        let dy = (abs_y(seg, lo, pos + 1) - abs_y(seg, lo, pos))
+            + (f32::from(entry.y) - f32::from(exit.y)) * scale;
+        let ny = seg[pos].y_offset + dy;
+        if !ny.is_finite() {
+            return false;
+        }
+        seg[pos].advance = new_advance;
+        seg[pos].y_offset = ny;
+    } else {
+        let dy = (abs_y(seg, lo, pos) - abs_y(seg, lo, pos + 1))
+            + (f32::from(exit.y) - f32::from(entry.y)) * scale;
+        let ny = seg[pos + 1].y_offset + dy;
+        if !ny.is_finite() {
+            return false;
+        }
+        seg[pos].advance = new_advance;
+        seg[pos + 1].y_offset = ny;
+    }
+    true
+}
+
 /// Execute GPOS plans over `seg[lo..hi]` (single run font).
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 pub(crate) fn apply_gpos_program(
@@ -725,6 +833,36 @@ pub(crate) fn apply_gpos_program(
     let mut classes: ClassCache = Vec::new();
     for plan in &program.plans {
         if plan.from_kern && !kerning_enabled {
+            continue;
+        }
+        if let GposKind::Cursive(subs) = &plan.kind {
+            if state.guard.enter(plan.id).is_ok() {
+                let rtl = plan.flags.right_to_left();
+                if rtl {
+                    let mut pos = hi.saturating_sub(1);
+                    while pos > lo {
+                        pos -= 1;
+                        if state.guard.spend(1).is_err() {
+                            break;
+                        }
+                        for sub in subs {
+                            apply_cursive_pair(seg, lo, pos, sub, scale, true);
+                        }
+                    }
+                } else {
+                    let mut pos = lo;
+                    while pos + 1 < hi {
+                        if state.guard.spend(1).is_err() {
+                            break;
+                        }
+                        for sub in subs {
+                            apply_cursive_pair(seg, lo, pos, sub, scale, false);
+                        }
+                        pos += 1;
+                    }
+                }
+                state.guard.leave(plan.id);
+            }
             continue;
         }
         if state.guard.enter(plan.id).is_err() {
@@ -921,6 +1059,7 @@ fn apply_at_gpos(
             }
             None
         }
+        GposKind::Cursive(_) => None, // scanned pairwise in apply_gpos_program
         GposKind::MarkBase(subs) => {
             let gid = seg[pos].id.0;
             for sub in subs {
@@ -1533,5 +1672,75 @@ mod mark_tests {
         exec(&mut seg, &program, 1.0);
         assert_eq!(seg[2].x_offset, 15.0);
         assert_eq!(seg[2].y_offset, 25.0);
+    }
+    fn cursive_sub(
+        coverage: &[u16],
+        records: &[(Option<(i16, i16)>, Option<(i16, i16)>)],
+    ) -> Vec<u8> {
+        // header(6) + records(4 each) | coverage | anchors(entry0,exit0,...)
+        let header_len = 6 + records.len() * 4;
+        let cov = coverage_fmt1(coverage);
+        let cov_off = header_len as u16;
+        let mut anchors_base = header_len + cov.len();
+        let mut v: Vec<u8> = u16s_bytes(&[1, cov_off, records.len() as u16]);
+        let mut body: Vec<u8> = Vec::new();
+        for &(entry, exit) in records {
+            let e_off = if entry.is_some() { anchors_base } else { 0 };
+            if let Some((x, y)) = entry {
+                let b = anchor_bytes(x, y);
+                anchors_base += b.len();
+                body.extend(b);
+            }
+            let x_off = if exit.is_some() { anchors_base } else { 0 };
+            if let Some((x, y)) = exit {
+                let b = anchor_bytes(x, y);
+                anchors_base += b.len();
+                body.extend(b);
+            }
+            v.extend((e_off as u16).to_be_bytes());
+            v.extend((x_off as u16).to_be_bytes());
+        }
+        v.extend(cov);
+        v.extend(body);
+        v
+    }
+
+    #[test]
+    fn cursive_ltr_aligns_entry_to_exit() {
+        // glyph10 exit(100,10); glyph11 entry(20,5).
+        // Advance of 10 += (20-100)*1 = -80; y of 11 += (10-5)=5.
+        let data = build_gsub(&[(
+            3,
+            0,
+            cursive_sub(&[10, 11], &[(None, Some((100, 10))), (Some((20, 5)), None)]),
+        )]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(11, 1)];
+        seg[0].advance = 100.0;
+        seg[1].advance = 80.0;
+        exec(&mut seg, &program, 1.0);
+        assert_eq!(seg[0].advance, 20.0);
+        assert_eq!(seg[1].y_offset, 5.0);
+        assert_eq!(seg[0].y_offset, 0.0);
+    }
+
+    #[test]
+    fn cursive_rtl_flag_adjusts_first_glyph() {
+        // Same anchors, RIGHT_TO_LEFT flag: first glyph y moves
+        // to align its exit with second's entry; x advance rule
+        // is unchanged (line direction).
+        let data = build_gsub(&[(
+            3,
+            0x0001,
+            cursive_sub(&[10, 11], &[(None, Some((100, 10))), (Some((20, 5)), None)]),
+        )]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(11, 1)];
+        seg[0].advance = 100.0;
+        seg[1].advance = 80.0;
+        exec(&mut seg, &program, 1.0);
+        assert_eq!(seg[0].advance, 20.0);
+        assert_eq!(seg[0].y_offset, -5.0);
+        assert_eq!(seg[1].y_offset, 0.0);
     }
 }
