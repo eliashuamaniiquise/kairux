@@ -1799,6 +1799,15 @@ beyond its checklist.
 
 ## KPA-II — Integrated Engine Refactoring & Performance Architecture
 
+KPA-II.1 (completed): unified frame fingerprint — one
+pre-order walk computes layout+paint identities with
+independent hashers, preserving legacy hash values exactly
+(golden-value tests). Frame reuse overhead: wide-100
+83→62 µs, wide-1000 1045→646 µs, wide-10000 12.31→11.70 ms,
+deep-1000 1.92→1.89 ms (layout-dominated). Dashboard A/B
+parity within variance; no integrated claim.
+`layout_hash` remains for layout-only subtree callers.
+
 KPA-II.0 (completed, audit + baseline; see
 `kpa2-architecture-audit.md`): architecture map from source,
 confirmed problems P1–P8 with evidence, workload matrix

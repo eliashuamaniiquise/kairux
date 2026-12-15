@@ -57,7 +57,12 @@ system; the lists above are the whole map.
 
 ## 3. Confirmed problems (evidence-linked)
 
-### P1. Two full-tree hash traversals per frame, unconditional
+### P1. Two full-tree hash traversals per frame, unconditional — RESOLVED in KPA-II.1
+(fused `fingerprints()` walk; legacy hash values preserved
+exactly, verified by golden-value tests. Frame-level reuse
+overhead measured −26 % at 100 nodes and −38 % at 1,000 wide
+nodes; deep trees are layout-dominated. Remaining cost is
+the SipHash paint mixing itself.)
 `Frame::render` computes `layout_hash()` and `paint_hash()`
 (recursive walks over every node, `core/view.rs:838/1756`)
 plus bounds-based damage — three O(n) traversals before the
