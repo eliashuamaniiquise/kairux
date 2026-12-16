@@ -806,77 +806,63 @@ impl GpuBackend {
                 }
                 return Err(e);
             }
-            let mut made: Vec<VkPipeline> = Vec::new();
-            let build_pipelines =
-                |front_face: u32, cull_mode: VkFlags| -> GpuResult<Vec<VkPipeline>> {
-                    let mut out = Vec::new();
-                    for &(ff, cm) in &[(front_face, cull_mode)] {
-                        let p = self.spatial_create_pipeline(ctx, render_pass, layout, ff, cm)?;
-                        out.push(p);
-                    }
-                    Ok(out)
-                };
-            let destroy_made = |made: &[VkPipeline]| {
+            // Create probe + production pipelines; on any
+            // failure destroy what exists (reverse order).
+            let cleanup = |extra: &[VkPipeline]| {
                 if let Some(d) = lib.destroy_pipeline {
-                    for &p in made {
+                    for &p in extra {
                         d(ctx.device, p, ptr::null());
                     }
                 }
+                if let Some(d) = lib.destroy_pipeline_layout {
+                    d(ctx.device, layout, ptr::null());
+                }
+                if let Some(d) = lib.destroy_framebuffer {
+                    d(ctx.device, framebuffer, ptr::null());
+                }
+                if let Some(d) = lib.destroy_render_pass {
+                    d(ctx.device, render_pass, ptr::null());
+                }
             };
-            let probe_pipes =
-                match build_pipelines(VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_CULL_MODE_NONE) {
-                    Ok(mut v) => v.drain(..).collect::<Vec<_>>(),
-                    Err(e) => {
-                        if let Some(d) = lib.destroy_pipeline_layout {
-                            d(ctx.device, layout, ptr::null());
-                        }
-                        if let Some(d) = lib.destroy_framebuffer {
-                            d(ctx.device, framebuffer, ptr::null());
-                        }
-                        if let Some(d) = lib.destroy_render_pass {
-                            d(ctx.device, render_pass, ptr::null());
-                        }
-                        return Err(e);
-                    }
-                };
-            let cw_pipes = match build_pipelines(VK_FRONT_FACE_CLOCKWISE, VK_CULL_MODE_BACK_BIT) {
-                Ok(v) => v,
+            let pipeline = match self.spatial_create_pipeline(
+                ctx,
+                render_pass,
+                layout,
+                VK_FRONT_FACE_COUNTER_CLOCKWISE,
+                VK_CULL_MODE_NONE,
+            ) {
+                Ok(p) => p,
                 Err(e) => {
-                    destroy_made(&probe_pipes);
-                    if let Some(d) = lib.destroy_pipeline_layout {
-                        d(ctx.device, layout, ptr::null());
-                    }
-                    if let Some(d) = lib.destroy_framebuffer {
-                        d(ctx.device, framebuffer, ptr::null());
-                    }
-                    if let Some(d) = lib.destroy_render_pass {
-                        d(ctx.device, render_pass, ptr::null());
-                    }
+                    cleanup(&[]);
                     return Err(e);
                 }
             };
-            let ccw_pipes =
-                match build_pipelines(VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_CULL_MODE_BACK_BIT) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        destroy_made(&probe_pipes);
-                        destroy_made(&cw_pipes);
-                        if let Some(d) = lib.destroy_pipeline_layout {
-                            d(ctx.device, layout, ptr::null());
-                        }
-                        if let Some(d) = lib.destroy_framebuffer {
-                            d(ctx.device, framebuffer, ptr::null());
-                        }
-                        if let Some(d) = lib.destroy_render_pass {
-                            d(ctx.device, render_pass, ptr::null());
-                        }
-                        return Err(e);
-                    }
-                };
-            made.extend(probe_pipes.iter().copied());
-            let pipeline = probe_pipes[0];
-            let pipeline_cw = cw_pipes[0];
-            let pipeline_ccw = ccw_pipes[0];
+            let pipeline_cw = match self.spatial_create_pipeline(
+                ctx,
+                render_pass,
+                layout,
+                VK_FRONT_FACE_CLOCKWISE,
+                VK_CULL_MODE_BACK_BIT,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    cleanup(&[pipeline]);
+                    return Err(e);
+                }
+            };
+            let pipeline_ccw = match self.spatial_create_pipeline(
+                ctx,
+                render_pass,
+                layout,
+                VK_FRONT_FACE_COUNTER_CLOCKWISE,
+                VK_CULL_MODE_BACK_BIT,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    cleanup(&[pipeline, pipeline_cw]);
+                    return Err(e);
+                }
+            };
             Ok(SpatialTargetGpu {
                 color,
                 depth,
