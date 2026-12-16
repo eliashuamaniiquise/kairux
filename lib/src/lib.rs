@@ -39,6 +39,7 @@ pub(crate) mod windows_input;
 
 pub use app::launch as run_app;
 pub use app::{App, AppError};
+pub use core::camera::{Camera, CameraDerived, CameraGenerations, CameraProjection, Viewport};
 pub use core::spatial::{
     Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Mat3, Mat4, Plane3D, Quat, Ray3D,
     Vec3, Vec4,

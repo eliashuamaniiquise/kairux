@@ -9,6 +9,7 @@
 //! on the core through the public facade of `lib.rs`.
 //! Typography does not depend on the core: it is a leaf over `std`.
 
+pub mod camera;
 mod color;
 mod effects;
 mod geometry;
