@@ -470,71 +470,89 @@ impl AnimationController {
             inner.status = AnimStatus::Completed;
             return true;
         }
-        let delta = elapsed.as_secs_f64() * 1000.0 / duration_ms * f64::from(inner.direction);
-        let mut next = inner.progress + delta;
-        loop {
-            if next >= 1.0 && inner.direction > 0 {
-                match inner.spec.repeat {
-                    Repeat::Once => {
-                        next = 1.0;
-                        inner.status = AnimStatus::Completed;
-                        break;
-                    }
-                    Repeat::Loop => {
-                        next -= 1.0;
-                        continue;
-                    }
-                    Repeat::PingPong => {
-                        inner.direction = -1;
-                        next = 1.0 - (next - 1.0);
-                        break;
-                    }
-                    Repeat::Times(_) => {
-                        let left = inner.cycles_left.unwrap_or(1);
-                        if left <= 1 {
-                            next = 1.0;
-                            inner.status = AnimStatus::Completed;
-                            break;
-                        }
-                        inner.cycles_left = Some(left - 1);
-                        next -= 1.0;
-                        continue;
-                    }
+        // Constant-time periodic reduction (KMF.6A, MAT-09):
+        // the signed travel is folded modulo the period in
+        // O(1) instead of iterating once per cycle, so an
+        // arbitrarily long suspension or hitch costs the
+        // same as a single frame. `magnitude` is measured in
+        // whole cycles (duration units); `raw` is the
+        // unfolded progress before any wrap or reflection.
+        let magnitude = elapsed.as_secs_f64() * 1000.0 / duration_ms;
+        let forward = inner.direction >= 0;
+        let raw = if forward {
+            inner.progress + magnitude
+        } else {
+            inner.progress - magnitude
+        };
+        // Wrapped position: forward travel landing exactly
+        // on a boundary restarts at 0; backward travel
+        // landing exactly on a boundary rests at 1 (the end
+        // it crossed into). Both seams match the former
+        // iterative semantics.
+        let wrapped = |value: f64| {
+            let phase = value.rem_euclid(1.0);
+            if !forward && phase == 0.0 { 1.0 } else { phase }
+        };
+        let mut next = raw;
+        let mut completed = false;
+        match inner.spec.repeat {
+            Repeat::Once => {
+                if forward && raw >= 1.0 {
+                    next = 1.0;
+                    completed = true;
+                } else if !forward && raw <= 0.0 {
+                    next = 0.0;
+                    completed = true;
                 }
             }
-            if next <= 0.0 && inner.direction < 0 {
-                match inner.spec.repeat {
-                    Repeat::Once => {
-                        next = 0.0;
-                        inner.status = AnimStatus::Completed;
-                        break;
-                    }
-                    Repeat::Loop => {
-                        next += 1.0;
-                        continue;
-                    }
-                    Repeat::PingPong => {
-                        inner.direction = 1;
-                        next = -next;
-                        break;
-                    }
-                    Repeat::Times(_) => {
-                        let left = inner.cycles_left.unwrap_or(1);
-                        if left <= 1 {
-                            next = 0.0;
-                            inner.status = AnimStatus::Completed;
-                            break;
-                        }
-                        inner.cycles_left = Some(left - 1);
-                        next += 1.0;
-                        continue;
-                    }
+            Repeat::Loop => {
+                next = wrapped(raw);
+            }
+            Repeat::PingPong => {
+                // Triangle-wave folding in the unfolded
+                // coordinate over the period-2 domain: the
+                // phase maps to progress with direction +1
+                // below 1 and -1 at or above 1, for any
+                // number of elapsed cycles.
+                let unfolded = if forward {
+                    inner.progress
+                } else {
+                    2.0 - inner.progress
+                };
+                let phase = (unfolded + magnitude).rem_euclid(2.0);
+                if phase >= 1.0 {
+                    next = 2.0 - phase;
+                    inner.direction = -1;
+                } else {
+                    next = phase;
+                    inner.direction = 1;
                 }
             }
-            break;
+            Repeat::Times(_) => {
+                // Boundary crossings in the travel
+                // direction, counted arithmetically.
+                let crossings = if forward {
+                    if raw >= 1.0 { raw.floor() } else { 0.0 }
+                } else if raw <= 0.0 {
+                    (-raw).floor() + 1.0
+                } else {
+                    0.0
+                };
+                let left = inner.cycles_left.unwrap_or(1);
+                if crossings >= f64::from(left.max(1)) {
+                    next = if forward { 1.0 } else { 0.0 };
+                    completed = true;
+                    inner.cycles_left = Some(left.min(1));
+                } else {
+                    inner.cycles_left = Some(left - crossings as u32);
+                    next = wrapped(raw);
+                }
+            }
         }
-        let changed =
-            (next - inner.progress).abs() > f64::EPSILON || inner.status == AnimStatus::Completed;
+        if completed {
+            inner.status = AnimStatus::Completed;
+        }
+        let changed = (next - inner.progress).abs() > f64::EPSILON || completed;
         inner.progress = next.clamp(0.0, 1.0);
         changed
     }

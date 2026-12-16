@@ -295,6 +295,152 @@ fn controller_reverse_repeat_modes_and_value() {
 }
 
 #[test]
+fn pingpong_multi_cycle_advance_matches_audit_probe() {
+    // MAT-09 probe (duration 100 ms): the former single
+    // reflection landed both of these at progress 0.0.
+    let spec =
+        AnimationSpec::repeating(Duration::from_millis(100), Curve::Linear, Repeat::PingPong);
+    let ahead = AnimationController::new(spec);
+    ahead.play();
+    ahead.advance(Duration::from_millis(350));
+    assert!(
+        (ahead.progress() - 0.5).abs() < 1e-9,
+        "{}",
+        ahead.progress()
+    );
+    assert_eq!(ahead.direction(), -1);
+
+    let wrapped = AnimationController::new(spec);
+    wrapped.play();
+    wrapped.advance(Duration::from_millis(210));
+    assert!(
+        (wrapped.progress() - 0.1).abs() < 1e-9,
+        "{}",
+        wrapped.progress()
+    );
+    assert_eq!(wrapped.direction(), 1);
+}
+
+fn periodic_controller(repeat: Repeat, start: f32, forward: bool) -> AnimationController {
+    let controller = AnimationController::new(AnimationSpec::repeating(
+        Duration::from_millis(100),
+        Curve::Linear,
+        repeat,
+    ));
+    controller.play();
+    controller.seek(start);
+    if !forward {
+        controller.reverse();
+    }
+    controller
+}
+
+#[test]
+fn periodic_single_advance_equals_many_small_steps() {
+    // KMF.6A contract: one long advance must land exactly
+    // where many frame-sized advances land, for every
+    // periodic mode, start seam and direction.
+    let total_ms = 1_234u64;
+    for repeat in [
+        Repeat::Loop,
+        Repeat::PingPong,
+        Repeat::Times(5),
+        Repeat::Times(2),
+        Repeat::Once,
+    ] {
+        for (start, forward) in [
+            (0.0f32, true),
+            (0.3, true),
+            (0.9, true),
+            (0.9, false),
+            (0.2, false),
+            (0.0, false),
+        ] {
+            let coarse = periodic_controller(repeat, start, forward);
+            coarse.advance(Duration::from_millis(total_ms));
+
+            let fine = periodic_controller(repeat, start, forward);
+            let mut remaining = total_ms;
+            while remaining > 0 {
+                let step = remaining.min(7);
+                fine.advance(Duration::from_millis(step));
+                remaining -= step;
+            }
+            assert_eq!(
+                coarse.status(),
+                fine.status(),
+                "{repeat:?} start={start} forward={forward}: status"
+            );
+            assert!(
+                (coarse.progress() - fine.progress()).abs() < 1e-9,
+                "{repeat:?} start={start} forward={forward}: coarse {} fine {}",
+                coarse.progress(),
+                fine.progress()
+            );
+            assert_eq!(
+                coarse.direction(),
+                fine.direction(),
+                "{repeat:?} start={start} forward={forward}: direction"
+            );
+        }
+    }
+}
+
+#[test]
+fn periodic_huge_elapsed_is_exact() {
+    // 2 ms duration and ~2e9 ms elapsed is ~1e9 cycles: the
+    // modular reduction must return instantly with the exact
+    // phase (an iterative fold would need ~1e9 iterations).
+    let huge = Duration::from_millis(2_000_000_001);
+    for repeat in [Repeat::Loop, Repeat::PingPong] {
+        let controller = AnimationController::new(AnimationSpec::repeating(
+            Duration::from_millis(2),
+            Curve::Linear,
+            repeat,
+        ));
+        controller.play();
+        controller.advance(huge);
+        assert!((controller.progress() - 0.5).abs() < 1e-9, "{repeat:?}");
+        assert_eq!(controller.status(), kairux::AnimStatus::Playing);
+    }
+    let pingpong = AnimationController::new(AnimationSpec::repeating(
+        Duration::from_millis(2),
+        Curve::Linear,
+        Repeat::PingPong,
+    ));
+    pingpong.play();
+    pingpong.advance(huge);
+    assert_eq!(
+        pingpong.direction(),
+        1,
+        "even half-cycle count faces forward"
+    );
+
+    let times = AnimationController::new(AnimationSpec::repeating(
+        Duration::from_millis(2),
+        Curve::Linear,
+        Repeat::Times(3),
+    ));
+    times.play();
+    times.advance(huge);
+    assert_eq!(times.status(), kairux::AnimStatus::Completed);
+    assert_eq!(times.progress(), 1.0);
+
+    // Backward Times completes at the near end (0), not 1.
+    let backward = AnimationController::new(AnimationSpec::repeating(
+        Duration::from_millis(100),
+        Curve::Linear,
+        Repeat::Times(2),
+    ));
+    backward.play();
+    backward.seek(0.9);
+    backward.reverse();
+    backward.advance(Duration::from_millis(250));
+    assert_eq!(backward.status(), kairux::AnimStatus::Completed);
+    assert_eq!(backward.progress(), 0.0);
+}
+
+#[test]
 fn repeat_times_completes_under_per_build_configure() {
     // RT-09 (M00.1): claiming a controller in a build calls
     // configure(same spec) every frame; that used to reset
