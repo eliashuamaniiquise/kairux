@@ -8088,6 +8088,36 @@ mod tests {
         assert_eq!(scaled.from, [40.0, 0.0]);
         assert_eq!(scaled.to, [0.0, 10.0]);
 
+        // KMF.3-H: linear packing stores the covector
+        // g = A^-T d / (d.d); under diag(4, 1) with
+        // d = (10, 10): g = (2.5, 10) / 200 = (0.0125, 0.05),
+        // so device point (0, 10) evaluates t = 0.5 exactly
+        // (device-endpoint projection would give 0.0588).
+        let linear = pack_gradient(
+            &Paint {
+                brush: Brush::linear_multi(
+                    Point::new(0.0, 0.0),
+                    Point::new(10.0, 10.0),
+                    vec![
+                        GradientStop::new(0.0, Color(255, 255, 255)),
+                        GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
+                    ],
+                ),
+                ..Paint::default()
+            },
+            crate::core::Transform2D::from_scale(4.0, 1.0),
+        )
+        .expect("linear packs");
+        assert_eq!(linear.from, [0.0, 0.0]);
+        assert!(
+            (linear.to[0] - 0.0125).abs() < 1e-7,
+            "g.x: {}",
+            linear.to[0]
+        );
+        assert!((linear.to[1] - 0.05).abs() < 1e-7, "g.y: {}", linear.to[1]);
+        let t_at = linear.to[0] * 0.0 + linear.to[1] * 10.0;
+        assert!((t_at - 0.5).abs() < 1e-6, "t at device (0,10): {t_at}");
+
         // More than 8 stops: None (never truncated).
         let many = pack_gradient(
             &Paint {

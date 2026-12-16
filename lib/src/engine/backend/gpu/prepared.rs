@@ -404,6 +404,35 @@ pub(super) fn pack_vertical(top: Color, bottom: Color, opacity: u8) -> GradAttrs
     }
 }
 
+/// Device-space covector for a linear gradient (KMF.3-H):
+/// `g = A^-T d / (d.d)` with `d = to - from`, so the shader
+/// evaluates `t = dot(q - A*from, g)` exactly under any
+/// affine `A`. Zero covector (t == 0 everywhere) for
+/// degenerate axes or singular transforms.
+fn linear_covector(
+    from: crate::core::Point,
+    to: crate::core::Point,
+    transform: crate::core::Transform2D,
+) -> [f32; 2] {
+    let d = to - from;
+    let len2 = d.length_squared();
+    if !(len2 > 0.0 && len2.is_finite()) {
+        return [0.0, 0.0];
+    }
+    match transform.inverse() {
+        Some(inv) => {
+            let gx = (inv.a * d.x + inv.b * d.y) / len2;
+            let gy = (inv.c * d.x + inv.d * d.y) / len2;
+            if gx.is_finite() && gy.is_finite() {
+                [gx, gy]
+            } else {
+                [0.0, 0.0]
+            }
+        }
+        None => [0.0, 0.0],
+    }
+}
+
 /// Packs a `Paint` brush into shader gradient form.
 /// Returns None when the stop count exceeds the shader's
 /// fixed 8 (never truncated silently: the caller counts it
@@ -440,7 +469,10 @@ pub(super) fn pack_gradient(
         } => {
             grad.kind = 1.0;
             grad.from = map(*from);
-            grad.to = map(*to);
+            // KMF.3-H: v_grad_to carries the covector
+            // g = A^-T d / (d.d); device-endpoint projection
+            // is NOT affine-invariant.
+            grad.to = linear_covector(*from, *to, transform);
             grad.stops[0] = premult4(*top, scaled_alpha(255));
             grad.stops[1] = premult4(*bottom, scaled_alpha(255));
             grad.positions[1] = 1.0;
@@ -454,7 +486,7 @@ pub(super) fn pack_gradient(
             }
             grad.kind = 1.0;
             grad.from = map(*from);
-            grad.to = map(*to);
+            grad.to = linear_covector(*from, *to, transform);
             for (i, stop) in stops.iter().enumerate() {
                 grad.stops[i] = premult4(stop.color, scaled_alpha(stop.alpha));
                 grad.positions[i] = stop.position;
@@ -473,14 +505,16 @@ pub(super) fn pack_gradient(
             grad.center = map(*center);
             grad.radius = *radius;
             // Ellipse axes: v_grad_from/to (unused for
-            // radial) carry A*(r, 0) and A*(0, r) as vectors;
-            // the shader solves rel = alpha*u + beta*v and
-            // t = |ab| (exact affine radial evaluation).
-            let c = transform.map_point(*center);
-            let u = transform.map_point(crate::core::Point::new(center.x + *radius, center.y));
-            let v = transform.map_point(crate::core::Point::new(center.x, center.y + *radius));
-            grad.from = [u.x - c.x, u.y - c.y];
-            grad.to = [v.x - c.x, v.y - c.y];
+            // radial) carry A*(r, 0) and A*(0, r) as vectors
+            // via the linear part directly (no point
+            // subtraction cancellation); the shader solves
+            // rel = alpha*u + beta*v and t = |ab|.
+            let u = transform.map_vector(crate::core::Vector::new(*radius, 0.0));
+            let v = transform.map_vector(crate::core::Vector::new(0.0, *radius));
+            if u.x.is_finite() && u.y.is_finite() && v.x.is_finite() && v.y.is_finite() {
+                grad.from = [u.x, u.y];
+                grad.to = [v.x, v.y];
+            }
             for (i, stop) in stops.iter().enumerate() {
                 grad.stops[i] = premult4(stop.color, scaled_alpha(stop.alpha));
                 grad.positions[i] = stop.position;

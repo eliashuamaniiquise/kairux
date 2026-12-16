@@ -290,6 +290,64 @@ fn gpu_vector_and_transformed_clip_match_cpu() {
     assert!(mean < 2.0, "density 1.5 mean error {mean} (max {max_err})");
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
+struct AnisoLinearScene;
+impl CustomPaint for AnisoLinearScene {
+    fn measure(&self) -> (usize, usize) {
+        (240, 120)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        // KMF.3-H: linear gradient under diag(4, 1); the
+        // local point (0, 10) (device (0, 10)) is t = 0.5.
+        canvas.save();
+        canvas.scale(4.0, 1.0);
+        canvas.draw_rect(
+            Rect::new(0.0, 0.0, 50.0, 50.0),
+            &Paint {
+                brush: Brush::linear_multi(
+                    Point::new(0.0, 0.0),
+                    Point::new(10.0, 10.0),
+                    vec![
+                        kairux::GradientStop::new(0.0, Color(0, 0, 0)),
+                        kairux::GradientStop::new(1.0, Color(255, 255, 255)),
+                    ],
+                ),
+                ..Paint::default()
+            },
+        );
+        canvas.restore();
+    }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_anisotropic_linear_gradient_matches_cpu() {
+    let view = Custom::from_paint(AnisoLinearScene).build();
+    let mut cpu = Frame::new(240, 120, Color(12, 12, 16)).unwrap();
+    cpu.render(&view).unwrap();
+    // Device (0, 10) is local (0, 10): t = 0.5 -> mid gray.
+    let mid = cpu.pixels()[10 * 240 + 0];
+    assert!(
+        (100..=155).contains(&i32::from(mid.0)),
+        "CPU t=0.5 midpoint: {mid:?}"
+    );
+    let Some(mut gpu) = common::gpu_frame(
+        240,
+        120,
+        Color(12, 12, 16),
+        "gpu_anisotropic_linear_gradient_matches_cpu",
+    ) else {
+        return;
+    };
+    gpu.render(&view).expect("GPU aniso linear render");
+    let (mean, max_err, over) = channel_error(gpu.pixels(), cpu.pixels());
+    assert!(mean < 2.0, "aniso linear mean error {mean} (max {max_err})");
+    assert!(
+        over * 100 < (240 * 120 * 3) * 2,
+        "aniso linear samples over tolerance: {over}"
+    );
+}
+
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_text_matches_cpu_and_persists_across_frames() {

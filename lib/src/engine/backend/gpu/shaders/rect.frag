@@ -56,9 +56,7 @@ void main() {
         float t = v_rect_size.y > 0.0 ? clamp(local.y / v_rect_size.y, 0.0, 1.0) : 0.0;
         col = mix(v_top, v_bottom, t);
     } else if (v_grad_kind < 1.5) {
-        vec2 axis = v_grad_to - v_grad_from;
-        float len2 = dot(axis, axis);
-        float t = len2 > 0.0 ? clamp(dot(v_logical - v_grad_from, axis) / len2, 0.0, 1.0) : 0.0;
+        float t = clamp(dot(v_logical - v_grad_from, v_grad_to), 0.0, 1.0);
         col = sample_stops(t);
     } else {
         float t = 0.0;

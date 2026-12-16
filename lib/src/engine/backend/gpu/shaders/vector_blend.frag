@@ -74,9 +74,7 @@ void main() {
     float cov = texture(mask, v_uv).r;
     vec4 col;
     if (v_grad_kind < 1.5) {
-        vec2 axis = v_grad_to - v_grad_from;
-        float len2 = dot(axis, axis);
-        float t = len2 > 0.0 ? clamp(dot(v_logical - v_grad_from, axis) / len2, 0.0, 1.0) : 0.0;
+        float t = clamp(dot(v_logical - v_grad_from, v_grad_to), 0.0, 1.0);
         col = sample_stops(t);
     } else {
         float t = 0.0;

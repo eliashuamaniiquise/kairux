@@ -1276,9 +1276,14 @@ impl RenderBackend for CpuBackend {
                             // Identity shortcut: sampling is
                             // already in local == device space.
                             if *transform == crate::core::Transform2D::IDENTITY {
-                                None
+                                crate::engine::effects::mask::GradientInverse::Identity
                             } else {
-                                transform.inverse()
+                                match transform.inverse() {
+                                    Some(inv) => {
+                                        crate::engine::effects::mask::GradientInverse::Inverse(inv)
+                                    }
+                                    None => crate::engine::effects::mask::GradientInverse::Singular,
+                                }
                             },
                         )),
                         OpacityMask::Path(path, transform) => {

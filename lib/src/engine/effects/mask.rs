@@ -14,14 +14,53 @@ use crate::core::{Brush, GradientStop, Paint, Point, Transform2D};
 
 use super::super::surface::RgbaSurface;
 
+/// How a gradient mask paint maps between device logical
+/// space and its local gradient space (KMF.3-H).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum GradientInverse {
+    /// Paint already in device logical space (identity
+    /// transform or direct test constructions).
+    Identity,
+    /// Device-to-local inverse of the paint's transform.
+    Inverse(Transform2D),
+    /// Singular transform: sampling falls back to the
+    /// local origin point (matching the CPU fill path).
+    Singular,
+}
+
+/// True when the linear part is a similarity (uniform
+/// scale with optional rotation/reflection): only then is
+/// device-endpoint projection equal to local `t`.
+fn is_similarity(m: &Transform2D) -> bool {
+    let n1 = m.a * m.a + m.b * m.b;
+    let n2 = m.c * m.c + m.d * m.d;
+    let dot = m.a * m.c + m.b * m.d;
+    let scale = n1.max(n2);
+    scale > 0.0 && scale.is_finite() && (n1 - n2).abs() <= 1e-6 * scale && dot.abs() <= 1e-6 * scale
+}
+
+/// Device-space endpoints for the linear fast path, where
+/// mathematically valid (identity or similarity inverse);
+/// `None` forces exact per-pixel local sampling.
+fn fast_path_endpoints(paint: &Paint, state: &GradientInverse) -> Option<(Point, Point)> {
+    let Brush::LinearGradientMulti { from, to, .. } = &paint.brush else {
+        return None;
+    };
+    match state {
+        GradientInverse::Identity => Some((*from, *to)),
+        GradientInverse::Inverse(inv) if is_similarity(inv) => inv
+            .inverse()
+            .map(|fwd| (fwd.map_point(*from), fwd.map_point(*to))),
+        _ => None,
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum MaskEntry {
     /// Analytic gradient alpha. `paint` is in local space;
-    /// the optional inverse maps device logical points back
-    /// to local space for sampling (KMF.3). `None` means the
-    /// paint is already in device logical space (singular
-    /// transforms and direct test constructions).
-    Gradient(Paint, Option<Transform2D>),
+    /// `GradientInverse` maps device logical points back to
+    /// local space for sampling (KMF.3/KMF.3-H).
+    Gradient(Paint, GradientInverse),
     /// Rasterized path coverage (device physical space).
     Raster {
         origin_x: i64,
@@ -194,7 +233,7 @@ impl MaskEntry {
     /// the backend, which owns density/clip rasterization).
     #[allow(dead_code)] // exercised by mask unit tests
     pub(crate) fn from_gradient(paint: Paint) -> Self {
-        Self::Gradient(paint, None)
+        Self::Gradient(paint, GradientInverse::Identity)
     }
 
     /// Mask factor at a device pixel given in both physical
@@ -202,8 +241,9 @@ impl MaskEntry {
     pub(crate) fn factor_at(&self, device_physical: (i64, i64), device_logical: Point) -> u8 {
         match self {
             MaskEntry::Gradient(paint, inverse) => match inverse {
-                Some(inv) => paint.sample_alpha(inv.map_point(device_logical)),
-                None => paint.sample_alpha(device_logical),
+                GradientInverse::Identity => paint.sample_alpha(device_logical),
+                GradientInverse::Inverse(inv) => paint.sample_alpha(inv.map_point(device_logical)),
+                GradientInverse::Singular => paint.sample_alpha(Point::ZERO),
             },
             MaskEntry::Raster {
                 origin_x,
@@ -282,30 +322,22 @@ impl MaskEntry {
                     }
                 }
             }
-            MaskEntry::Gradient(paint, inverse) => {
+            MaskEntry::Gradient(paint, inverse_state) => {
                 // KPA-06A fast path for multi-stop linear
                 // gradients: hoist axis/length and interpolate
                 // only the alpha channel (premultiplied alpha is
                 // the stop alpha identity). Per-pixel arithmetic
                 // (logical point, dot, division, lerp rounding)
                 // is identical to `Paint::sample_alpha`, so
-                // factors are bit-identical.
-                if let Brush::LinearGradientMulti {
-                    from: local_from,
-                    to: local_to,
-                    stops,
-                } = &paint.brush
+                // factors are bit-identical. KMF.3-H: device
+                // endpoint projection equals local t ONLY for
+                // identity/similarity transforms; general
+                // affine transforms take the exact generic
+                // per-pixel local-sampling path below.
+                let fast_endpoints = fast_path_endpoints(paint, inverse_state);
+                if let (Brush::LinearGradientMulti { stops, .. }, Some((from, to))) =
+                    (&paint.brush, fast_endpoints)
                 {
-                    // Linear t is affine-invariant: evaluate
-                    // the fast path on device-mapped endpoints
-                    // (identical t, local paint preserved).
-                    let (from, to) = match inverse {
-                        Some(inv) => match inv.inverse() {
-                            Some(fwd) => (fwd.map_point(*local_from), fwd.map_point(*local_to)),
-                            None => (*local_from, *local_to),
-                        },
-                        None => (*local_from, *local_to),
-                    };
                     let axis_x = to.x - from.x;
                     let axis_y = to.y - from.y;
                     let len2 = axis_x * axis_x + axis_y * axis_y;
@@ -414,7 +446,10 @@ mod tests {
             ),
             ..Paint::default()
         };
-        let mask = MaskEntry::Gradient(paint, Some(Transform2D::from_scale(0.25, 1.0)));
+        let mask = MaskEntry::Gradient(
+            paint,
+            GradientInverse::Inverse(Transform2D::from_scale(0.25, 1.0)),
+        );
         assert_eq!(mask.factor_at((0, 0), Point::new(0.0, 0.0)), 255);
         let mid = mask.factor_at((20, 0), Point::new(20.0, 0.0));
         assert!(
@@ -424,6 +459,58 @@ mod tests {
         assert_eq!(mask.factor_at((40, 0), Point::new(40.0, 0.0)), 0);
         // y is unscaled: device y=10 is local t=1.
         assert_eq!(mask.factor_at((0, 10), Point::new(0.0, 10.0)), 0);
+    }
+
+    #[test]
+    fn linear_mask_under_anisotropy_uses_local_t() {
+        // KMF.3-H regression: A = diag(4, 1), a = (0, 0),
+        // b = (10, 10), p = (0, 10) -> local t = 0.5.
+        // Device-endpoint projection would give 100/1700 =
+        // 0.0588 (alpha ~240); exact local sampling gives
+        // the midpoint alpha.
+        let paint = Paint {
+            brush: crate::core::Brush::linear_multi(
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 10.0),
+                vec![
+                    GradientStop::new(0.0, Color(255, 255, 255)),
+                    GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
+                ],
+            ),
+            ..Paint::default()
+        };
+        let mask = MaskEntry::Gradient(
+            paint.clone(),
+            GradientInverse::Inverse(Transform2D::from_scale(0.25, 1.0)),
+        );
+        let mid = mask.factor_at((0, 10), Point::new(0.0, 10.0));
+        assert!(
+            (120..=135).contains(&mid),
+            "local t=0.5 midpoint alpha: {mid}"
+        );
+        // apply_to must match factor_at per pixel (generic
+        // exact path under anisotropy).
+        let mut surface = RgbaSurface::new_transparent_physical(48, 24).unwrap();
+        for px in surface.pixels_mut() {
+            *px = Premultiplied::new(200, 100, 50, 200);
+        }
+        mask.apply_to(&mut surface, 0, 0, 1.0);
+        for y in 0..24usize {
+            for x in 0..48usize {
+                let logical = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+                let factor = mask.factor_at((x as i64, y as i64), logical);
+                let px = surface.premult_at(x, y);
+                let expected = if factor == 0 {
+                    Premultiplied::TRANSPARENT
+                } else if factor < 255 {
+                    Premultiplied::new(200, 100, 50, 200).scaled(factor)
+                } else {
+                    Premultiplied::new(200, 100, 50, 200)
+                };
+                assert_eq!(px, expected, "pixel ({x},{y}) factor {factor}");
+            }
+        }
+        let _ = paint;
     }
 
     #[test]
@@ -464,7 +551,7 @@ mod tests {
             },
             ..Paint::default()
         };
-        let mask = MaskEntry::Gradient(paint.clone(), None);
+        let mask = MaskEntry::Gradient(paint.clone(), GradientInverse::Identity);
         let make = || {
             let mut surface = RgbaSurface::new_transparent_physical(37, 23).unwrap();
             for (i, p) in surface.pixels_mut().iter_mut().enumerate() {

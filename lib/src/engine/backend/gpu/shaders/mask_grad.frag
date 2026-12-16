@@ -47,9 +47,7 @@ vec4 sample_stops(float t) {
 void main() {
     float t;
     if (v_grad_kind < 1.5) {
-        vec2 axis = v_grad_to - v_grad_from;
-        float len2 = dot(axis, axis);
-        t = len2 > 0.0 ? clamp(dot(v_logical - v_grad_from, axis) / len2, 0.0, 1.0) : 0.0;
+        t = clamp(dot(v_logical - v_grad_from, v_grad_to), 0.0, 1.0);
     } else {
         t = 0.0;
         if (v_grad_radius > 0.0) {
