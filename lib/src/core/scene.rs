@@ -417,7 +417,7 @@ impl SpatialScene {
             let empty_mesh = matches!(entry_bounds, Some(None));
             let classification = match frustum {
                 None => FrustumClass::Inside,
-                Some(f) => classify(&f, world_aabb.as_ref(), &world_sphere, empty_mesh),
+                Some(f) => classify(f, world_aabb.as_ref(), &world_sphere, empty_mesh),
             };
             let eligible = inst.visible
                 && resolved.is_some()

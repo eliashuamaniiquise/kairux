@@ -848,7 +848,7 @@ impl CustomPaint for PrimScene {
                     .map(|p| entry.transform.apply_point(*p))
                     .collect();
                 let mut drawn: Vec<(u32, u32)> = Vec::new();
-                for tri in mesh.indices.chunks_exact(3) {
+                for tri in mesh.indices.as_chunks::<3>().0 {
                     for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
                         let key = (a.min(b), a.max(b));
                         if drawn.contains(&key) {
@@ -1114,7 +1114,7 @@ fn graphics_lab(
             // inverse residual of a perspective matrix,
             // a ray-AABB hit, and an orient3d sign.
             use crate::core::spatial::{
-                Aabb3d, Mat4, Ray3D, Vec3, look_at_rh, orient3d_sign, perspective_rh, ray_aabb_t,
+                Aabb3d, Ray3D, Vec3, look_at_rh, orient3d_sign, perspective_rh, ray_aabb_t,
             };
             let view = look_at_rh(
                 Vec3::new(3.5, 2.5, 5.0),

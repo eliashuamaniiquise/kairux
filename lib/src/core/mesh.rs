@@ -176,21 +176,25 @@ impl MeshData {
                 count: self.indices.len(),
             });
         }
-        if let Some(normals) = &self.normals {
-            if normals.len() != self.positions.len() {
-                return Err(MeshError::NormalLengthMismatch {
-                    normals: normals.len(),
-                    positions: self.positions.len(),
-                });
-            }
+        if self
+            .normals
+            .as_ref()
+            .is_some_and(|n| n.len() != self.positions.len())
+        {
+            return Err(MeshError::NormalLengthMismatch {
+                normals: self.normals.as_ref().unwrap().len(),
+                positions: self.positions.len(),
+            });
         }
-        if let Some(tex) = &self.tex_coords {
-            if tex.len() != self.positions.len() {
-                return Err(MeshError::TexCoordLengthMismatch {
-                    tex_coords: tex.len(),
-                    positions: self.positions.len(),
-                });
-            }
+        if self
+            .tex_coords
+            .as_ref()
+            .is_some_and(|t| t.len() != self.positions.len())
+        {
+            return Err(MeshError::TexCoordLengthMismatch {
+                tex_coords: self.tex_coords.as_ref().unwrap().len(),
+                positions: self.positions.len(),
+            });
         }
         for (vertex, p) in self.positions.iter().enumerate() {
             if !p.is_finite() {
@@ -378,7 +382,7 @@ mod tests {
             // Winding: geometric normal agrees with the
             // supplied vertex normal on every triangle.
             let normals = mesh.normals.as_ref().unwrap();
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let (a, b, c) = (
                     mesh.positions[tri[0] as usize],
                     mesh.positions[tri[1] as usize],
