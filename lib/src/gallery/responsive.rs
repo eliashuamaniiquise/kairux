@@ -143,7 +143,7 @@ pub(super) fn build(
                     auto_class
                 )))
                 .child(line(format!(
-                    "KDX-R0 axes · width: {:?} · height: {:?} · aspect: {:?} (ratio {:.2})",
+                    "Axes: W {:?} · H {:?} · {:?} ({:.2})",
                     auto_class,
                     viewport.height_class(&HeightBreakpoints::default()),
                     viewport.aspect_class(),
@@ -229,7 +229,9 @@ pub(super) fn build(
             "AspectRatio contain-fits its allotment; inside a column the height allotment is the remaining space, so this screen sizes the box from the viewport instead (the widget itself is covered by unit/integration tests).",
             {
                 let (w, h) = crate::widgets::aspect_contain_size(
-                    Some(viewport.available_width() as usize),
+                    // Reserve the section card padding so the
+                    // box never widens the 393px narrow budget.
+                    Some((viewport.available_width() as usize).saturating_sub(32)),
                     Some(300),
                     16.0 / 9.0,
                 );

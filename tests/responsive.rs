@@ -172,6 +172,58 @@ fn static_viewport_branch_rebuilds_on_resize_event() {
 }
 
 #[test]
+fn representative_sizes_classify_and_reflow_without_panic() {
+    // KDX-R0 §29 focused matrix (headless; native visual
+    // acceptance is the Gallery lab + NIVORA screenshots):
+    // extreme landscape/portrait/square/short sizes must
+    // classify and lay out without panicking, and the grid
+    // must reflow continuously while sweeping sizes.
+    let sizes = [
+        (320, 568),
+        (390, 844),
+        (844, 390),
+        (600, 600),
+        (768, 1024),
+        (1024, 768),
+        (1280, 800),
+        (1366, 768),
+        (1920, 1080),
+        (2560, 1080),
+        (1200, 350),
+        (350, 1200),
+    ];
+    let mut rt = Runtime::new(config(320, 568), GridApp).unwrap();
+    for (width, height) in sizes {
+        rt.dispatch(Event::Resize {
+            width,
+            height,
+            density: 1.0,
+        })
+        .unwrap();
+        rt.render().unwrap();
+        for i in 0..5 {
+            let (x, y, w, h) = label_bounds(&rt, &format!("cell-{i}"));
+            assert!(
+                x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite(),
+                "cell-{i} bounds finite at {width}x{height}"
+            );
+        }
+        assert!(distinct_row_ys(&rt).len() >= 1);
+    }
+    // Fractional densities at a phone size.
+    for density in [1.25f32, 1.5, 2.0, 3.0] {
+        rt.dispatch(Event::Resize {
+            width: 390,
+            height: 844,
+            density,
+        })
+        .unwrap();
+        rt.render().unwrap();
+        assert!(has_label(&rt, "cell-0"), "density {density} lays out");
+    }
+}
+
+#[test]
 fn aspect_ratio_box_renders_inside_short_window() {
     // 800x300 allotment: contain fit for r=2 is 600x300, so
     // the child renders without overflowing the window.

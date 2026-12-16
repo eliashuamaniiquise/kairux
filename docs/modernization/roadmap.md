@@ -1864,6 +1864,25 @@ environment). Residuals closed: f64 conservative bounds,
 picking max_t range, camera cache scoping. No pin change.
 See the KGA.4 record in kmath-audit.md.
 
+KDX-R0 (completed): runtime efficiency, native display
+metrics and multidimensional responsive layout — root-cause
+corrections from the NIVORA reference app: idle frame-grid
+advance in the scheduler (frame_wait no longer busy-loops),
+conditional gesture-detector discard (declared-but-unmounted
+detectors no longer abort responsive branches; duplicates
+still error), Resize events rebuild the root on actual
+dimension/density changes, and two-axis responsive
+classification (`HeightClass`, `HeightBreakpoints`,
+`AspectClass`, `classify_container`) with LayoutBuilder-based
+`AdaptiveGrid`/`AspectRatio`/`Responsive` primitives.
+`window.rc` width/height remain initial-size preferences
+only; layout follows the actual viewport. Measured on
+Linux: static idle release 0.00% of one core; NIVORA
+release 8.6% (CPU) / 1.4% (Vulkan) at 954x1072 vs ~99%
+debug CPU-backend at fullscreen. Windows/macOS resize
+propagation and retained-boundary conditional pruning are
+deferred follow-ups. See kdx-r0-responsive-runtime.md.
+
 KGA.3 (completed): spatial camera, viewport mathematics
 and interactive picking — validated `Camera` with
 generation-keyed derived data (VP/inverse/frustum),
