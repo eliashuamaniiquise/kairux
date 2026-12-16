@@ -228,6 +228,18 @@ order is:
    separate explicit authorization and must never rewrite an existing
    published tag.
 
+## Candidate transition (0.0.3, KRA.2)
+
+Local candidate state (not yet distributed): package
+manifests are bumped to 0.0.3 while `release.toml` still
+records the published 0.0.2 contract (`31c1440`). The CI
+contract-validation step therefore reports the expected
+one-step mismatch until the publication sequence updates
+`release.toml` to the publicly reachable 0.0.3 revision
+(metadata commit recording that exact source revision).
+Do not weaken the validation step to hide this; do not
+point `release.toml` at an unreachable revision.
+
 ## Formatting status
 
 Updated 2026-12-16 (KRA.2): the framework tree IS
