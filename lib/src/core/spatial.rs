@@ -369,20 +369,23 @@ impl Mat3 {
             return None;
         }
         let inv_det = 1.0 / det;
-        // Adjugate (transpose of cofactor matrix), rows:
-        let r00 = (e * i - f * h) * inv_det;
-        let r01 = (c * h - b * i) * inv_det;
-        let r02 = (b * f - c * e) * inv_det;
-        let r10 = (f * g - d * i) * inv_det;
-        let r11 = (a * i - c * g) * inv_det;
-        let r12 = (c * d - a * f) * inv_det;
-        let r20 = (d * h - e * g) * inv_det;
-        let r21 = (b * g - a * h) * inv_det;
-        let r22 = (a * e - b * d) * inv_det;
+        // Cofactors C[r][c] of rows (a d g / b e h / c f i):
+        let c00 = (e * i - f * h) * inv_det;
+        let c01 = (c * h - b * i) * inv_det;
+        let c02 = (b * f - c * e) * inv_det;
+        let c10 = (f * g - d * i) * inv_det;
+        let c11 = (a * i - c * g) * inv_det;
+        let c12 = (c * d - a * f) * inv_det;
+        let c20 = (d * h - e * g) * inv_det;
+        let c21 = (b * g - a * h) * inv_det;
+        let c22 = (a * e - b * d) * inv_det;
+        // Adjugate = transpose of the cofactor matrix.
+        // (KGA.3 fix: the transpose was missing; symmetric
+        // test matrices hid it until shear picking.)
         let out = Self::from_rows([
-            Vec3::new(r00 as f32, r01 as f32, r02 as f32),
-            Vec3::new(r10 as f32, r11 as f32, r12 as f32),
-            Vec3::new(r20 as f32, r21 as f32, r22 as f32),
+            Vec3::new(c00 as f32, c10 as f32, c20 as f32),
+            Vec3::new(c01 as f32, c11 as f32, c21 as f32),
+            Vec3::new(c02 as f32, c12 as f32, c22 as f32),
         ]);
         out.is_finite().then_some(out)
     }
@@ -1586,6 +1589,129 @@ pub fn ray_triangle_t(ray: &Ray3D, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     (t >= 0.0 && t.is_finite()).then_some(t)
 }
 
+/// Watertight ray-triangle intersection (KGA.3 §22):
+/// the triangle is projected onto the plane perpendicular
+/// to the ray's dominant axis (cyclic permutation,
+/// orientation preserving); edge functions are evaluated
+/// at the plane parameter `t_hit` (f64) via
+/// `num_i = E_i0*V + U*E_i'`, whose signs classify
+/// inclusion. A ray through a shared edge has `num_i == 0`
+/// in exact arithmetic for both adjacent triangles and
+/// counts as inside for both — coverage has no cracks
+/// (double-hits are the caller's deterministic tie-break).
+/// Residual ambiguity is bounded by f64 rounding of the
+/// degree-3 sign products (~1e-13 relative on adversarial
+/// inputs); the shared-edge fixture suite in the tests is
+/// the demonstrated scope. Returns
+/// `(t, [lambda_a, lambda_b, lambda_c])` (`t >= 0`
+/// required); barycentric values and `t` are f64-derived
+/// approximations (grazing rays amplify error). Zero
+/// projected area (edge-on) or plane-parallel rays return
+/// `None`.
+pub fn ray_triangle_watertight(ray: &Ray3D, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, [f32; 3])> {
+    use crate::core::vector::{Point, orient2d_sign};
+
+    if !(ray.is_finite() && a.is_finite() && b.is_finite() && c.is_finite()) {
+        return None;
+    }
+    let d = ray.direction;
+    if d.length_squared() == 0.0 {
+        return None;
+    }
+    // Cyclic projection dropping the dominant axis:
+    // drop x -> (y,z); drop y -> (z,x); drop z -> (x,y).
+    let drop = if d.x.abs() >= d.y.abs() && d.x.abs() >= d.z.abs() {
+        0
+    } else if d.y.abs() >= d.z.abs() {
+        1
+    } else {
+        2
+    };
+    let proj = |p: Vec3| match drop {
+        0 => Point::new(p.y, p.z),
+        1 => Point::new(p.z, p.x),
+        _ => Point::new(p.x, p.y),
+    };
+    let (pa, pb, pc) = (proj(a), proj(b), proj(c));
+    let pp = proj(ray.origin);
+    // Exact projected-area sign (inclusion consistency
+    // anchor): zero means edge-on in projection.
+    let total_sign = orient2d_sign(pa, pb, pc);
+    if total_sign == 0 {
+        return None;
+    }
+    let orient_f64 = |u: Point, v: Point, w: Point| -> f64 {
+        (f64::from(v.x) - f64::from(u.x)) * (f64::from(w.y) - f64::from(u.y))
+            - (f64::from(v.y) - f64::from(u.y)) * (f64::from(w.x) - f64::from(u.x))
+    };
+    let total = orient_f64(pa, pb, pc);
+    if total == 0.0 || !total.is_finite() {
+        return None;
+    }
+    // Plane parameter in f64: n = (B-A)x(C-A),
+    // t_hit = U/V with U = (A-O).n, V = D.n.
+    let (o, a3, b3, c3) = (
+        (
+            f64::from(ray.origin.x),
+            f64::from(ray.origin.y),
+            f64::from(ray.origin.z),
+        ),
+        (f64::from(a.x), f64::from(a.y), f64::from(a.z)),
+        (f64::from(b.x), f64::from(b.y), f64::from(b.z)),
+        (f64::from(c.x), f64::from(c.y), f64::from(c.z)),
+    );
+    let e1 = (b3.0 - a3.0, b3.1 - a3.1, b3.2 - a3.2);
+    let e2 = (c3.0 - a3.0, c3.1 - a3.1, c3.2 - a3.2);
+    let n = (
+        e1.1 * e2.2 - e1.2 * e2.1,
+        e1.2 * e2.0 - e1.0 * e2.2,
+        e1.0 * e2.1 - e1.1 * e2.0,
+    );
+    let big_u = (a3.0 - o.0) * n.0 + (a3.1 - o.1) * n.1 + (a3.2 - o.2) * n.2;
+    let big_v = f64::from(d.x) * n.0 + f64::from(d.y) * n.1 + f64::from(d.z) * n.2;
+    if big_v == 0.0 || !big_v.is_finite() || !big_u.is_finite() {
+        return None; // parallel to the triangle plane
+    }
+    let t_hit = big_u / big_v;
+    if !(t_hit >= 0.0) || !t_hit.is_finite() {
+        return None;
+    }
+    let t32 = t_hit as f32;
+    if !t32.is_finite() {
+        return None;
+    }
+    // Edge functions at the hit: E_i(t) = E_i0 + t*E_i'.
+    // Classification signs use num_i = E_i0*V + U*E_i'
+    // (E_i(t_hit) = num_i / V): inside iff every num_i*V
+    // is >= 0 (CCW projection) or <= 0 (CW). Exact zero
+    // (ray through the edge in exact arithmetic) counts
+    // as inside for both adjacent triangles: coverage is
+    // watertight, double-hits resolve by caller tie-break.
+    let d2 = proj(d);
+    let edges = [(pb, pc), (pc, pa), (pa, pb)];
+    let mut bary = [0f64; 3];
+    for (i, &(j, k)) in edges.iter().enumerate() {
+        let e0 = orient_f64(j, k, pp);
+        let deriv = (f64::from(k.x) - f64::from(j.x)) * f64::from(d2.y)
+            - (f64::from(k.y) - f64::from(j.y)) * f64::from(d2.x);
+        let num = e0 * big_v + big_u * deriv;
+        let signed = num * big_v;
+        if !signed.is_finite() {
+            return None;
+        }
+        let inside = if total_sign > 0 {
+            signed >= 0.0
+        } else {
+            signed <= 0.0
+        };
+        if !inside {
+            return None;
+        }
+        bary[i] = (e0 + t_hit * deriv) / total;
+    }
+    Some((t32, [bary[0] as f32, bary[1] as f32, bary[2] as f32]))
+}
+
 /// Exact sign of the 3D orientation determinant
 /// `(b-a) . ((c-a) x (d-a))` (MAT-15 filtered predicate):
 /// f64 evaluation with a conservative error bound
@@ -1847,6 +1973,44 @@ mod tests {
                 .inverse()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn mat3_inverse_residuals_nonsymmetric() {
+        // Non-symmetric/shear matrices expose adjugate
+        // transposition errors that diagonal tests cannot.
+        for m in [
+            Mat3::from_rows([
+                Vec3::new(0.0, -2.0, 0.5),
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 3.0),
+            ]),
+            Mat3::from_rows([
+                Vec3::new(1.0, 2.5, 0.0),
+                Vec3::new(0.3, 1.0, -1.5),
+                Vec3::new(0.0, 0.2, 2.0),
+            ]),
+        ] {
+            let inv = m.inverse().unwrap();
+            for prod in [m * inv, inv * m] {
+                for c in 0..3 {
+                    for r in 0..3 {
+                        let expect = if c == r { 1.0 } else { 0.0 };
+                        let got = prod.col(c).component(r);
+                        assert!(
+                            (got - expect).abs() <= 1e-4,
+                            "residual {got} vs {expect} for {m:?}"
+                        );
+                    }
+                }
+            }
+            // Determinant reciprocal consistency.
+            assert!(approx(
+                m.determinant() * inv.determinant(),
+                1.0,
+                1e-3 * m.determinant().abs().max(1.0)
+            ));
+        }
     }
 
     #[test]
@@ -2243,6 +2407,81 @@ mod tests {
                 "dz={dz}"
             );
         }
+    }
+
+    #[test]
+    fn watertight_shared_edge_has_no_cracks() {
+        // Unit quad split along the diagonal (0,0)-(1,1).
+        let o = Vec3::ZERO;
+        let x = Vec3::UNIT_X;
+        let y = Vec3::UNIT_Y;
+        let xy = Vec3::new(1.0, 1.0, 0.0);
+        let tris = [(o, x, xy), (o, xy, y)];
+        let mut mt_cracks = 0usize;
+        let mut mt_double = 0usize;
+        for i in 0..=64u32 {
+            let s = i as f32 / 64.0; // dyadic: exactly on the edge in f32
+            let ray = Ray3D::new(Vec3::new(s, s, 3.0), Vec3::new(0.0, 0.0, -1.0));
+            let wt_hits = tris
+                .iter()
+                .filter(|&&(a, b, c)| ray_triangle_watertight(&ray, a, b, c).is_some())
+                .count();
+            assert!(wt_hits >= 1, "watertight crack at s={s}");
+            let mt_hits = tris
+                .iter()
+                .filter(|&&(a, b, c)| ray_triangle_t(&ray, a, b, c).is_some())
+                .count();
+            if mt_hits == 0 {
+                mt_cracks += 1;
+            }
+            if mt_hits == 2 {
+                mt_double += 1;
+            }
+        }
+        // Recorded evidence: the f32 MT path's shared-edge
+        // behavior on this fixture (informational; the
+        // watertight path above is the contract).
+        eprintln!("shared-edge fixture: MT cracks={mt_cracks}/65 doubles={mt_double}/65");
+        // Slanted rays through the shared edge (2D motion):
+        // watertight must still cover every sample.
+        let slanted = Vec3::new(0.31, -0.17, -1.0);
+        // Interior edge points only (1..64): at the quad
+        // corners the f32 origin construction itself shifts
+        // the crossing by ~1e-7 off the corner, so the
+        // honest watertight claim is over the edge interior
+        // (partition consistency), not the vertices.
+        for i in 1..64u32 {
+            let s = i as f32 / 64.0;
+            // Aim the slanted ray at the edge point (s, s):
+            // origin = edge_point - 3*dir (dir unnormalized,
+            // crossing at t=3 in real arithmetic).
+            let origin = Vec3::new(s, s, 0.0) - slanted * 3.0;
+            let ray = Ray3D::new(origin, slanted);
+            let hits = tris
+                .iter()
+                .filter(|&&(a, b, c)| ray_triangle_watertight(&ray, a, b, c).is_some())
+                .count();
+            assert!(hits >= 1, "slanted watertight crack at s={s}");
+        }
+        // Reconstruction contract for interior hits.
+        for &(a, b, c) in &tris {
+            let ray = Ray3D::new(Vec3::new(0.3, 0.2, 3.0), Vec3::new(-0.05, 0.02, -1.0));
+            if let Some((t, bary)) = ray_triangle_watertight(&ray, a, b, c) {
+                let expect = a * bary[0] + b * bary[1] + c * bary[2];
+                let got = ray.point_at(t);
+                assert!(
+                    got.distance_to(expect) <= 1e-4 * (1.0 + expect.length()),
+                    "reconstruction {got:?} vs {expect:?}"
+                );
+                assert!(approx(bary[0] + bary[1] + bary[2], 1.0, 1e-4));
+            }
+        }
+        // Edge-on ray (direction in the triangle plane).
+        let flat = Ray3D::new(Vec3::new(0.5, 0.5, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        assert!(ray_triangle_watertight(&flat, o, x, xy).is_none());
+        // Behind the ray origin.
+        let behind = Ray3D::new(Vec3::new(0.25, 0.25, -3.0), Vec3::new(0.0, 0.0, -1.0));
+        assert!(ray_triangle_watertight(&behind, o, x, xy).is_none());
     }
 
     #[test]

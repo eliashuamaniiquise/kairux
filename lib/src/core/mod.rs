@@ -23,8 +23,9 @@ mod view;
 
 pub use mesh::{MeshBounds, MeshData, MeshError};
 pub use scene::{
-    InstanceId, MeshId, PrepareStats, PreparedInstance, PreparedScene, SceneError,
-    SceneGenerations, SpatialInstance, SpatialResources, SpatialScene,
+    InstanceId, MeshId, PickBudgets, PickHit, PickReport, PickStatus, PrepareStats,
+    PreparedInstance, PreparedScene, SceneError, SceneGenerations, SpatialInstance,
+    SpatialResources, SpatialScene,
 };
 
 pub use color::{BlendMode, Color, ColorA, Premultiplied};

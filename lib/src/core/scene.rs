@@ -14,7 +14,10 @@
 //! second Runtime, StateStore, widget tree, or event loop.
 
 use crate::core::mesh::{MAX_MESH_BYTES, MeshBounds, MeshData, MeshError};
-use crate::core::spatial::{Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Vec3};
+use crate::core::spatial::{
+    Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Ray3D, Vec3, ray_aabb_t,
+    ray_triangle_watertight,
+};
 
 /// Maximum simultaneously retained meshes.
 pub const MAX_MESH_RESOURCES: usize = 1024;
@@ -622,6 +625,190 @@ pub struct PreparedScene {
     pub stats: PrepareStats,
 }
 
+/// Explicit picking work budgets (KGA.3 §25). Exceeding
+/// either refuses to claim a nearest hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickBudgets {
+    pub max_candidates: usize,
+    pub max_triangles: usize,
+}
+
+impl Default for PickBudgets {
+    fn default() -> Self {
+        Self {
+            max_candidates: MAX_INSTANCES,
+            max_triangles: 4_000_000,
+        }
+    }
+}
+
+/// One validated picking hit. `t` is the world-ray
+/// parameter (unit directions from camera rays make it a
+/// distance; the parameter is preserved exactly under the
+/// local-space transform used for the narrow phase).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickHit {
+    pub instance: InstanceId,
+    pub mesh: MeshId,
+    pub mesh_revision: u64,
+    pub triangle_index: u32,
+    pub t: f32,
+    pub world_position: Vec3,
+    pub local_position: Vec3,
+    /// Barycentric weights [A, B, C] (sum ≈ 1).
+    pub barycentric: [f32; 3],
+    /// Geometric surface normal in world space (from the
+    /// transformed winding).
+    pub geometric_normal: Vec3,
+    /// Barycentric-blended vertex normal in world space
+    /// when the mesh supplies normals.
+    pub interpolated_normal: Option<Vec3>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickStatus {
+    Hit,
+    Miss,
+    /// No hit, but at least one candidate had a singular
+    /// transform whose geometry could not be tested.
+    Unsupported,
+    /// A budget ran out mid-search: no nearest-hit claim
+    /// (any partial hit is discarded).
+    BudgetExhausted,
+}
+
+/// Full picking outcome with work accounting (§25).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickReport {
+    pub status: PickStatus,
+    pub hit: Option<PickHit>,
+    /// Instances entering broad phase (visible + resolved
+    /// + non-empty).
+    pub candidates: usize,
+    pub tested_triangles: usize,
+    pub singular_instances: usize,
+    pub unresolved_instances: usize,
+}
+
+impl SpatialScene {
+    /// Resource-backed picking (§19-25): conservative
+    /// world-AABB broad phase, watertight narrow phase in
+    /// mesh-local space (ray parameter preserved, direction
+    /// never renormalized), nearest hit by `t` with
+    /// deterministic tie-break (earlier instance in scene
+    /// order, then lower triangle index). Singular
+    /// transforms are counted and skipped (never silently
+    /// tested against wrong geometry); invisible/deleted
+    /// instances never hit.
+    pub fn pick(
+        &self,
+        resources: &SpatialResources,
+        ray: &Ray3D,
+        budgets: &PickBudgets,
+    ) -> PickReport {
+        let mut report = PickReport {
+            status: PickStatus::Miss,
+            hit: None,
+            candidates: 0,
+            tested_triangles: 0,
+            singular_instances: 0,
+            unresolved_instances: 0,
+        };
+        let mut best: Option<PickHit> = None;
+        for inst in &self.instances {
+            if !inst.visible {
+                continue;
+            }
+            let Some(revision) = resources.revision_of(inst.mesh) else {
+                report.unresolved_instances += 1;
+                continue;
+            };
+            let mesh = resources.get(inst.mesh).expect("revision implies live");
+            if mesh.indices.is_empty() {
+                continue;
+            }
+            report.candidates += 1;
+            if report.candidates > budgets.max_candidates {
+                report.status = PickStatus::BudgetExhausted;
+                report.hit = None;
+                return report;
+            }
+            let bounds = resources.bounds(inst.mesh).expect("live");
+            let world_aabb = match &bounds {
+                Some(b) => transform_bounds(b, &inst.transform).0,
+                None => None,
+            };
+            if let Some(aabb) = &world_aabb {
+                if ray_aabb_t(ray, aabb).is_none() {
+                    continue; // justified exclusion only
+                }
+            }
+            let Some(inv) = inst.transform.inverse() else {
+                report.singular_instances += 1;
+                continue;
+            };
+            let local_ray = Ray3D::new(
+                inv.apply_point(ray.origin),
+                inv.apply_direction(ray.direction),
+            );
+            for (tri_idx, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+                if report.tested_triangles >= budgets.max_triangles {
+                    report.status = PickStatus::BudgetExhausted;
+                    report.hit = None;
+                    return report;
+                }
+                report.tested_triangles += 1;
+                let (a, b, c) = (
+                    mesh.positions[tri[0] as usize],
+                    mesh.positions[tri[1] as usize],
+                    mesh.positions[tri[2] as usize],
+                );
+                let Some((t, bary)) = ray_triangle_watertight(&local_ray, a, b, c) else {
+                    continue;
+                };
+                if best.as_ref().is_some_and(|h| t >= h.t) {
+                    continue; // nearer, or exact tie -> earlier wins
+                }
+                let wa = inst.transform.apply_point(a);
+                let wb = inst.transform.apply_point(b);
+                let wc = inst.transform.apply_point(c);
+                let geometric = (wb - wa).cross(wc - wa).normalized().unwrap_or(Vec3::ZERO);
+                let interpolated = mesh.normals.as_ref().and_then(|ns| {
+                    let local = ns[tri[0] as usize] * bary[0]
+                        + ns[tri[1] as usize] * bary[1]
+                        + ns[tri[2] as usize] * bary[2];
+                    inst.transform.apply_normal(local)
+                });
+                best = Some(PickHit {
+                    instance: inst.id,
+                    mesh: inst.mesh,
+                    mesh_revision: revision,
+                    triangle_index: tri_idx as u32,
+                    t,
+                    world_position: ray.point_at(t),
+                    local_position: local_ray.point_at(t),
+                    barycentric: bary,
+                    geometric_normal: geometric,
+                    interpolated_normal: interpolated,
+                });
+            }
+        }
+        match best {
+            Some(hit) => {
+                report.status = PickStatus::Hit;
+                report.hit = Some(hit);
+            }
+            None if report.singular_instances > 0 => {
+                report.status = PickStatus::Unsupported;
+            }
+            None => {
+                report.status = PickStatus::Miss;
+            }
+        }
+        report
+    }
+}
+
 impl PreparedScene {
     pub fn eligible_count(&self) -> usize {
         self.entries.iter().filter(|e| e.eligible).count()
@@ -1018,6 +1205,249 @@ mod tests {
             .add_instance(&a, ida, Affine3D::IDENTITY, true)
             .unwrap();
         assert_eq!(scene_a.prepare(&a, None).store_id, a.store_id());
+    }
+
+    #[test]
+    fn pick_finds_nearest_with_reconstruction() {
+        let mut res = SpatialResources::new();
+        let cube = res.insert(fixtures::cube()).unwrap();
+        let mut scene = SpatialScene::new();
+        let near = scene
+            .add_instance(
+                &res,
+                cube,
+                Affine3D::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+                true,
+            )
+            .unwrap();
+        let far = scene
+            .add_instance(
+                &res,
+                cube,
+                Affine3D::from_translation(Vec3::new(0.0, 0.0, -6.0)),
+                true,
+            )
+            .unwrap();
+        let ray = Ray3D::new(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0));
+        let report = scene.pick(&res, &ray, &PickBudgets::default());
+        assert_eq!(report.status, PickStatus::Hit);
+        let hit = report.hit.unwrap();
+        assert_eq!(hit.instance, near);
+        assert_ne!(hit.instance, far);
+        assert!(approx(hit.t, 4.0, 1e-3), "front face at z=1, t={}", hit.t);
+        assert!(approx(hit.world_position.z, 1.0, 1e-3));
+        // Local->world reconstruction of the hit position.
+        let expect_world = scene
+            .get(near)
+            .unwrap()
+            .transform
+            .apply_point(hit.local_position);
+        assert!(hit.world_position.distance_to(expect_world) < 1e-3);
+        // Barycentric contract.
+        let sum: f32 = hit.barycentric.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-3, "barycentric sum {sum}");
+        assert!(
+            hit.geometric_normal.z > 0.9,
+            "front face normal {:?}",
+            hit.geometric_normal
+        );
+        assert!(hit.interpolated_normal.is_some());
+        assert_eq!(hit.mesh_revision, 0);
+        assert_eq!(report.candidates, 2);
+    }
+
+    #[test]
+    fn pick_miss_behind_invisible_and_unresolved() {
+        let (mut res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        scene
+            .add_instance(&res, cube, Affine3D::IDENTITY, true)
+            .unwrap();
+        // Ray pointing away: confirmed miss.
+        let away = Ray3D::new(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, 1.0));
+        assert_eq!(
+            scene.pick(&res, &away, &PickBudgets::default()).status,
+            PickStatus::Miss
+        );
+        // Ray missing the cube sideways.
+        let side = Ray3D::new(Vec3::new(9.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0));
+        let r = scene.pick(&res, &side, &PickBudgets::default());
+        assert_eq!(r.status, PickStatus::Miss);
+        assert_eq!(r.tested_triangles, 0, "broad phase rejected");
+        // Deleted mesh: unresolved, never a hit.
+        assert!(res.remove(cube));
+        let ray = Ray3D::new(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0));
+        let r = scene.pick(&res, &ray, &PickBudgets::default());
+        assert_eq!(r.status, PickStatus::Miss);
+        assert_eq!(r.unresolved_instances, 1);
+    }
+
+    #[test]
+    fn pick_singular_transform_is_unsupported_not_silent() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        scene
+            .add_instance(
+                &res,
+                cube,
+                Affine3D::from_scale(Vec3::new(0.0, 1.0, 1.0)),
+                true,
+            )
+            .unwrap();
+        let ray = Ray3D::new(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0));
+        let r = scene.pick(&res, &ray, &PickBudgets::default());
+        assert_eq!(r.status, PickStatus::Unsupported);
+        assert_eq!(r.singular_instances, 1);
+        assert!(r.hit.is_none());
+    }
+
+    #[test]
+    fn pick_budget_exhaustion_never_claims_nearest() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        scene
+            .add_instance(&res, cube, Affine3D::IDENTITY, true)
+            .unwrap();
+        let ray = Ray3D::new(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0));
+        let tight = PickBudgets {
+            max_candidates: 100,
+            max_triangles: 1,
+        };
+        let r = scene.pick(&res, &ray, &tight);
+        assert_eq!(r.status, PickStatus::BudgetExhausted);
+        assert!(r.hit.is_none(), "partial hit must not be claimed");
+        assert_eq!(r.tested_triangles, 1);
+        let tight_c = PickBudgets {
+            max_candidates: 0,
+            max_triangles: 100,
+        };
+        assert_eq!(
+            scene.pick(&res, &ray, &tight_c).status,
+            PickStatus::BudgetExhausted
+        );
+    }
+
+    #[test]
+    fn pick_tie_break_is_deterministic() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        let first = scene
+            .add_instance(&res, cube, Affine3D::IDENTITY, true)
+            .unwrap();
+        let _second = scene
+            .add_instance(&res, cube, Affine3D::IDENTITY, true)
+            .unwrap();
+        let ray = Ray3D::new(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0));
+        let r1 = scene.pick(&res, &ray, &PickBudgets::default());
+        let r2 = scene.pick(&res, &ray, &PickBudgets::default());
+        assert_eq!(r1.hit.unwrap().instance, first);
+        assert_eq!(r1.hit, r2.hit, "same input, same hit");
+    }
+
+    #[test]
+    fn pick_survives_anisotropic_shear_and_reflection() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let transforms = [
+            Affine3D::from_scale(Vec3::new(4.0, 0.25, -2.0)),
+            Affine3D {
+                linear: crate::core::spatial::Mat3::from_rows([
+                    Vec3::new(0.0, -2.0, 0.5),
+                    Vec3::new(2.0, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 3.0),
+                ]),
+                translation: Vec3::new(10.0, 0.0, -4.0),
+            },
+        ];
+        for t in &transforms {
+            let mut scene = SpatialScene::new();
+            scene.add_instance(&res, cube, *t, true).unwrap();
+            // Aim at the transformed center from outside.
+            let center = t.apply_point(Vec3::ZERO);
+            let from = center + Vec3::new(0.0, 0.0, 30.0);
+            let ray = Ray3D::new(from, (center - from).normalized().unwrap());
+            let r = scene.pick(&res, &ray, &PickBudgets::default());
+            assert_eq!(r.status, PickStatus::Hit, "transform {t:?}");
+            let hit = r.hit.unwrap();
+            let expect = t.apply_point(hit.local_position);
+            assert!(
+                hit.world_position.distance_to(expect) <= 1e-3 * (1.0 + expect.length()),
+                "parameter-preserving reconstruction err={} world={:?} expect={:?} t={}",
+                hit.world_position.distance_to(expect),
+                hit.world_position,
+                expect,
+                hit.t
+            );
+        }
+    }
+
+    #[test]
+    fn pick_inside_origin_hits_exit_face() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        scene
+            .add_instance(&res, cube, Affine3D::IDENTITY, true)
+            .unwrap();
+        let ray = Ray3D::new(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0));
+        let r = scene.pick(&res, &ray, &PickBudgets::default());
+        assert_eq!(r.status, PickStatus::Hit);
+        let hit = r.hit.unwrap();
+        assert!(approx(hit.t, 1.0, 1e-3), "exit face t={}", hit.t);
+        assert!(hit.geometric_normal.z < -0.9);
+    }
+
+    #[test]
+    fn pick_perf_samples() {
+        use std::time::Instant;
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        for i in 0..100 {
+            scene
+                .add_instance(
+                    &res,
+                    cube,
+                    Affine3D::from_translation(Vec3::new(i as f32 * 3.0, 0.0, -i as f32)),
+                    true,
+                )
+                .unwrap();
+        }
+        let budgets = PickBudgets::default();
+        let mut run = |label: &str, ray: &Ray3D| {
+            let mut times = Vec::new();
+            for k in 0..5 {
+                let shifted = Ray3D::new(
+                    ray.origin + Vec3::new(k as f32 * 0.001, 0.0, 0.0),
+                    ray.direction,
+                );
+                let t = Instant::now();
+                let r = scene.pick(&res, &shifted, &budgets);
+                let _ = std::hint::black_box(r.status);
+                times.push(t.elapsed().as_secs_f64() * 1e3);
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            eprintln!(
+                "PERF pick_{label}: median={:.3}ms samples={times:?}",
+                times[2]
+            );
+        };
+        run(
+            "hit_100_instances",
+            &Ray3D::new(Vec3::new(0.0, 0.0, 20.0), Vec3::new(0.0, 0.0, -1.0)),
+        );
+        run(
+            "miss_100_instances",
+            &Ray3D::new(Vec3::new(0.0, 50.0, 20.0), Vec3::new(0.0, 0.0, -1.0)),
+        );
+    }
+
+    fn approx(a: f32, b: f32, tol: f32) -> bool {
+        (a - b).abs() <= tol
     }
 
     #[test]

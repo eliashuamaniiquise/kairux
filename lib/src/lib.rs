@@ -55,8 +55,9 @@ pub use core::{
     vertical_scroll,
 };
 pub use core::{
-    InstanceId, MeshBounds, MeshData, MeshError, MeshId, PrepareStats, PreparedInstance,
-    PreparedScene, SceneError, SceneGenerations, SpatialInstance, SpatialResources, SpatialScene,
+    InstanceId, MeshBounds, MeshData, MeshError, MeshId, PickBudgets, PickHit, PickReport,
+    PickStatus, PrepareStats, PreparedInstance, PreparedScene, SceneError, SceneGenerations,
+    SpatialInstance, SpatialResources, SpatialScene,
 };
 pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{
