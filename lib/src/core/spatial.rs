@@ -1442,7 +1442,7 @@ pub enum FrustumClass {
 
 /// Six-plane frustum (left, right, bottom, top, near, far)
 /// extracted from a view-projection matrix under the
-/// Vulkan clip convention (x,y in [-w,w], z in [0,w]).
+/// Vulkan clip convention (x,y in \[-w,w\], z in \[0,w\]).
 /// Interior is `n . p + d >= 0` for every plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frustum {
@@ -1590,7 +1590,7 @@ pub fn ray_sphere_t(ray: &Ray3D, sphere: &BoundingSphere) -> Option<f32> {
 }
 
 /// Two-sided Moller-Trumbore ray-triangle parameter.
-/// Boundaries are inclusive (u, v in [0,1], u+v <= 1);
+/// Boundaries are inclusive (u, v in \[0,1\], u+v <= 1);
 /// parallel rays and degenerate triangles return `None`.
 /// Not watertight across shared edges (f32 predicates) —
 /// documented, not claimed otherwise.
