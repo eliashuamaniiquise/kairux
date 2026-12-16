@@ -1838,6 +1838,21 @@ Roboto o+U+0308 differential gap (original 7-text corpus
 now 7/7 vs HarfBuzz). Typography Lab normalization
 diagnostics added. No NFKC/NFKD, no bidi started.
 
+KGA.1 (completed): native spatial resource foundation —
+validated CPU `MeshData` (triangle topology, finite/
+structural/budget checks, degenerate-vs-invalid split,
+deterministic triangle/quad/cube fixtures), generational
+`MeshId` store `SpatialResources` (checked budgets:
+2^20 verts, 64 MiB/mesh, 256 MiB aggregate, 1024 meshes;
+slot retirement on generation overflow), flat
+`SpatialScene` (100k instances max, per-kind saturating
+generation counters) and immutable `PreparedScene`
+packets with conservative world bounds and optional
+frustum classification. Gallery Spatial 3D scene now runs
+on these resources; CPU projection unchanged, no Vulkan
+3D resources yet. KGA.2 readiness recorded in
+kmath-audit.md. No pin change.
+
 KMF.9 (completed): native spatial mathematics — `core::spatial`
 (Vec3/Vec4/Mat3/Mat4/Quat/Affine3D, RH/Y-up/column-major
 conventions, Vulkan [0,1] clip depth, f64-intermediate

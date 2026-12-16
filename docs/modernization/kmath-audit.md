@@ -1006,3 +1006,78 @@ contracts when a consumer exists, SIMD evaluation with
 the scalar reference kept, arch-independent 1.88 checks
 for the new module, and watertightness evidence if
 ray-triangle ever feeds picking/culling decisions.
+
+## KGA.1 spatial resources and scene data
+
+Architecture audit (KGA.1A): no pre-existing CPU mesh or
+generational-handle authority exists (font/render-target
+generations are global counters; core IDs are plain u64
+newtypes). KGA.1 therefore adds the single authority for
+CPU mesh data without duplicating any existing system:
+`core::mesh` (validated `MeshData`, `MeshError`, `MeshBounds`,
+deterministic `fixtures::{triangle, quad, cube}`) and
+`core::scene` (`SpatialResources` with generational
+`MeshId { slot, generation }`, flat `SpatialScene` of
+`SpatialInstance { InstanceId, MeshId, Affine3D, visible }`,
+`PreparedScene` packets with per-kind `SceneGenerations`).
+One Runtime/StateStore/compositor and the whole 2D system
+are untouched; no spatial fields enter widgets, views, or
+2D commands.
+
+Validation rejects (never repairs) non-finite attributes,
+attribute-length mismatches, ragged index counts,
+out-of-bounds indices, and budget violations. Degenerate
+(zero-area) triangles are valid geometry. Empty meshes
+are valid with `bounds() == None` — distinct from
+degenerate point/line bounds (MAT-03 preserved).
+
+Budgets are checked before retention: 2^20 vertices and
+3*2^20 indices per mesh, 64 MiB accounted per mesh, 256 MiB
+aggregate, 1024 live meshes, 100 000 instances; accounting
+uses actual Vec capacities plus a fixed 64 B metadata
+allowance. Handle generations bump on slot reuse; at u32
+overflow the slot retires permanently (never reused, so a
+stale handle can never alias). Scene/store generation
+counters saturate instead of wrapping.
+
+Bounds: local `MeshBounds` from validated positions;
+instance world bounds via the KMF.9 conservative
+`transform_affine` (one-ULP widening) and Frobenius sphere
+growth; unrepresentable transforms yield an unbounded
+sphere and are never culled. `prepare()` optionally
+classifies against a `Frustum` (Outside never eligible,
+Intersecting always eligible) and records stats
+(invisible/unresolved/culled); entries carry the mesh
+generation they were folded against and never duplicate
+vertex data.
+
+Measured (release, 5 samples, medians): cube validate
+(10k) 1.20 ms, register (1k) 0.24 ms; scene build
+100/1k/10k/100k instances = 0.002/0.011/0.154/1.523 ms;
+prepare = 0.009/0.077/0.995/9.635 ms; transform update and
+lookup are O(1) (~0.001-0.002 ms per 1000 lookups).
+Retained: one shared cube = 784 B accounted regardless of
+instance count; instance storage 72 B/instance; prepared
+entry 120 B. Sizes: MeshId/InstanceId 8 B, MeshData 96 B,
+SpatialInstance 72 B, PreparedInstance 120 B.
+
+Gallery: the Graphics Lab Spatial 3D scene now sources
+its wireframe from a validated cube resource placed by a
+scene instance through `prepare()` (CPU projection via
+the 2D Canvas, unchanged disclaimer: not native GPU 3D),
+and the diagnostics row reports live mesh/vertex/index/
+instance counts, accounted bytes, resource and scene
+generations, eligible count, and world bounds.
+
+CPU/GPU boundary for KGA.2: CPU layouts here do not
+define shader ABIs. A future upload must declare vertex
+stride and explicit field offsets (note Vec3 is 12 B/4 B
+aligned on CPU), column-major Mat4 upload order, u32
+indices, std430/uniform alignment rules, bounded staging,
+and deferred retirement under the existing Vulkan device/
+queue/synchronization authorities with depth-image format
+queries and indexed-draw support. No speculative GPU
+types were introduced. KGA.3 camera/picking contracts
+reuse `look_at_rh`/`perspective_rh`/`project_point`/
+`unproject_point`; face winding/culling policy belongs to
+the KGA.4 pipeline definition, not to mesh storage.
