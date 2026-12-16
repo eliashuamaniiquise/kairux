@@ -471,7 +471,11 @@ fn declared_but_unmounted_detector_is_discarded_without_error() {
     )
     .unwrap();
     tap_at(&mut rt, "Fallback");
-    assert_eq!(taps.load(Ordering::SeqCst), 0, "discarded callbacks never fire");
+    assert_eq!(
+        taps.load(Ordering::SeqCst),
+        0,
+        "discarded callbacks never fire"
+    );
 }
 
 #[test]
@@ -492,7 +496,11 @@ fn toggling_a_conditional_detector_preserves_no_stale_callbacks() {
     show.store(false, Ordering::SeqCst);
     rt.rebuild().unwrap();
     tap_at(&mut rt, "Fallback");
-    assert_eq!(taps.load(Ordering::SeqCst), 1, "removed detector stays silent");
+    assert_eq!(
+        taps.load(Ordering::SeqCst),
+        1,
+        "removed detector stays silent"
+    );
 
     show.store(true, Ordering::SeqCst);
     rt.rebuild().unwrap();
@@ -526,5 +534,8 @@ fn duplicate_detector_keys_still_error() {
         }
     }
     let result = Runtime::new(config(), DuplicateApp);
-    assert!(result.is_err(), "duplicate detector keys must reject the build");
+    assert!(
+        result.is_err(),
+        "duplicate detector keys must reject the build"
+    );
 }

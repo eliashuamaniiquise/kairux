@@ -141,6 +141,7 @@ pub fn text(value: impl Into<String>, style: TextStyle, color: Color) -> View {
     crate::typography(value, style, color)
 }
 
+mod adaptive_layout;
 mod align;
 pub mod inspector;
 pub use inspector::{
@@ -199,6 +200,9 @@ pub(crate) use style::logical_px;
 mod text;
 mod textfield;
 
+pub use adaptive_layout::{
+    AdaptiveGrid, AspectRatio, Responsive, adaptive_grid_columns, aspect_contain_size,
+};
 pub use align::Align;
 pub use animation::{
     AnimStatus, AnimatedContainer, AnimatedOpacity, AnimatedPadding, AnimatedSize,
@@ -243,7 +247,8 @@ pub use progress::{CircularProgress, LinearProgressIndicator};
 pub use radio::{RadioGroup, RadioState};
 pub use reactive::{Computed, Signal, SignalSource, Subscription};
 pub use responsive::{
-    Breakpoints, Orientation, SizeClass, ViewportInfo, WindowInsets, pick, pick as pick_size_class,
+    AspectClass, Breakpoints, HeightBreakpoints, HeightClass, Orientation, SizeClass, SizeClasses,
+    ViewportInfo, WindowInsets, classify_container, pick, pick as pick_size_class, pick_height,
 };
 pub use safe_area::SafeArea;
 pub use scroll::VerticalScroll;

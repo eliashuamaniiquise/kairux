@@ -280,3 +280,335 @@ pub fn pick<T>(
         SizeClass::Expanded => expanded,
     }
 }
+
+// ---------------------------------------------------------------------
+// KDX-R0.2: multidimensional classification (width + height + aspect).
+//
+// Width-only breakpoints cannot express short-but-wide or
+// narrow-but-tall surfaces (a 1200x350 window and a 350x1200
+// window are both "expanded"/"compact" by width alone yet need
+// opposite adaptations). Classification therefore has three
+// independent axes, all computed from *available logical*
+// dimensions — never from a configured initial window size and
+// never from the physical monitor resolution. Classes describe
+// space, not devices: a compact desktop window and a phone in
+// portrait legitimately classify alike.
+
+/// Window size class by available height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HeightClass {
+    /// Short surfaces (< 360 logical px by default): content
+    /// must collapse vertically (condensed headers, scroll).
+    Compact,
+    /// 360..640 logical px: reduced heroes, fewer stacked rows.
+    Medium,
+    /// >= 640 logical px: full vertical composition.
+    Expanded,
+}
+
+/// Configurable height breakpoints for [`HeightClass`].
+///
+/// Defaults are content budgets, not device categories: a
+/// typical shell needs a header (~48) plus a minimum hero
+/// (~280) before anything scrolls, so below 360 the layout
+/// must collapse; below 640 vertical rhythm is reduced.
+/// Boundary behavior matches [`Breakpoints`]: values strictly
+/// below a bound fall in the lower class, the bound itself
+/// belongs to the higher class. `new` sanitizes invalid
+/// bounds back to the defaults.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeightBreakpoints {
+    /// Heights below this are compact.
+    pub compact_max_height: f32,
+    /// Heights below this (and at/above the compact bound)
+    /// are medium; heights at/above it are expanded.
+    pub medium_max_height: f32,
+}
+
+impl Default for HeightBreakpoints {
+    fn default() -> Self {
+        Self {
+            compact_max_height: 360.0,
+            medium_max_height: 640.0,
+        }
+    }
+}
+
+impl HeightBreakpoints {
+    pub const fn material3() -> Self {
+        Self {
+            compact_max_height: 360.0,
+            medium_max_height: 640.0,
+        }
+    }
+
+    pub fn new(compact_max_height: f32, medium_max_height: f32) -> Self {
+        let defaults = Self::default();
+        let compact = valid_bound(compact_max_height, defaults.compact_max_height);
+        let medium = valid_bound(medium_max_height, defaults.medium_max_height);
+        if medium <= compact {
+            defaults
+        } else {
+            Self {
+                compact_max_height: compact,
+                medium_max_height: medium,
+            }
+        }
+    }
+
+    pub fn size_class(&self, height: f32) -> HeightClass {
+        let height = clean(height);
+        if height < self.compact_max_height {
+            HeightClass::Compact
+        } else if height < self.medium_max_height {
+            HeightClass::Medium
+        } else {
+            HeightClass::Expanded
+        }
+    }
+
+    /// True when `height` resolves to at least `class`.
+    pub fn at_least(&self, height: f32, class: HeightClass) -> bool {
+        self.size_class(height) >= class
+    }
+}
+
+/// Aspect-ratio class of an available rect (`width / height`).
+///
+/// Classification only: actual layout must still respect the
+/// real width/height constraints, not this label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AspectClass {
+    /// Ratio < 0.9.
+    Portrait,
+    /// Ratio in [0.9, 1.1].
+    Square,
+    /// Ratio in (1.1, 2.0).
+    Landscape,
+    /// Ratio >= 2.0 (ultrawide / panoramic).
+    Ultrawide,
+}
+
+impl AspectClass {
+    /// Classifies a width/height ratio. Non-finite or
+    /// non-positive ratios (unknown space) classify as
+    /// `Square`, the neutral label with no adaptation bias.
+    pub fn from_ratio(ratio: f32) -> Self {
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return AspectClass::Square;
+        }
+        if ratio < 0.9 {
+            AspectClass::Portrait
+        } else if ratio <= 1.1 {
+            AspectClass::Square
+        } else if ratio < 2.0 {
+            AspectClass::Landscape
+        } else {
+            AspectClass::Ultrawide
+        }
+    }
+
+    /// Classifies an available rect in logical pixels.
+    /// A zero height with positive width is `Ultrawide`;
+    /// a zero width with positive height is `Portrait`;
+    /// a collapsed rect is `Square` (no adaptation bias).
+    pub fn from_dimensions(width: f32, height: f32) -> Self {
+        let width = clean(width);
+        let height = clean(height);
+        if width <= 0.0 && height <= 0.0 {
+            return AspectClass::Square;
+        }
+        if height <= 0.0 {
+            return AspectClass::Ultrawide;
+        }
+        if width <= 0.0 {
+            return AspectClass::Portrait;
+        }
+        Self::from_ratio(width / height)
+    }
+}
+
+/// The three classification axes of one available rect,
+/// resolved together (see [`classify_container`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SizeClasses {
+    pub width: SizeClass,
+    pub height: HeightClass,
+    pub aspect: AspectClass,
+}
+
+/// Classifies a container's constraints (container-relative
+/// responsive behavior, KDX-R0.2 §11): a sidebar 300 logical
+/// px wide inside a 1920 px window classifies compact even
+/// though the window is expanded. Unbounded axes (e.g. height
+/// inside a vertical scroll) classify conservatively: width
+/// falls back to `Compact` only when the bound is a real
+/// zero; an unbounded width is `Expanded`, an unbounded
+/// height is `Expanded`, and aspect falls back to `Square`
+/// unless both axes are bounded.
+pub fn classify_container(
+    constraints: &crate::BoxConstraints,
+    width_breakpoints: &Breakpoints,
+    height_breakpoints: &HeightBreakpoints,
+) -> SizeClasses {
+    let width = match constraints.max_width {
+        Some(max) => width_breakpoints.size_class(max as f32),
+        None => SizeClass::Expanded,
+    };
+    let height = match constraints.max_height {
+        Some(max) => height_breakpoints.size_class(max as f32),
+        None => HeightClass::Expanded,
+    };
+    let aspect = match (constraints.max_width, constraints.max_height) {
+        (Some(w), Some(h)) => AspectClass::from_dimensions(w as f32, h as f32),
+        _ => AspectClass::Square,
+    };
+    SizeClasses {
+        width,
+        height,
+        aspect,
+    }
+}
+
+/// Picks one of three values by the viewport's height class
+/// (the vertical counterpart of [`pick`]).
+pub fn pick_height<T>(
+    viewport: &ViewportInfo,
+    breakpoints: &HeightBreakpoints,
+    compact: T,
+    medium: T,
+    expanded: T,
+) -> T {
+    match viewport.height_class(breakpoints) {
+        HeightClass::Compact => compact,
+        HeightClass::Medium => medium,
+        HeightClass::Expanded => expanded,
+    }
+}
+
+impl ViewportInfo {
+    /// Height class of the *available* height under
+    /// `breakpoints` (KDX-R0.2).
+    pub fn height_class(&self, breakpoints: &HeightBreakpoints) -> HeightClass {
+        breakpoints.size_class(self.available_height())
+    }
+
+    /// Aspect class of the available rect (KDX-R0.2).
+    pub fn aspect_class(&self) -> AspectClass {
+        AspectClass::from_dimensions(self.available_width(), self.available_height())
+    }
+
+    /// All three axes under the given breakpoints.
+    pub fn size_classes(
+        &self,
+        width_breakpoints: &Breakpoints,
+        height_breakpoints: &HeightBreakpoints,
+    ) -> SizeClasses {
+        SizeClasses {
+            width: self.size_class(width_breakpoints),
+            height: self.height_class(height_breakpoints),
+            aspect: self.aspect_class(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod kdx_r0_classification_tests {
+    use super::*;
+
+    #[test]
+    fn height_boundaries_are_deterministic() {
+        let bp = HeightBreakpoints::default();
+        assert_eq!(bp.size_class(359.9), HeightClass::Compact);
+        assert_eq!(bp.size_class(360.0), HeightClass::Medium);
+        assert_eq!(bp.size_class(639.9), HeightClass::Medium);
+        assert_eq!(bp.size_class(640.0), HeightClass::Expanded);
+        assert_eq!(bp.size_class(0.0), HeightClass::Compact);
+        assert_eq!(bp.size_class(f32::NAN), HeightClass::Compact);
+    }
+
+    #[test]
+    fn invalid_height_bounds_fall_back_to_defaults() {
+        assert_eq!(
+            HeightBreakpoints::new(-1.0, f32::NAN),
+            HeightBreakpoints::default()
+        );
+        assert_eq!(
+            HeightBreakpoints::new(500.0, 400.0),
+            HeightBreakpoints::default(),
+            "unordered bounds sanitize to defaults"
+        );
+        let custom = HeightBreakpoints::new(300.0, 500.0);
+        assert_eq!(custom.compact_max_height, 300.0);
+        assert_eq!(custom.size_class(299.0), HeightClass::Compact);
+        assert_eq!(custom.size_class(300.0), HeightClass::Medium);
+    }
+
+    #[test]
+    fn aspect_boundaries_are_deterministic() {
+        assert_eq!(AspectClass::from_ratio(0.89), AspectClass::Portrait);
+        assert_eq!(AspectClass::from_ratio(0.9), AspectClass::Square);
+        assert_eq!(AspectClass::from_ratio(1.1), AspectClass::Square);
+        assert_eq!(AspectClass::from_ratio(1.1001), AspectClass::Landscape);
+        assert_eq!(AspectClass::from_ratio(1.999), AspectClass::Landscape);
+        assert_eq!(AspectClass::from_ratio(2.0), AspectClass::Ultrawide);
+        assert_eq!(AspectClass::from_ratio(f32::NAN), AspectClass::Square);
+        assert_eq!(AspectClass::from_ratio(-2.0), AspectClass::Square);
+        assert_eq!(AspectClass::from_dimensions(0.0, 0.0), AspectClass::Square);
+        assert_eq!(
+            AspectClass::from_dimensions(100.0, 0.0),
+            AspectClass::Ultrawide
+        );
+        assert_eq!(
+            AspectClass::from_dimensions(0.0, 100.0),
+            AspectClass::Portrait
+        );
+    }
+
+    #[test]
+    fn container_classification_is_relative_to_the_container() {
+        let wb = Breakpoints::default();
+        let hb = HeightBreakpoints::default();
+        // Narrow sidebar inside a huge window: compact width,
+        // expanded (unbounded) height, neutral aspect.
+        let sidebar = crate::BoxConstraints {
+            min_width: 0,
+            max_width: Some(300),
+            min_height: 0,
+            max_height: None,
+        };
+        let classes = classify_container(&sidebar, &wb, &hb);
+        assert_eq!(classes.width, SizeClass::Compact);
+        assert_eq!(classes.height, HeightClass::Expanded);
+        assert_eq!(classes.aspect, AspectClass::Square);
+
+        // Short-but-wide header band: expanded width, compact
+        // height, ultrawide aspect.
+        let band = crate::BoxConstraints {
+            min_width: 0,
+            max_width: Some(1200),
+            min_height: 0,
+            max_height: Some(350),
+        };
+        let classes = classify_container(&band, &wb, &hb);
+        assert_eq!(classes.width, SizeClass::Expanded);
+        assert_eq!(classes.height, HeightClass::Compact);
+        assert_eq!(classes.aspect, AspectClass::Ultrawide);
+    }
+
+    #[test]
+    fn viewport_height_and_aspect_use_available_size() {
+        let vp = ViewportInfo::new(1200.0, 350.0, 1.0);
+        assert_eq!(
+            vp.height_class(&HeightBreakpoints::default()),
+            HeightClass::Compact
+        );
+        assert_eq!(vp.aspect_class(), AspectClass::Ultrawide);
+        let tall = ViewportInfo::new(350.0, 1200.0, 2.0);
+        assert_eq!(tall.aspect_class(), AspectClass::Portrait);
+        assert_eq!(
+            tall.height_class(&HeightBreakpoints::default()),
+            HeightClass::Expanded
+        );
+    }
+}

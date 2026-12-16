@@ -457,7 +457,10 @@ fn dispatch_resize_density_and_invalid_values() {
                 density: 1.0
             })
             .unwrap(),
-        EventOutcome::new(true, false)
+        // KDX-R0.6: a changed viewport rebuilds the root
+        // (apps branch on ctx.viewport() at build time);
+        // an unchanged one does not (asserted above).
+        EventOutcome::new(true, true)
     );
     assert_eq!(runtime.dimensions(), (120, 90));
 
@@ -1141,7 +1144,8 @@ fn dispatch_resize_fractional_density_and_legacy_rejection() {
             density: 2.75,
         })
         .unwrap();
-    assert_eq!(outcome, EventOutcome::new(true, false));
+    // Density changed (pixel dims changed): rebuilds (KDX-R0.6).
+    assert_eq!(outcome, EventOutcome::new(true, true));
     assert_eq!(runtime.dimensions(), (160, 90), "logical size unchanged");
     assert_eq!(runtime.pixel_dimensions(), (440, 248)); // 90*2.75=247.5 -> 248
     assert_eq!(runtime.intrinsic_size().unwrap(), logical);
