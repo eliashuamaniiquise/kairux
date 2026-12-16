@@ -45,6 +45,10 @@ pub(crate) struct FlattenedPath {
 #[derive(Default)]
 struct SubdivBudget {
     remaining: usize,
+    /// Endpoint reserves: one per curve verb, so mandatory
+    /// endpoint pushes (KMF.8 §13) stay inside the total
+    /// ceiling `segment_budget + curve_count` (KMF.10A §11).
+    reserve: usize,
     depth_limited: bool,
     budget_limited: bool,
 }
@@ -56,6 +60,14 @@ impl SubdivBudget {
             return;
         }
         self.remaining -= 1;
+        out.push(point);
+    }
+    fn push_reserve(&mut self, out: &mut Vec<(f32, f32)>, point: (f32, f32)) {
+        if self.reserve == 0 {
+            self.budget_limited = true;
+            return;
+        }
+        self.reserve -= 1;
         out.push(point);
     }
 }
@@ -188,8 +200,15 @@ pub(crate) fn flatten_detailed(
     density: f32,
     segment_budget: usize,
 ) -> FlattenedPath {
+    // Endpoint reserves: one per curve verb in this path.
+    let curve_count = path
+        .verbs()
+        .iter()
+        .filter(|v| matches!(v, PathVerb::QuadTo { .. } | PathVerb::CubicTo { .. }))
+        .count();
     let mut budget = SubdivBudget {
         remaining: segment_budget,
+        reserve: curve_count,
         depth_limited: false,
         budget_limited: false,
     };
@@ -245,7 +264,7 @@ pub(crate) fn flatten_detailed(
                     // drop a curve endpoint — contours stay
                     // complete (coarse), never silently open.
                     if contour.points.last() != Some(&point) {
-                        contour.points.push(point);
+                        budget.push_reserve(&mut contour.points, point);
                     }
                 }
                 pen = Some(point);
@@ -265,7 +284,7 @@ pub(crate) fn flatten_detailed(
                 if let Some(contour) = &mut current {
                     flatten_cubic(&mut contour.points, from, c1, c2, point, 0, &mut budget);
                     if contour.points.last() != Some(&point) {
-                        contour.points.push(point);
+                        budget.push_reserve(&mut contour.points, point);
                     }
                 }
                 pen = Some(point);
@@ -446,6 +465,29 @@ mod tests {
         assert_eq!(
             budget.contours[0].points.last().unwrap(),
             &(1_000_000.0, 0.0)
+        );
+
+        // KMF.10A §11: endpoint reserves cannot bypass the
+        // aggregate ceiling (budget + one per curve verb).
+        let mut many = Path::new();
+        many.move_to(Point::new(0.0, 0.0));
+        for i in 0..100 {
+            many.quad_to(
+                Point::new((i + 1) as f32 * 10.0, 50.0),
+                Point::new((i + 1) as f32 * 20.0, 0.0),
+            );
+        }
+        let limited = flatten_detailed(&many, Transform2D::IDENTITY, 1.0, 8);
+        assert!(limited.budget_limited);
+        assert!(
+            limited.segment_count <= 8 + 100,
+            "segments within budget+reserves: {}",
+            limited.segment_count
+        );
+        assert_eq!(
+            limited.contours[0].points.last().unwrap(),
+            &(2000.0, 0.0),
+            "final endpoint preserved"
         );
     }
 

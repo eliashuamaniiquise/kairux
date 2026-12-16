@@ -419,6 +419,19 @@ impl Paint {
         }
     }
 
+    /// Local point where the gradient parameter is 0 (the
+    /// linear `from` endpoint or the radial center; the
+    /// origin for solids). Singular-transform sampling
+    /// falls back here so CPU and GPU agree on t = 0
+    /// (KMF.10A §12).
+    pub fn gradient_origin(&self) -> Point {
+        match &self.brush {
+            Brush::LinearGradient { from, .. } | Brush::LinearGradientMulti { from, .. } => *from,
+            Brush::RadialGradient { center, .. } => *center,
+            Brush::Solid(_) => Point::ZERO,
+        }
+    }
+
     /// True when every geometric parameter is finite and the
     /// stroke width is non-negative.
     pub fn is_finite(&self) -> bool {

@@ -222,19 +222,19 @@ fn read_properties(
     let max_image_dimension_2d = read_u32(296 + 4);
     let max_push_constants_size = read_u32(296 + 32);
     // Compute limits at VkPhysicalDeviceLimits offsets
-    // 224..252 (vulkan_core.h field order, verified against
-    // the header layout): workgroup count[3], invocations,
-    // workgroup size[3].
+    // 220..248 (offsetof-verified against vulkan_core.h:
+    // maxComputeWorkGroupCount[3] @220, invocations @232,
+    // maxComputeWorkGroupSize[3] @236).
     let compute_count = [
+        read_u32(296 + 220),
         read_u32(296 + 224),
         read_u32(296 + 228),
-        read_u32(296 + 232),
     ];
-    let compute_invocations = read_u32(296 + 236);
+    let compute_invocations = read_u32(296 + 232);
     let compute_size = [
+        read_u32(296 + 236),
         read_u32(296 + 240),
         read_u32(296 + 244),
-        read_u32(296 + 248),
     ];
     // timestampPeriod at limits+424 (offsetof-verified;
     // limits starts at 296 inside the properties struct).

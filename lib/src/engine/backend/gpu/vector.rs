@@ -871,6 +871,7 @@ mod tests {
 
     #[test]
     fn edge_and_push_layouts_match_shader_abi() {
+        use std::mem::offset_of;
         assert_eq!(size_of::<GpuEdge>(), 16);
         // std430 vec4 stride is 16; the host struct only
         // guarantees 4-byte alignment, which is fine: the
@@ -878,6 +879,9 @@ mod tests {
         // and uploads are byte copies at 16-byte offsets.
         assert_eq!(align_of::<GpuEdge>(), 4);
         assert_eq!(size_of::<CoveragePush>(), 32);
+        assert_eq!(offset_of!(CoveragePush, band_y), 28);
+        assert_eq!(offset_of!(CoveragePush, edge_offset), 20);
+        assert_eq!(offset_of!(CoveragePush, out_offset), 24);
     }
 
     #[test]

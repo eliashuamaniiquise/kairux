@@ -611,3 +611,19 @@ pub(super) fn color_to_f32(color: Color) -> [f32; 4] {
         1.0,
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grad_attrs_size_matches_serialized_vertex() {
+        // GradAttrs is NOT repr(C): field order in memory is
+        // unspecified and irrelevant — append_vector_quad /
+        // append_rect serialize fields explicitly in shader
+        // location order (56/57 floats). The host-struct size
+        // is pinned so accidental growth is noticed.
+        assert_eq!(size_of::<GradAttrs>(), 228);
+        assert_eq!(align_of::<GradAttrs>(), 4);
+    }
+}

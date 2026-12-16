@@ -243,7 +243,7 @@ impl MaskEntry {
             MaskEntry::Gradient(paint, inverse) => match inverse {
                 GradientInverse::Identity => paint.sample_alpha(device_logical),
                 GradientInverse::Inverse(inv) => paint.sample_alpha(inv.map_point(device_logical)),
-                GradientInverse::Singular => paint.sample_alpha(Point::ZERO),
+                GradientInverse::Singular => paint.sample_alpha(paint.gradient_origin()),
             },
             MaskEntry::Raster {
                 origin_x,
@@ -511,6 +511,43 @@ mod tests {
             }
         }
         let _ = paint;
+    }
+
+    #[test]
+    fn singular_mask_samples_gradient_origin() {
+        // KMF.10A §12: singular transforms sample at the
+        // gradient origin (t = 0), matching the GPU
+        // zero-covector fallback.
+        let linear = MaskEntry::Gradient(
+            Paint {
+                brush: crate::core::Brush::linear_multi(
+                    Point::new(3.0, 4.0),
+                    Point::new(13.0, 4.0),
+                    vec![
+                        GradientStop::new(0.0, Color(255, 255, 255)),
+                        GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
+                    ],
+                ),
+                ..Paint::default()
+            },
+            GradientInverse::Singular,
+        );
+        assert_eq!(linear.factor_at((50, 50), Point::new(50.0, 50.0)), 255);
+        let radial = MaskEntry::Gradient(
+            Paint {
+                brush: crate::core::Brush::radial(
+                    Point::new(7.0, 9.0),
+                    10.0,
+                    vec![
+                        GradientStop::new(0.0, Color(255, 255, 255)),
+                        GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
+                    ],
+                ),
+                ..Paint::default()
+            },
+            GradientInverse::Singular,
+        );
+        assert_eq!(radial.factor_at((50, 50), Point::new(50.0, 50.0)), 255);
     }
 
     #[test]

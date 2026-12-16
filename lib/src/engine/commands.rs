@@ -289,16 +289,21 @@ pub(super) fn command_device_bounds(command: &DrawCommand) -> Option<CommandBoun
             // backend, so this estimate must over-cover every
             // glyph advance (wide glyphs, letter spacing).
             let chars = value.chars().count() as f32;
-            // KTE.3D: widened for GPOS placement offsets and
-            // mark overhangs (conservative damage bounds;
-            // estimates must never under-cover shaped ink).
-            let width = chars * size * 3.0 + style.letter_spacing.abs() * chars + size * 4.0;
+            // KTE.3D/KMF.10A: widened for GPOS placement
+            // offsets and mark overhangs (conservative
+            // damage bounds; estimates must never
+            // under-cover shaped ink). Heuristic by design
+            // (shaping happens in the backend): covers
+            // per-glyph advances to 4em, placement offsets
+            // to -4em left / -4em..+3em vertical, plus the
+            // AA margin below.
+            let width = chars * size * 4.0 + style.letter_spacing.abs() * chars + size * 8.0;
             transformed_bounds(
                 *transform,
-                *x as f32 - size * 3.0,
-                *y as f32 - size * 3.0,
+                *x as f32 - size * 4.0,
+                *y as f32 - size * 4.0,
                 *x as f32 + width,
-                *y as f32 + size * 2.0,
+                *y as f32 + size * 3.0,
                 size * 0.5 + 2.0,
             )
         }
@@ -773,6 +778,30 @@ mod tests {
         assert!(
             local_bounds.0 <= 36 && local_bounds.2 >= 44,
             "local outline x 36..44 inside {local_bounds:?}"
+        );
+        // KMF.10A §8: text bounds cover extreme valid
+        // placements (single glyph offset -3.5em x, +2.5em
+        // descender at size 10: ink x 65..85, y 95..125).
+        let text_cmd = DrawCommand::DrawText {
+            x: 100,
+            y: 100,
+            value: "X".to_string(),
+            color: Color(0, 0, 0),
+            family: crate::FontFamily::default(),
+            style: crate::TextStyle::new(10.0),
+            wrap: crate::TextWrap::Word,
+            align: crate::TextAlign::Start,
+            max_width: None,
+            transform: Transform2D::IDENTITY,
+        };
+        let text_bounds = command_device_bounds(&text_cmd).expect("text bounds");
+        assert!(
+            text_bounds.0 <= 65 && text_bounds.2 >= 85,
+            "extreme x placement covered: {text_bounds:?}"
+        );
+        assert!(
+            text_bounds.1 <= 60 && text_bounds.3 >= 125,
+            "extreme y placement covered: {text_bounds:?}"
         );
         assert_eq!(
             command_device_bounds(&DrawCommand::PushClip(Clip {

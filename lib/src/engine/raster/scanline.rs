@@ -272,7 +272,7 @@ pub(super) fn composite_mask(
             }
             let local = inverse_total
                 .map(|inv| inv.map_point(Point::new(column as f32 + 0.5, row as f32 + 0.5)))
-                .unwrap_or(Point::ZERO);
+                .unwrap_or_else(|| paint.gradient_origin());
             let (color, sample_alpha) = paint.sample(local);
             let coverage_byte = (coverage * f32::from(paint.opacity) * f32::from(sample_alpha)
                 / 255.0)
@@ -362,7 +362,7 @@ pub(super) fn composite_mask_rgba(
             }
             let local = inverse_total
                 .map(|inv| inv.map_point(Point::new(device_x as f32 + 0.5, device_y as f32 + 0.5)))
-                .unwrap_or(Point::ZERO);
+                .unwrap_or_else(|| paint.gradient_origin());
             let (color, sample_alpha) = paint.sample(local);
             let coverage_byte = (coverage * f32::from(paint.opacity) * f32::from(sample_alpha)
                 / 255.0)
