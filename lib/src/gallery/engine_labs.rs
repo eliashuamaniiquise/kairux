@@ -1495,6 +1495,89 @@ fn typography_lab(
             "GPOS programs retained (runtime bytes)",
             format!("{}", d.gpos_program_bytes),
         ));
+        // KTE.1B: canonical normalization diagnostics on real
+        // Roboto shaping (distinct from the shaping policy:
+        // original form wins when covered, else NFC, else NFD).
+        {
+            use crate::typography::normalize::{
+                canonical_combining_class, nfc_quick_no, nfc_str, nfd_quick_no, nfd_str,
+            };
+            use crate::typography::{
+                Font, FontFamily, FontParser, LayoutConfig, TextLayout, TextStyle,
+            };
+            const ROBOTO: &[u8] =
+                include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
+            let font = Font::new(FontFamily::Roboto, ROBOTO);
+            if let Ok(parser) = FontParser::parse(&font) {
+                let hex = |s: &str| {
+                    s.chars()
+                        .map(|c| format!("{:04X}", c as u32))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                col = col.child(
+                    Text::new("Canonical normalization (KTE.1B, UAX #15)")
+                        .color(theme.colors.on_surface)
+                        .wrap(crate::TextWrap::Word),
+                );
+                for (label, sample) in [
+                    ("o + combining diaeresis (Roboto lacks U+0308)", "o\u{0308}"),
+                    ("U+01F4 precomposed (Roboto cmap lacks it)", "\u{01F4}"),
+                    (
+                        "a + acute + dot below (canonical ordering)",
+                        "a\u{0301}\u{0323}",
+                    ),
+                    (
+                        "Hangul jamo L+V+T (algorithmic; no Korean face)",
+                        "\u{1100}\u{1161}\u{11A8}",
+                    ),
+                ] {
+                    let marks: Vec<String> = sample
+                        .chars()
+                        .filter(|&c| canonical_combining_class(c) != 0)
+                        .map(|c| format!("U+{:04X}:{}", c as u32, canonical_combining_class(c)))
+                        .collect();
+                    let first = sample.chars().next().unwrap_or(' ');
+                    let glyphs = TextLayout::layout(
+                        &parser,
+                        sample,
+                        &TextStyle::new(20.0),
+                        &LayoutConfig::default(),
+                    )
+                    .map(|r| {
+                        r.lines[0]
+                            .glyphs
+                            .iter()
+                            .map(|g| format!("{}@{}", g.id.0, g.byte_index))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                    col = col.child(row(
+                        theme,
+                        label,
+                        format!(
+                            "orig[{}] NFD[{}] NFC[{}] ccc={} QCno={}/{} glyphs={}",
+                            hex(sample),
+                            hex(&nfd_str(sample)),
+                            hex(&nfc_str(sample)),
+                            if marks.is_empty() {
+                                "-".to_string()
+                            } else {
+                                marks.join(" ")
+                            },
+                            nfc_quick_no(first),
+                            nfd_quick_no(first),
+                            glyphs,
+                        ),
+                    ));
+                }
+                col = col.child(hint(
+                    theme,
+                    "Canonical normalization is a Unicode equivalence service; the shaping policy above it preserves the original form whenever the font chain covers it.",
+                ));
+            }
+        }
     }
     section(
         theme,
