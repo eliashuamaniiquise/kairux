@@ -539,3 +539,52 @@ mixed 26.0→26.7ms, same workload).
   (`gsub_bytes`); differential shaping validation vs an
   independent reference remains open (no hb-shape in the
   environment).
+
+## KMF Consolidation II implemented (MAT-09/10/11)
+
+- **MAT-09 (KMF.6A)**: `AnimationController::advance`
+  folds signed travel modulo the period in O(1)
+  (`rem_euclid`): Loop wraps, PingPong triangle-folds over
+  the period-2 unfolded coordinate (phase + direction),
+  Times counts boundary crossings arithmetically against
+  the remaining cycle allowance, Once clamps at the travel
+  end. Former iterative seams preserved (forward exact
+  boundary restarts at 0, backward exact boundary rests
+  at 1; PingPong exact peak faces backward, exact trough
+  forward). Permanent tests: audit probe (100 ms:
+  +350 ms -> 0.5/dir -1; +210 ms -> 0.1/dir +1, both were
+  0.0 before), single-advance == many-small-steps property
+  across modes/starts/directions, and ~1e9-cycle exact
+  phase (2 ms duration, 2,000,000,001 ms elapsed -> 0.5).
+  No wall-clock bound is claimed beyond O(1) arithmetic;
+  phase precision for astronomically large f64 travels is
+  bounded by the f64 Duration conversion itself.
+- **MAT-10 (KMF.6B)**: `Curve::Spring` gains the true
+  overdamped branch for damping ratio > 1 (two real poles
+  at -omega*(zeta -/+ delta), delta = sqrt((zeta-1)(zeta+1))),
+  evaluated in f64 through the pole exponentials (both
+  exponents non-positive: huge omega*t settles to 1
+  instead of overflowing cosh/sinh; near-critical limit
+  accurate). The underdamped (zeta < 1) and critical
+  (zeta == 1) formulas are unchanged; the [0.05, 1.5]
+  clamp is preserved and now documented. Evidence:
+  f=3, zeta=1.5, t=0.1 -> 0.431323 (was the critical value
+  0.561960); zeta=1.001 sits within 2e-3 of critical at
+  t=0.1; overdamped response is monotonic, lags critical
+  everywhere, and never overshoots. Analytic derivation
+  cross-checked against the ODE residual numerically.
+- **MAT-11 (KMF.7)**: `gaussian_kernel` generates weights
+  and normalization in f64, narrowed to f32 once. A sigma
+  whose nearest-neighbor weight `exp(-1/(2 sigma^2))`
+  underflows f64 to exactly 0 (sigma below about 0.026,
+  including the whole f32 sigma^2-underflow region)
+  returns the exact identity kernel `[1.0]`, so every
+  blur path takes its radius-0 early return; the aarch64
+  `blur_radius` mirror shares the same predicate.
+  Evidence: sigma in {1e-30, 1e-20, 1e-12, 0.01, 0.025}
+  -> `[1.0]` (1e-30 was all-NaN, blanking a white rect
+  to background through the public blur path); sigma=0.5
+  has real decreasing taps summing to 1; sigma=2 taps
+  match an independent f64 reference to <1e-7; dispatched
+  vs scalar blur parity (SIMD included) unchanged; golden
+  frames unchanged.

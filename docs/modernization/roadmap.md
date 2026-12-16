@@ -1808,6 +1808,19 @@ with matching-step operation charging, and profiling-led
 performance assessment (precheck/memo rejected on
 evidence; sorted class cache retained).
 
+KMF.6A/KMF.6B/KMF.7 (completed, Mathematical
+Consolidation II): constant-time periodic animation
+advance (MAT-09: modular Loop/PingPong/Times folding,
+~1e9-cycle exact phase, coarse==fine property),
+true overdamped spring branch (MAT-10: two-real-pole
+analytic response in f64, underdamped/critical
+formulas unchanged), and stable f64 Gaussian kernel
+generation with exact identity guard for underflowing
+sigma (MAT-11). Focused regression tests per item;
+consolidated acceptance at the increment close.
+Details in kmath-audit.md Consolidation II record.
+No normalization, bidi or 3D work started.
+
 KTE.3D (completed): integrated OpenType acceptance —
 exact contextual remapping by splice edits, nested
 ligature part flattening, normative Multiple validation,

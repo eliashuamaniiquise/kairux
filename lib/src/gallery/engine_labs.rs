@@ -937,6 +937,34 @@ fn graphics_lab(
                 ),
             )
         })
+        .child({
+            // KMF.6A/6B live math checks (real calls): the
+            // true overdamped response lags the critical
+            // one, and a 350 ms PingPong advance at 100 ms
+            // duration lands mid-return-trip.
+            use crate::widgets::{
+                AnimationController, AnimationSpec, Curve, Repeat,
+            };
+            use std::time::Duration;
+            let over = Curve::spring(3.0, 1.5).transform(0.1);
+            let crit = Curve::spring(3.0, 1.0).transform(0.1);
+            let pingpong = AnimationController::new(AnimationSpec::repeating(
+                Duration::from_millis(100),
+                Curve::Linear,
+                Repeat::PingPong,
+            ));
+            pingpong.play();
+            pingpong.advance(Duration::from_millis(350));
+            row(
+                theme,
+                "Math checks (KMF.6/7)",
+                format!(
+                    "spring z1.5@0.1={over:.3} z1@0.1={crit:.3} pingpong350ms={:.2} dir{}",
+                    pingpong.progress(),
+                    pingpong.direction()
+                ),
+            )
+        })
         .child(row(theme, "Composition (last)", fmt_ms(d.composition_ms)))
         .child(row(theme, "Frame total (last)", fmt_ms(d.frame_total_ms)))
         .child(row(theme, "Draw commands", d.draw_commands.to_string()));
