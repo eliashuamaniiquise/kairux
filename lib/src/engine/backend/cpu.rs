@@ -1271,9 +1271,16 @@ impl RenderBackend for CpuBackend {
                 }
                 DrawCommand::PushOpacityMask(mask) => {
                     let entry = match mask {
-                        OpacityMask::Gradient(paint, transform) => {
-                            Some(MaskEntry::Gradient(paint.clone(), transform.inverse()))
-                        }
+                        OpacityMask::Gradient(paint, transform) => Some(MaskEntry::Gradient(
+                            paint.clone(),
+                            // Identity shortcut: sampling is
+                            // already in local == device space.
+                            if *transform == crate::core::Transform2D::IDENTITY {
+                                None
+                            } else {
+                                transform.inverse()
+                            },
+                        )),
                         OpacityMask::Path(path, transform) => {
                             let density = self.surface.density();
                             let (main_w, main_h) = self.surface.pixel_dimensions();
