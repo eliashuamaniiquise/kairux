@@ -235,6 +235,13 @@ pub fn aspect_contain_size(
 /// own coordinate space should author against the rect they
 /// receive. Cover/crop fitting remains the child's own
 /// overflow policy, not this widget's.
+///
+/// Contain fit uses both allotment axes: inside a `Column`
+/// the height allotment is the *remaining* space, so a ratio
+/// box below tall siblings shrinks to that remainder (still
+/// ratio-true, possibly a thin strip). Bound the height
+/// budget explicitly (e.g. a fixed-height `SizedBox`) when
+/// the box must keep a minimum height.
 pub struct AspectRatio {
     key: WidgetKey,
     ratio: f32,

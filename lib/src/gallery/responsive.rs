@@ -6,8 +6,8 @@ use super::GalleryApp;
 use super::{responsive_row, section};
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    Align, Breakpoints, Button, Column, ComponentVariant, Expanded, Row, SizeClass, Text,
-    TextField, WidgetKey,
+    AdaptiveGrid, Align, Breakpoints, Button, Column, ComponentVariant, Container, Expanded,
+    HeightBreakpoints, Responsive, Row, SizeClass, Text, TextField, WidgetKey,
 };
 use crate::{ButtonId, Color, SizedBox, TextWrap, View};
 
@@ -143,6 +143,13 @@ pub(super) fn build(
                     auto_class
                 )))
                 .child(line(format!(
+                    "KDX-R0 axes · width: {:?} · height: {:?} · aspect: {:?} (ratio {:.2})",
+                    auto_class,
+                    viewport.height_class(&HeightBreakpoints::default()),
+                    viewport.aspect_class(),
+                    viewport.aspect_ratio()
+                )))
+                .child(line(format!(
                     "Insets: {:.0}/{:.0}/{:.0}/{:.0} · keyboard: {} · occlusion {:.0}",
                     viewport.insets.top,
                     viewport.insets.left,
@@ -196,6 +203,67 @@ pub(super) fn build(
                             .font_family(theme.typography.family.clone())
                             .wrap(TextWrap::Word),
                         ),
+                ),
+        ))
+        .child(section(
+            theme,
+            "Adaptive grid (KDX-R0)",
+            "Column count derives from the container width via LayoutBuilder constraints: resize the window and cells reflow.",
+            AdaptiveGrid::new(WidgetKey::new("gallery-responsive", "grid"))
+                .min_item_width(160)
+                .spacing(8, 8)
+                .max_columns(6)
+                .children(
+                    ["G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7"]
+                        .into_iter()
+                        .map(|label| {
+                            panel(theme, label, theme.colors.primary_container, theme.colors.on_primary_container)
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .build_with_context(ctx),
+        ))
+        .child(section(
+            theme,
+            "Aspect ratio (KDX-R0)",
+            "AspectRatio contain-fits its allotment; inside a column the height allotment is the remaining space, so this screen sizes the box from the viewport instead (the widget itself is covered by unit/integration tests).",
+            {
+                let (w, h) = crate::widgets::aspect_contain_size(
+                    Some(viewport.available_width() as usize),
+                    Some(300),
+                    16.0 / 9.0,
+                );
+                // Row (no stretch) so the fixed contain size
+                // is not overridden by the section column.
+                Row::new().child(
+                    Container::new()
+                        .width(w)
+                        .height(h)
+                        .background(theme.colors.primary)
+                        .rounded(8)
+                        .child(
+                            Column::new()
+                                .child(crate::widgets::Spacer::new())
+                                .child(Align::center(
+                                    Text::new("16:9").color(theme.colors.on_primary),
+                                ))
+                                .child(crate::widgets::Spacer::new()),
+                        )
+                        .build(),
+                )
+            },
+        ))
+        .child(section(
+            theme,
+            "Container-relative (KDX-R0)",
+            "A 280px sidebar inside the full window: the switch classifies by its own allotment, not by the window width.",
+            Container::new()
+                .width(280)
+                .child_ctx(
+                    ctx,
+                    Responsive::new(WidgetKey::new("gallery-responsive", "switch"))
+                        .compact(Text::new("Compact container layout"))
+                        .expanded(Text::new("Expanded container layout")),
                 ),
         ))
         .child(section(
