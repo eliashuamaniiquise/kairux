@@ -300,6 +300,7 @@ impl<A: Application> Runtime<A> {
             inspector_snapshot: None,
             overflow_reports: Vec::new(),
             runtime_snapshot: None,
+            spatial_preview: None,
         };
         let mut built = build_with_store(
             &application,
@@ -377,6 +378,13 @@ impl<A: Application> Runtime<A> {
         if outcome.layout_debug.is_some() {
             frame.set_layout_debug(layout_debug_config);
         }
+        // Execute first-build spatial requests (KGA.4):
+        // the preview is installed for the next build.
+        let mut spatial_preview: Option<std::sync::Arc<crate::SpatialRenderOutcome>> = None;
+        for request in &outcome.spatial_requests {
+            let executed = frame.execute_spatial_request(request);
+            spatial_preview = Some(std::sync::Arc::new(executed));
+        }
         frame.render(&root).map_err(io::Error::other)?;
         let mut focus = focus::FocusManager::new();
         focus.apply_registry(outcome.destinations.clone());
@@ -404,6 +412,8 @@ impl<A: Application> Runtime<A> {
             last_inspector_snapshot: None,
             runtime_inspection_enabled: false,
             last_runtime_snapshot: None,
+            spatial_preview,
+            pending_spatial: Vec::new(),
             pending_animation_regions: Vec::new(),
             retained_paths,
             dependency_owners,
