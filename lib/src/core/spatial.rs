@@ -502,9 +502,9 @@ impl Mat4 {
             // Partial pivot: largest magnitude in this column.
             let mut pivot = col;
             let mut best = aug[col][col].abs();
-            for r in (col + 1)..4 {
-                if aug[r][col].abs() > best {
-                    best = aug[r][col].abs();
+            for (r, row) in aug.iter().enumerate().skip(col + 1) {
+                if row[col].abs() > best {
+                    best = row[col].abs();
                     pivot = r;
                 }
             }
@@ -596,9 +596,9 @@ fn det4_f64(mut a: [[f64; 4]; 4]) -> f64 {
     for col in 0..4 {
         let mut pivot = col;
         let mut best = a[col][col].abs();
-        for r in (col + 1)..4 {
-            if a[col][r].abs() > best {
-                best = a[col][r].abs();
+        for (r, &v) in a[col].iter().enumerate().skip(col + 1) {
+            if v.abs() > best {
+                best = v.abs();
                 pivot = r;
             }
         }
@@ -606,19 +606,23 @@ fn det4_f64(mut a: [[f64; 4]; 4]) -> f64 {
             return 0.0;
         }
         if pivot != col {
-            for c in 0..4 {
-                a[c].swap(col, pivot);
+            for column in a.iter_mut() {
+                column.swap(col, pivot);
             }
             det = -det;
         }
         let piv = a[col][col];
         det *= piv;
-        for r in (col + 1)..4 {
-            let factor = a[col][r] / piv;
+        let mut factors = [0.0f64; 4];
+        for (offset, &below) in a[col].iter().skip(col + 1).enumerate() {
+            factors[offset] = below / piv;
+        }
+        for (offset, &factor) in factors.iter().enumerate().take(4 - col - 1) {
+            let r = col + 1 + offset;
             if factor != 0.0 {
-                for c in col..4 {
-                    let v = a[c][col] * factor;
-                    a[c][r] -= v;
+                for column in a.iter_mut().skip(col) {
+                    let v = column[col] * factor;
+                    column[r] -= v;
                 }
             }
         }
@@ -1570,7 +1574,7 @@ pub fn ray_triangle_t(ray: &Ray3D, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     let inv_det = 1.0 / det;
     let tvec = ray.origin - a;
     let u = tvec.dot(pvec) * inv_det;
-    if !(u >= 0.0 && u <= 1.0) {
+    if !(0.0..=1.0).contains(&u) {
         return None;
     }
     let qvec = tvec.cross(e1);
@@ -1879,12 +1883,8 @@ mod tests {
         assert!((a.normalized().unwrap().dot(back).abs() - 1.0).abs() < 1e-5);
         // Unit inverse == conjugate.
         let inv = a.inverse().unwrap();
-        assert!(approx3(
-            Vector3_from(inv),
-            Vector3_from(a.conjugate()),
-            1e-6
-        ));
-        fn Vector3_from(q: Quat) -> Vec3 {
+        assert!(approx3(vec3_from(inv), vec3_from(a.conjugate()), 1e-6));
+        fn vec3_from(q: Quat) -> Vec3 {
             Vec3::new(q.x, q.y, q.z)
         }
         assert!(approx(inv.w, a.normalized().unwrap().w, 1e-6));

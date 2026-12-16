@@ -813,9 +813,7 @@ impl CustomPaint for PrimScene {
             // rotated axes projected through look_at +
             // perspective_rh via the CPU spatial math (not
             // native GPU 3D rendering).
-            use crate::core::spatial::{
-                Mat4, Quat, Vec3, look_at_rh, perspective_rh, project_point,
-            };
+            use crate::core::spatial::{Quat, Vec3, look_at_rh, perspective_rh, project_point};
             let view = look_at_rh(Vec3::new(3.5, 2.5, 5.0), Vec3::ZERO, Vec3::UNIT_Y).unwrap();
             let proj = perspective_rh(1.0, 460.0 / 220.0, 0.1, 100.0).unwrap();
             let mvp = proj * view;
