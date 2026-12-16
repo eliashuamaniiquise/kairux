@@ -33,11 +33,16 @@ use crate::engine::backend::VectorRasterMode;
 
 const COVERAGE_SPIRV: &[u8] = include_bytes!("shaders/vector_coverage.comp.spv");
 
-/// Hard bounds for one GPU coverage job (06D.0 limits):
-/// above these the hybrid CPU scanline path is used and
-/// the fallback is counted. Sized so a single dispatch
-/// stays well inside storage-buffer range limits.
+/// Hard bound for one GPU coverage job (06D.0 limits),
+/// now counted in banded edge *references* (KMF.8):
+/// above it the hybrid CPU scanline path is used and the
+/// fallback is counted. Sized so a single dispatch stays
+/// well inside storage-buffer range limits.
 pub(crate) const MAX_GPU_EDGES: usize = 262_144;
+/// Horizontal band height in mask pixels (KMF.8 spatial
+/// work reduction): each dispatch covers one band and
+/// only edges whose y-range intersects the band.
+pub(crate) const BAND_HEIGHT: u32 = 32;
 pub(crate) const MAX_GPU_COVERAGE_PIXELS: usize = 16_777_216;
 /// Estimated sample evaluations (pixels x edges x S^2)
 /// above which `Auto` prefers the CPU edge-bucket scanline.
@@ -87,6 +92,94 @@ pub(crate) struct GpuEdge {
     pub y1: f32,
 }
 
+/// One horizontal band of a coverage job (KMF.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CoverageBand {
+    pub y0: u32,
+    pub height: u32,
+    pub edge_offset: u32,
+    pub edge_count: u32,
+}
+
+/// Groups mask-local segments into horizontal bands.
+/// Ray-cast (+x) evaluation is exact per band: an edge
+/// whose y-range does not intersect a band cannot cross
+/// any sample ray inside it, for both fill rules. Edges
+/// are duplicated once per spanned band; horizontal
+/// edges (never crossing) are dropped. Returns `None`
+/// when the total reference count would exceed
+/// `MAX_GPU_EDGES` (checked before allocation).
+pub(crate) fn build_bands(
+    segments: &[(f32, f32, f32, f32)],
+    height: u32,
+) -> Option<(Vec<GpuEdge>, Vec<CoverageBand>)> {
+    if height == 0 {
+        return Some((Vec::new(), Vec::new()));
+    }
+    let band_count = height.div_ceil(BAND_HEIGHT) as usize;
+    let span_of = |y0: f32, y1: f32| -> (usize, usize) {
+        let bh = f64::from(BAND_HEIGHT);
+        let lo = f64::from(y0.min(y1));
+        let hi = f64::from(y0.max(y1));
+        let first = (lo / bh).floor().clamp(0.0, (band_count - 1) as f64) as usize;
+        let mut last = (hi / bh).ceil() as i64 - 1;
+        if last < first as i64 {
+            last = first as i64;
+        }
+        (first, (last as usize).min(band_count - 1))
+    };
+    let mut refs: usize = 0;
+    for &(x0, y0, x1, y1) in segments {
+        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) || y0 == y1 {
+            continue;
+        }
+        let (first, last) = span_of(y0, y1);
+        refs = refs.checked_add(last - first + 1)?;
+        if refs > MAX_GPU_EDGES {
+            return None;
+        }
+    }
+    let mut per_band: Vec<Vec<GpuEdge>> = (0..band_count).map(|_| Vec::new()).collect();
+    for &(x0, y0, x1, y1) in segments {
+        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) || y0 == y1 {
+            continue;
+        }
+        let (first, last) = span_of(y0, y1);
+        let edge = GpuEdge { x0, y0, x1, y1 };
+        for band in per_band.iter_mut().skip(first).take(last - first + 1) {
+            band.push(edge);
+        }
+    }
+    let mut edges: Vec<GpuEdge> = Vec::with_capacity(refs);
+    let mut bands: Vec<CoverageBand> = Vec::with_capacity(band_count);
+    for (i, band_edges) in per_band.into_iter().enumerate() {
+        let y0 = i as u32 * BAND_HEIGHT;
+        bands.push(CoverageBand {
+            y0,
+            height: BAND_HEIGHT.min(height - y0),
+            edge_offset: edges.len() as u32,
+            edge_count: band_edges.len() as u32,
+        });
+        edges.extend(band_edges);
+    }
+    Some((edges, bands))
+}
+
+/// Conservative sample-evaluation estimate for banded
+/// work: sum over bands of pixels x refs x S^2, saturating
+/// at u64::MAX (never a duration claim).
+pub(crate) fn estimate_work(bands: &[CoverageBand], width: u32, samples: u32) -> u64 {
+    let s2 = u64::from(samples) * u64::from(samples);
+    bands.iter().fold(0u64, |acc, b| {
+        acc.saturating_add(
+            u64::from(width)
+                .saturating_mul(u64::from(b.height))
+                .saturating_mul(u64::from(b.edge_count))
+                .saturating_mul(s2),
+        )
+    })
+}
+
 /// Push constants shared with `vector_coverage.comp`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -98,6 +191,7 @@ struct CoveragePush {
     samples: u32,
     edge_offset: u32,
     out_offset: u32,
+    band_y: u32,
 }
 
 /// Routing decision for one mask job.
@@ -107,14 +201,16 @@ pub(crate) enum PathChoice {
     Hybrid { reason: &'static str },
 }
 
-/// Picks the coverage route for one job. Pure function
-/// (unit tested); `compute_ok` is the device capability
-/// plus successful pipeline creation.
+/// Picks the coverage route for one job from its banded
+/// edge references (KMF.8). Pure function (unit tested);
+/// `compute_ok` is the device capability plus successful
+/// pipeline creation.
 pub(crate) fn decide(
     mode: VectorRasterMode,
     compute_ok: bool,
-    edges: usize,
-    pixels: usize,
+    bands: &[CoverageBand],
+    width: u32,
+    height: u32,
 ) -> PathChoice {
     if mode == VectorRasterMode::Hybrid {
         return PathChoice::Hybrid {
@@ -126,12 +222,14 @@ pub(crate) fn decide(
             reason: "no-compute",
         };
     }
-    if edges == 0 || edges > MAX_GPU_EDGES {
+    let refs: u64 = bands.iter().map(|b| u64::from(b.edge_count)).sum();
+    if refs == 0 || refs > MAX_GPU_EDGES as u64 {
         return PathChoice::Hybrid {
             reason: "edge-limit",
         };
     }
-    if pixels == 0 || pixels > MAX_GPU_COVERAGE_PIXELS {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels > MAX_GPU_COVERAGE_PIXELS as u64 {
         return PathChoice::Hybrid {
             reason: "pixel-limit",
         };
@@ -139,13 +237,13 @@ pub(crate) fn decide(
     // Small jobs afford an 8x8 sample grid (near-analytic
     // edges); larger ones use 4x4, mirroring the CPU
     // rasterizer's 4 sub-rows.
-    let samples: u32 = if (pixels as u64) * (edges as u64) <= 200_000 {
+    let samples: u32 = if pixels.saturating_mul(refs) <= 200_000 {
         8
     } else {
         4
     };
     if mode == VectorRasterMode::Auto {
-        let work = pixels as u64 * edges as u64 * samples as u64 * samples as u64;
+        let work = estimate_work(bands, width, samples);
         if work > MAX_AUTO_WORK {
             return PathChoice::Hybrid {
                 reason: "auto-work-limit",
@@ -671,10 +769,12 @@ impl CoverageRuntime {
         height: u32,
         fill_rule: u32,
         samples: u32,
+        band_y: u32,
+        band_height: u32,
     ) -> GpuResult<()> {
         let Some((groups_x, groups_y)) = Self::plan_groups(
             width,
-            height,
+            band_height,
             edge_count,
             ctx.info.max_compute_workgroup_count,
         )?
@@ -710,6 +810,7 @@ impl CoverageRuntime {
                 samples,
                 edge_offset,
                 out_offset: out_offset_words,
+                band_y,
             };
             lib.dev(&lib.cmd_push_constants, "vkCmdPushConstants")?(
                 cmd,
@@ -776,7 +877,7 @@ mod tests {
         // buffer allocation is aligned by VkMemoryRequirements
         // and uploads are byte copies at 16-byte offsets.
         assert_eq!(align_of::<GpuEdge>(), 4);
-        assert_eq!(size_of::<CoveragePush>(), 28);
+        assert_eq!(size_of::<CoveragePush>(), 32);
     }
 
     #[test]
@@ -796,44 +897,195 @@ mod tests {
         let auto = VectorRasterMode::Auto;
         let gpu = VectorRasterMode::Gpu;
         let hybrid = VectorRasterMode::Hybrid;
+        let band = |count: u32| CoverageBand {
+            y0: 0,
+            height: 10,
+            edge_offset: 0,
+            edge_count: count,
+        };
+        let small_bands = [band(10)];
         assert_eq!(
-            decide(hybrid, true, 10, 100),
+            decide(hybrid, true, &small_bands, 10, 10),
             PathChoice::Hybrid {
                 reason: "mode=hybrid"
             }
         );
         assert_eq!(
-            decide(gpu, false, 10, 100),
+            decide(gpu, false, &small_bands, 10, 10),
             PathChoice::Hybrid {
                 reason: "no-compute"
             }
         );
         assert_eq!(
-            decide(gpu, true, MAX_GPU_EDGES + 1, 100),
+            decide(gpu, true, &[band(MAX_GPU_EDGES as u32 + 1)], 10, 10),
             PathChoice::Hybrid {
                 reason: "edge-limit"
             }
         );
         assert_eq!(
-            decide(gpu, true, 10, MAX_GPU_COVERAGE_PIXELS + 1),
+            decide(
+                gpu,
+                true,
+                &small_bands,
+                10,
+                (MAX_GPU_COVERAGE_PIXELS / 10) as u32 + 1
+            ),
             PathChoice::Hybrid {
                 reason: "pixel-limit"
             }
         );
         // Small job: 8x8 samples; large job in Gpu mode: 4x4.
-        assert_eq!(decide(gpu, true, 10, 100), PathChoice::Gpu { samples: 8 });
         assert_eq!(
-            decide(gpu, true, 10_000, 1_000_000),
+            decide(gpu, true, &small_bands, 10, 10),
+            PathChoice::Gpu { samples: 8 }
+        );
+        let segs: Vec<(f32, f32, f32, f32)> = (0..10_000)
+            .map(|i| (0.0, (i % 1000) as f32, 1.0, (i % 1000) as f32 + 1.0))
+            .collect();
+        let (_, large_bands) = build_bands(&segs, 1000).expect("refs within budget");
+        assert_eq!(
+            decide(gpu, true, &large_bands, 1000, 1000),
             PathChoice::Gpu { samples: 4 }
         );
-        // Auto rejects the same large job by work estimate.
+        // Auto rejects the same large job by banded work estimate.
         assert_eq!(
-            decide(auto, true, 10_000, 1_000_000),
+            decide(auto, true, &large_bands, 1000, 1000),
             PathChoice::Hybrid {
                 reason: "auto-work-limit"
             }
         );
-        assert_eq!(decide(auto, true, 10, 100), PathChoice::Gpu { samples: 8 });
+        assert_eq!(
+            decide(auto, true, &small_bands, 10, 10),
+            PathChoice::Gpu { samples: 8 }
+        );
+    }
+
+    #[test]
+    fn bands_partition_edges_exactly() {
+        // Tall edge spans all 4 bands of a 100px mask;
+        // horizontal edges are dropped; a short edge lands
+        // in exactly one band.
+        let segs = [
+            (0.0f32, 0.0f32, 0.0f32, 100.0f32),
+            (5.0, 40.0, 9.0, 41.0),
+            (2.0, 33.0, 8.0, 33.0),
+        ];
+        let (edges, bands) = build_bands(&segs, 100).expect("within budget");
+        assert_eq!(bands.len(), 4);
+        assert_eq!(
+            bands.iter().map(|b| b.height).collect::<Vec<_>>(),
+            vec![32, 32, 32, 4]
+        );
+        assert_eq!(bands[0].edge_count, 1);
+        assert_eq!(bands[1].edge_count, 2);
+        assert_eq!(bands[2].edge_count, 1);
+        assert_eq!(bands[3].edge_count, 1);
+        assert_eq!(edges.len(), 5, "1 tall x4 bands + 1 short");
+        // Offsets are cumulative and ordered.
+        assert_eq!(bands[1].edge_offset, 1);
+        assert_eq!(bands[2].edge_offset, 3);
+        // Reference budget: many tall edges exceed it -> None
+        // (no allocation of the exploded reference list).
+        let tall: Vec<(f32, f32, f32, f32)> = (0..300_000)
+            .map(|i| (i as f32, 0.0, i as f32, 64.0))
+            .collect();
+        assert!(build_bands(&tall, 64).is_none());
+    }
+
+    fn sample_inside(edges: &[(f32, f32, f32, f32)], p: (f32, f32), even_odd: bool) -> bool {
+        let (mut winding, mut crossings) = (0i32, 0u32);
+        for &(x0, y0, x1, y1) in edges {
+            if (y0 <= p.1 && y1 > p.1) || (y1 <= p.1 && y0 > p.1) {
+                let xint = x0 + (p.1 - y0) * (x1 - x0) / (y1 - y0);
+                if xint > p.0 {
+                    winding += if y1 > y0 { 1 } else { -1 };
+                    crossings += 1;
+                }
+            }
+        }
+        if even_odd {
+            crossings % 2 == 1
+        } else {
+            winding != 0
+        }
+    }
+
+    #[test]
+    fn banded_evaluation_matches_unbanded_winding() {
+        // KMF.8 correctness: per-band edge subsets must give
+        // identical inside/outside as the full edge list for
+        // both fill rules, incl. holes and self-intersection.
+        let rect = |x0: f32, y0: f32, x1: f32, y1: f32, rev: bool| -> Vec<(f32, f32, f32, f32)> {
+            let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+            let mut out = Vec::new();
+            for i in 0..4 {
+                let a = corners[i];
+                let b = corners[(i + 1) % 4];
+                out.push(if rev {
+                    (b.0, b.1, a.0, a.1)
+                } else {
+                    (a.0, a.1, b.0, b.1)
+                });
+            }
+            out
+        };
+        let mut scenes: Vec<Vec<(f32, f32, f32, f32)>> = vec![
+            // Big rect with reversed hole.
+            [
+                rect(2.0, 2.0, 118.0, 118.0, false),
+                rect(40.0, 40.0, 80.0, 80.0, true),
+            ]
+            .concat(),
+            // Bowtie (self-intersecting).
+            vec![
+                (10.0, 10.0, 110.0, 110.0),
+                (110.0, 110.0, 110.0, 10.0),
+                (110.0, 10.0, 10.0, 110.0),
+                (10.0, 110.0, 10.0, 10.0),
+            ],
+            // Two triangles + a tall thin sliver.
+            [
+                vec![
+                    (10.0, 10.0, 50.0, 10.0),
+                    (50.0, 10.0, 30.0, 60.0),
+                    (30.0, 60.0, 10.0, 10.0),
+                ],
+                vec![
+                    (70.0, 70.0, 115.0, 70.0),
+                    (115.0, 70.0, 92.0, 115.0),
+                    (92.0, 115.0, 70.0, 70.0),
+                ],
+                vec![(60.0, 0.0, 62.0, 120.0), (62.0, 120.0, 60.0, 0.0)],
+            ]
+            .concat(),
+        ];
+        scenes.shrink_to_fit();
+        for (si, segs) in scenes.iter().enumerate() {
+            let (edges, bands) = build_bands(segs, 120).expect("within budget");
+            for even_odd in [false, true] {
+                for gy in 0..48 {
+                    let py = gy as f32 * 2.5 + 0.31;
+                    let band = &bands[(py / BAND_HEIGHT as f32) as usize];
+                    let band_edges = &edges
+                        [band.edge_offset as usize..(band.edge_offset + band.edge_count) as usize];
+                    for gx in 0..48 {
+                        let px = gx as f32 * 2.5 + 0.17;
+                        let full = sample_inside(segs, (px, py), even_odd);
+                        let banded_refs: Vec<(f32, f32, f32, f32)> = band_edges
+                            .iter()
+                            .map(|e| (e.x0, e.y0, e.x1, e.y1))
+                            .collect();
+                        let banded = sample_inside(&banded_refs, (px, py), even_odd);
+                        assert_eq!(
+                            full, banded,
+                            "scene {si} even_odd={even_odd} at ({px},{py})"
+                        );
+                    }
+                }
+            }
+        }
+        // Plus the scenes come from polygons whose closing
+        // edges are included above (rect helper closes).
     }
     #[test]
     fn dispatch_plan_zero_work_and_limits() {

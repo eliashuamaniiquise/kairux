@@ -440,6 +440,12 @@ pub struct GpuInfo {
     pub vector_fallback_last: &'static str,
     /// Edges submitted to compute (cumulative).
     pub vector_edges: u64,
+    /// Banded edge references submitted (KMF.8, cumulative).
+    pub vector_edge_refs: u64,
+    /// Coverage bands dispatched (KMF.8, cumulative).
+    pub vector_bands: u64,
+    /// Estimated sample evaluations, last frame (KMF.8).
+    pub vector_est_work: u64,
     /// Compute dispatches recorded (cumulative).
     pub vector_dispatches: u64,
     /// Edge bytes uploaded to the GPU (cumulative).

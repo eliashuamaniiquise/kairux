@@ -1180,6 +1180,26 @@ fn vulkan_lab(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
             format!("{}/{}", d.gpu_atlas_glyphs, d.gpu_atlas_pages),
         ),
         ("GPU errors (session)", d.gpu_errors.to_string()),
+        (
+            "Vector coverage jobs GPU/hybrid",
+            format!("{}/{}", d.vector_jobs_gpu, d.vector_jobs_hybrid),
+        ),
+        ("Vector fallbacks (session)", d.vector_fallbacks.to_string()),
+        (
+            "Coverage edges -> refs / bands",
+            format!(
+                "{} -> {} / {}",
+                d.vector_edges, d.vector_edge_refs, d.vector_bands
+            ),
+        ),
+        (
+            "Coverage dispatches / est. work (last)",
+            format!("{} / {} samples", d.vector_dispatches, d.vector_est_work),
+        ),
+        (
+            "Coverage prep (last)",
+            format!("{:.3} ms", d.vector_geometry_duration.as_secs_f64() * 1e3),
+        ),
     ] {
         col = col.child(row(theme, label, value));
     }

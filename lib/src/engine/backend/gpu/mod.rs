@@ -97,6 +97,13 @@ struct GpuStats {
     vector_fallbacks: u64,
     vector_fallback_last: &'static str,
     vector_edges: u64,
+    /// Banded edge references submitted (KMF.8, cumulative).
+    vector_edge_refs: u64,
+    /// Coverage bands dispatched (KMF.8, cumulative).
+    vector_bands: u64,
+    /// Estimated sample evaluations, last frame (KMF.8;
+    /// reset per frame in prepare_vertices).
+    vector_est_work: u64,
     vector_dispatches: u64,
     vector_geometry_bytes: u64,
     vector_geometry_duration: Duration,
@@ -1255,6 +1262,9 @@ impl RenderBackend for GpuBackend {
             vector_fallbacks: self.stats.vector_fallbacks,
             vector_fallback_last: self.stats.vector_fallback_last,
             vector_edges: self.stats.vector_edges,
+            vector_edge_refs: self.stats.vector_edge_refs,
+            vector_bands: self.stats.vector_bands,
+            vector_est_work: self.stats.vector_est_work,
             vector_dispatches: self.stats.vector_dispatches,
             vector_geometry_bytes: self.stats.vector_geometry_bytes,
             vector_geometry_duration: self.stats.vector_geometry_duration,
@@ -4209,6 +4219,7 @@ impl GpuBackend {
             Cpu(Vec<u8>),
             Gpu {
                 edges: Vec<self::vector::GpuEdge>,
+                bands: Vec<self::vector::CoverageBand>,
                 fill_rule: u32,
                 samples: u32,
             },
@@ -4285,13 +4296,53 @@ impl GpuBackend {
                     .collect();
                 (x as u32, y as u32, w as u32, h as u32, bytes)
             };
-            let pixels = geometry.width * geometry.height;
             let compute_ok = self.ctx.info.compute_supported && !self.coverage.failed;
+            // KMF.8: banded edge references (exact for the
+            // +x ray-cast model) drive routing and work
+            // estimates. Bands dispatch only when the
+            // estimated work at least halves; otherwise the
+            // legacy single dispatch over distinct edges is
+            // used unchanged (dispatch overhead would
+            // otherwise dominate tall-edge workloads).
+            let (gpu_edges, gpu_bands) =
+                match self::vector::build_bands(&geometry.segments, geometry.height as u32) {
+                    Some((bedges, bbands)) => {
+                        let unbanded = (geometry.width as u64)
+                            .saturating_mul(geometry.height as u64)
+                            .saturating_mul(geometry.segments.len() as u64)
+                            .saturating_mul(16);
+                        let banded_work =
+                            self::vector::estimate_work(&bbands, geometry.width as u32, 4);
+                        if bbands.len() > 1 && banded_work.saturating_mul(2) < unbanded {
+                            (bedges, bbands)
+                        } else {
+                            (
+                                self::vector::edges_from_segments(&geometry.segments),
+                                vec![self::vector::CoverageBand {
+                                    y0: 0,
+                                    height: geometry.height as u32,
+                                    edge_offset: 0,
+                                    edge_count: geometry.segments.len() as u32,
+                                }],
+                            )
+                        }
+                    }
+                    None => (
+                        self::vector::edges_from_segments(&geometry.segments),
+                        vec![self::vector::CoverageBand {
+                            y0: 0,
+                            height: geometry.height as u32,
+                            edge_offset: 0,
+                            edge_count: geometry.segments.len() as u32,
+                        }],
+                    ),
+                };
             let choice = self::vector::decide(
                 self.vector_mode,
                 compute_ok,
-                geometry.segments.len(),
-                pixels,
+                &gpu_bands,
+                geometry.width as u32,
+                geometry.height as u32,
             );
             let mut gpu_payload: Option<ReadyPayload> = None;
             match choice {
@@ -4300,20 +4351,31 @@ impl GpuBackend {
                         && self::vector::aggregate_fits(
                             aggregate_edges,
                             aggregate_out,
-                            geometry.segments.len() * std::mem::size_of::<self::vector::GpuEdge>(),
+                            gpu_edges.len() * std::mem::size_of::<self::vector::GpuEdge>(),
                             geometry.width.div_ceil(4) * geometry.height * 4,
                         ) =>
                 {
-                    aggregate_edges += (geometry.segments.len()
-                        * std::mem::size_of::<self::vector::GpuEdge>())
-                        as u64;
+                    let (banded_edges, bands) = (gpu_edges, gpu_bands);
+                    aggregate_edges +=
+                        (banded_edges.len() * std::mem::size_of::<self::vector::GpuEdge>()) as u64;
                     aggregate_out += (geometry.width.div_ceil(4) * geometry.height * 4) as u64;
                     self.stats.vector_jobs_gpu += 1;
                     self.stats.vector_edges += geometry.segments.len() as u64;
+                    self.stats.vector_edge_refs += banded_edges.len() as u64;
+                    self.stats.vector_bands += bands.len() as u64;
+                    self.stats.vector_est_work =
+                        self.stats
+                            .vector_est_work
+                            .saturating_add(self::vector::estimate_work(
+                                &bands,
+                                geometry.width as u32,
+                                samples,
+                            ));
                     self.stats.vector_geometry_bytes +=
-                        (geometry.segments.len() * size_of::<self::vector::GpuEdge>()) as u64;
+                        (banded_edges.len() * size_of::<self::vector::GpuEdge>()) as u64;
                     gpu_payload = Some(ReadyPayload::Gpu {
-                        edges: self::vector::edges_from_segments(&geometry.segments),
+                        edges: banded_edges,
+                        bands,
                         fill_rule: match geometry.rule {
                             crate::core::FillRule::NonZero => 0,
                             crate::core::FillRule::EvenOdd => 1,
@@ -4464,6 +4526,7 @@ impl GpuBackend {
                         for (slot, item) in ready.iter().enumerate().skip(chunk_start).take(64) {
                             if let ReadyPayload::Gpu {
                                 edges,
+                                bands,
                                 fill_rule,
                                 samples,
                             } = &item.payload
@@ -4477,18 +4540,32 @@ impl GpuBackend {
                                 let edge_count = u32::try_from(edges.len()).map_err(|_| {
                                     GpuError::Unsupported("coverage edge count overflow u32".into())
                                 })?;
-                                rt.dispatch(
-                                    &self.ctx,
-                                    cmd,
-                                    edge_words,
-                                    edge_count,
-                                    gpu_out_offsets[slot],
-                                    item.w,
-                                    item.h,
-                                    *fill_rule,
-                                    *samples,
-                                )?;
-                                self.stats.vector_dispatches += 1;
+                                for band in bands {
+                                    let band_words = edge_words
+                                        .checked_add(band.edge_offset)
+                                        .ok_or_else(|| {
+                                            GpuError::Unsupported(
+                                                "coverage band offset overflow u32".into(),
+                                            )
+                                        })?;
+                                    rt.dispatch(
+                                        &self.ctx,
+                                        cmd,
+                                        band_words,
+                                        band.edge_count,
+                                        gpu_out_offsets[slot],
+                                        item.w,
+                                        item.h,
+                                        *fill_rule,
+                                        *samples,
+                                        band.y0,
+                                        band.height,
+                                    )?;
+                                    if band.edge_count > 0 {
+                                        self.stats.vector_dispatches += 1;
+                                    }
+                                }
+                                let _ = edge_count;
                             }
                         }
                         rt.chunk_end_barrier(&self.ctx, cmd)?;
@@ -5095,6 +5172,7 @@ impl GpuBackend {
         self.stats.batches = 0;
         self.stats.tessellation_duration = Duration::ZERO;
         self.stats.vector_geometry_duration = Duration::ZERO;
+        self.stats.vector_est_work = 0;
         self.stats.vector_coverage_duration = Duration::ZERO;
         self.frame_no += 1;
         self.process_retired_textures();

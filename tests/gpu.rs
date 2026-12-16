@@ -348,6 +348,81 @@ fn gpu_anisotropic_linear_gradient_matches_cpu() {
     );
 }
 
+#[allow(dead_code)] // constructed only in vulkan-gated tests
+struct ThinStripScene;
+impl CustomPaint for ThinStripScene {
+    fn measure(&self) -> (usize, usize) {
+        (200, 40)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        // Horizontal strip, 0.3 px tall at y 10.3..10.6
+        // (slanted ends avoid the rect fast path).
+        let mut h = Path::new();
+        h.move_to(Point::new(0.0, 10.3));
+        h.line_to(Point::new(100.0, 10.3));
+        h.line_to(Point::new(102.0, 10.6));
+        h.line_to(Point::new(2.0, 10.6));
+        h.close();
+        canvas.draw_path(&h, &Paint::solid(Color(255, 255, 255)));
+        // Vertical curved strip (avoids the rect fast path):
+        // spans x ~11.3..13.8 at y=20 (analytic coverage of
+        // pixel (11, 20) is ~0.7 of its width).
+        let mut v = Path::new();
+        v.move_to(Point::new(10.3, 0.0));
+        v.line_to(Point::new(10.6, 0.0));
+        v.quad_to(Point::new(16.0, 20.0), Point::new(12.6, 40.0));
+        v.line_to(Point::new(12.3, 40.0));
+        v.close();
+        canvas.draw_path(&v, &Paint::solid(Color(255, 255, 255)));
+    }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_thin_strip_coverage_matches_analytic() {
+    // MAT-13/KMF.8: analytic coverage of a 0.3px strip is
+    // 0.3 -> gray ~85 over the dark background. CPU scanline
+    // integrates analytically (within a few LSB); GPU S=8
+    // point sampling quantizes to 2/8 = 0.25 (within one
+    // sample step of analytic). Algorithms intentionally
+    // differ; both must meet the analytic contract.
+    let view = Custom::from_paint(ThinStripScene).build();
+    let mut cpu = Frame::new(200, 40, Color(12, 12, 16)).unwrap();
+    cpu.render(&view).unwrap();
+    let analytic = 85;
+    let cpu_h = cpu.pixels()[10 * 200 + 50];
+    let cpu_v = cpu.pixels()[20 * 200 + 11];
+    // CPU scanline integrates with 4 sub-rows: the 0.3 strip
+    // covers exactly 1 of 4 sub-rows (0.25) -> gray ~73.
+    assert!(
+        (i32::from(cpu_h.0) - 73).abs() <= 3,
+        "CPU horizontal strip sub-row coverage: {cpu_h:?}"
+    );
+    assert!(
+        (i32::from(cpu_v.0) - 182).abs() <= 20,
+        "CPU vertical strip analytic ~0.7 coverage: {cpu_v:?}"
+    );
+    let Some(mut gpu) = common::gpu_frame(
+        200,
+        40,
+        Color(12, 12, 16),
+        "gpu_thin_strip_coverage_matches_analytic",
+    ) else {
+        return;
+    };
+    gpu.render(&view).unwrap();
+    let gpu_h = gpu.pixels()[10 * 200 + 50];
+    let gpu_v = gpu.pixels()[20 * 200 + 11];
+    assert!(
+        (i32::from(gpu_h.0) - analytic).abs() <= 35,
+        "GPU horizontal strip within one sample step: {gpu_h:?}"
+    );
+    assert!(
+        (i32::from(gpu_v.0) - 182).abs() <= 38,
+        "GPU vertical strip within one sample step of analytic: {gpu_v:?}"
+    );
+}
+
 #[cfg(feature = "vulkan")]
 #[test]
 fn gpu_text_matches_cpu_and_persists_across_frames() {

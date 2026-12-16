@@ -17,7 +17,7 @@
 //              expanded by the host geometry preparation.
 //   1: output  SSBO uint array, coverage bytes packed
 //              little-endian (pixel k -> byte k).
-// Push constants (28 bytes):
+// Push constants (32 bytes):
 //   width, height, edge_count, fill_rule (0=NonZero,
 //   1=EvenOdd), samples_per_axis (sub-sample grid SxS),
 //   edge_offset (vec4 index into the packed edge buffer),
@@ -48,6 +48,7 @@ layout(push_constant) uniform PushConstants {
     uint samples;
     uint edge_offset;
     uint out_offset;
+    uint band_y;
 }
 pc;
 
@@ -74,7 +75,7 @@ bool sample_inside(vec2 p) {
 
 void main() {
     uint base_x = gl_GlobalInvocationID.x * 4u;
-    uint y = gl_GlobalInvocationID.y;
+    uint y = pc.band_y + gl_GlobalInvocationID.y;
     if (y >= pc.height) {
         return;
     }

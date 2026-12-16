@@ -813,6 +813,12 @@ pub struct DiagnosticsInfo {
     pub vector_fallbacks: u64,
     pub vector_dispatches: u64,
     pub vector_edges: u64,
+    /// Banded edge references submitted (KMF.8, cumulative).
+    pub vector_edge_refs: u64,
+    /// Coverage bands dispatched (KMF.8, cumulative).
+    pub vector_bands: u64,
+    /// Estimated sample evaluations, last frame (KMF.8).
+    pub vector_est_work: u64,
     pub vector_geometry_bytes: u64,
     pub vector_geometry_duration: std::time::Duration,
     pub vector_coverage_duration: std::time::Duration,
