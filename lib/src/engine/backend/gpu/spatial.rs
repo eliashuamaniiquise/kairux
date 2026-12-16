@@ -208,6 +208,13 @@ pub(crate) struct SpatialGpuState {
     target_generation: u64,
 }
 
+/// Retirement-backlog admission (pure): new uploads are
+/// refused while pending-retirement bytes exceed the cap;
+/// retirement itself is never refused (safety first).
+fn retirement_backlog_allows_uploads(retired_bytes: usize) -> bool {
+    retired_bytes <= MAX_SPATIAL_RETIRED_BYTES
+}
+
 /// Aggregate budget admission (pure; unit-tested directly).
 fn spatial_budget_admits(
     live_vertex: usize,
@@ -278,6 +285,13 @@ impl GpuBackend {
     }
 
     fn spatial_retire_mesh(&mut self, mesh: SpatialMeshGpu) {
+        // Bounded-retirement policy (KRA.2 §8): drain aged
+        // entries FIRST so the backlog tracks only the
+        // in-flight window; retirement itself is never
+        // refused (safety: buffers must outlive GPU work),
+        // and new uploads are gated while the backlog is
+        // over budget (see spatial_ensure_mesh).
+        self.spatial_process_retired();
         self.spatial.live_vertex_bytes -= mesh.vertex_bytes;
         self.spatial.live_index_bytes -= mesh.index_bytes;
         self.spatial.live_vertex_req -= mesh.vertex_req;
@@ -390,7 +404,7 @@ impl GpuBackend {
                 "spatial GPU mesh count budget exceeded".to_string(),
             ));
         }
-        if self.spatial.retired_bytes > MAX_SPATIAL_RETIRED_BYTES {
+        if !retirement_backlog_allows_uploads(self.spatial.retired_bytes) {
             return Err(GpuError::Unsupported(
                 "spatial retirement backlog over budget; retry after frames advance".to_string(),
             ));
@@ -647,6 +661,11 @@ impl GpuBackend {
         let built = self.spatial_create_target(width, height)?;
         self.spatial.target_generation += 1;
         if let Some(old) = self.spatial.target.replace(Box::new(built)) {
+            // Drain aged retirements before adding more
+            // (bounded backlog, KRA.2 §8); the replaced
+            // target itself always retires (never destroyed
+            // while a submission may reference it).
+            self.spatial_process_retired();
             let ready = self.frame_no + SPATIAL_RETIRE_MARGIN;
             self.spatial.retired_targets.push((ready, *old));
         }
@@ -1581,6 +1600,30 @@ mod tests {
         let view = look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::UNIT_Y).unwrap();
         let proj = perspective_rh(1.0, 1.0, 0.1, 100.0).unwrap();
         proj * view
+    }
+
+    #[test]
+    fn retirement_backlog_gate_blocks_uploads_only() {
+        assert!(retirement_backlog_allows_uploads(0));
+        assert!(retirement_backlog_allows_uploads(MAX_SPATIAL_RETIRED_BYTES));
+        assert!(!retirement_backlog_allows_uploads(
+            MAX_SPATIAL_RETIRED_BYTES + 1
+        ));
+        // Integration: poke the backlog over cap (in-module
+        // fixture, like generation-exhaustion pokes); new
+        // uploads refuse while cache hits still serve.
+        let Some(mut backend) = backend_or_skip() else {
+            return;
+        };
+        let mut resources = SpatialResources::new();
+        let cube = resources.insert(fixtures::cube()).unwrap();
+        backend.spatial_ensure_mesh(&resources, cube).unwrap();
+        backend.spatial.retired_bytes = MAX_SPATIAL_RETIRED_BYTES + 1;
+        // Cache hit still serves.
+        assert!(backend.spatial_ensure_mesh(&resources, cube).is_ok());
+        // Replacement (needs upload) is refused by the gate.
+        resources.replace(cube, fixtures::quad()).unwrap();
+        assert!(backend.spatial_ensure_mesh(&resources, cube).is_err());
     }
 
     #[test]
