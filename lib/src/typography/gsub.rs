@@ -1301,7 +1301,11 @@ pub(crate) fn build_program(
             plans.push(plan);
         }
     }
-    Arc::new(GsubProgram { plans, by_id })
+    let program = Arc::new(GsubProgram { plans, by_id });
+    if program.retained_bytes() > super::opentype::MAX_PLAN_BYTES {
+        return Arc::new(GsubProgram::default());
+    }
+    program
 }
 
 /// Result of one successful application at a position.

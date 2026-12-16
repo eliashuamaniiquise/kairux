@@ -29,6 +29,12 @@ use super::unicode_props::{ScriptId, script_code};
 /// Aggregate expansion cap for Coverage format 2 (H-04).
 pub(crate) const MAX_COVERAGE_GLYPHS: usize = 65536;
 
+/// Maximum retained bytes for one parsed GSUB/GPOS program
+/// (per font+script). Programs exceeding it are discarded
+/// (empty program: shaping falls back to unshaped glyphs,
+/// layout remains valid). Roboto latn measures ~25 KB.
+pub(crate) const MAX_PLAN_BYTES: usize = 8 * 1024 * 1024;
+
 /// Hard parser bound: any count read from a table is a u16,
 /// and every record array is length-checked against the
 /// containing table before allocation (Reader::bytes), so

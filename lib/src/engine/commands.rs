@@ -289,13 +289,16 @@ pub(super) fn command_device_bounds(command: &DrawCommand) -> Option<CommandBoun
             // backend, so this estimate must over-cover every
             // glyph advance (wide glyphs, letter spacing).
             let chars = value.chars().count() as f32;
-            let width = chars * size * 2.0 + style.letter_spacing.abs() * chars + size * 2.0;
+            // KTE.3D: widened for GPOS placement offsets and
+            // mark overhangs (conservative damage bounds;
+            // estimates must never under-cover shaped ink).
+            let width = chars * size * 3.0 + style.letter_spacing.abs() * chars + size * 4.0;
             transformed_bounds(
                 *transform,
-                *x as f32 - size,
-                *y as f32 - size * 2.0,
+                *x as f32 - size * 3.0,
+                *y as f32 - size * 3.0,
                 *x as f32 + width,
-                *y as f32 + size,
+                *y as f32 + size * 2.0,
                 size * 0.5 + 2.0,
             )
         }

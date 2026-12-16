@@ -1462,6 +1462,11 @@ fn typography_lab(
             "GSUB programs retained (runtime bytes)",
             format!("{}", d.gsub_program_bytes),
         ));
+        col = col.child(row(
+            theme,
+            "GPOS programs retained (runtime bytes)",
+            format!("{}", d.gpos_program_bytes),
+        ));
     }
     section(
         theme,

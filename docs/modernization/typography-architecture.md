@@ -808,3 +808,83 @@ anchor adjustments, feature scheduling beyond the
 current default-on sets, and directional (bidi/RTL)
 architecture. GPOS execution itself is complete for
 types 1–9 within the documented limitations.
+
+## KTE.3D integrated acceptance
+
+### GSUB support matrix (types: parsed = executed = tested)
+
+| Type | Formats parsed | Executed | Permanent tests |
+|---|---|---|---|
+| 1 Single | 1 delta, 2 map | yes | delta/map/distinct, overflow-skip |
+| 2 Multiple | 1 | yes (seq>0 enforced) | expansion, budget abort, empty-seq rejection |
+| 3 Alternate | 1 | yes (index 0 policy) | first-alternate |
+| 4 Ligature | 1 | yes (flag-filtered, skipped marks kept) | Roboto ffi/ffl, synthetic + nested parts |
+| 5 Contextual | 1/2/3 | yes (nested records) | fmt3 nested, self-cycle guard |
+| 6 Chained | 1/2/3 | yes | backtrack/lookahead fixtures |
+| 7 Extension | 1 | via inner handlers | single + contextual dispatch |
+| 8 Reverse | 1 | yes (reverse scan) | context fixture |
+
+### GPOS support matrix
+
+| Type | Formats parsed | Executed | Permanent tests |
+|---|---|---|---|
+| 1 Single | 1 shared, 2 per-glyph | yes | placement+advance, device-skip |
+| 2 Pair | 1 specific, 2 class | yes (both records) | fmt1/fmt2 fixtures |
+| 3 Cursive | 1 | yes (LTR/RTL flag) | both directions |
+| 4 Mark-to-Base | 1 | yes | anchor alignment fixture |
+| 5 Mark-to-Ligature | 1 | yes (recorded parts) | component selection fixture |
+| 6 Mark-to-Mark | 1 | yes | chain fixture |
+| 7 Contextual | 1/2/3 (shared matchers) | yes | nested single fixture |
+| 8 Chained | 1/2/3 | yes | backtrack/lookahead fixture |
+| 9 Extension | 1 | via inner handlers | pair + contextual dispatch |
+
+ValueRecord device/variation offsets are parsed and
+skipped (adjustments not applied); Anchor fmt2 contour
+index and fmt3 device offset likewise not applied —
+parsing support is not execution support for those.
+
+### Differential validation (HarfBuzz)
+
+Dev-only harness: `tests/differential.rs` (ignored dump) +
+`scripts/differential_hb.py` (finds hb-shape via PATH,
+$HB_SHAPE, or flatpak runtime; libharfbuzz 15.2.0 in this
+environment). Corpus: ligatures/kern/combining/Greek/
+Cyrillic/ASCII on Roboto (SHA-256 in the GSUB program
+accounting tests' font). Results: ids, clusters and
+advances **identical** on 6 of 7 texts; the sole
+difference is `o + U+0308`: HarfBuzz's Unicode
+normalization composes it to ö (gid 715) while Roboto's
+cmap lacks U+0308 and we have no composition stage, so
+ours yields `o` + .notdef. Closing that gap requires a
+Unicode decomposition/composition data foundation
+(KTE.1 extension) — recorded as the known normalization
+difference, not hidden.
+
+### Failure semantics (both engines)
+
+- No match: glyphs unchanged.
+- Unsupported format/type or malformed subtable: the
+  whole lookup is dropped at program build (validated
+  before mutation); stream untouched by that lookup.
+- Invalid glyph IDs in output positions: rejected at
+  parse (`< numGlyphs`); delta results out of range are
+  skipped at execution.
+- Cycle/depth/budget: nested application skipped or
+  scanning stops; stream remains structurally valid.
+  No transactional rollback is claimed — completed
+  valid applications stand (each application is atomic).
+- Oversized plans (>8 MiB retained): program discarded
+  (empty), layout proceeds unshaped for that script.
+
+### KTE.4 readiness (bidi architecture)
+
+Directional processing must be inserted at the correct
+stages: paragraph direction + explicit controls resolved
+(UAX #9) → per-line level runs → visual reordering of
+*line* glyph runs (never source-string reversal) →
+mirroring substitution for paired brackets in RTL runs
+(KTE.1 data ready) → caret affinity across embedding
+boundaries. Script itemization (KTE.2) provides the
+logical runs; levels are computed from Bidi_Class
+(KTE.1), never from Script. Directional shaping ranges
+must respect font/run boundaries established here.

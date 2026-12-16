@@ -1808,6 +1808,17 @@ with matching-step operation charging, and profiling-led
 performance assessment (precheck/memo rejected on
 evidence; sorted class cache retained).
 
+KTE.3D (completed): integrated OpenType acceptance —
+exact contextual remapping by splice edits, nested
+ligature part flattening, normative Multiple validation,
+plan memory ceilings (8 MiB/program, enforced) and
+accounting, input-relative budgets with matching-step
+charging, widened text damage bounds for GPOS offsets,
+and a reproducible HarfBuzz differential harness
+(6/7 corpus texts identical; sole diff is o+U+0308
+normalization composition, documented). Support
+matrices and KTE.4 bidi readiness recorded.
+
 KTE.3C (completed): generalized GPOS execution (types
 1-9 incl. marks, cursive and contextual), kern migrated
 onto the shared executor with legacy fallback only when

@@ -822,11 +822,15 @@ pub(crate) fn build_gpos_program(
             plans.push(plan);
         }
     }
-    Arc::new(GposProgram {
+    let program = Arc::new(GposProgram {
         plans,
         by_id,
         has_kern,
-    })
+    });
+    if program.retained_bytes() > super::opentype::MAX_PLAN_BYTES {
+        return Arc::new(GposProgram::default());
+    }
+    program
 }
 
 fn apply_value(item: &mut GlyphItem, rec: &ValueRecord, scale: f32) -> bool {
