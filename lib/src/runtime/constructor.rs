@@ -508,6 +508,11 @@ impl<A: Application> Runtime<A> {
             runtime.runtime_inspection_enabled = enabled;
         }
         runtime.refresh_runtime_snapshot();
+        if runtime.spatial_preview.is_some() {
+            // Consume the first preview in one rebuild
+            // (parameter-hash guard prevents looping).
+            runtime.merge_pending(Invalidation::Rebuild);
+        }
         Ok(runtime)
     }
 

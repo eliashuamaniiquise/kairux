@@ -2342,7 +2342,6 @@ mod tests {
         for &x in &[aabb.min.x, aabb.max.x] {
             for &y in &[aabb.min.y, aabb.max.y] {
                 for &z in &[aabb.min.z, aabb.max.z] {
-                    let p = Vec3::new(x, y, z);
                     let expect = Vec3::new(
                         (f64::from(m.cols[0].x) * f64::from(x)
                             + f64::from(m.cols[1].x) * f64::from(y)

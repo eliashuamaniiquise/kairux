@@ -220,8 +220,19 @@ impl Default for GalleryApp {
     }
 }
 
+/// Direct lab startup predicate (KGA.4 §28): the
+/// environment variable `KAIRUX_GALLERY_LAB=spatial-studio`
+/// opens Engine Labs at the Spatial 3D prim scene without
+/// pointer navigation. Pure for testing.
+pub(crate) fn lab_requests_spatial_studio(value: Option<&str>) -> bool {
+    value == Some("spatial-studio")
+}
+
 impl GalleryApp {
     pub fn new() -> Self {
+        if lab_requests_spatial_studio(std::env::var("KAIRUX_GALLERY_LAB").ok().as_deref()) {
+            return Self::with_screen(GalleryScreen::EngineLabs);
+        }
         Self::with_screen(GalleryScreen::Overview)
     }
 
@@ -879,4 +890,18 @@ pub(super) fn section(
         )
         .child(body.build())
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lab_requests_spatial_studio;
+
+    #[test]
+    fn lab_env_predicate_is_exact() {
+        assert!(lab_requests_spatial_studio(Some("spatial-studio")));
+        assert!(!lab_requests_spatial_studio(Some("engine-labs")));
+        assert!(!lab_requests_spatial_studio(Some(" spatial-studio")));
+        assert!(!lab_requests_spatial_studio(Some("")));
+        assert!(!lab_requests_spatial_studio(None));
+    }
 }

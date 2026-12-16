@@ -852,6 +852,10 @@ impl<A: Application> Runtime<A> {
             let outcome = self.frame.execute_spatial_request(request);
             self.spatial_preview = Some(std::sync::Arc::new(outcome));
         }
+        // The preview lands in the NEXT build's snapshot:
+        // schedule one rebuild so it is consumed (builders
+        // guard re-registration by parameter hash).
+        self.merge_pending(Invalidation::Rebuild);
     }
 
     /// Optionally reveals the active editor inside its scroll containers before

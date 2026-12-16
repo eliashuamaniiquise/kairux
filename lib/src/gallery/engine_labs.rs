@@ -47,6 +47,18 @@ struct SpatialStudioState {
     dist: Signal<f32>,
     ortho: Signal<bool>,
     pick: Signal<Option<(f32, f32)>>,
+    /// Scenario: 0 Indexed Mesh, 1 Depth, 2 Instance, 3 Culling.
+    scenario: Signal<u32>,
+    /// Native GPU presentation (readback bridge) vs CPU wireframe.
+    native: Signal<bool>,
+    cull_enabled: Signal<bool>,
+    instance_count: Signal<u32>,
+    depth_reversed: Signal<bool>,
+    depth_offset: Signal<f32>,
+    /// Last registered native-request parameter hash:
+    /// re-registering only on change prevents the
+    /// execute -> rebuild -> execute loop.
+    req_hash: Signal<u64>,
 }
 
 impl Default for SpatialStudioState {
@@ -57,15 +69,31 @@ impl Default for SpatialStudioState {
             dist: Signal::new(6.5),
             ortho: Signal::new(false),
             pick: Signal::new(None),
+            scenario: Signal::new(0),
+            native: Signal::new(true),
+            cull_enabled: Signal::new(true),
+            instance_count: Signal::new(100),
+            depth_reversed: Signal::new(false),
+            depth_offset: Signal::new(1.2),
+            req_hash: Signal::new(0),
         }
     }
 }
 
-/// Shared Spatial Studio scene (build-time picking and
-/// paint-time projection construct identical authorities):
-/// a rotated cube instance plus a scaled triangle instance
-/// offset right/down/back. Returns both instance ids.
-fn spatial_demo_scene() -> (
+/// Shared Spatial Studio scene per scenario (build-time
+/// picking/request and paint-time projection construct
+/// identical authorities from this helper):
+/// 0 Indexed Mesh (rotated cube + scaled triangle),
+/// 1 Depth Lab (two overlapping triangles, offset apart),
+/// 2 Instance Lab (shared-cube grid, `instance_count`),
+/// 3 Culling Lab (visible / edge / outside cubes).
+/// Returns instance ids of the first two instances for
+/// pick labeling (duplicated when fewer exist).
+fn spatial_demo_scene(
+    scenario: u32,
+    instance_count: u32,
+    depth_offset: f32,
+) -> (
     crate::SpatialResources,
     crate::SpatialScene,
     crate::InstanceId,
@@ -76,23 +104,99 @@ fn spatial_demo_scene() -> (
     let mut resources = crate::SpatialResources::new();
     let cube = resources.insert(fixtures::cube()).unwrap();
     let tri = resources.insert(fixtures::triangle()).unwrap();
-    let q = Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0), 0.8).unwrap();
     let mut scene = crate::SpatialScene::new();
-    let cube_inst = scene
-        .add_instance(&resources, cube, Affine3D::from_rotation_quat(q), true)
-        .unwrap();
-    let tri_inst = scene
-        .add_instance(
-            &resources,
-            tri,
-            Affine3D::from_linear_translation(
-                Mat3::from_diagonal(Vec3::new(1.6, 1.6, 1.6)),
-                Vec3::new(2.3, -0.9, -1.2),
-            ),
-            true,
-        )
-        .unwrap();
-    (resources, scene, cube_inst, tri_inst)
+    let mut ids: Vec<crate::InstanceId> = Vec::new();
+    match scenario {
+        1 => {
+            // Depth Lab: far triangle + near triangle.
+            let scale = Mat3::from_diagonal(Vec3::new(2.2, 2.2, 2.2));
+            ids.push(
+                scene
+                    .add_instance(
+                        &resources,
+                        tri,
+                        Affine3D::from_linear_translation(scale, Vec3::new(0.0, 0.0, -1.5)),
+                        true,
+                    )
+                    .unwrap(),
+            );
+            ids.push(
+                scene
+                    .add_instance(
+                        &resources,
+                        tri,
+                        Affine3D::from_linear_translation(
+                            scale,
+                            Vec3::new(0.0, 0.0, -1.5 + depth_offset),
+                        ),
+                        true,
+                    )
+                    .unwrap(),
+            );
+        }
+        2 => {
+            // Instance Lab: shared cube grid at z=-2.
+            let n = instance_count.clamp(1, 10_000);
+            let cols = (n as f32).sqrt().ceil() as u32;
+            for i in 0..n {
+                let x = (i % cols) as f32 * 0.5 - (cols as f32 - 1.0) * 0.25;
+                let y = (i / cols) as f32 * 0.5 - ((n / cols) as f32) * 0.25;
+                let id = scene
+                    .add_instance(
+                        &resources,
+                        cube,
+                        Affine3D::from_translation(Vec3::new(x, y, -2.0)),
+                        true,
+                    )
+                    .unwrap();
+                if ids.len() < 2 {
+                    ids.push(id);
+                }
+            }
+        }
+        3 => {
+            // Culling Lab: visible / frustum-edge / outside.
+            for x in [0.0f32, 3.4, 25.0] {
+                let id = scene
+                    .add_instance(
+                        &resources,
+                        cube,
+                        Affine3D::from_translation(Vec3::new(x, 0.0, -1.0)),
+                        true,
+                    )
+                    .unwrap();
+                if ids.len() < 2 {
+                    ids.push(id);
+                }
+            }
+        }
+        _ => {
+            // Indexed Mesh Lab (default): rotated cube +
+            // scaled triangle offset right/down/back.
+            let q = Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0), 0.8).unwrap();
+            ids.push(
+                scene
+                    .add_instance(&resources, cube, Affine3D::from_rotation_quat(q), true)
+                    .unwrap(),
+            );
+            ids.push(
+                scene
+                    .add_instance(
+                        &resources,
+                        tri,
+                        Affine3D::from_linear_translation(
+                            Mat3::from_diagonal(Vec3::new(1.6, 1.6, 1.6)),
+                            Vec3::new(2.3, -0.9, -1.2),
+                        ),
+                        true,
+                    )
+                    .unwrap(),
+            );
+        }
+    }
+    let first = ids.first().copied().unwrap_or(crate::InstanceId(0));
+    let second = ids.get(1).copied().unwrap_or(first);
+    (resources, scene, first, second)
 }
 
 /// Orbit camera for the Spatial Studio viewport
@@ -504,8 +608,23 @@ impl FontMetricsDemo {
 impl Default for LabsState {
     fn default() -> Self {
         Self {
-            lab: 0,
-            prim: 0,
+            // Direct lab startup (KGA.4 §28): spatial-studio
+            // env opens Engine Labs at Graphics (LABS[2])
+            // on the Spatial 3D prim scene.
+            lab: if super::lab_requests_spatial_studio(
+                std::env::var("KAIRUX_GALLERY_LAB").ok().as_deref(),
+            ) {
+                2
+            } else {
+                0
+            },
+            prim: if super::lab_requests_spatial_studio(
+                std::env::var("KAIRUX_GALLERY_LAB").ok().as_deref(),
+            ) {
+                7
+            } else {
+                0
+            },
             prim_count: 1000,
             fractional: false,
             fixed_header: false,
@@ -891,6 +1010,12 @@ struct PrimScene {
     dist: f32,
     ortho: bool,
     selected: Option<u64>,
+    scenario: u32,
+    instance_count: u32,
+    depth_offset: f32,
+    /// Native mode: paint the readback bridge when present.
+    native: bool,
+    preview: Option<Vec<u8>>,
 }
 
 impl CustomPaint for PrimScene {
@@ -899,14 +1024,42 @@ impl CustomPaint for PrimScene {
     }
     fn paint(&self, canvas: &mut dyn PaintSink) {
         if self.kind == 7 {
-            // Spatial Studio (KGA.3): validated mesh
-            // resources in a real SpatialScene, prepared
-            // with frustum culling, wireframed through the
-            // interactive Camera + Viewport mapping via the
-            // 2D Canvas (CPU mathematical projection, NOT
-            // native GPU 3D rendering). Tap the scene to
-            // pick; drag to orbit (see controls row).
+            // Spatial Studio (KGA.3/KGA.4): validated mesh
+            // resources in a real SpatialScene. Native mode
+            // paints the previous frame's production-render
+            // readback through the labeled temporary bridge
+            // (run-length rects; KGA.5 owns composition);
+            // CPU mode wireframes through the Camera +
+            // Viewport mapping via the 2D Canvas (CPU
+            // mathematical projection, NOT native GPU 3D
+            // rendering). Tap picks; drag orbits.
             use crate::core::spatial::Vec3;
+            if self.native
+                && let Some(rgba) = &self.preview
+                && rgba.len() == 460 * 240 * 4
+            {
+                for y in 0..240usize {
+                    let mut x = 0usize;
+                    while x < 460 {
+                        let i = (y * 460 + x) * 4;
+                        let c = [rgba[i], rgba[i + 1], rgba[i + 2]];
+                        let mut x2 = x + 1;
+                        while x2 < 460 {
+                            let j = (y * 460 + x2) * 4;
+                            if [rgba[j], rgba[j + 1], rgba[j + 2]] != c {
+                                break;
+                            }
+                            x2 += 1;
+                        }
+                        canvas.draw_rect(
+                            Rect::new(x as f32, y as f32, (x2 - x) as f32, 1.0),
+                            &Paint::solid(Color(c[0], c[1], c[2])),
+                        );
+                        x = x2;
+                    }
+                }
+                return;
+            }
             let Some((mut camera, viewport)) =
                 spatial_demo_camera(self.yaw, self.pitch, self.dist, self.ortho)
             else {
@@ -915,7 +1068,8 @@ impl CustomPaint for PrimScene {
             let Some(derived) = camera.derived() else {
                 return;
             };
-            let (resources, scene, _, _) = spatial_demo_scene();
+            let (resources, scene, _, _) =
+                spatial_demo_scene(self.scenario, self.instance_count, self.depth_offset);
             let to_px = |p: Vec3| -> Option<crate::Point> {
                 derived.project_to_viewport(&viewport, p).map(|(pt, _)| pt)
             };
@@ -1133,54 +1287,121 @@ fn graphics_lab(
     let cam_dist = ctx.observe(&studio.dist);
     let cam_ortho = ctx.observe(&studio.ortho);
     let pick_point = ctx.observe(&studio.pick);
-    let (studio_scene, studio_camera) = (
-        spatial_demo_scene(),
+    let scenario = ctx.observe(&studio.scenario);
+    let native_mode = ctx.observe(&studio.native);
+    let cull_enabled = ctx.observe(&studio.cull_enabled);
+    let instance_count = ctx.observe(&studio.instance_count);
+    let depth_reversed = ctx.observe(&studio.depth_reversed);
+    let depth_offset = ctx.observe(&studio.depth_offset);
+    let (studio_scene, mut studio_camera) = (
+        spatial_demo_scene(scenario, instance_count, depth_offset),
         spatial_demo_camera(cam_yaw, cam_pitch, cam_dist, cam_ortho),
     );
-    let (pick_status_text, pick_selected): (String, Option<u64>) = match (pick_point, studio_camera)
-    {
-        (Some((px, py)), Some((mut camera, viewport))) => match camera.derived() {
-            Some(derived) => match derived.picking_ray(&viewport, crate::Point::new(px, py)) {
-                Some(ray) => {
-                    let (resources, scene, cube_inst, tri_inst) = &studio_scene;
-                    let report = scene.pick(resources, &ray, &crate::PickBudgets::default());
-                    let ordinal = |id: crate::InstanceId| {
-                        if id == *cube_inst {
-                            "cube"
-                        } else if id == *tri_inst {
-                            "triangle"
-                        } else {
-                            "?"
+    let studio_derived = studio_camera
+        .as_mut()
+        .and_then(|(camera, _)| camera.derived());
+    let studio_viewport = studio_camera.as_ref().map(|(_, vp)| *vp);
+    // Native preview from the previous frame (KGA.4 bridge).
+    let preview_pixels: Option<Vec<u8>> = ctx
+        .spatial_preview()
+        .and_then(|outcome| outcome.pixels.clone());
+    let (pick_status_text, pick_selected): (String, Option<u64>) =
+        match (pick_point, studio_derived, studio_viewport) {
+            (Some((px, py)), Some(derived), Some(viewport)) => {
+                match derived.picking_ray(&viewport, crate::Point::new(px, py)) {
+                    Some(ray) => {
+                        let (resources, scene, cube_inst, tri_inst) = &studio_scene;
+                        let budgets = crate::PickBudgets {
+                            max_t: Some(derived.far - derived.near),
+                            ..Default::default()
+                        };
+                        let report = scene.pick(resources, &ray, &budgets);
+                        let ordinal = |id: crate::InstanceId| {
+                            if id == *cube_inst {
+                                "cube"
+                            } else if id == *tri_inst {
+                                "triangle"
+                            } else {
+                                "?"
+                            }
+                        };
+                        match report.hit {
+                            Some(hit) => (
+                                format!(
+                                    "pick=hit {} tri={} t={:.2} cand={} tested={}",
+                                    ordinal(hit.instance),
+                                    hit.triangle_index,
+                                    hit.t,
+                                    report.candidates,
+                                    report.tested_triangles,
+                                ),
+                                Some(hit.instance.0),
+                            ),
+                            None => (
+                                format!(
+                                    "pick={:?} cand={} tested={}",
+                                    report.status, report.candidates, report.tested_triangles,
+                                ),
+                                None,
+                            ),
                         }
-                    };
-                    match report.hit {
-                        Some(hit) => (
-                            format!(
-                                "pick=hit {} tri={} t={:.2} cand={} tested={}",
-                                ordinal(hit.instance),
-                                hit.triangle_index,
-                                hit.t,
-                                report.candidates,
-                                report.tested_triangles,
-                            ),
-                            Some(hit.instance.0),
-                        ),
-                        None => (
-                            format!(
-                                "pick={:?} cand={} tested={}",
-                                report.status, report.candidates, report.tested_triangles,
-                            ),
-                            None,
-                        ),
                     }
+                    None => ("pick=outside-viewport".to_string(), None),
                 }
-                None => ("pick=outside-viewport".to_string(), None),
-            },
-            None => ("pick=no-derived".to_string(), None),
-        },
-        (Some(_), None) => ("pick=no-camera".to_string(), None),
-        (None, _) => ("pick=none (tap scene)".to_string(), None),
-    };
+            }
+            (Some(_), _, _) => ("pick=no-camera".to_string(), None),
+            (None, _, _) => ("pick=none (tap scene)".to_string(), None),
+        };
+    // Register the native production request for backend
+    // execution after this build commits (KGA.4). The
+    // readback bridge is temporary presentation plumbing;
+    // KGA.5 owns zero-copy composition.
+    if native_mode && state.prim == 7 {
+        // Parameter-change guard: identical builds must
+        // not re-register (the preview arrives next build;
+        // re-registering would loop execute->rebuild).
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for v in [
+            cam_yaw.to_bits(),
+            cam_pitch.to_bits(),
+            cam_dist.to_bits(),
+            depth_offset.to_bits(),
+        ] {
+            hash ^= u64::from(v);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= (u64::from(scenario) << 32) | u64::from(instance_count);
+        hash ^= (u64::from(cam_ortho) << 8)
+            | (u64::from(cull_enabled) << 9)
+            | (u64::from(depth_reversed) << 10);
+        if studio.req_hash.get() != hash {
+            studio.req_hash.set(hash);
+            if let (Some(derived), Some(viewport)) = (studio_derived, studio_viewport) {
+                let (resources, scene, _, _) = &studio_scene;
+                let mut packet = scene.prepare(
+                    resources,
+                    if cull_enabled {
+                        Some(&derived.frustum)
+                    } else {
+                        None
+                    },
+                );
+                if depth_reversed && scenario == 1 {
+                    packet.entries.reverse();
+                }
+                let (resources, _scene, _, _) = studio_scene;
+                ctx.request_spatial(crate::SpatialRenderRequest {
+                    resources,
+                    packet,
+                    camera: derived,
+                    viewport,
+                    clear_color: [0.95, 0.96, 0.98, 1.0],
+                    readback: true,
+                    max_uploads_per_frame: 8,
+                });
+            }
+        }
+    }
     // Owned clone: widget callbacks below need &mut ctx
     // while these rows read diagnostics.
     let d = ctx.diagnostics().clone();
@@ -1231,6 +1452,11 @@ fn graphics_lab(
                             dist: cam_dist,
                             ortho: cam_ortho,
                             selected: pick_selected,
+                            scenario,
+                            instance_count,
+                            depth_offset,
+                            native: native_mode,
+                            preview: preview_pixels.clone(),
                         }))
                         .build(ctx)
                 } else {
@@ -1242,6 +1468,11 @@ fn graphics_lab(
                         dist: 6.5,
                         ortho: false,
                         selected: None,
+                        scenario: 0,
+                        instance_count: 100,
+                        depth_offset: 1.2,
+                        native: false,
+                        preview: None,
                     })
                     .build()
                 })
@@ -1301,6 +1532,89 @@ fn graphics_lab(
                         ortho_s.set(!ortho_s.get());
                     },
                 ))
+                .build()
+        })
+        .child({
+            // Spatial Studio scenarios + mode (KGA.4):
+            // Indexed / Depth / Instance / Culling labs,
+            // native-vs-CPU presentation, instance scale,
+            // frustum-cull toggle, depth-lab order/offset.
+            let scenario_s = studio.scenario.clone();
+            let native_s = studio.native.clone();
+            let cull_s = studio.cull_enabled.clone();
+            let count_s = studio.instance_count.clone();
+            let reversed_s = studio.depth_reversed.clone();
+            let offset_s = studio.depth_offset.clone();
+            Column::new()
+                .spacing(6)
+                .child(
+                    Row::new()
+                        .spacing(6)
+                        .child(Button::new("Indexed Mesh").callback(ctx, "spatial-sc0", {
+                            let s = scenario_s.clone();
+                            move || { s.set(0); }
+                        }))
+                        .child(Button::new("Depth Lab").callback(ctx, "spatial-sc1", {
+                            let s = scenario_s.clone();
+                            move || { s.set(1); }
+                        }))
+                        .child(Button::new("Instance Lab").callback(ctx, "spatial-sc2", {
+                            let s = scenario_s.clone();
+                            move || { s.set(2); }
+                        }))
+                        .child(Button::new("Culling Lab").callback(ctx, "spatial-sc3", {
+                            let s = scenario_s.clone();
+                            move || { s.set(3); }
+                        }))
+                        .child(
+                            Button::new(if native_mode { "Native GPU" } else { "CPU wireframe" })
+                                .callback(ctx, "spatial-mode", move || {
+                                    native_s.set(!native_s.get());
+                                }),
+                        )
+                        .build(),
+                )
+                .child(
+                    Row::new()
+                        .spacing(6)
+                        .child(Button::new("100 instances").callback(ctx, "spatial-n100", {
+                            let s = count_s.clone();
+                            move || { s.set(100); }
+                        }))
+                        .child(Button::new("1,000").callback(ctx, "spatial-n1000", {
+                            let s = count_s.clone();
+                            move || { s.set(1000); }
+                        }))
+                        .child(Button::new("10,000").callback(ctx, "spatial-n10000", {
+                            let s = count_s.clone();
+                            move || { s.set(10_000); }
+                        }))
+                        .child(
+                            Button::new(if cull_enabled { "Cull: on" } else { "Cull: off" })
+                                .callback(ctx, "spatial-cull", move || {
+                                    cull_s.set(!cull_s.get());
+                                }),
+                        )
+                        .child(
+                            Button::new(if depth_reversed {
+                                "Order: reversed"
+                            } else {
+                                "Order: normal"
+                            })
+                            .callback(ctx, "spatial-order", move || {
+                                reversed_s.set(!reversed_s.get());
+                            }),
+                        )
+                        .child(Button::new("Depth +").callback(ctx, "spatial-dplus", {
+                            let s = offset_s.clone();
+                            move || { s.set((s.get() + 0.4).clamp(0.1, 2.5)); }
+                        }))
+                        .child(Button::new("Depth -").callback(ctx, "spatial-dminus", {
+                            let s = offset_s.clone();
+                            move || { s.set((s.get() - 0.4).clamp(0.1, 2.5)); }
+                        }))
+                        .build(),
+                )
                 .build()
         })
         .child({
@@ -1444,22 +1758,37 @@ fn graphics_lab(
             )
         })
         .child({
-            // Spatial Studio (KGA.2): live native-Vulkan
-            // spatial counters from the backend through
-            // DiagnosticsInfo. Ordinary 2D Gallery frames
-            // allocate no spatial resources (all zeros);
-            // the indexed-draw + depth probe executes on
-            // the validated Vulkan test path
-            // (`spatial_probe_draws_with_depth_and_reads_back`)
-            // because widget builds have no backend handle —
-            // viewport presentation arrives with KGA.4/KGA.5.
-            // The wireframe above is CPU projection, not
-            // native GPU 3D rendering.
+            // Spatial Studio (KGA.2/KGA.4): live counters
+            // through DiagnosticsInfo plus the previous
+            // frame's native production outcome via the
+            // request channel. Ordinary builds without a
+            // request read idle/zero honestly.
+            let native_text = match ctx.spatial_preview() {
+                Some(outcome) if outcome.rendered => format!(
+                    "native drawn={} tris={} draws={} uploads={} defer={} stale={} hits={} miss={} prep={}us rec={}us wait={}us gpu=n/a",
+                    outcome.stats.drawn_instances,
+                    outcome.stats.triangles,
+                    outcome.stats.draw_calls,
+                    outcome.stats.uploads,
+                    outcome.stats.deferred_uploads,
+                    outcome.stats.stale_skipped,
+                    outcome.stats.cache_hits,
+                    outcome.stats.cache_misses,
+                    outcome.stats.prep_us,
+                    outcome.stats.record_submit_us,
+                    outcome.stats.fence_wait_us,
+                ),
+                Some(outcome) => format!(
+                    "native unavailable: {}",
+                    outcome.reason.as_deref().unwrap_or("unknown")
+                ),
+                None => "native=idle (mutating the scene registers a request)".to_string(),
+            };
             row(
                 theme,
-                "Spatial Studio (KGA.2)",
+                "Spatial Studio (KGA.2/KGA.4)",
                 format!(
-                    "gpu meshes={} vtx={}B idx={}B uploads={} retired={}B depthfmt={} target={}x{}({}B) backend={}",
+                    "gpu meshes={} vtx={}B idx={}B uploads={} retired={}B depthfmt={} target={}x{}({}B) backend={} {}",
                     d.spatial_meshes,
                     d.spatial_vertex_bytes,
                     d.spatial_index_bytes,
@@ -1470,6 +1799,7 @@ fn graphics_lab(
                     d.spatial_target_height,
                     d.spatial_target_bytes,
                     if d.spatial_meshes > 0 { "native-vulkan" } else { "idle (no spatial consumer in 2D frames)" },
+                    native_text,
                 ),
             )
         })
