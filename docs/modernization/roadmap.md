@@ -1838,6 +1838,31 @@ Roboto o+U+0308 differential gap (original 7-text corpus
 now 7/7 vs HarfBuzz). Typography Lab normalization
 diagnostics added. No NFKC/NFKD, no bidi started.
 
+Owner directive (KGA.2, recorded in AGENTS.md): the Widget
+Gallery is the official integration and visual acceptance
+environment for all subsequent increments. Technical and
+visual acceptance are separate states; native screenshots
+are diagnosed unavailable under this Wayland session
+(Xwayland root grabs are black), so visual acceptance is
+pending until a compositor-supported capture exists.
+Engine Labs carries a Spatial Studio diagnostics section.
+
+KGA.2 (completed): native Vulkan spatial infrastructure —
+backend-owned GPU mesh cache keyed by `(MeshId, content
+revision)` on the existing device/staging/retirement
+authorities; fail-closed generation exhaustion (saturation
+correction) with regression tests; bounded synchronous
+uploads; capability-selected depth (D32_SFLOAT on RADV
+here) and a lazily created spatial color+depth target;
+owned probe shaders (80 B push constants, SPIR-V layout
+verified); strict indexed-draw + depth-order probe with
+zero validation errors; spatial counters plumbed to
+DiagnosticsInfo and the Gallery Spatial Studio row. No
+production 3D renderer, camera, or viewport presentation
+yet (KGA.3/KGA.4). No pin change. See the KGA.2 record in
+kmath-audit.md. Visual acceptance: PENDING (Wayland
+session; X11 grabs capture the black Xwayland root).
+
 KGA.1 (completed): native spatial resource foundation —
 validated CPU `MeshData` (triangle topology, finite/
 structural/budget checks, degenerate-vs-invalid split,

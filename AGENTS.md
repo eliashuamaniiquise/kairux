@@ -59,6 +59,31 @@ Dual-licensed under `MIT OR Apache-2.0` (see `LICENSE-MIT` and
 - The gallery is the official test lab: if a capability is not
   demonstrated there, it is not considered finished.
 
+## Mandatory Gallery integration & visual acceptance (owner directive, KGA.2)
+
+- Starting with KGA.2, the Widget Gallery is the official
+  integration and visual acceptance environment for all
+  subsequent increments. Unit tests and offscreen probes are
+  necessary but not sufficient evidence of visual integration.
+- Reuse the existing Gallery (Engine Labs gains a Spatial
+  Studio section progressively, only for implemented
+  capabilities). No simulated controls or placeholder values
+  presented as implemented functionality.
+- Renderer-facing increments must launch the Gallery, execute
+  the actual functionality, validate native presentation and
+  resizing/interactions, and capture actual screenshots when
+  the environment permits, recording backend and hardware.
+- Keep technical acceptance and visual acceptance as separate
+  states. Never declare visual acceptance complete when
+  native presentation has not been verified; report it as
+  pending with executable evidence instead.
+- Environment note (diagnosed KGA.2): the development session
+  is Wayland with a rootless Xwayland bridge; X11 root grabs
+  (`import`, `ffmpeg x11grab`) capture the black Xwayland
+  root, not Wayland surfaces. Native screenshots require a
+  compositor-supported capture path; do not fabricate them
+  or substitute CPU projections for native GPU rendering.
+
 ## Working methodology (permanent, Phase M00)
 
 - Work in phases with explicit objectives and acceptance criteria;

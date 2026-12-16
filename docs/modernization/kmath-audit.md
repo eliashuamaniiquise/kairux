@@ -1081,3 +1081,110 @@ types were introduced. KGA.3 camera/picking contracts
 reuse `look_at_rh`/`perspective_rh`/`project_point`/
 `unproject_point`; face winding/culling policy belongs to
 the KGA.4 pipeline definition, not to mesh storage.
+
+## KGA.2 native Vulkan spatial infrastructure
+
+Ownership (unchanged authorities): the single
+`VulkanContext` (instance/physical/logical device, graphics
+queue) in `vulkan/instance.rs`, frame slots and fences, the
+reusable synchronous staging buffer (prepare-phase
+submit + fence-wait contract), texture-cache deferred
+retirement at a 3-frame margin, and `GpuBuffer`/`GpuImage`
+RAII creation in `vulkan/memory.rs` (now also retaining
+`requirements_size` so requested vs allocated bytes stay
+distinct). KGA.2 adds one backend-owned table inside
+`GpuBackend`: `gpu::spatial::SpatialGpuState`.
+
+Generations (KGA.2 §6 correction): saturation was NOT a
+sound exhaustion policy (distinct states could share the
+max value and alias prepared packets). All store/scene
+counters now fail closed: at `u64::MAX` the mutation of
+that kind is refused (`GenerationExhausted` / `false`)
+with permanent regression tests. Mesh slot generations
+already retired permanently on u32 overflow (KGA.1).
+
+Identity vs revision (§7): `MeshId` is identity only.
+Each entry carries a content `revision` bumped on
+`replace` (also fail-closed at exhaustion);
+`(MeshId, revision)` identifies content and is the GPU
+cache key. `PreparedInstance.mesh_revision` carries it
+into packets. Cross-store aliasing cannot produce a cache
+hit because the cache stores the revision it uploaded
+and revalidates against the live store on every ensure.
+
+GPU mesh resources: position-only vertices (stride 12,
+`R32G32B32_SFLOAT` @0), u32 indices, device-local buffers
+created through the existing `GpuBuffer::create`; empty
+meshes allocate nothing and draw nothing. Uploads are
+bounded (64 MiB/staging batch), serialized explicitly
+(not aliased), copied in one submit with transfer->shader
+barriers, and fenced synchronously under the existing
+staging contract — no per-mesh or per-frame device idle.
+Cache: backend-owned `HashMap<MeshId, buffers>` keyed by
+revision with a device-token guard; replacements retire
+old buffers at frame+3 exactly like textures; owners may
+`spatial_prune` after CPU removals.
+
+Budgets (§15): 384 MiB live vertex / 128 MiB live index
+(requested), 256 MiB retirement backlog gate (new uploads
+refuse, cache hits still serve), 1024 cached meshes.
+Requested, requirement, retained, and retired bytes are
+tracked separately in diagnostics.
+
+Depth and target (§16-18): `select_spatial_depth_format`
+queries optimal-tiling attachment support for D32_SFLOAT
+then D16_UNORM, falling back to the backend's existing
+depth+stencil format. On the RADV hardware used here,
+D32_SFLOAT (VkFormat 126) was selected. The spatial
+target (R8G8B8A8 color + depth, render pass, framebuffer,
+probe pipeline) is created lazily on first spatial use,
+reused at matching extent, and retired frame+3 on resize;
+ordinary 2D frames allocate nothing. Viewport/scissor are
+dynamic; culling is disabled in the probe (winding policy
+belongs to KGA.4). Viewport sign: positive height is used
+by the probe (flip-invariant test geometry); production
+presentation must decide the Y-flip policy in KGA.4.
+
+Shader ABI (§20): push constants = column-major Mat4
+(64 B, ColMajor/MatrixStride 16 verified in SPIR-V) +
+vec4 color at offset 64, 80 B total (<= the 128 B
+guaranteed minimum). FFI structs used were verified
+against the system `vulkan_core.h` (enum values
+126/124/129/106, access bits 0x2/0x4, stage bits,
+struct sizes/offsets); validation layers caught one real
+bug during development (invalid stencilStoreOp), fixed.
+
+Execution evidence (§19/21/22, RADV/Linux, strict +
+`KAIRUX_VULKAN_VALIDATE=1`, zero validation errors):
+indexed draws of a far triangle and a near cube render
+into the real color+depth target; the center pixel is
+the near geometry's red in BOTH draw orders (depth LESS,
+clear 1.0, writes on), read back through a transfer copy.
+First upload ~1.23 ms (sample max), replacement re-upload
+median 0.218 ms, target resize roundtrip median 0.187 ms
+(release, 5 samples; CPU wall of the synchronous paths).
+
+Gallery (owner directive KGA.2): Engine Labs gained a
+Spatial Studio diagnostics row fed by real
+`DiagnosticsInfo` spatial counters (meshes, vertex/index
+bytes, uploads, retired bytes, depth format, target
+extent/bytes). Ordinary 2D Gallery frames allocate no
+spatial resources, so the row honestly reads idle/zero;
+the wireframe demo remains labeled CPU projection.
+Native screenshots are unavailable in this environment:
+the session is Wayland with rootless Xwayland, and X11
+root grabs capture the black Xwayland root (mean 0),
+not Wayland surfaces (diagnosed with bounded
+`ffmpeg x11grab` attempts; the app itself runs).
+Visual acceptance is therefore PENDING while technical
+acceptance passes on the strict probe; see the policy in
+AGENTS.md. No viewport presentation is claimed before
+KGA.4/KGA.5.
+
+KGA.3 readiness: camera VP and viewport data, picking
+rays via `unproject_point`, scene/resource generations
+and revisions are all available as fail-closed inputs.
+KGA.4 still owes: production pipeline (culling/winding
+policy, instance transforms from `PreparedScene`,
+per-frame submits without synchronous fences), frame
+integration, and the Y-flip/viewport decision.

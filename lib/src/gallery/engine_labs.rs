@@ -1201,6 +1201,36 @@ fn graphics_lab(
                 ),
             )
         })
+        .child({
+            // Spatial Studio (KGA.2): live native-Vulkan
+            // spatial counters from the backend through
+            // DiagnosticsInfo. Ordinary 2D Gallery frames
+            // allocate no spatial resources (all zeros);
+            // the indexed-draw + depth probe executes on
+            // the validated Vulkan test path
+            // (`spatial_probe_draws_with_depth_and_reads_back`)
+            // because widget builds have no backend handle —
+            // viewport presentation arrives with KGA.4/KGA.5.
+            // The wireframe above is CPU projection, not
+            // native GPU 3D rendering.
+            row(
+                theme,
+                "Spatial Studio (KGA.2)",
+                format!(
+                    "gpu meshes={} vtx={}B idx={}B uploads={} retired={}B depthfmt={} target={}x{}({}B) backend={}",
+                    d.spatial_meshes,
+                    d.spatial_vertex_bytes,
+                    d.spatial_index_bytes,
+                    d.spatial_uploads,
+                    d.spatial_retired_bytes,
+                    d.spatial_depth_format,
+                    d.spatial_target_width,
+                    d.spatial_target_height,
+                    d.spatial_target_bytes,
+                    if d.spatial_meshes > 0 { "native-vulkan" } else { "idle (no spatial consumer in 2D frames)" },
+                ),
+            )
+        })
         .child(row(theme, "Raster (last)", fmt_ms(d.raster_ms)))
         .child({
             // KMF.1/KMF.2 live math checks (real calls).
