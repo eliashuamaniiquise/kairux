@@ -325,10 +325,13 @@ impl GpuBackend {
         if mesh.positions.is_empty() || mesh.indices.is_empty() {
             return Ok(None);
         }
-        if let Some(cached) = self.spatial.meshes.get(&id) {
-            if cached.revision == revision {
-                return Ok(Some(()));
-            }
+        if self
+            .spatial
+            .meshes
+            .get(&id)
+            .is_some_and(|cached| cached.revision == revision)
+        {
+            return Ok(Some(()));
         }
         if !self.spatial.meshes.contains_key(&id) && self.spatial.meshes.len() >= MAX_SPATIAL_MESHES
         {
@@ -555,10 +558,13 @@ impl GpuBackend {
                 "spatial target extent {width}x{height} exceeds device limit {max_dim}"
             )));
         }
-        if let Some(t) = &self.spatial.target {
-            if t.width == width && t.height == height {
-                return Ok(());
-            }
+        if self
+            .spatial
+            .target
+            .as_ref()
+            .is_some_and(|t| t.width == width && t.height == height)
+        {
+            return Ok(());
         }
         let built = self.spatial_create_target(width, height)?;
         self.spatial.target_generation += 1;
@@ -577,16 +583,13 @@ impl GpuBackend {
         unsafe {
             let color = GpuImage::create_color_target(ctx, width, height)?;
             let (depth_format, has_stencil) = select_spatial_depth_format(ctx);
-            let depth = match GpuImage::create_spatial_depth_target(
+            let depth = GpuImage::create_spatial_depth_target(
                 ctx,
                 width,
                 height,
                 depth_format,
                 has_stencil,
-            ) {
-                Ok(d) => d,
-                Err(e) => return Err(e),
-            };
+            )?;
             let color_desc = VkAttachmentDescription {
                 flags: 0,
                 format: VK_FORMAT_R8G8B8A8_UNORM,
@@ -676,12 +679,10 @@ impl GpuBackend {
             };
             let mut render_pass: VkRenderPass = VK_NULL_HANDLE;
             let create_rp = lib.dev(&lib.create_render_pass, "vkCreateRenderPass")?;
-            if let Err(e) = check(
+            check(
                 create_rp(ctx.device, &rp_info, ptr::null(), &mut render_pass),
                 "vkCreateRenderPass(spatial)",
-            ) {
-                return Err(e);
-            }
+            )?;
             let framebuffer = match create_framebuffer(
                 ctx,
                 render_pass,
