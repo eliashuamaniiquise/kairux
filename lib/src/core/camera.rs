@@ -372,14 +372,31 @@ impl CameraDerived {
     /// unit length, so `t` is world distance from the
     /// origin. `None` outside the viewport (half-open).
     pub fn picking_ray(&self, viewport: &Viewport, logical: Point) -> Option<Ray3D> {
+        self.picking_ray_range(viewport, logical)
+            .map(|(ray, _)| ray)
+    }
+
+    /// Picking ray plus its permitted parameter range:
+    /// `max_t` is the distance from the near-plane origin
+    /// to the far plane along THIS ray (KRA.2 §7). For
+    /// perspective rays this equals
+    /// `(far - near) / dot(dir, forward)` in exact
+    /// arithmetic — larger than `far - near` off-axis.
+    /// Using plain `far - near` as a cap wrongly rejects
+    /// visible geometry near the far plane at oblique
+    /// pixels (reproduced in KRA.1). For orthographic
+    /// rays (direction == forward) the range is `far-near`.
+    pub fn picking_ray_range(&self, viewport: &Viewport, logical: Point) -> Option<(Ray3D, f32)> {
         let (nx, ny) = viewport.ndc_from_logical(logical)?;
         let near_pt = self.unproject_point(Vec3::new(nx, ny, 0.0))?;
         if self.is_perspective {
             let far_pt = self.unproject_point(Vec3::new(nx, ny, 1.0))?;
-            let dir = (far_pt - near_pt).normalized()?;
-            Some(Ray3D::new(near_pt, dir))
+            let delta = far_pt - near_pt;
+            let max_t = delta.length();
+            let dir = delta.normalized()?;
+            Some((Ray3D::new(near_pt, dir), max_t))
         } else {
-            Some(Ray3D::new(near_pt, -self.backward))
+            Some((Ray3D::new(near_pt, -self.backward), self.far - self.near))
         }
     }
 }
@@ -815,6 +832,54 @@ mod tests {
         eprintln!(
             "PERF camera_picking_ray: median={:.4}ms samples={times:?}",
             times[2]
+        );
+    }
+
+    #[test]
+    fn picking_range_oblique_corners_and_center() {
+        // KRA.2 §7 regression (KRA.1 reproduction): range
+        // from helper exceeds far-near off-axis and equals
+        // it on-axis; ortho range is exactly far-near.
+        let mut cam = persp_camera();
+        let vp = Viewport::new(Rect::new(0.0, 0.0, 200.0, 200.0), 200, 200, 1.0).unwrap();
+        let d = cam.derived().unwrap();
+        let (center_ray, center_max) = d.picking_ray_range(&vp, Point::new(100.0, 100.0)).unwrap();
+        assert!(
+            approx(center_max, d.far - d.near, 1e-3 * (d.far - d.near)),
+            "on-axis range {center_max}"
+        );
+        assert!(approx(center_ray.direction.dot(-d.backward), 1.0, 1e-5));
+        let (corner_ray, corner_max) = d.picking_ray_range(&vp, Point::new(12.0, 12.0)).unwrap();
+        let cos = corner_ray.direction.dot(-d.backward);
+        assert!(cos < 0.9, "oblique cos={cos}");
+        let expected = (d.far - d.near) / cos;
+        assert!(
+            approx(corner_max, expected, 1e-3 * expected),
+            "corner range {corner_max} vs {expected}"
+        );
+        assert!(corner_max > d.far - d.near);
+
+        // Orthographic: range is exactly far-near for any pixel.
+        let mut ocam = Camera::look_at(
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::ZERO,
+            CameraProjection::Orthographic { half_height: 1.5 },
+            -2.0,
+            30.0,
+        )
+        .unwrap();
+        let od = ocam.derived().unwrap();
+        let (_, omax) = od.picking_ray_range(&vp, Point::new(12.0, 12.0)).unwrap();
+        assert!(approx(omax, 32.0, 1e-4), "ortho range {omax}");
+
+        // Nonzero origin + density don't change the range
+        // contract (same NDC): shifted viewport, same pixel
+        // fraction.
+        let vp2 = Viewport::new(Rect::new(50.0, 60.0, 200.0, 200.0), 400, 400, 2.0).unwrap();
+        let (_, shifted_max) = d.picking_ray_range(&vp2, Point::new(62.0, 72.0)).unwrap();
+        assert!(
+            approx(shifted_max, corner_max, 1e-3),
+            "density/origin invariant"
         );
     }
 

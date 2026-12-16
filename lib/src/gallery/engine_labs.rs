@@ -1308,11 +1308,13 @@ fn graphics_lab(
     let (pick_status_text, pick_selected): (String, Option<u64>) =
         match (pick_point, studio_derived, studio_viewport) {
             (Some((px, py)), Some(derived), Some(viewport)) => {
-                match derived.picking_ray(&viewport, crate::Point::new(px, py)) {
-                    Some(ray) => {
+                match derived.picking_ray_range(&viewport, crate::Point::new(px, py)) {
+                    Some((ray, range)) => {
                         let (resources, scene, cube_inst, tri_inst) = &studio_scene;
+                        // Correct oblique range (KRA.2 §7):
+                        // near->far distance along THIS ray.
                         let budgets = crate::PickBudgets {
-                            max_t: Some(derived.far - derived.near),
+                            max_t: Some(range),
                             ..Default::default()
                         };
                         let report = scene.pick(resources, &ray, &budgets);

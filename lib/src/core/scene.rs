@@ -1482,6 +1482,78 @@ mod tests {
     }
 
     #[test]
+    fn pick_oblique_far_geometry_within_range() {
+        // KRA.2 §7 regression (KRA.1 reproduction): geometry
+        // at NDC depth 0.999 on an oblique corner pixel is
+        // INSIDE the far plane and must hit with the correct
+        // ray range (far-near)/cos, while the legacy
+        // far-near cap misses it. Beyond-far geometry must
+        // still miss with the correct range.
+        use crate::core::camera::{Camera, CameraProjection, Viewport};
+        use crate::core::vector::{Point, Rect};
+        let near = 0.1f32;
+        let far = 10.0f32;
+        let mut camera = Camera::look_at(
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::ZERO,
+            CameraProjection::Perspective { fov_y_radians: 1.0 },
+            near,
+            far,
+        )
+        .unwrap();
+        let vp = Viewport::new(Rect::new(0.0, 0.0, 200.0, 200.0), 200, 200, 1.0).unwrap();
+        camera.set_aspect(vp.aspect().unwrap());
+        let derived = camera.derived().unwrap();
+        let pixel = Point::new(12.0, 12.0);
+        let (ray, range) = derived.picking_ray_range(&vp, pixel).unwrap();
+        let (nx, ny) = vp.ndc_from_logical(pixel).unwrap();
+        let target = derived.unproject_point(Vec3::new(nx, ny, 0.999)).unwrap();
+
+        let mut res = SpatialResources::new();
+        let cube = res.insert(fixtures::cube()).unwrap();
+        let scaled = |center: Vec3| {
+            Affine3D::from_linear_translation(
+                crate::core::spatial::Mat3::from_diagonal(Vec3::new(0.4, 0.4, 0.4)),
+                center,
+            )
+        };
+        let mut scene = SpatialScene::new();
+        scene
+            .add_instance(&res, cube, scaled(target), true)
+            .unwrap();
+
+        let legacy = PickBudgets {
+            max_t: Some(far - near),
+            ..Default::default()
+        };
+        assert_eq!(
+            scene.pick(&res, &ray, &legacy).status,
+            PickStatus::Miss,
+            "legacy far-near cap misses oblique far geometry (documented defect)"
+        );
+        let correct = PickBudgets {
+            max_t: Some(range),
+            ..Default::default()
+        };
+        let r = scene.pick(&res, &ray, &correct);
+        assert_eq!(r.status, PickStatus::Hit, "correct range must hit");
+        assert!(r.hit.unwrap().t <= range);
+
+        // Beyond the far plane along the same ray: rejected
+        // even with the correct range.
+        let beyond = target + ray.direction * 3.0;
+        let mut scene2 = SpatialScene::new();
+        scene2
+            .add_instance(&res, cube, scaled(beyond), true)
+            .unwrap();
+        assert_eq!(
+            scene2.pick(&res, &ray, &correct).status,
+            PickStatus::Miss,
+            "beyond-far geometry must not hit"
+        );
+    }
+
+    #[test]
     fn pick_max_t_range_excludes_far_geometry() {
         let (res, ids) = cube_world();
         let cube = ids[0];
