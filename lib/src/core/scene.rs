@@ -91,6 +91,10 @@ pub struct InstanceId(pub u64);
 
 struct MeshEntry {
     generation: u32,
+    /// Content revision: bumped on every `replace` so a
+    /// valid `MeshId` never identifies replaceable content
+    /// (KGA.2 §7). `(MeshId, revision)` identifies content.
+    revision: u64,
     mesh: MeshData,
     bounds: Option<MeshBounds>,
     bytes: usize,
@@ -127,6 +131,14 @@ impl SpatialResources {
     /// aggregate bytes, resource count) are checked before
     /// any allocation beyond the input's own storage.
     pub fn insert(&mut self, mesh: MeshData) -> Result<MeshId, SceneError> {
+        // Fail closed on generation exhaustion (KGA.2 §6):
+        // saturation would let later mutations alias earlier
+        // generations, so an exhausted counter refuses all
+        // further mutation instead of wrapping/saturating.
+        let next_generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(SceneError::GenerationExhausted)?;
         mesh.validate()?;
         let bytes = mesh.accounted_bytes();
         if bytes > MAX_MESH_BYTES {
@@ -151,6 +163,7 @@ impl SpatialResources {
             };
             self.slots[slot as usize] = Slot::Live(Box::new(MeshEntry {
                 generation,
+                revision: 0,
                 mesh,
                 bounds,
                 bytes,
@@ -160,6 +173,7 @@ impl SpatialResources {
             let slot = self.slots.len() as u32;
             self.slots.push(Slot::Live(Box::new(MeshEntry {
                 generation: 0,
+                revision: 0,
                 mesh,
                 bounds,
                 bytes,
@@ -171,7 +185,7 @@ impl SpatialResources {
         };
         self.live_count += 1;
         self.retained_bytes = new_total;
-        self.generation = self.generation.saturating_add(1);
+        self.generation = next_generation;
         Ok(id)
     }
 
@@ -198,11 +212,24 @@ impl SpatialResources {
         self.entry(id).map(|e| e.generation)
     }
 
+    /// Content revision of a live handle: changes on every
+    /// `replace`. GPU caches must key on `(MeshId,
+    /// revision)` so replaced content can never reuse stale
+    /// uploaded buffers (KGA.2 §7). `None` for stale handles.
+    pub fn revision_of(&self, id: MeshId) -> Option<u64> {
+        self.entry(id).map(|e| e.revision)
+    }
+
     /// Removes a mesh and frees its slot for reuse with a
     /// bumped generation. Returns `false` for stale
     /// handles. Instances referencing the id stop
     /// resolving (prepared packets mark them ineligible).
     pub fn remove(&mut self, id: MeshId) -> bool {
+        // Fail closed on generation exhaustion: refuse the
+        // mutation rather than alias generations (KGA.2 §6).
+        if self.generation.checked_add(1).is_none() {
+            return false;
+        }
         let Some(Slot::Live(entry)) = self.slots.get(id.slot as usize) else {
             return false;
         };
@@ -225,7 +252,7 @@ impl SpatialResources {
         if matches!(self.slots[id.slot as usize], Slot::Free { .. }) {
             self.free_slots.push(id.slot);
         }
-        self.generation = self.generation.saturating_add(1);
+        self.generation += 1;
         true
     }
 
@@ -233,6 +260,10 @@ impl SpatialResources {
     /// `(slot, generation)` identity. Validates first;
     /// budgets account the size delta.
     pub fn replace(&mut self, id: MeshId, mesh: MeshData) -> Result<(), SceneError> {
+        let next_generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(SceneError::GenerationExhausted)?;
         mesh.validate()?;
         let bytes = mesh.accounted_bytes();
         let bounds = mesh.bounds();
@@ -242,6 +273,12 @@ impl SpatialResources {
         if entry.generation != id.generation {
             return Err(SceneError::UnknownMesh);
         }
+        // Content revision exhaustion also fails closed:
+        // (MeshId, revision) must never alias old content.
+        let next_revision = entry
+            .revision
+            .checked_add(1)
+            .ok_or(SceneError::GenerationExhausted)?;
         let new_total = self
             .retained_bytes
             .checked_sub(entry.bytes)
@@ -256,8 +293,9 @@ impl SpatialResources {
         entry.mesh = mesh;
         entry.bounds = bounds;
         entry.bytes = bytes;
+        entry.revision = next_revision;
         self.retained_bytes = new_total;
-        self.generation = self.generation.saturating_add(1);
+        self.generation = next_generation;
         Ok(())
     }
 
@@ -270,7 +308,9 @@ impl SpatialResources {
         self.retained_bytes
     }
 
-    /// Bumped on every insert/remove/replace (saturating).
+    /// Bumped on every insert/remove/replace. At
+    /// `u64::MAX` all further mutation is refused
+    /// (fail-closed exhaustion, KGA.2 §6).
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -286,9 +326,11 @@ pub struct SpatialInstance {
     pub visible: bool,
 }
 
-/// Change-kind generations of a scene (§16). Each counter
-/// saturates rather than wrapping (aliasing a prepared
-/// packet must never become possible).
+/// Change-kind generations of a scene (§16). Exhaustion
+/// policy (KGA.2 §6): a counter at `u64::MAX` refuses
+/// further mutation of its kind (fail closed) — saturation
+/// would let distinct states share a generation value and
+/// alias prepared packets, wrapping is worse.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneGenerations {
     pub structure: u64,
@@ -328,42 +370,56 @@ impl SpatialScene {
                 count: self.instances.len(),
             });
         }
+        if self.generations.structure.checked_add(1).is_none()
+            || self.next_instance.checked_add(1).is_none()
+        {
+            return Err(SceneError::GenerationExhausted);
+        }
         let id = InstanceId(self.next_instance);
-        self.next_instance = self.next_instance.saturating_add(1);
+        self.next_instance += 1;
         self.instances.push(SpatialInstance {
             id,
             mesh,
             transform,
             visible,
         });
-        self.generations.structure = self.generations.structure.saturating_add(1);
+        self.generations.structure += 1;
         Ok(id)
     }
 
     pub fn remove_instance(&mut self, id: InstanceId) -> bool {
+        if self.generations.structure.checked_add(1).is_none() {
+            return false;
+        }
         let Some(pos) = self.instances.iter().position(|i| i.id == id) else {
             return false;
         };
         self.instances.remove(pos);
-        self.generations.structure = self.generations.structure.saturating_add(1);
+        self.generations.structure += 1;
         true
     }
 
     pub fn set_transform(&mut self, id: InstanceId, transform: Affine3D) -> bool {
+        if self.generations.transforms.checked_add(1).is_none() {
+            return false;
+        }
         let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) else {
             return false;
         };
         inst.transform = transform;
-        self.generations.transforms = self.generations.transforms.saturating_add(1);
+        self.generations.transforms += 1;
         true
     }
 
     pub fn set_visible(&mut self, id: InstanceId, visible: bool) -> bool {
+        if self.generations.visibility.checked_add(1).is_none() {
+            return false;
+        }
         let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) else {
             return false;
         };
         inst.visible = visible;
-        self.generations.visibility = self.generations.visibility.saturating_add(1);
+        self.generations.visibility += 1;
         true
     }
 
@@ -433,6 +489,7 @@ impl SpatialScene {
                 instance: inst.id,
                 mesh: inst.mesh,
                 mesh_generation: resolved,
+                mesh_revision: resources.revision_of(inst.mesh),
                 transform: inst.transform,
                 world_aabb,
                 world_sphere,
@@ -505,6 +562,10 @@ pub struct PreparedInstance {
     pub instance: InstanceId,
     pub mesh: MeshId,
     pub mesh_generation: Option<u32>,
+    /// Content revision at prepare time: GPU resources are
+    /// reused only when `(mesh, revision)` still matches
+    /// (KGA.2 §7). `None` when the mesh does not resolve.
+    pub mesh_revision: Option<u64>,
     pub transform: Affine3D,
     /// `None` = unbounded/unrepresentable (never culled).
     pub world_aabb: Option<Aabb3d>,
@@ -826,11 +887,94 @@ mod tests {
     }
 
     #[test]
+    fn generation_exhaustion_fails_closed_everywhere() {
+        let (mut res, ids) = cube_world();
+        let cube = ids[0];
+        // Store generation at MAX: no insert/remove/replace
+        // may proceed (saturation would alias generations).
+        res.generation = u64::MAX;
+        assert_eq!(
+            res.insert(fixtures::cube()),
+            Err(SceneError::GenerationExhausted)
+        );
+        assert!(!res.remove(cube));
+        assert_eq!(
+            res.replace(cube, fixtures::cube()),
+            Err(SceneError::GenerationExhausted)
+        );
+        assert!(res.get(cube).is_some(), "state untouched by refusals");
+        assert_eq!(res.live_count(), 1);
+
+        // Content revision exhaustion refuses replace only.
+        res.generation = 7;
+        if let Slot::Live(entry) = &mut res.slots[cube.slot as usize] {
+            entry.revision = u64::MAX;
+        }
+        assert_eq!(
+            res.replace(cube, fixtures::cube()),
+            Err(SceneError::GenerationExhausted)
+        );
+        if let Slot::Live(entry) = &mut res.slots[cube.slot as usize] {
+            entry.revision = 0;
+        }
+
+        // Scene counters: structure exhaustion refuses
+        // add/remove; transform/visibility refuse their own.
+        let mut scene = SpatialScene::new();
+        let inst = scene
+            .add_instance(&res, cube, Affine3D::IDENTITY, true)
+            .unwrap();
+        scene.generations.structure = u64::MAX;
+        assert_eq!(
+            scene.add_instance(&res, cube, Affine3D::IDENTITY, true),
+            Err(SceneError::GenerationExhausted)
+        );
+        assert!(!scene.remove_instance(inst));
+        scene.generations.structure = 0;
+        scene.generations.transforms = u64::MAX;
+        assert!(!scene.set_transform(inst, Affine3D::IDENTITY));
+        scene.generations.transforms = 0;
+        scene.generations.visibility = u64::MAX;
+        assert!(!scene.set_visible(inst, false));
+        assert_eq!(
+            scene.instance_count(),
+            1,
+            "nothing mutated under exhaustion"
+        );
+    }
+
+    #[test]
+    fn content_revision_bumps_on_replace_and_reaches_packets() {
+        let (mut res, ids) = cube_world();
+        let cube = ids[0];
+        assert_eq!(res.revision_of(cube), Some(0));
+        res.replace(cube, fixtures::quad()).unwrap();
+        assert_eq!(res.revision_of(cube), Some(1));
+        res.replace(cube, fixtures::cube()).unwrap();
+        assert_eq!(res.revision_of(cube), Some(2));
+        assert_eq!(
+            res.revision_of(MeshId {
+                slot: 99,
+                generation: 0
+            }),
+            None
+        );
+
+        let mut scene = SpatialScene::new();
+        scene
+            .add_instance(&res, cube, Affine3D::IDENTITY, true)
+            .unwrap();
+        let packet = scene.prepare(&res, None);
+        assert_eq!(packet.entries[0].mesh_revision, Some(2));
+    }
+
+    #[test]
     fn type_sizes_are_compact() {
         assert_eq!(size_of::<MeshId>(), 8);
         assert_eq!(size_of::<InstanceId>(), 8);
         assert_eq!(size_of::<SpatialInstance>(), 72);
-        assert!(size_of::<PreparedInstance>() <= 128);
+        // Packet budget: <= 144 B per prepared instance.
+        assert!(size_of::<PreparedInstance>() <= 144);
         assert_eq!(size_of::<SceneGenerations>(), 24);
     }
 }
