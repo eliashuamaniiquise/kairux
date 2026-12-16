@@ -13,7 +13,7 @@
 //! row skipping plus any rotated regions, tested per pixel
 //! center in local space during compositing.
 
-pub(super) mod curves;
+pub(crate) mod curves;
 mod scanline;
 mod stroke;
 
@@ -27,6 +27,25 @@ use super::surface::{Clip, EffectiveClip, RgbaSurface, Surface};
 fn total_mapping(transform: Transform2D, density: f32) -> (Transform2D, Option<Transform2D>) {
     let total = Transform2D::from_scale(density, density).concat(transform);
     (total, total.inverse())
+}
+
+/// Largest singular value of the 2x2 linear part (KMF.4
+/// affine error bound): `sigma_max^2` is the larger
+/// eigenvalue of `A^T A`, computed in f64. Conservative
+/// directional stretch bound: `device_error <= sigma_max
+/// * local_error` for any local deviation vector.
+fn sigma_max(t: Transform2D) -> f64 {
+    let (a, b, c, d) = (
+        f64::from(t.a),
+        f64::from(t.b),
+        f64::from(t.c),
+        f64::from(t.d),
+    );
+    let n1 = a * a + b * b;
+    let n2 = c * c + d * d;
+    let dot = a * c + b * d;
+    let disc = ((n1 - n2) * (n1 - n2) + 4.0 * dot * dot).sqrt();
+    ((n1 + n2 + disc) * 0.5).sqrt()
 }
 
 /// Stroke outlines in device physical pixels for one
@@ -60,13 +79,15 @@ fn stroke_outlines_mode(
             } else {
                 1.0
             };
-            stroke::stroke_outlines(
+            stroke::stroke_outlines_detailed(
                 contours_device,
                 paint.stroke_width * density * linear_scale,
                 paint.cap,
                 paint.join,
                 paint.miter_limit,
+                curves::FLATNESS_TOLERANCE,
             )
+            .0
         }
         StrokeSpace::Local => {
             let Some(inverse) = inverse_total else {
@@ -89,13 +110,19 @@ fn stroke_outlines_mode(
                     closed: c.closed,
                 })
                 .collect();
-            let outlines = stroke::stroke_outlines(
+            // KMF.4 affine arc bound: local sagitta budget
+            // shrinks by the largest singular value of the
+            // total linear part (density included once).
+            let arc_tolerance = (f64::from(curves::FLATNESS_TOLERANCE) / sigma_max(total)) as f32;
+            let outlines = stroke::stroke_outlines_detailed(
                 &local,
                 paint.stroke_width,
                 paint.cap,
                 paint.join,
                 paint.miter_limit,
-            );
+                arc_tolerance,
+            )
+            .0;
             outlines
                 .into_iter()
                 .map(|c| curves::FlatContour {
@@ -570,7 +597,13 @@ mod tests {
             StrokeCap::Round,
         );
         let (_, _, cx1, _) = outlines_bounds(&capped);
-        assert!(approx(cx1, 84.0), "round cap transformed: max_x {cx1}");
+        // Adaptive sagitta: the extreme point itself need
+        // not be sampled; the shortfall is within the
+        // certified device tolerance (0.25 px).
+        assert!(
+            cx1 <= 84.0 && 84.0 - cx1 <= 0.25 + 1e-3,
+            "round cap transformed: max_x {cx1}"
+        );
 
         // Shear x += y: the horizontal outline rect shears
         // to x 9..31, y 9..11 in device space.
@@ -598,6 +631,26 @@ mod tests {
         let (rx0, _, rx1, _) = outlines_bounds(&mirrored);
         assert!(approx(rx1 - rx0, 8.0), "reflected thickness {rx0}..{rx1}");
         assert!(rx1 < -30.0, "reflected to negative x: {rx0}..{rx1}");
+    }
+
+    #[test]
+    fn sigma_max_matches_singular_values() {
+        assert!(approx(
+            sigma_max(Transform2D::from_scale(4.0, 1.0)) as f32,
+            4.0
+        ));
+        assert!(approx(
+            sigma_max(Transform2D::from_rotation(0.7)) as f32,
+            1.0
+        ));
+        // Shear [[1,1],[0,1]]: sigma_max is the golden ratio.
+        let shear = sigma_max(Transform2D::from_skew(1.0, 0.0));
+        assert!((shear - 1.618_033_988_749_895).abs() < 1e-9, "{shear}");
+        // Reflection preserves the bound.
+        assert!(approx(
+            sigma_max(Transform2D::from_scale(-4.0, 1.0)) as f32,
+            4.0
+        ));
     }
 
     #[test]

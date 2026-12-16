@@ -988,6 +988,49 @@ fn graphics_lab(
                 )
                 .build(),
         )
+        .child({
+            // KMF.4 tessellation diagnostics (real engine
+            // flattening): segment counts and budget flags.
+            use crate::engine::raster::curves::{
+                FLATNESS_TOLERANCE, MAX_TOTAL_SEGMENTS, flatten_detailed,
+            };
+            let mut circle = crate::Path::new();
+            circle.add_circle(crate::Point::new(300.0, 300.0), 280.0);
+            let flat = flatten_detailed(
+                &circle,
+                crate::Transform2D::IDENTITY,
+                1.0,
+                MAX_TOTAL_SEGMENTS,
+            );
+            let mut huge = crate::Path::new();
+            huge.move_to(crate::Point::new(0.0, 0.0));
+            huge.cubic_to(
+                crate::Point::new(0.0, 1e7),
+                crate::Point::new(1e7, -1e7),
+                crate::Point::new(1e7, 0.0),
+            );
+            let huge_flat = flatten_detailed(
+                &huge,
+                crate::Transform2D::IDENTITY,
+                1.0,
+                MAX_TOTAL_SEGMENTS,
+            );
+            let theta = |r: f64| 4.0 * (f64::from(FLATNESS_TOLERANCE) / (2.0 * r)).sqrt().asin();
+            let steps_1000 = (std::f64::consts::PI / theta(1000.0)).ceil() as usize;
+            row(
+                theme,
+                "Tessellation (KMF.4)",
+                format!(
+                    "circle r280 segments={} depth_limited={} budget_limited={} tol={} | huge-cubic depth_limited={} | arc r1000 steps~{steps_1000} (tol {})",
+                    flat.segment_count,
+                    flat.depth_limited,
+                    flat.budget_limited,
+                    FLATNESS_TOLERANCE,
+                    huge_flat.depth_limited,
+                    FLATNESS_TOLERANCE,
+                ),
+            )
+        })
         .child(row(theme, "Raster (last)", fmt_ms(d.raster_ms)))
         .child({
             // KMF.1/KMF.2 live math checks (real calls).

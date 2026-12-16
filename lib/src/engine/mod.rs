@@ -29,7 +29,7 @@ mod layout;
 mod layout_cache;
 mod layout_debug;
 mod painter;
-mod raster;
+pub(crate) mod raster;
 mod surface;
 
 pub use backend::{BackendPreference, NativeSurface, PresentMode, VectorRasterMode};

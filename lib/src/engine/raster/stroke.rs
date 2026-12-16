@@ -35,7 +35,7 @@ fn mul(a: Pt, t: f32) -> Pt {
 /// Unit perpendicular (rotate +90° in algebraic y-down terms):
 /// `(-dy, dx)` normalized, scaled by `half`.
 fn perp_offset(dir: Pt, half: f32) -> Pt {
-    let len = (dir.0 * dir.0 + dir.1 * dir.1).sqrt();
+    let len = dir.0.hypot(dir.1);
     if !(len.is_finite() && len > 0.0) {
         return (0.0, 0.0);
     }
@@ -43,7 +43,7 @@ fn perp_offset(dir: Pt, half: f32) -> Pt {
 }
 
 fn unit(dir: Pt) -> Option<Pt> {
-    let len = (dir.0 * dir.0 + dir.1 * dir.1).sqrt();
+    let len = dir.0.hypot(dir.1);
     (len.is_finite() && len > 0.0).then(|| (dir.0 / len, dir.1 / len))
 }
 
@@ -60,19 +60,59 @@ fn line_intersect(p: Pt, r: Pt, q: Pt, u: Pt) -> Option<Pt> {
 }
 
 fn signed_area(points: &[Pt]) -> f32 {
-    let mut sum = 0.0f32;
+    // f64 accumulation: products of large coordinates
+    // overflow f32 long before the sign matters (KMF.4).
+    let mut sum = 0.0f64;
     for i in 0..points.len() {
         let (x1, y1) = points[i];
         let (x2, y2) = points[(i + 1) % points.len()];
-        sum += x1 * y2 - x2 * y1;
+        sum += f64::from(x1) * f64::from(y2) - f64::from(y1) * f64::from(x2);
     }
-    sum / 2.0
+    (sum * 0.5) as f32
+}
+
+/// Maximum steps for one arc or cap fan (KMF.4 budget).
+pub(crate) const MAX_ARC_STEPS: usize = 4096;
+/// Maximum total outline points per `stroke_outlines` call.
+pub(crate) const MAX_OUTLINE_POINTS: usize = 1_000_000;
+
+/// Largest angular step whose chord sagitta stays within
+/// `tolerance` for `radius`: sagitta `r(1-cos(t/2)) <= tol`
+/// solved stably as `4*asin(sqrt(tol/(2r)))` (KMF.4).
+/// Falls back to PI/8 for degenerate inputs.
+fn arc_theta_max(radius: f32, tolerance: f32) -> f64 {
+    if !(radius.is_finite() && radius > 0.0) || !(tolerance > 0.0) {
+        return f64::from(std::f32::consts::FRAC_PI_8);
+    }
+    let ratio = (f64::from(tolerance) / (2.0 * f64::from(radius))).clamp(0.0, 1.0);
+    let theta = 4.0 * ratio.sqrt().asin();
+    if theta > 0.0 && theta.is_finite() {
+        theta
+    } else {
+        f64::from(std::f32::consts::FRAC_PI_8)
+    }
+}
+
+/// Checked step count for sweeping `delta_abs` at `radius`
+/// within `tolerance`; the bool reports budget clamping.
+fn arc_steps(delta_abs: f32, radius: f32, tolerance: f32) -> (usize, bool) {
+    let theta = arc_theta_max(radius, tolerance);
+    let raw = (f64::from(delta_abs) / theta).ceil();
+    if !(raw > 1.0) {
+        (1, false)
+    } else if raw > MAX_ARC_STEPS as f64 {
+        (MAX_ARC_STEPS, true)
+    } else {
+        (raw as usize, false)
+    }
 }
 
 /// Arc points from unit-ish normal `from` to `to` around
 /// `center` at radius `half`, rotating by the signed shortest
-/// angle (endpoints excluded — callers add them).
-fn arc_points(center: Pt, from: Pt, to: Pt, half: f32) -> Vec<Pt> {
+/// angle (endpoints excluded — callers add them). The step
+/// count adapts to `tolerance` sagitta (KMF.4); the bool
+/// reports step-budget clamping.
+fn arc_points(center: Pt, from: Pt, to: Pt, half: f32, tolerance: f32) -> (Vec<Pt>, bool) {
     let a0 = from.1.atan2(from.0);
     let a1 = to.1.atan2(to.0);
     let mut delta = a1 - a0;
@@ -82,18 +122,22 @@ fn arc_points(center: Pt, from: Pt, to: Pt, half: f32) -> Vec<Pt> {
     while delta < -std::f32::consts::PI {
         delta += std::f32::consts::TAU;
     }
-    let steps = ((delta.abs() / (std::f32::consts::FRAC_PI_8)).ceil() as usize).clamp(1, 24);
-    (1..steps)
-        .map(|i| {
-            let angle = a0 + delta * (i as f32 / steps as f32);
-            (center.0 + half * angle.cos(), center.1 + half * angle.sin())
-        })
-        .collect()
+    let (steps, limited) = arc_steps(delta.abs(), half, tolerance);
+    (
+        (1..steps)
+            .map(|i| {
+                let angle = a0 + delta * (i as f64 / steps as f64) as f32;
+                (center.0 + half * angle.cos(), center.1 + half * angle.sin())
+            })
+            .collect(),
+        limited,
+    )
 }
 
 /// Semicircle cap polygon points from `+perp` around the
-/// outward direction to `-perp` (endpoints included).
-fn cap_arc(center: Pt, outward: Pt, half: f32) -> Vec<Pt> {
+/// outward direction to `-perp` (endpoints included), with
+/// adaptive sagitta steps (KMF.4).
+fn cap_arc(center: Pt, outward: Pt, half: f32, tolerance: f32) -> (Vec<Pt>, bool) {
     let n = perp_offset(outward, half);
     let a0 = n.1.atan2(n.0);
     let amid = outward.1.atan2(outward.0);
@@ -105,17 +149,21 @@ fn cap_arc(center: Pt, outward: Pt, half: f32) -> Vec<Pt> {
         delta += std::f32::consts::TAU;
     }
     let total = delta * 2.0;
-    let steps = ((total.abs() / (std::f32::consts::FRAC_PI_8)).ceil() as usize).clamp(2, 24);
-    (0..=steps)
-        .map(|i| {
-            let angle = a0 + total * (i as f32 / steps as f32);
-            (center.0 + half * angle.cos(), center.1 + half * angle.sin())
-        })
-        .collect()
+    let (steps, limited) = arc_steps(total.abs(), half, tolerance);
+    (
+        (0..=steps)
+            .map(|i| {
+                let angle = a0 + total * (i as f64 / steps as f64) as f32;
+                (center.0 + half * angle.cos(), center.1 + half * angle.sin())
+            })
+            .collect(),
+        limited,
+    )
 }
 
 /// Builds filled outline polygons for stroked contours.
 /// `width` is in physical pixels; see module docs.
+#[cfg(test)]
 pub(super) fn stroke_outlines(
     contours: &[FlatContour],
     width: f32,
@@ -123,8 +171,32 @@ pub(super) fn stroke_outlines(
     join: StrokeJoin,
     miter_limit: f32,
 ) -> Vec<FlatContour> {
+    stroke_outlines_detailed(
+        contours,
+        width,
+        cap,
+        join,
+        miter_limit,
+        super::curves::FLATNESS_TOLERANCE,
+    )
+    .0
+}
+
+/// `stroke_outlines` with an explicit arc sagitta tolerance
+/// (in outline-space pixels) and budget diagnostics
+/// (KMF.4): the bool reports arc-step clamping or outline
+/// point-budget fallback (bevel/butt degradation), after
+/// which no certified arc error bound applies.
+pub(crate) fn stroke_outlines_detailed(
+    contours: &[FlatContour],
+    width: f32,
+    cap: StrokeCap,
+    join: StrokeJoin,
+    miter_limit: f32,
+    arc_tolerance: f32,
+) -> (Vec<FlatContour>, bool) {
     if !(width.is_finite() && width > 0.0) {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let half = width / 2.0;
     let limit = if miter_limit.is_finite() {
@@ -133,8 +205,14 @@ pub(super) fn stroke_outlines(
         1.0
     };
     let mut outlines: Vec<FlatContour> = Vec::new();
+    let mut total_points: usize = 0;
+    let mut limited = false;
 
     for contour in contours {
+        if total_points >= MAX_OUTLINE_POINTS {
+            limited = true;
+            break;
+        }
         // Sanitize: finite points, consecutive duplicates removed.
         let mut points: Vec<Pt> = Vec::new();
         for &point in &contour.points {
@@ -183,10 +261,16 @@ pub(super) fn stroke_outlines(
                 }
             }
             let n = perp_offset(dir, half);
-            outlines.push(FlatContour {
+            let quad = FlatContour {
                 points: vec![add(a, n), add(b, n), sub(b, n), sub(a, n)],
                 closed: true,
-            });
+            };
+            if total_points + quad.points.len() > MAX_OUTLINE_POINTS {
+                limited = true;
+                break;
+            }
+            total_points += quad.points.len();
+            outlines.push(quad);
         }
 
         // Joins at interior vertices.
@@ -222,13 +306,16 @@ pub(super) fn stroke_outlines(
             match join {
                 StrokeJoin::Bevel => polygon.push(outer2),
                 StrokeJoin::Round => {
-                    polygon.extend(arc_points(v, n1o, n2o, half));
+                    let (arc, arc_limited) = arc_points(v, n1o, n2o, half, arc_tolerance);
+                    limited |= arc_limited;
+                    polygon.extend(arc);
                     polygon.push(outer2);
                 }
                 StrokeJoin::Miter => {
                     let miter = line_intersect(outer1, d1, outer2, d2);
                     let use_miter = miter.is_some_and(|m| {
-                        let ratio = (sub(m, v).0.powi(2) + sub(m, v).1.powi(2)).sqrt() / half;
+                        let d = sub(m, v);
+                        let ratio = d.0.hypot(d.1) / half;
                         ratio.is_finite() && ratio <= limit
                     });
                     if use_miter {
@@ -237,6 +324,21 @@ pub(super) fn stroke_outlines(
                     polygon.push(outer2);
                 }
             }
+            if total_points + polygon.len() > MAX_OUTLINE_POINTS {
+                // Budget fallback: bevel joins need no arc
+                // points; beyond the hard budget the join is
+                // dropped entirely (deterministic).
+                limited = true;
+                if total_points + 4 <= MAX_OUTLINE_POINTS {
+                    total_points += polygon.len().min(4);
+                    outlines.push(FlatContour {
+                        points: vec![inner, outer1, outer2],
+                        closed: true,
+                    });
+                }
+                continue;
+            }
+            total_points += polygon.len();
             outlines.push(FlatContour {
                 points: polygon,
                 closed: true,
@@ -254,8 +356,16 @@ pub(super) fn stroke_outlines(
                 if outward == (0.0, 0.0) {
                     continue;
                 }
+                let (points, cap_limited) = cap_arc(end, outward, half, arc_tolerance);
+                limited |= cap_limited;
+                if total_points + points.len() > MAX_OUTLINE_POINTS {
+                    // Budget fallback: butt cap (nothing extra).
+                    limited = true;
+                    continue;
+                }
+                total_points += points.len();
                 outlines.push(FlatContour {
-                    points: cap_arc(end, outward, half),
+                    points,
                     closed: true,
                 });
             }
@@ -276,7 +386,7 @@ pub(super) fn stroke_outlines(
             }
         }
     }
-    outlines
+    (outlines, limited)
 }
 
 #[cfg(test)]
@@ -404,5 +514,22 @@ mod tests {
         assert!(stroke_outlines(&dup, 4.0, StrokeCap::Round, StrokeJoin::Round, 4.0).is_empty());
         let good = [contour(&[(0.0, 0.0), (10.0, 0.0)], false)];
         assert!(stroke_outlines(&good, 0.0, StrokeCap::Round, StrokeJoin::Round, 4.0).is_empty());
+    }
+
+    #[test]
+    fn arc_steps_adapt_to_radius_and_tolerance() {
+        // KMF.4 sagitta: r=1000, tol=0.25 ->
+        // theta_max = 4*asin(sqrt(0.25/2000)) ~= 0.0447,
+        // a semicircle needs >= 70 steps (fixed PI/8 gave 8).
+        let c = [contour(&[(0.0, 0.0), (10.0, 0.0)], false)];
+        let (outlines, limited) =
+            stroke_outlines_detailed(&c, 2000.0, StrokeCap::Round, StrokeJoin::Miter, 4.0, 0.25);
+        assert!(!limited);
+        let cap_points = outlines.iter().map(|o| o.points.len()).max().unwrap_or(0);
+        assert!(cap_points >= 70, "adaptive cap points: {cap_points}");
+        // Extreme radius: step budget clamps and flags.
+        let (_, limited) =
+            stroke_outlines_detailed(&c, 2e12, StrokeCap::Round, StrokeJoin::Miter, 4.0, 0.25);
+        assert!(limited, "step budget clamping flagged");
     }
 }
