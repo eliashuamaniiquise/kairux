@@ -9,7 +9,7 @@
 640x420 = 218888843
 incremental-layout 1280x720 = 611571262
 vector backdrop-regions-100 = 1169160067
-vector bezier-1000 = 594202769
+vector bezier-1000 = 594202786
 vector blur-regions-100 = 869836688
 vector circulos-100 = 280942372
 vector circulos-1000 = 503265652
@@ -25,4 +25,4 @@ vector radial-gradients-1000 = 1022501611
 vector rotados-1000 = 1093175446
 vector shadow-layers-100 = 627173770
 vector transformed-clips-1000 = 320784897
-vector translucent-strokes-1000 = 674151428
+vector translucent-strokes-1000 = 673989137
