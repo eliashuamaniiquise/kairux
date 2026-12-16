@@ -18,7 +18,7 @@ use std::ptr;
 
 use crate::core::mesh::MeshData;
 use crate::core::spatial::Mat4;
-use crate::core::{MeshId, SpatialResources, SpatialScene};
+use crate::core::{MeshId, SpatialResources};
 
 use super::GpuBackend;
 use super::vulkan::ffi::*;
@@ -1570,6 +1570,7 @@ impl GpuBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SpatialScene;
     use crate::core::mesh::fixtures;
     use crate::core::spatial::{Affine3D, Vec3, look_at_rh, perspective_rh};
 
