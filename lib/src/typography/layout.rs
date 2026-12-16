@@ -8,7 +8,10 @@ use super::{
     unicode_props::ScriptId,
 };
 
-/// Horizontal alignment of the text.
+/// Horizontal alignment of the text. `Start`/`End` are
+/// logical (paragraph-direction relative, KTE.4): in an
+/// RTL paragraph `Start` packs to the physical right.
+/// `Center` is physical either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextAlign {
     #[default]
@@ -36,6 +39,11 @@ pub struct LayoutConfig {
     pub wrap: TextWrap,
     pub density: f32,
     pub kerning: bool,
+    /// Paragraph direction policy (KTE.4, UAX #9 P1-P3).
+    /// `Auto` preserves ordinary LTR text exactly; RTL
+    /// paragraphs get visual reordering and logical
+    /// start/end alignment.
+    pub paragraph_direction: super::bidi::ParagraphDirection,
 }
 
 impl Default for LayoutConfig {
@@ -46,6 +54,7 @@ impl Default for LayoutConfig {
             wrap: TextWrap::Word,
             density: 1.0,
             kerning: true,
+            paragraph_direction: super::bidi::ParagraphDirection::Auto,
         }
     }
 }
@@ -77,6 +86,11 @@ impl LayoutConfig {
 
     pub fn kerning(mut self, enabled: bool) -> Self {
         self.kerning = enabled;
+        self
+    }
+
+    pub fn paragraph_direction(mut self, direction: super::bidi::ParagraphDirection) -> Self {
+        self.paragraph_direction = direction;
         self
     }
 }
@@ -274,6 +288,56 @@ impl LineBuilder {
 
         self.width = x + item.advance;
     }
+}
+
+/// Directional resolution for one layout call (KTE.4):
+/// per-scalar resolved levels and original Bidi_Class
+/// values keyed by UTF-8 byte offset in the source text.
+/// Built only when `needs_directional` passes; ordinary
+/// LTR text keeps the exact pre-KTE.4 path.
+struct BidiContext {
+    starts: Vec<usize>,
+    levels: Vec<super::bidi::ResolvedLevel>,
+    classes: Vec<super::unicode_props::BidiClass>,
+}
+
+/// Paragraph level for a layout segment (text between
+/// newline clusters) under the configured direction.
+fn para_level_for_segment(
+    text: &str,
+    seg_start: usize,
+    seg_end: usize,
+    direction: super::bidi::ParagraphDirection,
+) -> u8 {
+    if seg_end <= seg_start {
+        return 0;
+    }
+    let chars: Vec<char> = text[seg_start..seg_end].chars().collect();
+    super::bidi::paragraph_level_chars(&chars, direction)
+}
+
+impl BidiContext {
+    fn level_at(&self, byte_index: usize) -> super::bidi::ResolvedLevel {
+        match self.starts.binary_search(&byte_index) {
+            Ok(i) => self.levels[i],
+            Err(_) => super::bidi::ResolvedLevel::Removed,
+        }
+    }
+    fn class_at(&self, byte_index: usize) -> super::unicode_props::BidiClass {
+        match self.starts.binary_search(&byte_index) {
+            Ok(i) => self.classes[i],
+            Err(_) => super::unicode_props::BidiClass::L,
+        }
+    }
+}
+
+/// Directional compose parameters threaded through the
+/// line builders (context plus the current paragraph's
+/// resolved level for L1 resets and logical alignment).
+#[derive(Clone, Copy)]
+struct BidiCompose<'a> {
+    ctx: Option<&'a BidiContext>,
+    para_level: u8,
 }
 
 /// Lazy font resolution for one layout call (KPA-04B):
@@ -536,6 +600,39 @@ impl TextLayout {
         // otherwise resolve individually as before. Clusters
         // longer than the stack buffer fall back to plain
         // per-character resolution.
+        // KTE.4: directional resolution over the original
+        // scalars (UAX #9). Built only when odd levels can
+        // arise; ordinary LTR text keeps the exact
+        // pre-KTE.4 path below.
+        let bidi_ctx: Option<BidiContext> = {
+            let dir = config.paragraph_direction;
+            let chars: Vec<char> = text.chars().collect();
+            if super::bidi::needs_directional(&chars, dir) {
+                let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+                let classes: Vec<super::unicode_props::BidiClass> = chars
+                    .iter()
+                    .map(|&c| super::unicode_props::bidi_class(c))
+                    .collect();
+                let levels = super::bidi::resolve_chars(&chars, dir);
+                Some(BidiContext {
+                    starts,
+                    levels,
+                    classes,
+                })
+            } else {
+                None
+            }
+        };
+        let mut para_start = 0usize;
+        let level_of_byte = |ctx: &Option<BidiContext>, byte: usize| -> u8 {
+            match ctx {
+                Some(ctx) => match ctx.level_at(byte) {
+                    super::bidi::ResolvedLevel::Level(l) => l,
+                    super::bidi::ResolvedLevel::Removed => 0,
+                },
+                None => 0,
+            }
+        };
         let mut cluster_index = 0;
         while cluster_index + 1 < grapheme_bounds.len() {
             let start = grapheme_bounds[cluster_index];
@@ -543,6 +640,14 @@ impl TextLayout {
             cluster_index += 1;
             let cluster = &text[start..end];
             if cluster == "\n" || cluster == "\r" || cluster == "\r\n" {
+                let bidi_compose = BidiCompose {
+                    ctx: bidi_ctx.as_ref(),
+                    para_level: if bidi_ctx.is_some() {
+                        para_level_for_segment(text, para_start, start, config.paragraph_direction)
+                    } else {
+                        0
+                    },
+                };
                 Self::apply_gsub(
                     lookup,
                     &mut paragraph,
@@ -550,6 +655,7 @@ impl TextLayout {
                     font_size,
                     &mut scale_cache,
                     &mut exec_state,
+                    bidi_ctx.as_ref(),
                 );
                 Self::apply_gpos(
                     lookup,
@@ -559,6 +665,7 @@ impl TextLayout {
                     &mut scale_cache,
                     &mut exec_state,
                     config.kerning,
+                    bidi_ctx.as_ref(),
                 );
                 Self::compose_paragraph(
                     lookup,
@@ -572,6 +679,7 @@ impl TextLayout {
                     first_baseline,
                     &script_runs,
                     &scale_cache,
+                    bidi_compose,
                 )?;
                 paragraph.clear();
                 Self::finish_line(
@@ -582,8 +690,34 @@ impl TextLayout {
                     first_baseline,
                     &script_runs,
                     &scale_cache,
+                    bidi_compose,
+                    letter_spacing,
                 )?;
+                para_start = end;
                 continue;
+            }
+            // KTE.4: explicit directional formatting scalars
+            // are invisible (X9/X5 state already consumed by
+            // resolution); they produce no glyph item.
+            if bidi_ctx.is_some() {
+                use super::unicode_props::BidiClass as BC;
+                let mut scalars = cluster.chars();
+                if let (Some(single), None) = (scalars.next(), scalars.next())
+                    && matches!(
+                        super::unicode_props::bidi_class(single),
+                        BC::LRE
+                            | BC::RLE
+                            | BC::LRO
+                            | BC::RLO
+                            | BC::PDF
+                            | BC::LRI
+                            | BC::RLI
+                            | BC::FSI
+                            | BC::PDI
+                    )
+                {
+                    continue;
+                }
             }
             // KTE.1B font-aware canonical normalization: only
             // clusters whose scalars can decompose or carry a
@@ -635,6 +769,7 @@ impl TextLayout {
                         item.end as usize,
                         item.ch,
                         font_size,
+                        level_of_byte(&bidi_ctx, item.start as usize),
                     )?;
                 }
                 continue;
@@ -667,6 +802,7 @@ impl TextLayout {
                         start + rel + ch.len_utf8(),
                         ch,
                         font_size,
+                        level_of_byte(&bidi_ctx, start + rel),
                     )?;
                 }
                 continue;
@@ -686,6 +822,7 @@ impl TextLayout {
                 first_byte + first_ch.len_utf8(),
                 first_ch,
                 font_size,
+                level_of_byte(&bidi_ctx, first_byte),
             )?;
             for &(ch, byte_index) in &buf[1..n] {
                 let mapped = if ch == '\t' { ' ' } else { ch };
@@ -711,10 +848,19 @@ impl TextLayout {
                     byte_index + ch.len_utf8(),
                     ch,
                     font_size,
+                    level_of_byte(&bidi_ctx, byte_index),
                 )?;
             }
         }
 
+        let bidi_compose = BidiCompose {
+            ctx: bidi_ctx.as_ref(),
+            para_level: if bidi_ctx.is_some() {
+                para_level_for_segment(text, para_start, text.len(), config.paragraph_direction)
+            } else {
+                0
+            },
+        };
         Self::apply_gsub(
             lookup,
             &mut paragraph,
@@ -722,6 +868,7 @@ impl TextLayout {
             font_size,
             &mut scale_cache,
             &mut exec_state,
+            bidi_ctx.as_ref(),
         );
         Self::apply_gpos(
             lookup,
@@ -731,6 +878,7 @@ impl TextLayout {
             &mut scale_cache,
             &mut exec_state,
             config.kerning,
+            bidi_ctx.as_ref(),
         );
         Self::compose_paragraph(
             lookup,
@@ -744,6 +892,7 @@ impl TextLayout {
             first_baseline,
             &script_runs,
             &scale_cache,
+            bidi_compose,
         )?;
 
         Self::finish_line(
@@ -754,6 +903,8 @@ impl TextLayout {
             first_baseline,
             &script_runs,
             &scale_cache,
+            bidi_compose,
+            letter_spacing,
         )?;
 
         result.height = result.lines.len() as f32 * line_height;
@@ -796,11 +947,28 @@ impl TextLayout {
         byte_end: usize,
         original: char,
         font_size: f32,
+        level: u8,
     ) -> Result<(), LayoutError> {
         let repetitions = if original == '\t' { 4 } else { 1 };
         let parser = lookup
             .parser_for(font_id)
             .expect("resolved font has a parser");
+        // KTE.4/L4 mirroring: at odd resolved level a
+        // Bidi_Mirrored scalar takes its mirroring glyph
+        // when the glyph's own font provides one; otherwise
+        // the original glyph is kept (documented fallback).
+        // Applied once, at glyph selection; GSUB afterwards
+        // sees only the mirrored glyph id (no double mirror
+        // from the bidi layer itself).
+        let (id, mapped) = if level % 2 == 1
+            && super::unicode_props::bidi_mirrored(mapped)
+            && let Some(mirror) = super::unicode_props::bidi_mirroring_glyph(mapped)
+            && let Ok(Some(mgid)) = parser.glyph_id(mirror)
+        {
+            (mgid, mirror)
+        } else {
+            (id, mapped)
+        };
         let horizontal = parser.horizontal_metrics(id)?;
         // KMF.5/MAT-08: design-unit metrics convert with the
         // unitsPerEm of the font that owns the glyph, never
@@ -953,6 +1121,24 @@ impl TextLayout {
     /// paragraph ExecState with GSUB. Legacy kern-table
     /// fallback applies only when the font has no kern
     /// feature lookups (pre-KTE.3C contract).
+    /// Resolved level of the item at `byte_index` for run
+    /// segmentation (KTE.4): `u8::MAX` when directional
+    /// processing is inactive (single implicit group);
+    /// X9-removed items inherit the previous item's level
+    /// so they stay attached to their base's run.
+    fn item_level(ctx: Option<&BidiContext>, byte_index: usize, prev: &mut u8) -> u8 {
+        match ctx {
+            None => u8::MAX,
+            Some(ctx) => match ctx.level_at(byte_index) {
+                super::bidi::ResolvedLevel::Level(l) => {
+                    *prev = l;
+                    l
+                }
+                super::bidi::ResolvedLevel::Removed => *prev,
+            },
+        }
+    }
+
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn apply_gpos(
         lookup: &mut FontLookup<'_>,
@@ -962,19 +1148,25 @@ impl TextLayout {
         scale_cache: &mut Vec<(FontId, f32)>,
         state: &mut ExecState,
         kerning_enabled: bool,
+        bidi_ctx: Option<&BidiContext>,
     ) {
-        let mut runs: Vec<(usize, usize, FontId, super::unicode_props::ScriptId)> = Vec::new();
+        // (lo, hi, font, script, level): KTE.4 splits runs
+        // at resolved-level changes so shaping never crosses
+        // a directional boundary; `u8::MAX` when inactive.
+        let mut runs: Vec<(usize, usize, FontId, super::unicode_props::ScriptId, u8)> = Vec::new();
+        let mut prev_level = 0u8;
         for (idx, item) in paragraph.iter().enumerate() {
             let script = script_at(script_runs, item.byte_index)
                 .unwrap_or_else(|| super::unicode_props::script(item.character));
+            let level = Self::item_level(bidi_ctx, item.byte_index, &mut prev_level);
             match runs.last_mut() {
-                Some(last) if last.2 == item.font_id && last.3 == script => {
+                Some(last) if last.2 == item.font_id && last.3 == script && last.4 == level => {
                     last.1 = idx + 1;
                 }
-                _ => runs.push((idx, idx + 1, item.font_id, script)),
+                _ => runs.push((idx, idx + 1, item.font_id, script, level)),
             }
         }
-        for (lo, hi, font_id, script) in runs {
+        for (lo, hi, font_id, script, _level) in runs {
             let Some(parser) = lookup.parser_for(font_id) else {
                 continue;
             };
@@ -1022,18 +1214,22 @@ impl TextLayout {
         font_size: f32,
         scale_cache: &mut Vec<(FontId, f32)>,
         state: &mut ExecState,
+        bidi_ctx: Option<&BidiContext>,
     ) {
         state.reset_paragraph(paragraph);
-        // Snapshot (font, script) runs over the paragraph.
-        let mut runs: Vec<(usize, usize, FontId, super::unicode_props::ScriptId)> = Vec::new();
+        // Snapshot (font, script, level) runs over the
+        // paragraph (level split only when directional).
+        let mut runs: Vec<(usize, usize, FontId, super::unicode_props::ScriptId, u8)> = Vec::new();
+        let mut prev_level = 0u8;
         for (idx, item) in paragraph.iter().enumerate() {
             let script = script_at(script_runs, item.byte_index)
                 .unwrap_or_else(|| super::unicode_props::script(item.character));
+            let level = Self::item_level(bidi_ctx, item.byte_index, &mut prev_level);
             match runs.last_mut() {
-                Some(last) if last.2 == item.font_id && last.3 == script => {
+                Some(last) if last.2 == item.font_id && last.3 == script && last.4 == level => {
                     last.1 = idx + 1;
                 }
-                _ => runs.push((idx, idx + 1, item.font_id, script)),
+                _ => runs.push((idx, idx + 1, item.font_id, script, level)),
             }
         }
         let mut shift: i64 = 0;
@@ -1041,7 +1237,7 @@ impl TextLayout {
         // parser-cache locks per run).
         let mut program_cache: Vec<(FontId, [u8; 4], std::sync::Arc<super::gsub::GsubProgram>)> =
             Vec::new();
-        for (start, end, font_id, script) in runs {
+        for (start, end, font_id, script, _level) in runs {
             let lo = (start as i64 + shift).max(0) as usize;
             let hi = (end as i64 + shift).max(0) as usize;
             let Some(parser) = lookup.parser_for(font_id) else {
@@ -1113,6 +1309,7 @@ impl TextLayout {
         first_baseline: f32,
         script_runs: &[ScriptRun],
         scale_cache: &[(FontId, f32)],
+        bidi: BidiCompose,
     ) -> Result<(), LayoutError> {
         if config.wrap != TextWrap::Word {
             for &item in items {
@@ -1128,6 +1325,7 @@ impl TextLayout {
                     first_baseline,
                     script_runs,
                     scale_cache,
+                    bidi,
                 )?;
             }
 
@@ -1164,6 +1362,7 @@ impl TextLayout {
                         first_baseline,
                         script_runs,
                         scale_cache,
+                        bidi,
                     )?;
                 }
 
@@ -1193,6 +1392,7 @@ impl TextLayout {
                         first_baseline,
                         script_runs,
                         scale_cache,
+                        bidi,
                     )?;
                     seg_start = i;
                 }
@@ -1209,6 +1409,7 @@ impl TextLayout {
                 first_baseline,
                 script_runs,
                 scale_cache,
+                bidi,
             )?;
         }
 
@@ -1231,6 +1432,7 @@ impl TextLayout {
         first_baseline: f32,
         script_runs: &[ScriptRun],
         scale_cache: &[(FontId, f32)],
+        bidi: BidiCompose,
     ) -> Result<(), LayoutError> {
         // Width of the segment before adding it.
         let mut width = current.width;
@@ -1258,6 +1460,8 @@ impl TextLayout {
                 first_baseline,
                 script_runs,
                 scale_cache,
+                bidi,
+                letter_spacing,
             )?;
         }
 
@@ -1274,6 +1478,7 @@ impl TextLayout {
                 first_baseline,
                 script_runs,
                 scale_cache,
+                bidi,
             )?;
         }
         Ok(())
@@ -1334,6 +1539,7 @@ impl TextLayout {
         first_baseline: f32,
         script_runs: &[ScriptRun],
         scale_cache: &[(FontId, f32)],
+        bidi: BidiCompose,
     ) -> Result<(), LayoutError> {
         let mut spacing = Self::spacing(
             lookup,
@@ -1360,6 +1566,8 @@ impl TextLayout {
                 first_baseline,
                 script_runs,
                 scale_cache,
+                bidi,
+                letter_spacing,
             )?;
 
             spacing = 0.0;
@@ -1393,6 +1601,8 @@ impl TextLayout {
         first_baseline: f32,
         script_runs: &[ScriptRun],
         scale_cache: &[(FontId, f32)],
+        bidi: BidiCompose,
+        letter_spacing: f32,
     ) -> Result<(), LayoutError> {
         let mut builder = std::mem::take(current);
 
@@ -1415,13 +1625,75 @@ impl TextLayout {
             };
         }
 
+        // KTE.4: L1/L2 visual reordering of the finished
+        // line (logical items -> visual order) before run
+        // derivation and positioning. Positions recompute
+        // from the line start with the same letter spacing;
+        // GPOS x_offsets stay attached to their glyphs.
+        // X9-removed glyphs (BN) inherit the previous
+        // glyph's level so joiners travel with their base.
+        if let Some(ctx) = bidi.ctx {
+            let mut eff_levels: Vec<super::bidi::ResolvedLevel> =
+                Vec::with_capacity(builder.items.len());
+            let mut glyph_classes: Vec<super::unicode_props::BidiClass> =
+                Vec::with_capacity(builder.items.len());
+            let mut prev = bidi.para_level;
+            for item in &builder.items {
+                let lvl = match ctx.level_at(item.byte_index) {
+                    super::bidi::ResolvedLevel::Level(l) => {
+                        prev = l;
+                        super::bidi::ResolvedLevel::Level(l)
+                    }
+                    super::bidi::ResolvedLevel::Removed => super::bidi::ResolvedLevel::Level(prev),
+                };
+                eff_levels.push(lvl);
+                glyph_classes.push(ctx.class_at(item.byte_index));
+            }
+            let order = super::bidi::visual_order(
+                &(0..builder.items.len()).collect::<Vec<_>>(),
+                &eff_levels,
+                &glyph_classes,
+                bidi.para_level,
+            );
+            let identity = order.iter().enumerate().all(|(i, &o)| i == o);
+            if !identity {
+                let start = builder.positions.first().copied().unwrap_or(0.0);
+                let mut reordered: Vec<GlyphItem> = Vec::with_capacity(builder.items.len());
+                for &i in &order {
+                    reordered.push(builder.items[i]);
+                }
+                let mut positions: Vec<f32> = Vec::with_capacity(reordered.len());
+                let mut pen = start;
+                for (n, item) in reordered.iter().enumerate() {
+                    if n > 0 {
+                        pen += letter_spacing;
+                    }
+                    positions.push(pen);
+                    pen += item.advance;
+                }
+                builder.items = reordered;
+                builder.positions = positions;
+            }
+        }
+
         let width = builder.width.max(0.0);
 
         let available = max_width.unwrap_or(width);
 
         let remaining = (available - width).max(0.0);
 
-        let offset_x = match config.align {
+        // Logical alignment (KTE.4 §23): Start/End follow
+        // the paragraph direction; Center is unaffected.
+        let effective_align = if bidi.ctx.is_some() && bidi.para_level % 2 == 1 {
+            match config.align {
+                TextAlign::Start => TextAlign::End,
+                TextAlign::End => TextAlign::Start,
+                TextAlign::Center => TextAlign::Center,
+            }
+        } else {
+            config.align
+        };
+        let offset_x = match effective_align {
             TextAlign::Start => 0.0,
             TextAlign::Center => remaining * 0.5,
             TextAlign::End => remaining,
@@ -1429,22 +1701,15 @@ impl TextLayout {
 
         let baseline = first_baseline + result.lines.len() as f32 * result.line_height;
 
-        // KTE.2: derive glyph runs over the final (trimmed)
-        // line items: consecutive glyphs sharing font and
-        // resolved script. Byte ranges use item spans, so
-        // ligatures cover their full consumed source span.
+        // KTE.2: derive glyph runs over the final (trimmed,
+        // KTE.4-visually-ordered) line items: consecutive
+        // glyphs sharing font and resolved script. Byte
+        // ranges are unions of item spans, so ligatures
+        // cover their full consumed source span and visual
+        // (non-monotonic) order stays correct.
         let mut runs: Vec<GlyphRun> = Vec::new();
-        let mut run_cursor = 0usize;
         for (idx, item) in builder.items.iter().enumerate() {
-            while run_cursor + 1 < script_runs.len()
-                && item.byte_index >= script_runs[run_cursor + 1].byte_range.start
-            {
-                run_cursor += 1;
-            }
-            let script = script_runs
-                .get(run_cursor)
-                .filter(|r| item.byte_index < r.byte_range.end)
-                .map(|r| r.script)
+            let script = script_at(script_runs, item.byte_index)
                 .unwrap_or_else(|| super::unicode_props::script(item.character));
             let extend = match runs.last() {
                 Some(last) => last.font_id == item.font_id && last.script == script,
@@ -1453,7 +1718,8 @@ impl TextLayout {
             if extend {
                 let last = runs.last_mut().expect("run exists");
                 last.glyph_range.end = idx + 1;
-                last.byte_range.end = item.byte_end;
+                last.byte_range.start = last.byte_range.start.min(item.byte_index);
+                last.byte_range.end = last.byte_range.end.max(item.byte_end);
             } else {
                 let scale = scale_cache
                     .iter()
@@ -1872,6 +2138,164 @@ mod tests {
         assert_eq!(glyphs[0].id.0, 703);
         assert_eq!(glyphs[0].byte_index, 0);
         assert_eq!(result.lines[0].runs[0].byte_range, 0..3);
+    }
+
+    #[test]
+    fn hebrew_run_reverses_visually_in_ltr_paragraph() {
+        // KTE.4: logical abc + Hebrew + def renders with the
+        // Hebrew run reversed; x stays monotonic visually.
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let result = TextLayout::layout(
+            &parser,
+            "abc\u{5D0}\u{5D1}def",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let glyphs = &result.lines[0].glyphs;
+        let bytes: Vec<usize> = glyphs.iter().map(|g| g.byte_index).collect();
+        assert_eq!(bytes, vec![0, 1, 2, 5, 3, 7, 8, 9]);
+        assert!(glyphs.windows(2).all(|w| w[0].x <= w[1].x));
+    }
+
+    #[test]
+    fn rtl_paragraph_auto_first_strong() {
+        // First strong is Hebrew -> paragraph level 1: Latin
+        // reads after (visually left of) the Hebrew letter.
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let result = TextLayout::layout(
+            &parser,
+            "\u{5D0}abc",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let glyphs = &result.lines[0].glyphs;
+        let bytes: Vec<usize> = glyphs.iter().map(|g| g.byte_index).collect();
+        assert_eq!(bytes, vec![2, 3, 4, 0]);
+        assert!(glyphs.windows(2).all(|w| w[0].x <= w[1].x));
+    }
+
+    #[test]
+    fn digits_keep_ltr_order_in_rtl_paragraph() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let result = TextLayout::layout(
+            &parser,
+            "\u{5D0}12",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let bytes: Vec<usize> = result.lines[0]
+            .glyphs
+            .iter()
+            .map(|g| g.byte_index)
+            .collect();
+        assert_eq!(bytes, vec![2, 3, 0]);
+    }
+
+    #[test]
+    fn brackets_mirror_at_odd_level() {
+        // L4: under an RLO override the parentheses resolve
+        // to R at an odd level and take mirrored glyphs;
+        // without the override they keep their own glyphs.
+        // (Roboto has no Hebrew/Arabic coverage, so the
+        // override carries the RTL context on Latin glyphs.)
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let open = parser.glyph_id('(').unwrap().unwrap().0;
+        let close = parser.glyph_id(')').unwrap().unwrap().0;
+        let ga = parser.glyph_id('a').unwrap().unwrap().0;
+        let gb = parser.glyph_id('b').unwrap().unwrap().0;
+        let config = LayoutConfig {
+            paragraph_direction: crate::typography::ParagraphDirection::Ltr,
+            ..LayoutConfig::default()
+        };
+        let plain = TextLayout::layout(&parser, "(ab)", &TextStyle::new(20.0), &config).unwrap();
+        let ids: Vec<u16> = plain.lines[0].glyphs.iter().map(|g| g.id.0).collect();
+        assert_eq!(ids, vec![open, ga, gb, close], "unmirrored at level 0");
+
+        let rtl = TextLayout::layout(
+            &parser,
+            "\u{202E}(ab)\u{202C}",
+            &TextStyle::new(20.0),
+            &config,
+        )
+        .unwrap();
+        let glyphs = &rtl.lines[0].glyphs;
+        let ids: Vec<u16> = glyphs.iter().map(|g| g.id.0).collect();
+        assert_eq!(ids, vec![open, gb, ga, close], "mirrored under RLO");
+        let bytes: Vec<usize> = glyphs.iter().map(|g| g.byte_index).collect();
+        assert_eq!(bytes, vec![6, 5, 4, 3], "visual order reversed");
+    }
+
+    #[test]
+    fn explicit_formatting_produces_no_glyphs() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let config = LayoutConfig {
+            paragraph_direction: crate::typography::ParagraphDirection::Ltr,
+            ..LayoutConfig::default()
+        };
+        let result = TextLayout::layout(
+            &parser,
+            "a\u{202B}\u{5D0}\u{202C}b",
+            &TextStyle::new(20.0),
+            &config,
+        )
+        .unwrap();
+        let glyphs = &result.lines[0].glyphs;
+        assert_eq!(glyphs.len(), 3, "a, Hebrew, b only");
+        assert_eq!(glyphs[2].byte_index, 9);
+        assert!(
+            glyphs
+                .iter()
+                .all(|g| !matches!(g.character, '\u{202B}' | '\u{202C}'))
+        );
+    }
+
+    #[test]
+    fn rtl_paragraph_wraps_and_reorders_each_line() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let config = LayoutConfig {
+            max_width: Some(70.0),
+            ..LayoutConfig::default()
+        };
+        let result = TextLayout::layout(
+            &parser,
+            "\u{5D0}\u{5D1} abc def \u{5D2}\u{5D3} ghi jkl",
+            &TextStyle::new(16.0),
+            &config,
+        )
+        .unwrap();
+        assert!(result.lines.len() > 1, "wrapped: {}", result.lines.len());
+        for line in &result.lines {
+            assert!(line.glyphs.windows(2).all(|w| w[0].x <= w[1].x));
+        }
+    }
+
+    #[test]
+    fn start_alignment_is_logical_in_rtl() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let config = LayoutConfig {
+            max_width: Some(300.0),
+            wrap: TextWrap::None,
+            ..LayoutConfig::default()
+        };
+        let ltr = TextLayout::layout(&parser, "abc", &TextStyle::new(20.0), &config).unwrap();
+        assert!(ltr.lines[0].glyphs[0].x < 1.0, "LTR start packs left");
+        let rtl =
+            TextLayout::layout(&parser, "\u{5D0}abc", &TextStyle::new(20.0), &config).unwrap();
+        assert!(
+            rtl.lines[0].glyphs[0].x > 100.0,
+            "RTL start packs right: {}",
+            rtl.lines[0].glyphs[0].x
+        );
     }
 
     #[test]

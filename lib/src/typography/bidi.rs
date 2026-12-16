@@ -17,8 +17,9 @@ use super::unicode_props::{BidiClass, BracketType, bidi_class, bidi_paired_brack
 pub(crate) const MAX_DEPTH: u8 = 125;
 
 /// Paragraph direction selection (P2/P3 when `Auto`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ParagraphDirection {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ParagraphDirection {
+    #[default]
     Auto,
     Ltr,
     Rtl,
@@ -736,10 +737,18 @@ pub(crate) fn resolve_chars(chars: &[char], direction: ParagraphDirection) -> Ve
 /// Paragraph level of the first paragraph by `direction`
 /// (used by layout for line-level L1 resets).
 pub(crate) fn paragraph_level(text: &str, direction: ParagraphDirection) -> u8 {
+    let chars: Vec<char> = text.chars().collect();
+    paragraph_level_chars(&chars, direction)
+}
+
+/// Paragraph level of the first paragraph in a scalar
+/// slice (P2/P3 for `Auto`, slice may extend past the
+/// paragraph separator).
+pub(crate) fn paragraph_level_chars(chars: &[char], direction: ParagraphDirection) -> u8 {
     if let Some(fixed) = direction.fixed_level() {
         return fixed;
     }
-    let classes: Vec<BidiClass> = text.chars().map(bidi_class).collect();
+    let classes: Vec<BidiClass> = chars.iter().map(|&c| bidi_class(c)).collect();
     let end = classes
         .iter()
         .position(|&c| c == BidiClass::B)
@@ -747,6 +756,30 @@ pub(crate) fn paragraph_level(text: &str, direction: ParagraphDirection) -> u8 {
         .unwrap_or(classes.len());
     let (matches, _) = matching_pdis(&classes);
     first_strong_level(&classes, &matches, 0, end)
+}
+
+/// Fast-path gate for layout: directional processing can
+/// only change visual order, segmentation or mirroring
+/// when a paragraph level is odd (explicit `Rtl`) or a
+/// strong/embedding/isolate character that can produce
+/// odd resolved levels is present. Otherwise every
+/// resolved level is even and L2 is the identity, so the
+/// existing shaping path is preserved exactly.
+pub(crate) fn needs_directional(chars: &[char], direction: ParagraphDirection) -> bool {
+    if direction == ParagraphDirection::Rtl {
+        return true;
+    }
+    chars.iter().any(|&c| {
+        matches!(
+            bidi_class(c),
+            BidiClass::R
+                | BidiClass::AL
+                | BidiClass::RLE
+                | BidiClass::RLO
+                | BidiClass::RLI
+                | BidiClass::FSI
+        )
+    })
 }
 
 /// L1 level resets over one line's aligned

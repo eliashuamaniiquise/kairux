@@ -29,6 +29,7 @@ mod subpixel;
 
 pub use hinting::{AlignmentZone, HintAxis, HintMetrics, Hinting, HintingConfig, HintingMode};
 
+pub use bidi::ParagraphDirection;
 pub use layout::{
     LayoutConfig, LayoutError, LayoutResult, PositionedGlyph, TextAlign, TextLayout, TextLine,
     TextWrap,
