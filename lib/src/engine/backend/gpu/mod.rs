@@ -1183,6 +1183,20 @@ impl RenderBackend for GpuBackend {
         self.vector_mode
     }
 
+    fn render_spatial(
+        &mut self,
+        request: &crate::SpatialRenderRequest,
+    ) -> crate::SpatialRenderOutcome {
+        match self.spatial_render_production(request) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let mut outcome = crate::SpatialRenderOutcome::unsupported(&error.to_string());
+                outcome.reason = Some(format!("spatial render failed: {error}"));
+                outcome
+            }
+        }
+    }
+
     fn gpu_info(&self) -> GpuInfo {
         let (mem_fb, mem_vertex, mem_atlas, mem_textures, mem_masks, mem_pool) =
             self.memory_breakdown();

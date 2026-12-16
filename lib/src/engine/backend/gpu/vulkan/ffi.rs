@@ -223,6 +223,9 @@ pub(crate) const VK_PHYSICAL_DEVICE_TYPE_CPU: c_int = 4;
 pub(crate) const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: u32 = 3;
 pub(crate) const VK_POLYGON_MODE_FILL: u32 = 0;
 pub(crate) const VK_FRONT_FACE_COUNTER_CLOCKWISE: u32 = 0;
+/// Values verified against vulkan_core.h.
+pub(crate) const VK_FRONT_FACE_CLOCKWISE: u32 = 1;
+pub(crate) const VK_CULL_MODE_BACK_BIT: VkFlags = 0x0000_0002;
 pub(crate) const VK_CULL_MODE_NONE: VkFlags = 0;
 pub(crate) const VK_BLEND_FACTOR_ZERO: u32 = 0;
 pub(crate) const VK_BLEND_FACTOR_ONE: u32 = 1;

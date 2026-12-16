@@ -57,7 +57,8 @@ pub use core::{
 pub use core::{
     InstanceId, MeshBounds, MeshData, MeshError, MeshId, PickBudgets, PickHit, PickReport,
     PickStatus, PrepareStats, PreparedInstance, PreparedScene, SceneError, SceneGenerations,
-    SpatialInstance, SpatialResources, SpatialScene,
+    SpatialInstance, SpatialRenderOutcome, SpatialRenderRequest, SpatialRenderStats,
+    SpatialResources, SpatialScene,
 };
 pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{

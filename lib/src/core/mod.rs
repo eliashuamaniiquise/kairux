@@ -25,7 +25,7 @@ pub use mesh::{MeshBounds, MeshData, MeshError};
 pub use scene::{
     InstanceId, MeshId, PickBudgets, PickHit, PickReport, PickStatus, PrepareStats,
     PreparedInstance, PreparedScene, SceneError, SceneGenerations, SpatialInstance,
-    SpatialResources, SpatialScene,
+    SpatialRenderOutcome, SpatialRenderRequest, SpatialRenderStats, SpatialResources, SpatialScene,
 };
 
 pub use color::{BlendMode, Color, ColorA, Premultiplied};
