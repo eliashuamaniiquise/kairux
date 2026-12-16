@@ -29,6 +29,16 @@ CORPUS = [
     "\u03b1\u03b2\u03b3 \u0391\u0392",
     "\u0410\u0411\u0412",
     "The quick brown fox 12345",
+    # KTE.1B canonical-equivalence cases (keep in sync with
+    # tests/differential.rs):
+    "o\u0308",
+    "\u01f4",
+    "\u03b1\u0301lia",
+    "\u0435\u0308",
+    "a\u0301\u0323",
+    "\u0301x",
+    "\u1100\u1161\u11a8",
+    "\u00e9",
 ]
 
 
@@ -56,10 +66,10 @@ def hb_shape(hb, font, text):
     glyphs = []
     if inner:
         for tok in inner.split("|"):
-            m = re.match(r"(\d+)=(\d+)\+(-?\d+)(?::(-?\d+):(-?\d+))?", tok)
+            m = re.match(r"(\d+)=(\d+)(?:@(-?\d+),(-?\d+))?\+(-?\d+)", tok)
             if not m:
                 raise ValueError(f"unparsable hb token {tok!r}")
-            gid, cluster, adv = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            gid, cluster, adv = int(m.group(1)), int(m.group(2)), int(m.group(5))
             glyphs.append((gid, cluster, adv))
     return glyphs
 

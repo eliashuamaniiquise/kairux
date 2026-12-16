@@ -18,6 +18,16 @@ const CORPUS: &[&str] = &[
     "\u{3B1}\u{3B2}\u{3B3} \u{391}\u{392}",
     "\u{410}\u{411}\u{412}",
     "The quick brown fox 12345",
+    // KTE.1B canonical-equivalence cases (keep in sync with
+    // scripts/differential_hb.py):
+    "o\u{308}",                    // Roboto lacks U+0308; composed gid 715 exists
+    "\u{1F4}",                     // Roboto cmap lacks U+01F4; G+acute glyph 1201 via ccmp
+    "\u{3B1}\u{301}lia",            // Greek decomposed alpha + acute
+    "\u{435}\u{308}",              // Cyrillic decomposed ie + diaeresis (yo)
+    "a\u{301}\u{323}",             // multiple marks, out of canonical order
+    "\u{301}x",                    // leading combining mark
+    "\u{1100}\u{1161}\u{11A8}",     // Hangul jamo (no Korean font: shaping unsupported)
+    "\u{E9}",                      // precomposed e-acute (covered original)
 ];
 
 #[test]
