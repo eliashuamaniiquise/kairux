@@ -50,8 +50,10 @@ pub enum StateError {
     /// A retained boundary was not mounted exactly once in the built
     /// subtree, or a stale boundary marker reached the build (M04.3).
     RetainedNotMounted(WidgetKey),
-    /// A gesture detector was not mounted exactly once in the built
-    /// subtree, or a stale detector marker reached the build (M05.2).
+    /// A gesture detector was mounted more than once in the built
+    /// subtree, or a stale detector marker reached the build
+    /// (M05.2). Declared-but-unmounted detectors (conditional
+    /// branches) are discarded at validation instead (KDX-R0.4).
     DetectorNotMounted(WidgetKey),
 }
 

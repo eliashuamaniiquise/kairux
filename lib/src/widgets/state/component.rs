@@ -279,22 +279,23 @@ impl BuildContext<'_> {
         view
     }
 
-    /// Every declared gesture detector must be mounted exactly once
-    /// in the built subtree, and no stale detector marker may appear
-    /// (M05.2).
-    pub(super) fn validate_detectors_mounted(&self, root: &View) -> Result<(), StateError> {
+    /// Mounted gesture detectors must appear exactly once in the
+    /// built subtree, and no stale detector marker may appear
+    /// (M05.2). A detector declared during the build but not
+    /// inserted into the returned tree (conditional branches:
+    /// responsive variants, `if` subtrees) is discarded together
+    /// with its staged bindings instead of aborting the pass
+    /// (KDX-R0.4): registration happens at `GestureDetector::
+    /// build(ctx)` time, before the caller decides whether the
+    /// resulting view is mounted, so "declared but unmounted"
+    /// must be a discard, while "mounted twice" and stale
+    /// markers remain hard errors. Discarded keys receive a
+    /// fresh incarnation when they later mount (they are absent
+    /// from the previous build's detector map), so no stale
+    /// gesture state or callback can survive through them.
+    pub(super) fn validate_detectors_mounted(&mut self, root: &View) -> Result<(), StateError> {
         let mut markers = Vec::new();
         root.collect_gesture_detectors(&mut markers);
-        for registration in &self.staged_detectors {
-            if markers
-                .iter()
-                .filter(|marker| *marker == &registration.key)
-                .count()
-                != 1
-            {
-                return Err(StateError::DetectorNotMounted(registration.key.clone()));
-            }
-        }
         for marker in &markers {
             if !self
                 .staged_detectors
@@ -303,6 +304,24 @@ impl BuildContext<'_> {
             {
                 return Err(StateError::DetectorNotMounted(marker.clone()));
             }
+        }
+        let mut unmounted: Vec<WidgetKey> = Vec::new();
+        for registration in &self.staged_detectors {
+            match markers
+                .iter()
+                .filter(|marker| *marker == &registration.key)
+                .count()
+            {
+                0 => unmounted.push(registration.key.clone()),
+                1 => {}
+                _ => return Err(StateError::DetectorNotMounted(registration.key.clone())),
+            }
+        }
+        if !unmounted.is_empty() {
+            self.staged_detectors
+                .retain(|registration| !unmounted.contains(&registration.key));
+            self.gesture_bindings
+                .retain(|binding| !unmounted.contains(&binding.detector));
         }
         Ok(())
     }

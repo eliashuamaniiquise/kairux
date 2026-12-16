@@ -1252,6 +1252,53 @@ fn periodic_ticks_opt_in_wakes_the_host() {
     );
 }
 
+#[test]
+fn idle_due_tick_advances_the_frame_grid() {
+    use std::time::{Duration, Instant};
+    // KDX-R0.5: a periodic-tick app whose tick changes nothing
+    // must not leave `frame_wait` at zero after a due slot:
+    // hosts poll with that timeout, so a permanently overdue
+    // grid busy-loops `tick` at ~100% of one core even though
+    // nothing renders. The due-but-idle tick advances the
+    // grid by one slot (missed slots skipped, never burst).
+    struct PeriodicApp;
+    impl kairux::app::Application for PeriodicApp {
+        fn build(&self, theme: &MaterialTheme) -> View {
+            theme.text("periodic")
+        }
+        fn tick(&mut self, _elapsed: Duration) -> TickOutcome {
+            TickOutcome::new(false, true)
+        }
+        fn wants_periodic_ticks(&self) -> bool {
+            true
+        }
+    }
+    let config: AppConfig = "width = 200\nheight = 120\ntheme = light\nfont = roboto"
+        .parse()
+        .unwrap();
+    let mut runtime = Runtime::new(config, PeriodicApp).unwrap();
+    let base = Instant::now();
+
+    let idle_due = runtime.tick(base + Duration::from_millis(50)).unwrap();
+    assert!(!idle_due.rendered, "unchanged idle tick renders nothing");
+    assert!(idle_due.needs_next_frame);
+
+    let wait = runtime
+        .frame_wait(base + Duration::from_millis(51))
+        .expect("periodic app keeps scheduling wakeups");
+    assert!(
+        wait > Duration::from_millis(5),
+        "frame_wait must pace to the next grid slot, got {wait:?} (busy loop if zero)"
+    );
+    assert!(
+        wait <= Duration::from_secs(1) / 60 + Duration::from_millis(2),
+        "wait {wait:?} must fit one 60 Hz interval"
+    );
+
+    let early = runtime.tick(base + Duration::from_millis(55)).unwrap();
+    assert!(!early.rendered, "no frame before the next slot is due");
+}
+
 struct EpochApp {
     poked: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: std::sync::Arc<std::sync::Mutex<Option<Signal<i32>>>>,

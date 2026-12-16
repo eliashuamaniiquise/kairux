@@ -459,6 +459,17 @@ impl<A: Application> Runtime<A> {
         // RT-18: rebuilt is sampled inside the flush (after
         // its async drain), not before it.
         let (rendered, rebuilt) = self.flush_inner(Some(now))?;
+        if !rendered && self.scheduler.is_due(now) {
+            // A due frame with no pending work still advances
+            // the grid. Without this, `time_until_due` stays
+            // at zero forever after the first idle due slot
+            // and hosts that poll with `frame_wait` busy-loop
+            // calling `tick` (KDX-R0.5: ~100% of one core in
+            // debug NIVORA, quantization notwithstanding).
+            // `note_frame` skips missed slots without bursting,
+            // so idle cadence becomes one tick per interval.
+            self.scheduler.note_frame(now);
+        }
         Ok(FrameOutcome::new(
             rendered,
             rebuilt,

@@ -419,3 +419,112 @@ fn touch_slop_is_configurable_and_sanitized() {
     rt.set_touch_slop(2.0);
     assert_eq!(rt.touch_slop(), 2.0);
 }
+
+// KDX-R0.4: a detector declared during a build whose view is
+// not inserted (conditional branch) must be discarded with its
+// callbacks instead of aborting the whole build. Mounted
+// duplicates remain errors.
+struct ConditionalDetectorApp {
+    show: Arc<std::sync::atomic::AtomicBool>,
+    taps: Arc<AtomicUsize>,
+}
+
+impl Application for ConditionalDetectorApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let taps = self.taps.clone();
+        let detector = kairux::widgets::GestureDetector::new()
+            .key(WidgetKey::new("test", "conditional-nav"))
+            .on_tap(move |_| {
+                taps.fetch_add(1, Ordering::SeqCst);
+            })
+            .child(Text::new("Tap me"))
+            .build(ctx);
+        if self.show.load(Ordering::SeqCst) {
+            Column::new().child(detector).build()
+        } else {
+            // The detector was declared above but is not
+            // mounted in this branch (responsive variant).
+            Column::new().child(Text::new("Fallback")).build()
+        }
+    }
+}
+
+fn tap_at(rt: &mut Runtime<impl Application>, label: &str) {
+    let (x, y) = center(rt, label);
+    down(rt, 1, x, y, 1_000_000);
+    up(rt, 1, x, y, 1_050_000);
+}
+
+#[test]
+fn declared_but_unmounted_detector_is_discarded_without_error() {
+    let taps = Arc::new(AtomicUsize::new(0));
+    let mut rt = Runtime::new(
+        config(),
+        ConditionalDetectorApp {
+            show: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            taps: taps.clone(),
+        },
+    )
+    .unwrap();
+    tap_at(&mut rt, "Fallback");
+    assert_eq!(taps.load(Ordering::SeqCst), 0, "discarded callbacks never fire");
+}
+
+#[test]
+fn toggling_a_conditional_detector_preserves_no_stale_callbacks() {
+    let show = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let taps = Arc::new(AtomicUsize::new(0));
+    let mut rt = Runtime::new(
+        config(),
+        ConditionalDetectorApp {
+            show: show.clone(),
+            taps: taps.clone(),
+        },
+    )
+    .unwrap();
+    tap_at(&mut rt, "Tap me");
+    assert_eq!(taps.load(Ordering::SeqCst), 1);
+
+    show.store(false, Ordering::SeqCst);
+    rt.rebuild().unwrap();
+    tap_at(&mut rt, "Fallback");
+    assert_eq!(taps.load(Ordering::SeqCst), 1, "removed detector stays silent");
+
+    show.store(true, Ordering::SeqCst);
+    rt.rebuild().unwrap();
+    tap_at(&mut rt, "Tap me");
+    assert_eq!(
+        taps.load(Ordering::SeqCst),
+        2,
+        "reinserted detector receives taps under a fresh incarnation"
+    );
+}
+
+#[test]
+fn duplicate_detector_keys_still_error() {
+    struct DuplicateApp;
+    impl Application for DuplicateApp {
+        fn build(&self, _: &MaterialTheme) -> View {
+            Column::new().build()
+        }
+        fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+            let first = kairux::widgets::GestureDetector::new()
+                .key(WidgetKey::new("test", "dup"))
+                .on_tap(|_| {})
+                .child(Text::new("One"))
+                .build(ctx);
+            let second = kairux::widgets::GestureDetector::new()
+                .key(WidgetKey::new("test", "dup"))
+                .on_tap(|_| {})
+                .child(Text::new("Two"))
+                .build(ctx);
+            Column::new().child(first).child(second).build()
+        }
+    }
+    let result = Runtime::new(config(), DuplicateApp);
+    assert!(result.is_err(), "duplicate detector keys must reject the build");
+}

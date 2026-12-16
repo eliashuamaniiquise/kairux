@@ -88,6 +88,14 @@ pub(crate) struct DetectorKinds {
 /// `local_key("gesture-detector")` under the current component
 /// scope, so repeated instances in one scope need explicit keys.
 ///
+/// Conditional mounting: registration happens when
+/// `build(ctx)` runs, before the caller chooses whether to
+/// insert the returned view. A detector built for a branch that
+/// ends up not mounted (responsive variants, `if` subtrees) is
+/// discarded with its callbacks at build validation
+/// (KDX-R0.4); mounting the same detector twice, or a stale
+/// marker without a declaration, remains an error.
+///
 /// ```
 /// use kairux::prelude::*;
 /// use std::sync::Arc;
