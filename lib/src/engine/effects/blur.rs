@@ -11,7 +11,11 @@
 //! `0..=MAX_SIGMA_PHYSICAL` physical pixels and the kernel
 //! radius to `MAX_RADIUS`, so a hostile sigma cannot turn a
 //! frame into an unbounded CPU/memory sink. Sigma 0 (or
-//! non-finite) is the identity.
+//! non-finite) is the identity, as is any sigma whose
+//! nearest-neighbor weight underflows f64 to exactly zero
+//! (`kernel_is_identity`); kernel weights are generated in
+//! f64 and narrowed once, so no sigma can produce NaN
+//! weights (MAT-11).
 //!
 //! KPA-06A: interior pixels take a clamp-free fast path with
 //! the exact accumulation order of the clamped reference
@@ -28,11 +32,29 @@ pub(crate) const MAX_SIGMA_PHYSICAL: f32 = 64.0;
 /// Maximum kernel radius (half-width) in pixels.
 pub(crate) const MAX_RADIUS: usize = 192;
 
+/// Whether a (clamped) `sigma` yields the identity kernel.
+///
+/// For tiny sigma the nearest-neighbor weight
+/// `exp(-1/(2σ²))` underflows to exactly 0 in f64
+/// (exponent below about -745, i.e. σ ≲ 0.026), so every
+/// non-center tap is exactly zero and the kernel is the
+/// identity. Returning the length-1 identity kernel also
+/// avoids the historical σ²-underflow defect (MAT-11),
+/// where the f32 denominator rounded to 0 and the center
+/// weight became `exp(NaN) = NaN`, poisoning the kernel.
+fn kernel_is_identity(sigma: f32) -> bool {
+    if sigma <= 0.0 {
+        return true;
+    }
+    let sigma = f64::from(sigma);
+    (-1.0 / (2.0 * sigma * sigma)).exp() == 0.0
+}
+
 /// Kernel radius for `sigma` (mirrors `gaussian_kernel`).
 #[cfg(target_arch = "aarch64")]
 fn blur_radius(sigma: f32) -> usize {
     let sigma = clamp_sigma(sigma);
-    if sigma <= 0.0 {
+    if kernel_is_identity(sigma) {
         0
     } else {
         ((sigma * 3.0).ceil() as usize).min(MAX_RADIUS)
@@ -51,21 +73,26 @@ fn clamp_sigma(sigma: f32) -> f32 {
 /// the caller or not — this helper clamps again defensively).
 pub(crate) fn gaussian_kernel(sigma: f32) -> Vec<f32> {
     let sigma = clamp_sigma(sigma);
-    if sigma <= 0.0 {
+    if kernel_is_identity(sigma) {
         return vec![1.0];
     }
     let radius = ((sigma * 3.0).ceil() as usize).min(MAX_RADIUS);
-    let mut kernel: Vec<f32> = (0..=radius)
+    // Weights and normalization are computed in f64 and
+    // narrowed once (MAT-11): the exponent stays accurate
+    // across the full clamped sigma range and the center
+    // weight is exactly exp(0) = 1 by construction.
+    let sigma = f64::from(sigma);
+    let weights: Vec<f64> = (0..=radius)
         .map(|i| {
-            let x = i as f32;
+            let x = i as f64;
             (-x * x / (2.0 * sigma * sigma)).exp()
         })
         .collect();
-    let total: f32 = kernel.iter().sum::<f32>() * 2.0 - kernel[0];
-    for weight in &mut kernel {
-        *weight /= total;
-    }
-    kernel
+    let total: f64 = weights.iter().sum::<f64>() * 2.0 - weights[0];
+    weights
+        .iter()
+        .map(|weight| (weight / total) as f32)
+        .collect()
 }
 
 /// Resizes `v` to `n` elements without zeroing when capacity
@@ -1089,6 +1116,56 @@ mod tests {
         assert!((total - 1.0).abs() < 1e-6, "kernel energy = {total}");
         assert_eq!(kernel.len(), 7); // radius ceil(3*2) = 6
         assert!(kernel.windows(2).all(|w| w[0] > w[1]), "center-heavy");
+    }
+
+    #[test]
+    fn tiny_sigma_is_identity_not_nan() {
+        // MAT-11 regression: sigma^2 underflowed f32 to 0,
+        // making the center weight exp(0/0) = NaN and
+        // poisoning the whole kernel (a white rect blurred
+        // to solid background at sigma = 1e-30).
+        for sigma in [1e-30f32, 1e-20, 1e-12, 0.01, 0.025] {
+            let kernel = gaussian_kernel(sigma);
+            assert_eq!(kernel, vec![1.0], "sigma={sigma}");
+        }
+        // Just above the underflow threshold the neighbor
+        // tap is real again (exp(-1/(2*0.5^2)) = e^-2).
+        let kernel = gaussian_kernel(0.5);
+        assert_eq!(kernel.len(), 3, "radius ceil(3*0.5) = 2");
+        assert!(kernel.iter().all(|w| w.is_finite() && *w > 0.0));
+        assert!(kernel.windows(2).all(|w| w[0] > w[1]));
+        let total: f32 = kernel.iter().sum::<f32>() * 2.0 - kernel[0];
+        assert!((total - 1.0).abs() < 1e-6, "energy = {total}");
+    }
+
+    #[test]
+    fn kernel_weights_match_f64_reference() {
+        // Weights are generated in f64 and narrowed once:
+        // each tap must match the independently computed
+        // normalized f64 Gaussian to f32 rounding.
+        let sigma = 2.0f64;
+        let radius = 6usize;
+        let raw: Vec<f64> = (0..=radius)
+            .map(|i| (-(i as f64) * (i as f64) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let total: f64 = raw.iter().sum::<f64>() * 2.0 - raw[0];
+        let kernel = gaussian_kernel(2.0);
+        assert_eq!(kernel.len(), radius + 1);
+        for (got, want) in kernel.iter().zip(raw.iter().map(|w| w / total)) {
+            assert!((*got as f64 - want).abs() < 1e-7, "got {got} want {want}");
+        }
+    }
+
+    #[test]
+    fn tiny_sigma_blur_leaves_surface_unchanged() {
+        // End-to-end MAT-11 fixture through the public blur
+        // path: previously every pixel became background.
+        let mut surface = solid(8, 8, ColorA::new(255, 255, 255, 255));
+        let before = surface.pixels().to_vec();
+        gaussian_blur_scratch(&mut surface, 1e-30, &mut BlurScratch::new());
+        assert_eq!(surface.pixels(), before.as_slice());
+        gaussian_blur_scratch(&mut surface, 0.01, &mut BlurScratch::new());
+        assert_eq!(surface.pixels(), before.as_slice());
     }
 
     #[test]
