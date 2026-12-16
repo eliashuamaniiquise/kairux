@@ -1847,6 +1847,28 @@ are diagnosed unavailable under this Wayland session
 pending until a compositor-supported capture exists.
 Engine Labs carries a Spatial Studio diagnostics section.
 
+KGA.3 (completed): spatial camera, viewport mathematics
+and interactive picking — validated `Camera` with
+generation-keyed derived data (VP/inverse/frustum),
+`Viewport` logical/physical/density mapping with explicit
+NDC/front-buffer conventions, near-plane picking rays
+(perspective convergence vs orthographic parallelism),
+resource-backed picking (conservative broad phase,
+watertight narrow phase in local space with preserved
+parameter, deterministic nearest-hit, fail-closed budgets,
+singular/invisible/deleted handling). KGA.2 residuals
+closed: store-scoped GPU cache identity (cross-store
+aliasing fixed), requirements-based admission, retirement
+fence audit. Latent `Mat3::inverse` adjugate-transpose
+bug found by shear picking and fixed with regressions.
+Interactive Gallery Spatial Studio (orbit/zoom/reset/
+projection buttons, drag-orbit, tap-to-pick, live camera
++ pick diagnostics). Native Gallery screenshot captured
+via niri screencopy; Studio navigation needs real pointer
+injection (unavailable: XTest does not reach rootless
+Xwayland) — visual acceptance remains PENDING. No pin
+change. See the KGA.3 record in kmath-audit.md.
+
 KGA.2 (completed): native Vulkan spatial infrastructure —
 backend-owned GPU mesh cache keyed by `(MeshId, content
 revision)` on the existing device/staging/retirement

@@ -735,6 +735,69 @@ mod tests {
     }
 
     #[test]
+    fn camera_perf_samples() {
+        use std::time::Instant;
+        let mut cam = persp_camera();
+        let vp = Viewport::new(Rect::new(0.0, 0.0, 640.0, 480.0), 640, 480, 1.0).unwrap();
+        cam.set_aspect(vp.aspect().unwrap());
+        let mut run = |label: &str, mut f: Box<dyn FnMut(&mut Camera)>| {
+            let mut times = Vec::new();
+            for k in 0..5 {
+                let t = Instant::now();
+                f(&mut cam);
+                let _ = std::hint::black_box(k);
+                times.push(t.elapsed().as_secs_f64() * 1e3);
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            eprintln!(
+                "PERF camera_{label}: median={:.4}ms samples={times:?}",
+                times[2]
+            );
+        };
+        run(
+            "derive_cached",
+            Box::new(|c| {
+                let _ = c.derived().unwrap();
+            }),
+        );
+        run(
+            "derive_after_pose_change",
+            Box::new(|c| {
+                c.set_position(Vec3::new(
+                    0.01 * (c.generations().pose as f32 % 7.0),
+                    0.0,
+                    5.0,
+                ));
+                let _ = c.derived().unwrap();
+            }),
+        );
+        let d = cam.derived().unwrap();
+        let mut times = Vec::new();
+        for k in 0..5 {
+            let p = Vec3::new(k as f32 * 0.1, 0.2, -1.0);
+            let t = Instant::now();
+            let _ = std::hint::black_box(d.project_to_viewport(&vp, p));
+            times.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        eprintln!(
+            "PERF camera_project: median={:.4}ms samples={times:?}",
+            times[2]
+        );
+        let mut times = Vec::new();
+        for k in 0..5 {
+            let t = Instant::now();
+            let _ = std::hint::black_box(d.picking_ray(&vp, Point::new(100.0 + k as f32, 200.0)));
+            times.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        eprintln!(
+            "PERF camera_picking_ray: median={:.4}ms samples={times:?}",
+            times[2]
+        );
+    }
+
+    #[test]
     fn picking_ray_semantics_perspective_vs_orthographic() {
         // Perspective: rays from different pixels pass
         // through the camera position (collinear).

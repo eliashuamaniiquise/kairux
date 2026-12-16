@@ -1188,3 +1188,134 @@ KGA.4 still owes: production pipeline (culling/winding
 policy, instance transforms from `PreparedScene`,
 per-frame submits without synchronous fences), frame
 integration, and the Y-flip/viewport decision.
+
+## KGA.3 camera, viewport and picking
+
+Residual audit outcomes (§5-7):
+- GPU cache aliasing across independent stores was REAL:
+  identical `(slot, generation)` handles from two stores
+  hit the same cache entry. Fixed by process-unique store
+  identity (`SpatialResources::store_id`, atomic counter
+  from 1) included in every GPU cache key and in
+  `PreparedScene`. Regression tests at both levels
+  (store uniqueness; two-store GPU non-aliasing uploads).
+- Retirement frame+3 audited against actual fences: all
+  spatial submits are synchronous (fence-waited in the
+  staging contract) and the margin mirrors the texture
+  cache's frame-slot waits; no lifetime gap demonstrated
+  for current paths. Future async KGA.4 draws must retire
+  against their frame slots explicitly.
+- Budget admission now also checks Vulkan memory
+  requirements (`requirements_size` sums) after buffer
+  creation, in addition to requested-byte pre-checks;
+  requested/allocated/retained/retired stay distinct in
+  diagnostics (new `spatial_*_alloc_bytes` fields).
+
+Camera (`core::camera`): validated `Camera` (position,
+normalized quaternion orientation, perspective fov or
+orthographic half-height, near/far, aspect) with
+fail-closed generation-bumping mutators
+(pose/projection/viewport). `CameraDerived` caches view,
+projection, VP, inverse VP (computed once per derive,
+not per pick), frustum, and basis; stale matrices are
+never served after mutation (generation-keyed).
+
+Viewport: logical `Rect` + physical extent + density
+(applied once). Half-open inside test; NDC y-up vs
+logical y-down flip is in the mapping only. Project
+rejects perspective points at/behind the camera plane
+(clip w <= 0). Picking rays originate on the near plane
+with unit direction (perspective rays converge at the
+camera; orthographic rays are parallel) — parameter `t`
+is world distance from the near-plane point.
+
+Picking (§19-25): broad phase = conservative world AABB
+(reject only on justified ray-AABB miss; unbounded bounds
+fall through to narrow phase); singular transforms are
+counted `Unsupported`, never silently tested; invisible
+and deleted-mesh instances never hit. Narrow phase runs
+in mesh-local space with the ray parameter preserved
+(direction transformed, never renormalized). Nearest hit
+by `t`, deterministic tie-break (scene order, then
+triangle index). Budgets (`max_candidates`,
+`max_triangles`) fail closed to `BudgetExhausted` with
+no partial hit claimed. Hit carries instance/mesh/
+revision, triangle index, `t`, world+local positions,
+barycentric, geometric normal (world winding) and
+interpolated vertex normal when supplied.
+
+Watertightness (§22): the f32 Moller-Trumbore path shows
+double-hits on 65/65 shared-edge samples of the diagonal
+fixture (no cracks there, but ambiguous ownership).
+New `ray_triangle_watertight` classifies by edge-function
+signs at the f64 plane parameter after dominant-axis
+cyclic projection; shared-edge rays count as inside for
+both adjacent triangles (num == 0 in exact arithmetic),
+so coverage has no cracks on the fixture suite (dyadic
+axis-aligned 65/65, slanted interior edge 63/63;
+quad-corner endpoints excluded — f32 origin construction
+shifts those crossings by ~1e-7). Residual ambiguity is
+f64 rounding of degree-3 sign products, documented; no
+stronger claim is made. Picking uses the watertight path.
+
+Latent bug found by picking (§22 correction duty):
+`Mat3::inverse` returned the cofactor matrix without the
+adjugate transpose. Symmetric/diagonal tests hid it;
+shear picking exposed a 0.5-unit reconstruction error.
+Fixed (transpose applied) with non-symmetric residual
+regressions in both multiplication orders. This also
+corrects `Affine3D::inverse` and normal transforms for
+all non-symmetric linears (behavior change confined to
+previously-wrong cases).
+
+Performance (release, 5 samples, medians): camera derive
+(cached or after pose change) ~0.0015 ms, project
+~0.0014 ms, picking-ray ~0.0014 ms (single ops);
+scene picking over 100 cube instances: hit 0.009 ms,
+broad-reject miss 0.006 ms. The KGA.2-era 0.93 ns
+ray-triangle figure was a constant-input artifact and is
+superseded by these varying-input measurements; no
+sub-ns claims are made.
+
+Gallery (§28-32): Spatial Studio is now interactive —
+orbit/zoom/reset/projection buttons, drag-to-orbit and
+tap-to-pick on the scene (GestureDetector -> Signals ->
+Camera/Viewport/picking in build), two real mesh
+instances (rotated cube, scaled triangle) prepared with
+frustum culling and projected through the 2D Canvas
+(labeled CPU projection). Diagnostics show camera
+yaw/pitch/dist/mode and the live pick report (nearest
+hit instance/triangle/t, candidates, tested triangles).
+Widget builds have no backend handle, so picking runs
+CPU-side in build (the KGA.2 Vulkan probe remains the
+native evidence on its test path).
+
+Screenshots (§30-31): the session is Wayland (niri
+26.04) with rootless Xwayland. X11 root grabs capture
+the black Xwayland root (mean 0, verified — surfaces are
+Wayland-native). `niri msg action screenshot-window`
+(screencopy protocol) works natively: a real capture of
+the running Gallery home page was obtained
+(`Screenshot from 2026-12-15 23-48-07.png`, 954x1072,
+window 236 focused; copy at
+`/tmp/opencode/gallery_native_home.png`). Navigating to
+Spatial Studio needs synthetic pointer input: no
+wtype/ydotool/grim installed, niri IPC has no injection
+action, and XTest/XSendEvent synthetic events do not
+reach rootless Xwayland surfaces (demonstrated: three
+bounded attempts, screen unchanged). Visual acceptance
+of Studio interactions therefore remains PENDING;
+technical acceptance passes via the interactive-path
+tests and gallery suite. No screenshot was fabricated.
+
+KGA.4 readiness: consume `CameraDerived` (view_proj,
+frustum, viewport) per frame; per-instance transforms
+from `PreparedScene` (store-scoped, revision-keyed);
+depth LESS with the [0,1] convention; viewport Y policy
+(positive-height probe used so far — production must
+either keep NDC->fb flip in the mapping as in KGA.3 or
+adopt negative viewport height under Vulkan 1.1 rules);
+front-face/culling policy belongs to the pipeline
+definition (picking is winding-agnostic by design);
+opaque draw order is free under depth testing; spatial
+target reuse/retirement already exists from KGA.2.
