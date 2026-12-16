@@ -332,6 +332,10 @@ pub struct GpuInfo {
     pub spatial_vertex_bytes: usize,
     /// Requested live spatial index-buffer bytes.
     pub spatial_index_bytes: usize,
+    /// Live spatial vertex alloc bytes (Vulkan requirements).
+    pub spatial_vertex_alloc_bytes: usize,
+    /// Live spatial index alloc bytes (Vulkan requirements).
+    pub spatial_index_alloc_bytes: usize,
     /// Spatial buffers pending deferred retirement.
     pub spatial_retired_bytes: usize,
     /// Completed spatial mesh uploads.

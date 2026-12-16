@@ -1198,6 +1198,8 @@ impl RenderBackend for GpuBackend {
             spatial_meshes: self.spatial_diagnostics().meshes,
             spatial_vertex_bytes: self.spatial_diagnostics().vertex_bytes,
             spatial_index_bytes: self.spatial_diagnostics().index_bytes,
+            spatial_vertex_alloc_bytes: self.spatial_diagnostics().vertex_alloc_bytes,
+            spatial_index_alloc_bytes: self.spatial_diagnostics().index_alloc_bytes,
             spatial_retired_bytes: self.spatial_diagnostics().retired_bytes,
             spatial_uploads: self.spatial_diagnostics().uploads,
             spatial_depth_format: self.spatial_diagnostics().depth_format,

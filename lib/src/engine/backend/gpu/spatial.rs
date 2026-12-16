@@ -58,15 +58,35 @@ pub(crate) const SPATIAL_RETIRE_MARGIN: u64 = 3;
 const SPATIAL_VERT_SPIRV: &[u8] = include_bytes!("shaders/spatial_probe.vert.spv");
 const SPATIAL_FRAG_SPIRV: &[u8] = include_bytes!("shaders/spatial_probe.frag.spv");
 
+/// Cache identity (KGA.3 §5): identical `(slot,
+/// generation)` handles from independent stores must never
+/// alias on one device, so the store identity is part of
+/// every key (revision rides in the entry).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SpatialMeshKey {
+    store: u64,
+    mesh: MeshId,
+}
+
+impl SpatialMeshKey {
+    fn new(store: u64, mesh: MeshId) -> Self {
+        Self { store, mesh }
+    }
+}
+
 /// One cached GPU mesh: device-local vertex+index buffers
-/// for one `(MeshId, revision)`.
+/// for one `(store, MeshId, revision)`.
 pub(crate) struct SpatialMeshGpu {
     vertex: GpuBuffer,
     index: GpuBuffer,
     revision: u64,
     index_count: u32,
+    /// Requested bytes (what the upload asked for).
     vertex_bytes: usize,
     index_bytes: usize,
+    /// Vulkan memory-requirement bytes (>= requested).
+    vertex_req: usize,
+    index_req: usize,
 }
 
 impl SpatialMeshGpu {
@@ -142,6 +162,9 @@ pub struct SpatialGpuDiagnostics {
     pub meshes: usize,
     pub vertex_bytes: usize,
     pub index_bytes: usize,
+    /// Live Vulkan memory-requirement bytes (>= requested).
+    pub vertex_alloc_bytes: usize,
+    pub index_alloc_bytes: usize,
     pub retired_bytes: usize,
     pub uploads: u64,
     pub depth_format: u32,
@@ -154,13 +177,15 @@ pub struct SpatialGpuDiagnostics {
 /// (one logical device); never a global cache.
 #[derive(Default)]
 pub(crate) struct SpatialGpuState {
-    meshes: HashMap<MeshId, SpatialMeshGpu>,
+    meshes: HashMap<SpatialMeshKey, SpatialMeshGpu>,
     retired: Vec<(u64, SpatialMeshGpu)>,
     target: Option<Box<SpatialTargetGpu>>,
     retired_targets: Vec<(u64, SpatialTargetGpu)>,
     device_token: usize,
     live_vertex_bytes: usize,
     live_index_bytes: usize,
+    live_vertex_req: usize,
+    live_index_req: usize,
     retired_bytes: usize,
     uploads: u64,
     target_generation: u64,
@@ -226,6 +251,8 @@ impl GpuBackend {
             }
             self.spatial.live_vertex_bytes = 0;
             self.spatial.live_index_bytes = 0;
+            self.spatial.live_vertex_req = 0;
+            self.spatial.live_index_req = 0;
             if let Some(target) = self.spatial.target.take() {
                 self.spatial.retired_targets.push((frame, *target));
             }
@@ -236,6 +263,8 @@ impl GpuBackend {
     fn spatial_retire_mesh(&mut self, mesh: SpatialMeshGpu) {
         self.spatial.live_vertex_bytes -= mesh.vertex_bytes;
         self.spatial.live_index_bytes -= mesh.index_bytes;
+        self.spatial.live_vertex_req -= mesh.vertex_req;
+        self.spatial.live_index_req -= mesh.index_req;
         self.spatial.retired_bytes += mesh.total_bytes();
         let ready = self.frame_no + SPATIAL_RETIRE_MARGIN;
         self.spatial.retired.push((ready, mesh));
@@ -284,8 +313,8 @@ impl GpuBackend {
     /// Evicts one cached mesh to the retirement list
     /// (explicit owner call on CPU removal, or stale
     /// detection during ensure/prune).
-    pub(crate) fn spatial_release_mesh(&mut self, id: MeshId) {
-        if let Some(mesh) = self.spatial.meshes.remove(&id) {
+    pub(crate) fn spatial_release_mesh(&mut self, store: u64, id: MeshId) {
+        if let Some(mesh) = self.spatial.meshes.remove(&SpatialMeshKey::new(store, id)) {
             self.spatial_retire_mesh(mesh);
         }
     }
@@ -294,15 +323,18 @@ impl GpuBackend {
     /// resolves or whose revision moved (replacement).
     /// Bounded by the cache size; called by owners.
     pub(crate) fn spatial_prune(&mut self, resources: &SpatialResources) {
+        let store = resources.store_id();
         let stale: Vec<MeshId> = self
             .spatial
             .meshes
             .iter()
-            .filter(|(id, gpu)| resources.revision_of(**id) != Some(gpu.revision))
-            .map(|(id, _)| *id)
+            .filter(|(key, gpu)| {
+                key.store == store && resources.revision_of(key.mesh) != Some(gpu.revision)
+            })
+            .map(|(key, _)| key.mesh)
             .collect();
-        for id in stale {
-            self.spatial_release_mesh(id);
+        for id in &stale {
+            self.spatial_release_mesh(store, *id);
         }
     }
 
@@ -315,8 +347,9 @@ impl GpuBackend {
         id: MeshId,
     ) -> GpuResult<Option<()>> {
         self.spatial_sync_device();
+        let key = SpatialMeshKey::new(resources.store_id(), id);
         let Some(revision) = resources.revision_of(id) else {
-            self.spatial_release_mesh(id);
+            self.spatial_release_mesh(resources.store_id(), id);
             return Err(GpuError::Unsupported(
                 "spatial mesh handle does not resolve (stale or unknown)".to_string(),
             ));
@@ -328,12 +361,13 @@ impl GpuBackend {
         if self
             .spatial
             .meshes
-            .get(&id)
+            .get(&key)
             .is_some_and(|cached| cached.revision == revision)
         {
             return Ok(Some(()));
         }
-        if !self.spatial.meshes.contains_key(&id) && self.spatial.meshes.len() >= MAX_SPATIAL_MESHES
+        if !self.spatial.meshes.contains_key(&key)
+            && self.spatial.meshes.len() >= MAX_SPATIAL_MESHES
         {
             return Err(GpuError::Unsupported(
                 "spatial GPU mesh count budget exceeded".to_string(),
@@ -346,7 +380,7 @@ impl GpuBackend {
         }
         let owned = self.spatial_upload_mesh(mesh, revision)?;
         self.spatial.uploads += 1;
-        if let Some(old) = self.spatial.meshes.insert(id, owned) {
+        if let Some(old) = self.spatial.meshes.insert(key, owned) {
             // Replaced revision: old buffers retire at the
             // frame margin (live totals already exclude
             // them via spatial_retire_mesh accounting).
@@ -415,6 +449,27 @@ impl GpuBackend {
             VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         )?;
+        // Admission on actual Vulkan requirements (KGA.3
+        // §7): requested-byte pre-checks underestimate the
+        // allocator's granularity. Buffers are not yet
+        // submitted, so dropping them here is safe.
+        let vertex_req = usize::try_from(vertex.requirements_size).unwrap_or(usize::MAX);
+        let index_req = usize::try_from(index.requirements_size).unwrap_or(usize::MAX);
+        if self
+            .spatial
+            .live_vertex_req
+            .checked_add(vertex_req)
+            .is_none_or(|t| t > MAX_SPATIAL_VERTEX_BYTES)
+            || self
+                .spatial
+                .live_index_req
+                .checked_add(index_req)
+                .is_none_or(|t| t > MAX_SPATIAL_INDEX_BYTES)
+        {
+            return Err(GpuError::Unsupported(
+                "aggregate spatial GPU requirement budget exceeded".to_string(),
+            ));
+        }
         let staging = self.refill_staging()?;
 
         // SAFETY: staging holds both payloads (len ==
@@ -499,9 +554,13 @@ impl GpuBackend {
             index_count,
             vertex_bytes,
             index_bytes,
+            vertex_req,
+            index_req,
         };
         self.spatial.live_vertex_bytes += vertex_bytes;
+        self.spatial.live_vertex_req += vertex_req;
         self.spatial.live_index_bytes += index_bytes;
+        self.spatial.live_index_req += index_req;
         Ok(gpu)
     }
 
@@ -520,6 +579,8 @@ impl GpuBackend {
             meshes: self.spatial.meshes.len(),
             vertex_bytes: self.spatial.live_vertex_bytes,
             index_bytes: self.spatial.live_index_bytes,
+            vertex_alloc_bytes: self.spatial.live_vertex_req,
+            index_alloc_bytes: self.spatial.live_index_req,
             retired_bytes: self.spatial.retired_bytes,
             uploads: self.spatial.uploads,
             depth_format,
@@ -1069,8 +1130,10 @@ impl GpuBackend {
             let bind_vertex = lib.dev(&lib.cmd_bind_vertex_buffers, "vkCmdBindVertexBuffers")?;
             let bind_index = lib.dev(&lib.cmd_bind_index_buffer, "vkCmdBindIndexBuffer")?;
             let draw_indexed = lib.dev(&lib.cmd_draw_indexed, "vkCmdDrawIndexed")?;
+            let store = resources.store_id();
             for (id, mvp, color) in draws {
-                let Some(gpu) = self.spatial.meshes.get(id) else {
+                let key = SpatialMeshKey::new(store, *id);
+                let Some(gpu) = self.spatial.meshes.get(&key) else {
                     continue; // empty mesh: documented skip
                 };
                 let mut push = [0f32; 20];
@@ -1295,6 +1358,28 @@ mod tests {
         // Invalid target extent fails before allocation.
         assert!(backend.spatial_ensure_target(0, 64).is_err());
         assert!(backend.spatial_ensure_target(u32::MAX, 64).is_err());
+    }
+
+    #[test]
+    fn independent_stores_never_alias_gpu_meshes() {
+        let Some(mut backend) = backend_or_skip() else {
+            return;
+        };
+        let mut store_a = SpatialResources::new();
+        let mut store_b = SpatialResources::new();
+        let id_a = store_a.insert(fixtures::cube()).unwrap();
+        let id_b = store_b.insert(fixtures::cube()).unwrap();
+        assert_eq!(id_a, id_b, "identical handles by construction");
+        backend.spatial_ensure_mesh(&store_a, id_a).unwrap();
+        let uploads = backend.spatial_diagnostics().uploads;
+        // Same handle+revision from another store must NOT
+        // hit store A's cache entry.
+        backend.spatial_ensure_mesh(&store_b, id_b).unwrap();
+        let d = backend.spatial_diagnostics();
+        assert_eq!(d.uploads, uploads + 1);
+        assert_eq!(d.meshes, 2, "both stores cached independently");
+        assert!(d.vertex_alloc_bytes >= d.vertex_bytes);
+        assert!(d.index_alloc_bytes >= d.index_bytes);
     }
 
     /// Release-workload samples (KGA.2 §27): first upload,

@@ -111,10 +111,18 @@ enum Slot {
     Retired,
 }
 
+/// Store identity source (KGA.3 §5): every
+/// `SpatialResources` instance receives a process-unique
+/// id so identical `(slot, generation)` handles from
+/// independent stores can never alias — in GPU caches or
+/// prepared packets. Id 0 is never assigned.
+static NEXT_STORE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// Owns all mesh resources. The single authority for CPU
 /// mesh data; instances reference it by `MeshId`.
-#[derive(Default)]
 pub struct SpatialResources {
+    /// Process-unique store identity (see `NEXT_STORE_ID`).
+    store_id: u64,
     slots: Vec<Slot>,
     free_slots: Vec<u32>,
     live_count: usize,
@@ -122,9 +130,28 @@ pub struct SpatialResources {
     generation: u64,
 }
 
+impl Default for SpatialResources {
+    fn default() -> Self {
+        Self {
+            store_id: NEXT_STORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            live_count: 0,
+            retained_bytes: 0,
+            generation: 0,
+        }
+    }
+}
+
 impl SpatialResources {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Process-unique identity of this store. GPU caches
+    /// key on `(store_id, MeshId, revision)`.
+    pub fn store_id(&self) -> u64 {
+        self.store_id
     }
 
     /// Validates and registers a mesh. Budgets (per-mesh,
@@ -499,6 +526,7 @@ impl SpatialScene {
         }
         PreparedScene {
             resources_generation: resources.generation(),
+            store_id: resources.store_id(),
             scene_generations: self.generations,
             entries,
             stats: PrepareStats {
@@ -581,11 +609,13 @@ pub struct PrepareStats {
     pub culled: usize,
 }
 
-/// Immutable transient packet: `(resources_generation,
-/// scene_generations)` identify exactly which persistent
-/// state it was folded from.
+/// Immutable transient packet: `(store_id,
+/// resources_generation, scene_generations)` identify
+/// exactly which persistent state it was folded from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedScene {
+    /// Store the packet was folded against (KGA.3 §5).
+    pub store_id: u64,
     pub resources_generation: u64,
     pub scene_generations: SceneGenerations,
     pub entries: Vec<PreparedInstance>,
@@ -966,6 +996,28 @@ mod tests {
             .unwrap();
         let packet = scene.prepare(&res, None);
         assert_eq!(packet.entries[0].mesh_revision, Some(2));
+    }
+
+    #[test]
+    fn store_identities_are_process_unique() {
+        let a = SpatialResources::new();
+        let b = SpatialResources::new();
+        assert_ne!(a.store_id(), 0);
+        assert_ne!(a.store_id(), b.store_id());
+        // Identical (slot, generation) handles from both
+        // stores are distinguished by store identity.
+        let mut a = a;
+        let mut b = b;
+        let ida = a.insert(fixtures::cube()).unwrap();
+        let idb = b.insert(fixtures::cube()).unwrap();
+        assert_eq!(ida, idb, "same slot/generation by construction");
+        assert_ne!(a.store_id(), b.store_id());
+        // Prepared packets carry their store identity.
+        let mut scene_a = SpatialScene::new();
+        scene_a
+            .add_instance(&a, ida, Affine3D::IDENTITY, true)
+            .unwrap();
+        assert_eq!(scene_a.prepare(&a, None).store_id, a.store_id());
     }
 
     #[test]

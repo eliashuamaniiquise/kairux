@@ -537,6 +537,8 @@ pub struct DiagnosticsInfo {
     pub spatial_meshes: usize,
     pub spatial_vertex_bytes: usize,
     pub spatial_index_bytes: usize,
+    pub spatial_vertex_alloc_bytes: usize,
+    pub spatial_index_alloc_bytes: usize,
     pub spatial_retired_bytes: usize,
     pub spatial_uploads: u64,
     /// Selected spatial depth format (0 = none allocated).

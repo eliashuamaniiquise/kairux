@@ -62,6 +62,8 @@ impl<A: Application> Runtime<A> {
                 spatial_meshes: gpu.spatial_meshes,
                 spatial_vertex_bytes: gpu.spatial_vertex_bytes,
                 spatial_index_bytes: gpu.spatial_index_bytes,
+                spatial_vertex_alloc_bytes: gpu.spatial_vertex_alloc_bytes,
+                spatial_index_alloc_bytes: gpu.spatial_index_alloc_bytes,
                 spatial_retired_bytes: gpu.spatial_retired_bytes,
                 spatial_uploads: gpu.spatial_uploads,
                 spatial_depth_format: gpu.spatial_depth_format,
