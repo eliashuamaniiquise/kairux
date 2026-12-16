@@ -53,6 +53,10 @@ pub use core::{
     View, button, column, horizontal_scroll, row, row_or_column, scroll_view, transform_view,
     vertical_scroll,
 };
+pub use core::{
+    InstanceId, MeshBounds, MeshData, MeshError, MeshId, PrepareStats, PreparedInstance,
+    PreparedScene, SceneError, SceneGenerations, SpatialInstance, SpatialResources, SpatialScene,
+};
 pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{
     BackendPreference, Frame, FrameStats, GpuInfo, LayoutDebugConfig, NativeSurface, OverflowAxis,

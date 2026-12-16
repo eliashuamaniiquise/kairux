@@ -805,6 +805,27 @@ mod tests {
     }
 
     #[test]
+    fn generation_overflow_retires_the_slot_permanently() {
+        let mut res = SpatialResources::new();
+        let id = res.insert(fixtures::cube()).unwrap();
+        // Simulate a slot that has cycled to the last
+        // generation value (in-module test access).
+        if let Slot::Live(entry) = &mut res.slots[id.slot as usize] {
+            entry.generation = u32::MAX;
+        }
+        let last = MeshId {
+            slot: id.slot,
+            generation: u32::MAX,
+        };
+        assert!(res.remove(last));
+        assert!(matches!(res.slots[id.slot as usize], Slot::Retired));
+        assert!(res.free_slots.is_empty(), "overflowed slot never reused");
+        let next = res.insert(fixtures::cube()).unwrap();
+        assert_ne!(next.slot, id.slot, "new resource takes a fresh slot");
+        assert!(res.get(last).is_none());
+    }
+
+    #[test]
     fn type_sizes_are_compact() {
         assert_eq!(size_of::<MeshId>(), 8);
         assert_eq!(size_of::<InstanceId>(), 8);

@@ -809,11 +809,16 @@ impl CustomPaint for PrimScene {
     }
     fn paint(&self, canvas: &mut dyn PaintSink) {
         if self.kind == 7 {
-            // KMF.9 spatial demo: unit cube wireframe and
-            // rotated axes projected through look_at +
-            // perspective_rh via the CPU spatial math (not
-            // native GPU 3D rendering).
-            use crate::core::spatial::{Quat, Vec3, look_at_rh, perspective_rh, project_point};
+            // KGA.1 spatial resource/scene demo: a validated
+            // cube mesh held once in SpatialResources, placed
+            // by a scene instance, folded by prepare(), and
+            // wireframed from its indexed edges through the
+            // CPU projection (not native GPU 3D rendering).
+            use crate::core::mesh::fixtures;
+            use crate::core::spatial::{
+                Affine3D, Quat, Vec3, look_at_rh, perspective_rh, project_point,
+            };
+            use crate::{SpatialResources, SpatialScene};
             let view = look_at_rh(Vec3::new(3.5, 2.5, 5.0), Vec3::ZERO, Vec3::UNIT_Y).unwrap();
             let proj = perspective_rh(1.0, 460.0 / 220.0, 0.1, 100.0).unwrap();
             let mvp = proj * view;
@@ -824,42 +829,45 @@ impl CustomPaint for PrimScene {
                     (0.5 - ndc.y * 0.5) * 220.0 + 10.0,
                 ))
             };
+            let q = Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0), 0.8).unwrap();
+            let mut resources = SpatialResources::new();
+            let cube = resources.insert(fixtures::cube()).unwrap();
+            let mut scene = SpatialScene::new();
+            scene
+                .add_instance(&resources, cube, Affine3D::from_rotation_quat(q), true)
+                .unwrap();
             let dark = Paint::stroke(Color(30, 30, 30), 1.5);
-            let corners: [Vec3; 8] = [
-                Vec3::new(-1.0, -1.0, -1.0),
-                Vec3::new(1.0, -1.0, -1.0),
-                Vec3::new(1.0, -1.0, 1.0),
-                Vec3::new(-1.0, -1.0, 1.0),
-                Vec3::new(-1.0, 1.0, -1.0),
-                Vec3::new(1.0, 1.0, -1.0),
-                Vec3::new(1.0, 1.0, 1.0),
-                Vec3::new(-1.0, 1.0, 1.0),
-            ];
-            let edges: [(usize, usize); 12] = [
-                (0, 1),
-                (1, 2),
-                (2, 3),
-                (3, 0),
-                (4, 5),
-                (5, 6),
-                (6, 7),
-                (7, 4),
-                (0, 4),
-                (1, 5),
-                (2, 6),
-                (3, 7),
-            ];
-            for &(a, b) in &edges {
-                if let (Some(pa), Some(pb)) = (to_px(corners[a]), to_px(corners[b])) {
-                    canvas.draw_line(
-                        crate::Point::new(pa.0, pa.1),
-                        crate::Point::new(pb.0, pb.1),
-                        &dark,
-                    );
+            let packet = scene.prepare(&resources, None);
+            for entry in packet.eligible() {
+                let Some(mesh) = resources.get(entry.mesh) else {
+                    continue;
+                };
+                let world: Vec<Vec3> = mesh
+                    .positions
+                    .iter()
+                    .map(|p| entry.transform.apply_point(*p))
+                    .collect();
+                let mut drawn: Vec<(u32, u32)> = Vec::new();
+                for tri in mesh.indices.chunks_exact(3) {
+                    for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                        let key = (a.min(b), a.max(b));
+                        if drawn.contains(&key) {
+                            continue;
+                        }
+                        drawn.push(key);
+                        if let (Some(pa), Some(pb)) =
+                            (to_px(world[a as usize]), to_px(world[b as usize]))
+                        {
+                            canvas.draw_line(
+                                crate::Point::new(pa.0, pa.1),
+                                crate::Point::new(pb.0, pb.1),
+                                &dark,
+                            );
+                        }
+                    }
                 }
             }
             // Rotated axes (quaternion), length 2.
-            let q = Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0), 0.8).unwrap();
             let origin = to_px(Vec3::ZERO);
             for (axis, color) in [
                 (Vec3::UNIT_X, Color(220, 60, 60)),
@@ -1143,13 +1151,45 @@ fn graphics_lab(
                 Vec3::UNIT_Y,
                 Vec3::UNIT_Z,
             );
+            // KGA.1 resource/scene diagnostics (real calls):
+            // one shared cube mesh, two instances, prepared
+            // packet counters and world bounds.
+            use crate::core::mesh::fixtures;
+            use crate::core::spatial::{Affine3D, Quat};
+            use crate::{SpatialResources, SpatialScene};
+            let mut resources = SpatialResources::new();
+            let cube = resources.insert(fixtures::cube()).unwrap();
+            let mesh = resources.get(cube).unwrap();
+            let mut scene = SpatialScene::new();
+            let q = Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0), 0.8).unwrap();
+            scene
+                .add_instance(&resources, cube, Affine3D::from_rotation_quat(q), true)
+                .unwrap();
+            scene
+                .add_instance(&resources, cube, Affine3D::from_translation(Vec3::new(3.0, 0.0, 0.0)), false)
+                .unwrap();
+            let packet = scene.prepare(&resources, None);
+            let world = packet.entries[0].world_aabb.unwrap();
+            let gens = scene.generations();
             row(
                 theme,
-                "Spatial (KMF.9)",
+                "Spatial (KMF.9/KGA.1)",
                 format!(
-                    "inv residual={residual:.2e} ray-aabb t={hit:?} orient3d={orient} sizes Vec3={} Mat4={}",
-                    std::mem::size_of::<Vec3>(),
-                    std::mem::size_of::<Mat4>()
+                    "invres={residual:.2e} orient3d={orient} ray-aabb={hit:?} meshes={} verts={} idx={} inst={} bytes={} resgen={} scenegen={}/{}/{} elig={} bounds=[{:.1},{:.1}]..[{:.1},{:.1}]",
+                    resources.live_count(),
+                    mesh.vertex_count(),
+                    mesh.index_count(),
+                    scene.instance_count(),
+                    resources.retained_bytes(),
+                    resources.generation(),
+                    gens.structure,
+                    gens.transforms,
+                    gens.visibility,
+                    packet.eligible_count(),
+                    world.min.x,
+                    world.min.y,
+                    world.max.x,
+                    world.max.y,
                 ),
             )
         })
