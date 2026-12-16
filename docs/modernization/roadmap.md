@@ -1808,6 +1808,21 @@ with matching-step operation charging, and profiling-led
 performance assessment (precheck/memo rejected on
 evidence; sorted class cache retained).
 
+KTE.4 (completed): Unicode Bidirectional Algorithm
+(UAX #9 rev. 46) — P/X/W/N/I/L rules with BD16 bracket
+pairing over the KTE.1 property authority; full
+conformance green (BidiCharacterTest 91 707 records,
+BidiTest 490 846 records / 770 241 configurations).
+Layout integration: gated fast path (ordinary LTR
+byte-identical), directional GSUB/GPOS segmentation,
+invisible explicit formatting, L4 mirroring with
+documented fallback, L1/L2 visual ordering in
+finish_line, logical Start/End alignment. KTE.1B
+residuals resolved (12+3 recount, 10-relation corpus,
+scalar sweep). Editing subset is logical-only;
+caret affinity deferred to KTE.7. Arabic joining not
+started (KTE.5 readiness recorded).
+
 KTE.1B (completed): Unicode 15.0.0 canonical
 normalization foundation (UAX #15) — vendored
 DerivedNormalizationProps/CompositionExclusions/

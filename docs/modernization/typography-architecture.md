@@ -966,3 +966,118 @@ substitution and line-level visual reordering. Caret
 affinity across embedding boundaries remains KTE.7 work.
 Canonical reordering is normalization-internal only and
 must not be conflated with visual reordering.
+
+## KTE.4 implemented — Unicode Bidirectional Algorithm
+
+UAX #9 rev. 46 (Unicode 15.0.0) in `typography/bidi.rs`,
+crate-internal, over the KTE.1 Bidi_Class/bracket/mirror
+authority (no duplicate tables). Rule matrix: P1-P3
+(paragraph split at B, first-strong with isolate skipping
+via linear BD9 stack matching); X1-X8 explicit levels
+(status stack capped at max_depth 125, overflow isolate/
+embedding counters, valid isolate count, FSI via P2/P3 on
+its contents); X9 removal (embeddings/overrides/PDF/BN
+reported as `Removed`); X10 isolating run sequences (BD13
+level-run linking, sos/eos from explicit levels snapshotted
+before implicit mutation); W1-W7 (forward-scan equivalents
+of the backward searches — no quadratic rescanning); BD16
+bracket pairing (63-slot stack, canonical-equivalent
+comparison on both sides, pairs processed in opening order
+per N0, EN/AN treated as R within N0 scope including the
+preceding-strong search); N1/N2; I1/I2 (checked, max
+reached level 126); L1 (X9-transparent scans) and L2.
+
+Conformance (vendored 15.0.0 `BidiTest.txt` +
+`BidiCharacterTest.txt`, SHA-256 in `SHA256SUMS`):
+BidiCharacterTest 91 707 records (paragraph level +
+levels + visual order), BidiTest 490 846 records /
+770 241 configurations (every bitset direction), 0
+failures in both corpora. Debug runtime ~8 s for both.
+
+Layout integration (`LayoutConfig::paragraph_direction`,
+additive, default `Auto` = P2/P3 so ordinary LTR text is
+unchanged):
+- Fast-path gate: when no odd level can arise (no R/AL/
+  RLE/RLO/RLI/FSI and non-RTL paragraph), resolution is
+  skipped entirely — allocations and output identical to
+  pre-KTE.4 (measured).
+- GSUB/GPOS shaping runs additionally split at resolved
+  level changes (directional ranges); lookup traversal
+  order inside a range is unchanged (no global reversal).
+- Explicit formatting scalars (embeddings, overrides,
+  PDF, isolate initiators, PDI) produce no glyph item.
+- L4 mirroring at glyph selection: odd level +
+  Bidi_Mirrored -> mirroring glyph from the glyph's own
+  font when present, else the original glyph (documented
+  fallback; no double mirroring from the bidi layer).
+- L1/L2 in `finish_line` after wrapping: glyphs reorder
+  visually, pen positions recompute with the same letter
+  spacing, GPOS offsets stay attached; glyph runs derive
+  over visual order with union byte ranges.
+- Alignment is logical: `Start`/`End` follow paragraph
+  direction (RTL `Start` packs right); widgets are never
+  mirrored as a tree.
+
+Normalization (KTE.1B) is preserved: levels resolve on
+original scalars; normalized shaping scalars inherit the
+level of their source byte range. Residual §19 items
+resolved: differential recount is 12 MATCH + 3 DIFF over
+the original 15 texts (the KTE.1B report's "11" miscounted
+the precomposed-e MATCH); the normalization corpus now
+asserts all 10 canonical relations per record over the
+five columns (190 740 assertions, including NFC/NFD of
+the NFKC/NFKD columns without implementing them); a
+deterministic scalar-space sweep (11 486 scalars incl.
+unassigned/noncharacter/private-use edges) verifies the
+relations off-corpus. The two canonical-equivalence diffs
+preserve total advance/geometry exactly (1158 and 1114
+units on both sides).
+
+Differential vs HarfBuzz: 17-text corpus now 12 MATCH /
+5 classified DIFF. The two KTE.4 RTL cases differ by
+output-order convention — hb-shape orders by whole-buffer
+direction (whole-buffer reversal under `--direction rtl`,
+logical order under `ltr`), not per-paragraph UBA visual
+order; the official conformance corpora above are the
+normative authority and pass fully. Roboto has no
+Hebrew/Arabic coverage (all such glyphs are .notdef on
+both sides); Gallery additionally demonstrates real
+Hebrew glyphs via a system Noto Sans Hebrew fallback
+when the host provides one.
+
+Editing subset (explicit): stored text, grapheme
+deletion, selection ranges and logical caret movement
+are unchanged and authoritative. Static layout glyphs
+are in visual order, so pointer selection over rendered
+glyphs follows visual positions; logical arrow keys do
+not yet swap direction in RTL paragraphs and caret
+affinity (leading/trailing at embedding boundaries) is
+KTE.7 work. No bidi editing claim beyond this subset.
+
+Performance (interleaved x5 vs pre-KTE.4 baseline):
+allocations/bytes identical on ASCII, Greek/Cyrillic and
+warm cache after the allocation-free gate; RTL-bearing
+workloads pay resolution allocations (mixed numeric
++58% time, allocs 25k->83.5k per 500 layouts) — the cost
+of correct ordering on text that previously rendered in
+wrong order; nested-isolate and long-control workloads
+change output (formatting glyphs now invisible) and are
+not comparable as equivalent outputs. Structure sizes
+unchanged (`PositionedGlyph`/`GlyphRun` untouched);
+per-layout directional context is O(scalars) transient.
+
+### KTE.5 readiness (Arabic shaping)
+
+Next increment inputs are ready: Joining_Type/Group
+(KTE.1 tables), resolved levels and directional ranges
+above, ligature component spans (KTE.3B-H), mark/cursive
+attachment machinery (KTE.3C). Required work: joining
+rules over transparent (Joining_Type=T) and control
+characters (ZWJ/ZWNJ), isolated/initial/medial/final
+form selection (via GSUB features such as init/medi/fina
+and required ligatures), feature scheduling per script
+run, cursive attachment validation against real Arabic
+fonts (none vendored; Roboto lacks Arabic — a
+license-compatible Arabic test font must be vendored
+with provenance), and differential validation. Arabic
+joining was deliberately not implemented in KTE.4.
