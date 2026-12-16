@@ -244,10 +244,10 @@ impl Camera {
     /// only when a generation moved). `None` only if a
     /// matrix became unrepresentable.
     pub fn derived(&mut self) -> Option<CameraDerived> {
-        if let Some((cached, gens)) = &self.derived {
-            if *gens == self.generations {
-                return Some(*cached);
-            }
+        if let Some((cached, gens)) = &self.derived
+            && *gens == self.generations
+        {
+            return Some(*cached);
         }
         let derived = CameraDerived::build(
             self.position,
@@ -711,7 +711,7 @@ mod tests {
                 Vec3::new(0.0, 0.0, -1.0),
             ] {
                 let (logical, depth) = d.project_to_viewport(&vp, world).unwrap();
-                assert!(depth >= -1e-4 && depth <= 1.0 + 1e-4, "depth {depth}");
+                assert!((-1e-4..=(1.0 + 1e-4)).contains(&depth), "depth {depth}");
                 // Points landing exactly on the half-open
                 // right/bottom edge have no picking ray.
                 if !vp.contains_logical(logical) {

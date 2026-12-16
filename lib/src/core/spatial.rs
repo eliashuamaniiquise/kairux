@@ -1673,7 +1673,7 @@ pub fn ray_triangle_watertight(ray: &Ray3D, a: Vec3, b: Vec3, c: Vec3) -> Option
         return None; // parallel to the triangle plane
     }
     let t_hit = big_u / big_v;
-    if !(t_hit >= 0.0) || !t_hit.is_finite() {
+    if !t_hit.is_finite() || t_hit < 0.0 {
         return None;
     }
     let t32 = t_hit as f32;

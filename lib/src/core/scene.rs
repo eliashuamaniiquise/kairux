@@ -738,10 +738,10 @@ impl SpatialScene {
                 Some(b) => transform_bounds(b, &inst.transform).0,
                 None => None,
             };
-            if let Some(aabb) = &world_aabb {
-                if ray_aabb_t(ray, aabb).is_none() {
-                    continue; // justified exclusion only
-                }
+            if let Some(aabb) = &world_aabb
+                && ray_aabb_t(ray, aabb).is_none()
+            {
+                continue; // justified exclusion only
             }
             let Some(inv) = inst.transform.inverse() else {
                 report.singular_instances += 1;
@@ -1418,7 +1418,7 @@ mod tests {
                 .unwrap();
         }
         let budgets = PickBudgets::default();
-        let mut run = |label: &str, ray: &Ray3D| {
+        let run = |label: &str, ray: &Ray3D| {
             let mut times = Vec::new();
             for k in 0..5 {
                 let shifted = Ray3D::new(
