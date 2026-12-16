@@ -797,3 +797,139 @@ scanline), singular-gradient CPU/GPU fallback divergence
 with many-band jobs. KMF.10A and KMF.9 can build on the
 banded work accounting and certified tessellation
 contracts; no 3D types introduced.
+
+## KMF.10A integrated acceptance (MAT-01..14 matrix)
+
+Classification of every original audit item against the
+current implementation:
+
+- **MAT-01 — Corrected and verified.** hypot lengths,
+  max-component normalization; consumers audited in this
+  increment (stroke unit/perpendicular now hypot-based;
+  curve distance dual-path f32/f64).
+- **MAT-02 — Corrected with residual limitations.**
+  Hybrid f32 fast-path (bit-identical in normal ranges)
+  + f64 intermediates with representability checks.
+  Residual tests added: `I - A*A^-1` bounded scale-aware
+  (`tol * |A|_F * |A^-1|_F`) incl. diag(1,1e-12) and
+  translation-cancellation cases; exactly-singular
+  matrices return None. Conditioning itself is inherent
+  (f32 input storage); no determinant-only threshold.
+  Benchmark discrepancy resolved with evidence: library
+  inverse vs bare f32 formula are bit-identical (same
+  accumulator) but the library call measured ~3.8x the
+  inlined local formula cross-crate; `#[inline]` narrows
+  it to ~3.1x (remaining cost is the finiteness checks).
+  At per-path call sites this is nanoseconds.
+- **MAT-03 — Corrected and verified.** Option-accumulated
+  path bounds; origin preserved.
+- **MAT-04 — Corrected (new mode) + intentional legacy.**
+  `StrokeSpace::Device` historical scalar semantics are
+  the default; `StrokeSpace::Local` is geometrically
+  exact (KMF.3). Flatten-then-inverse-map for Local
+  inherits device flattening tolerance.
+- **MAT-05 — Corrected with residual limitations.**
+  Sagitta arcs + sigma_max scaling + documented one-sided
+  Bezier bounds (0.5tol/0.75tol); no symmetric Hausdorff
+  or universal thick-stroke certification claimed.
+  Budget/depth exhaustion is flagged, never certified.
+- **MAT-06 — Corrected.** Exact local-space evaluation
+  everywhere (covector linears, ellipse radials). The
+  KMF.3-H singular CPU/GPU divergence is now aligned:
+  CPU fills/masks sample at the gradient origin (t=0)
+  when the total transform is singular, matching the
+  GPU zero-covector fallback.
+- **MAT-07 — Intentional architectural contract.** SDR
+  straight RGBA8 with premultiplied blending, single
+  rounding per operation, gradient interpolation in
+  premultiplied space. No HDR/linear-light (future
+  spatial color work must change storage+blending
+  end-to-end, not a local fix).
+- **MAT-08 — Corrected and verified.** Owner-font
+  scaling preserved through GSUB/GPOS/normalization/
+  bidi (conformance suites green).
+- **MAT-09/10/11 — Corrected and verified.** Permanent
+  fixtures retained (modular periodics, analytic spring
+  regimes incl. true overdamped, f64 Gaussian identity
+  guard).
+- **MAT-12 — Corrected and verified.** Queried device
+  limits, checked group math, aggregate SSBO admission,
+  banded work estimates; no duration claim.
+- **MAT-13 — Characterized approximation.** CPU 4
+  sub-row analytic coverage vs GPU SxS point sampling;
+  analytic strip fixtures pin both within their
+  quantization bounds (CPU: one sub-row; GPU: one
+  sample step). No exact parity claimed.
+- **MAT-14 — Corrected with residual limitations.**
+  Conservative expansions everywhere (strokes incl.
+  miter terms, shadows, AA); text bounds remain a
+  heuristic by design (backend shaping unknown at
+  command level) — widened in KMF.10A to 4em/glyph,
+  -4em left, -4em..+3em vertical with a permanent
+  extreme-placement test. Fonts with placements beyond
+  those margins can still exceed the estimate; the
+  only fully safe bound is None (never cull), left as
+  the documented escape hatch rather than a new
+  damage authority.
+
+Confirmed defect found and fixed in this acceptance:
+`VkPhysicalDeviceLimits` compute-limit offsets in
+`read_properties` were shifted by one u32 (+4 bytes:
+read count[1..3], invocations as count[2], size[0] as
+invocations), verified with `offsetof` against the
+system `vulkan_core.h` (limits@296, count@220,
+invocations@232, size@236, timestampPeriod@424).
+Overly strict on Y/group counts and mislabeled in
+diagnostics; now corrected and pinned by offset tests
+for host structs (GpuEdge/CoveragePush repr(C);
+GradAttrs is serialized field-by-field, not repr(C)).
+
+MAT-15 foundation implemented narrowly:
+`orient2d_sign` (filtered f64 with Shewchuk error bound,
+exact expansion fallback) now drives stroke join
+classification, replacing an absolute 1e-9 cross
+threshold that misjudged tiny turns at huge scales
+(permanent test at 1e20). Intersection coordinates and
+signed-area sums remain approximate constructions;
+exact signs do not imply exact geometry. Full robust
+predicates (orient3d, incircle, adaptive precision
+tiers) remain future work.
+
+Numerical contracts (MAT-33, concise): absolute error
+for tolerances in physical pixels (flattening, sagitta);
+relative error for conditioning (inverse residuals vs
+Frobenius products); ULP-level differences acceptable
+only where a test pins the exact path (inverse fast
+path, mask fast path bit-identity claims); conservative
+bounds must over-cover (damage, arc budgets via
+sigma_max); empirical sampling is evidence, not proof;
+exact predicates exist only where stated (orient2d).
+Non-finite geometry: rejected at paint level, skipped
+per segment in flattening/stroking (contour keeps the
+finite remainder), never allocated from unchecked
+counts, and never certified.
+
+API compatibility since the SDK pin (31c1440, unchanged
+here): `Paint.stroke_space`/`StrokeSpace` additive with
+Device default; `OpacityMask::Gradient` gained a
+transform field (exhaustive matches must bind both
+fields; constructors unchanged); `LayoutConfig.
+paragraph_direction` additive field (exhaustive struct
+literals need the field or `..Default::default()`);
+`TextAlign::Start/End` are logical in RTL paragraphs
+(behavioral change confined to RTL text, which
+previously rendered in wrong order). No pin change and
+no SDK publication in this increment.
+
+KMF.9 readiness: reusable contracts are hypot-safe
+lengths, f64-intermediate inversion with
+representability checks, sigma_max stretch bounds,
+orient2d signs, Option bounds accumulation, per-path
+and aggregate budgets, and the covector (inverse-
+transpose) pattern for normals. Open decisions for
+KMF.9: coordinate handedness vs the y-down 2D frame,
+matrix storage/composition convention (current 2D:
+`x' = a*x + c*y + e` on column points), quaternion
+sign canonicalization, perspective divide guards,
+and density handling at the presentation boundary
+only. No production 3D types introduced here.

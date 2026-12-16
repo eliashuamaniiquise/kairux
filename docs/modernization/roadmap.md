@@ -1838,6 +1838,19 @@ Roboto o+U+0308 differential gap (original 7-text corpus
 now 7/7 vs HarfBuzz). Typography Lab normalization
 diagnostics added. No NFKC/NFKD, no bidi started.
 
+KMF.10A (completed): integrated 2D mathematical
+acceptance — MAT-01..14 classified against current code
+(corrected/contract/approximation/residual per item in
+kmath-audit.md); narrow corrections only: compute-limit
+ABI offset fix (+4-byte shift found via offsetof),
+singular-gradient CPU/GPU alignment at t=0, text damage
+bounds widened for extreme placements, subdivision
+endpoint-reserve accounting, exact orient2d predicate
+for stroke joins (replacing scale-blind epsilon), and
+scale-aware inverse-residual tests. KMF.9 readiness
+recorded (conventions and reusable contracts); no 3D
+types introduced, no pin change.
+
 KMF.8 (completed): spatial GPU coverage — conditional
 32px horizontal banding for the ray-cast coverage shader
 (activates only at >=2x estimated work reduction; legacy

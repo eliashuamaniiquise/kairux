@@ -896,9 +896,9 @@ fn two_product(a: f64, b: f64) -> (f64, f64) {
 
 fn grow_expansion(expansion: &mut Vec<f64>, b: f64) {
     let mut q = b;
-    for i in 0..expansion.len() {
-        let (s, e) = two_sum(expansion[i], q);
-        expansion[i] = e;
+    for slot in expansion.iter_mut() {
+        let (s, e) = two_sum(*slot, q);
+        *slot = e;
         q = s;
     }
     expansion.push(q);
@@ -1035,7 +1035,8 @@ mod tests {
         }
         // Near-collinear triples at large scale (f32 cross
         // thresholds misjudge these; the sign is exact).
-        let cases: [((i128, i128), (i128, i128), (i128, i128)); 4] = [
+        type PtI = (i128, i128);
+        let cases: [(PtI, PtI, PtI); 4] = [
             ((0, 0), (1_000_000, 1_000_000), (2_000_000, 2_000_001)),
             ((0, 0), (1_000_000, 1_000_000), (2_000_000, 1_999_999)),
             ((0, 0), (1_000_000, 1_000_000), (2_000_000, 2_000_000)),
