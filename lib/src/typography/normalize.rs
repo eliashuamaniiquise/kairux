@@ -522,7 +522,9 @@ mod tests {
     /// Full Unicode 15.0.0 NormalizationTest.txt conformance
     /// for the implemented NFC/NFD contracts. Columns c4/c5
     /// (NFKC/NFKD) are compatibility forms and excluded:
-    /// approximately 19k records, 6 assertions per record.
+    /// approximately 19k records, 10 assertions per record
+    /// (including canonical relations over the NFKC/NFKD
+    /// columns c4/c5, without implementing them).
     #[test]
     fn unicode_normalization_test_corpus() {
         const CORPUS: &str = include_str!("../../../scripts/ucd/15.0.0/NormalizationTest.txt");
@@ -548,6 +550,13 @@ mod tests {
             let c1 = parse(cols[0]);
             let c2 = parse(cols[1]);
             let c3 = parse(cols[2]);
+            let c4 = parse(cols[3]);
+            let c5 = parse(cols[4]);
+            // Canonical relations over all five columns:
+            // c2=NFC(c1), c3=NFD(c1)=NFD(c2), c4=NFKC(c1)
+            // is NFC-stable, c5=NFKD(c1) is NFD-stable, and
+            // canonical normalization maps between them
+            // without implementing compatibility forms.
             let checks = [
                 (nfc_str(&c1), &c2, "NFC(c1)=c2"),
                 (nfc_str(&c2), &c2, "NFC(c2)=c2"),
@@ -555,6 +564,10 @@ mod tests {
                 (nfd_str(&c2), &c3, "NFD(c2)=c3"),
                 (nfd_str(&c3), &c3, "NFD(c3)=c3"),
                 (nfc_str(&c3), &c2, "NFC(c3)=c2"),
+                (nfc_str(&c4), &c4, "NFC(c4)=c4"),
+                (nfd_str(&c4), &c5, "NFD(c4)=c5"),
+                (nfc_str(&c5), &c4, "NFC(c5)=c4"),
+                (nfd_str(&c5), &c5, "NFD(c5)=c5"),
             ];
             for (got, want, label) in checks {
                 if &got != want && failures.len() < 5 {
@@ -579,7 +592,45 @@ mod tests {
             "conformance failures:\n{}",
             failures.join("\n")
         );
-        eprintln!("NormalizationTest 15.0.0: {records} records, 6 assertions each, 0 failures");
+        eprintln!("NormalizationTest 15.0.0: {records} records, 10 assertions each, 0 failures");
+    }
+
+    /// Scalar-space sweep (KTE.4 §19 residual): the corpus
+    /// cannot enumerate every scalar, so sample the whole
+    /// scalar space deterministically (stride 97 over
+    /// 0..=0x10FFFF, skipping surrogates) plus explicit
+    /// unassigned/noncharacter/private-use edges, and
+    /// verify the canonical relations for single scalars.
+    #[test]
+    fn scalar_space_sweep_relations() {
+        let mut checked = 0usize;
+        let mut check = |cp: u32| {
+            let Some(ch) = char::from_u32(cp) else {
+                return;
+            };
+            checked += 1;
+            let s = ch.to_string();
+            let nfc = nfc_str(&s);
+            let nfd = nfd_str(&s);
+            assert_eq!(nfc_str(&nfc), nfc, "NFC idempotent U+{cp:04X}");
+            assert_eq!(nfd_str(&nfd), nfd, "NFD idempotent U+{cp:04X}");
+            assert_eq!(nfc_str(&nfd), nfc, "NFC(NFD) U+{cp:04X}");
+            assert_eq!(nfd_str(&nfc), nfd, "NFD(NFC) U+{cp:04X}");
+        };
+        let mut cp = 0u32;
+        while cp <= 0x10FFFF {
+            check(cp);
+            cp += 97;
+        }
+        for edge in [
+            0x0378, 0x0379, 0x0380, 0x0530, 0x0897, 0x1C88, 0x2FE0, 0x31EF, 0xE000, 0xF8FF, 0xFDD0,
+            0xFDEF, 0xFFFE, 0xFFFF, 0x10000, 0x1FFFE, 0xE0001, 0xE0020, 0xE01EF, 0x10FFFE,
+            0x10FFFF,
+        ] {
+            check(edge);
+        }
+        assert!(checked > 10_000, "sweep coverage: {checked}");
+        eprintln!("scalar sweep: {checked} scalars, relations hold");
     }
 
     #[test]
