@@ -808,6 +808,77 @@ impl CustomPaint for PrimScene {
         (460, 240)
     }
     fn paint(&self, canvas: &mut dyn PaintSink) {
+        if self.kind == 7 {
+            // KMF.9 spatial demo: unit cube wireframe and
+            // rotated axes projected through look_at +
+            // perspective_rh via the CPU spatial math (not
+            // native GPU 3D rendering).
+            use crate::core::spatial::{
+                Mat4, Quat, Vec3, look_at_rh, perspective_rh, project_point,
+            };
+            let view = look_at_rh(Vec3::new(3.5, 2.5, 5.0), Vec3::ZERO, Vec3::UNIT_Y).unwrap();
+            let proj = perspective_rh(1.0, 460.0 / 220.0, 0.1, 100.0).unwrap();
+            let mvp = proj * view;
+            let to_px = |p: Vec3| -> Option<(f32, f32)> {
+                let ndc = project_point(&mvp, p)?;
+                Some((
+                    (ndc.x * 0.5 + 0.5) * 440.0 + 10.0,
+                    (0.5 - ndc.y * 0.5) * 220.0 + 10.0,
+                ))
+            };
+            let dark = Paint::stroke(Color(30, 30, 30), 1.5);
+            let corners: [Vec3; 8] = [
+                Vec3::new(-1.0, -1.0, -1.0),
+                Vec3::new(1.0, -1.0, -1.0),
+                Vec3::new(1.0, -1.0, 1.0),
+                Vec3::new(-1.0, -1.0, 1.0),
+                Vec3::new(-1.0, 1.0, -1.0),
+                Vec3::new(1.0, 1.0, -1.0),
+                Vec3::new(1.0, 1.0, 1.0),
+                Vec3::new(-1.0, 1.0, 1.0),
+            ];
+            let edges: [(usize, usize); 12] = [
+                (0, 1),
+                (1, 2),
+                (2, 3),
+                (3, 0),
+                (4, 5),
+                (5, 6),
+                (6, 7),
+                (7, 4),
+                (0, 4),
+                (1, 5),
+                (2, 6),
+                (3, 7),
+            ];
+            for &(a, b) in &edges {
+                if let (Some(pa), Some(pb)) = (to_px(corners[a]), to_px(corners[b])) {
+                    canvas.draw_line(
+                        crate::Point::new(pa.0, pa.1),
+                        crate::Point::new(pb.0, pb.1),
+                        &dark,
+                    );
+                }
+            }
+            // Rotated axes (quaternion), length 2.
+            let q = Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0), 0.8).unwrap();
+            let origin = to_px(Vec3::ZERO);
+            for (axis, color) in [
+                (Vec3::UNIT_X, Color(220, 60, 60)),
+                (Vec3::UNIT_Y, Color(40, 180, 80)),
+                (Vec3::UNIT_Z, Color(60, 80, 230)),
+            ] {
+                let end = to_px(q.rotate_vector(axis * 2.0));
+                if let (Some(o), Some(e)) = (origin, end) {
+                    canvas.draw_line(
+                        crate::Point::new(o.0, o.1),
+                        crate::Point::new(e.0, e.1),
+                        &Paint::stroke(color, 3.0),
+                    );
+                }
+            }
+            return;
+        }
         if self.kind == 6 {
             // KMF.3 affine demos: same geometry twice under
             // diag(4, 1) — top row historical Device scalar
@@ -930,7 +1001,7 @@ fn graphics_lab(
     state: &LabsState,
     key: &WidgetKey,
 ) -> View {
-    const KINDS: [&str; 7] = [
+    const KINDS: [&str; 8] = [
         "Circles",
         "Ellipses",
         "Lines H",
@@ -938,6 +1009,7 @@ fn graphics_lab(
         "Lines diag",
         "Grad+clip+rot",
         "Stroke affine",
+        "Spatial 3D",
     ];
     for (index, _) in KINDS.iter().enumerate() {
         let prim = index as u32;
@@ -1028,6 +1100,58 @@ fn graphics_lab(
                     FLATNESS_TOLERANCE,
                     huge_flat.depth_limited,
                     FLATNESS_TOLERANCE,
+                ),
+            )
+        })
+        .child({
+            // KMF.9 spatial diagnostics (real calls):
+            // inverse residual of a perspective matrix,
+            // a ray-AABB hit, and an orient3d sign.
+            use crate::core::spatial::{
+                Aabb3d, Mat4, Ray3D, Vec3, look_at_rh, orient3d_sign, perspective_rh, ray_aabb_t,
+            };
+            let view = look_at_rh(
+                Vec3::new(3.5, 2.5, 5.0),
+                Vec3::ZERO,
+                Vec3::UNIT_Y,
+            )
+            .unwrap();
+            let proj = perspective_rh(1.0, 460.0 / 220.0, 0.1, 100.0).unwrap();
+            let m = proj * view;
+            let residual = {
+                let inv = m.inverse().unwrap();
+                let prod = m * inv;
+                let mut worst = 0.0f64;
+                for c in 0..4 {
+                    for r in 0..4 {
+                        let expect = if c == r { 1.0 } else { 0.0 };
+                        worst = worst.max(
+                            (f64::from(prod.col(c).component(r)) - expect).abs(),
+                        );
+                    }
+                }
+                worst
+            };
+            let aabb = Aabb3d::from_min_max(
+                Vec3::new(-1.0, -1.0, -1.0),
+                Vec3::new(1.0, 1.0, 1.0),
+            )
+            .unwrap();
+            let ray = Ray3D::new(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0));
+            let hit = ray_aabb_t(&ray, &aabb);
+            let orient = orient3d_sign(
+                Vec3::ZERO,
+                Vec3::UNIT_X,
+                Vec3::UNIT_Y,
+                Vec3::UNIT_Z,
+            );
+            row(
+                theme,
+                "Spatial (KMF.9)",
+                format!(
+                    "inv residual={residual:.2e} ray-aabb t={hit:?} orient3d={orient} sizes Vec3={} Mat4={}",
+                    std::mem::size_of::<Vec3>(),
+                    std::mem::size_of::<Mat4>()
                 ),
             )
         })
