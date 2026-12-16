@@ -1,3 +1,4 @@
+pub(crate) mod bidi;
 mod cache;
 mod family;
 mod font;
