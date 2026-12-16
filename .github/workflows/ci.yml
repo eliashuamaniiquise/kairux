@@ -31,6 +31,10 @@ jobs:
           int(contract["framework_revision"], 16)
           assert contract["template_schema"] == 2
           PY
+      - name: Verify binary fixture attributes (KRA.2 F-11)
+        run: |
+          test "$(git check-attr text -- tests/fixtures/golden/layout_text.ppm | awk '{print $NF}')" = "unset"
+          test "$(git check-attr text -- lib/src/engine/backend/gpu/shaders/quad.vert.spv | awk '{print $NF}')" = "unset"
       - name: Check (default features)
         run: cargo check --workspace --all-targets
       - name: Clippy (default features, warnings denied)

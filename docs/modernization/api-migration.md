@@ -148,6 +148,71 @@ obligations** for M11 (and the reason M01 kept every old path working):
   synthesize slop/cancel/scroll decisions. Applications observe no
   API change beyond the envelope fields.
 
+## 0.0.3 candidate (since distributed 31c1440, SDK 0.0.2)
+
+Mechanical diff basis: `git diff 31c1440..HEAD` over the public
+facade (`lib/src/lib.rs`, `core/mod.rs`, `widgets/`). Pre-1.0:
+no source/binary stability promise; this section is the
+migration contract.
+
+Additive (no migration):
+
+- `core::spatial`, `core::mesh`, `core::scene`,
+  `core::camera` modules and their facade re-exports
+  (`Vec3/Vec4/Mat3/Mat4/Quat/Affine3D/Ray3D/Plane3D/
+  Aabb3d/BoundingSphere/Frustum`, `MeshData/MeshError/
+  MeshBounds`, `SpatialResources/SpatialScene/
+  PreparedScene/PreparedInstance`, `Camera/
+  CameraDerived/CameraProjection/CameraGenerations/
+  Viewport`, `Pick*`, `SpatialRender*`).
+- `Paint::stroke_space` + `StrokeSpace` (Device default
+  preserves 0.0.2 semantics) + `with_stroke_space`;
+  `Paint::gradient_origin`.
+- `BuildContext::request_spatial` / `spatial_preview`;
+  `DiagnosticsInfo`/`GpuInfo` spatial counters;
+  `PreparedScene.store_id`; `PreparedInstance.mesh_revision`;
+  `PickBudgets.max_t`.
+
+Source-breaking (migration required):
+
+- `OpacityMask::Gradient(Paint)` →
+  `OpacityMask::Gradient(Paint, Transform2D)`. Constructors
+  (`linear_gradient`, `radial_gradient`) unchanged;
+  exhaustive matches must bind both fields. The transform
+  is the mask's local space (identity for legacy callers).
+- `LayoutConfig` gained `paragraph_direction`
+  (`ParagraphDirection`, default `Auto`). Exhaustive struct
+  literals must add the field or use
+  `..Default::default()` / the builder setter.
+- `PointerPhase::Cancel` (see M05.4 above; included since
+  the 0.0.2 pin predates it in this diff window).
+
+Behavioral (no source change, output changes):
+
+- `TextAlign::Start/End` are logical in RTL paragraphs
+  (KTE.4 UAX #9); previously RTL text rendered in the
+  wrong order. LTR output unchanged.
+- `Mat3::inverse` adjugate transpose corrected: inverses
+  of non-symmetric/shear matrices change (were wrong).
+- `Aabb3d::transform_affine` evaluates corners in f64
+  (more conservative; may widen by more than 1 ULP under
+  cancellation — intended).
+- Gradient evaluation is covector-correct under
+  non-uniform transforms (KMF.3-H); singular transforms
+  sample at the gradient origin (CPU/GPU aligned).
+- Stroke joining uses an exact orientation predicate
+  (robust at extreme scales; no epsilon heuristics).
+
+Removed internal (no public surface): `typography/
+shaping.rs` replaced by `itemize/normalize/bidi/gsub/
+gpos` modules (crate-private); `ParagraphDirection`
+re-exported from the typography facade.
+
+Versioning note: 0.0.3 remains pre-1.0. Downstream apps
+pin by git rev in Cargo.toml; advancing the distribution
+pin is a deliberate, separately authorized step — this
+candidate is not distributed until then.
+
 ## M05.4: `PointerPhase::Cancel` (additive variant)
 
 `PointerPhase` gains a `Cancel` variant (ADR-023 in

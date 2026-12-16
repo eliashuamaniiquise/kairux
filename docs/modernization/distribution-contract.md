@@ -230,8 +230,9 @@ order is:
 
 ## Formatting status
 
-The framework tree is not yet rustfmt-clean under the current stable
-rustfmt (92 files report diffs). Normalization is deliberately not
-bundled into this distribution phase; it belongs in a dedicated
-mechanical commit once pending implementation work settles. The CI
-rustfmt step stays visible and non-blocking until then.
+Updated 2026-12-16 (KRA.2): the framework tree IS
+rustfmt-clean under the pinned toolchain and the CI
+rustfmt step is blocking. (Historical note: at the 0.0.2
+distribution the tree was not yet fmt-clean — 92 files —
+and normalization was deliberately deferred to a
+dedicated mechanical pass, since completed.)
