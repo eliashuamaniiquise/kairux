@@ -1847,6 +1847,23 @@ are diagnosed unavailable under this Wayland session
 pending until a compositor-supported capture exists.
 Engine Labs carries a Spatial Studio diagnostics section.
 
+KGA.4 (completed): native production indexed 3D rendering —
+production spatial pipeline (per-instance MVP push
+constants, deterministic colors, BACK culling with CW/CCW
+front-face pair for reflections), PreparedScene+camera
+consumption with revision-freshness checks and capped
+uploads, explicit build->backend request channel with
+preview snapshots, Gallery Spatial Studio scenarios
+(Indexed/Depth/Instance/Culling labs, orbit/zoom/reset/
+projection, tap picking with far-range cap) presented
+through a labeled temporary readback bridge, and direct
+startup via KAIRUX_GALLERY_LAB=spatial-studio. Native
+screenshot captured (niri screencopy); Studio interaction
+navigation still pending (no pointer injection in this
+environment). Residuals closed: f64 conservative bounds,
+picking max_t range, camera cache scoping. No pin change.
+See the KGA.4 record in kmath-audit.md.
+
 KGA.3 (completed): spatial camera, viewport mathematics
 and interactive picking — validated `Camera` with
 generation-keyed derived data (VP/inverse/frustum),

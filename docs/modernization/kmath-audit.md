@@ -1319,3 +1319,78 @@ front-face/culling policy belongs to the pipeline
 definition (picking is winding-agnostic by design);
 opaque draw order is free under depth testing; spatial
 target reuse/retirement already exists from KGA.2.
+
+## KGA.4 native production spatial rendering
+
+Renderer (`gpu::spatial::spatial_render_production`):
+consumes `PreparedScene` + `CameraDerived` + validated
+resources; no second scene authority or compositor.
+Per-instance MVP is CPU-composed (`view_proj * model`)
+into the existing 80 B push block (column-major,
+SPIR-V-verified in KGA.2); colors are deterministic
+per-instance hashes (no materials). Two production
+pipelines share the probe layout: BACK culling with
+front-face CW for det>=0 models and CCW for reflections
+(positive viewport height flips NDC winding — the flip
+lives in exactly one place). Synchronous fence contract
+retained from KGA.2 (async frame slots are KGA.5 work);
+retirement at frame+3 is therefore backed by completed
+fences on every spatial submit path.
+
+Correctness fixtures (strict + validation layers, zero
+errors): depth order independence under reversed packet
+order; reflected (det<0) single triangle visible
+(decisive front-face test); far-plane exclusion;
+stale-packet entries skipped by revision (never drawn
+with wrong content); cross-store packets rejected;
+upload cap defers without drawing; target resize
+retires the old bundle. 1000-instance shared-mesh grid:
+841 drawn after correct frustum culling of corners,
+10 092 triangles, exactly 1 upload (release wall
+3.69 ms including first target/pipeline creation).
+
+Residual closures: cross-store GPU aliasing fixed in
+KGA.3 (store in key + packet); camera derived cache is
+instance-local (generation equality across cameras
+cannot alias — regression test); `transform_affine`
+now evaluates corners in f64 before narrowing + 1 ULP
+widening (cancellation fixture at 1e6 translation);
+picking range cap `max_t` (camera callers pass
+far-near; far geometry is no longer a visible hit).
+
+Integration (§26-27): widget builds register an explicit
+`SpatialRenderRequest` through `BuildContext` (the
+diagnostics-snapshot convention); the Runtime executes
+it on the backend after commit and installs the outcome
+as the next build's preview snapshot, scheduling one
+rebuild (parameter-hash guard prevents loops). Gallery
+paints the preview through a labeled temporary readback
+bridge (run-length rects at 460x240); CPU backend
+reports unsupported honestly. Zero-copy composition
+remains KGA.5.
+
+Gallery (§28-35): direct startup via
+`KAIRUX_GALLERY_LAB=spatial-studio` (env, deterministic;
+pure predicate unit-tested) opens Engine Labs at the
+Graphics lab on the Spatial 3D scene. Scenarios: Indexed
+Mesh, Depth Lab (order reversal + depth offset),
+Instance Lab (100/1,000/10,000 shared-cube grid),
+Culling Lab (visible/edge/outside + cull toggle);
+orbit/zoom/reset/projection controls and tap picking
+with far-range cap. Native screenshot captured via niri
+screencopy (`Screenshot from 2026-12-16 00-12-19.png`,
+954x1072; copy `/tmp/opencode/kga4_spatial_studio_native.png`):
+production-rendered cube+triangle visible through the
+bridge, diagnostics showing drawn=2 tris=13 depthfmt=126
+(D32_SFLOAT). Navigation/interaction beyond startup
+still needs real pointer injection (unavailable here);
+visual acceptance of interactions remains pending,
+technical acceptance is demonstrated.
+
+KGA.5 readiness: spatial target sampling as texture,
+layout transitions at composition, same-device
+compositing into the 2D frame, widget viewport binding,
+clipping/opacity/damage for spatial surfaces, target
+pooling for multiple viewports, input routing already
+exists (GestureDetector), async frame-slot submits for
+spatial draws, and retirement of the readback bridge.
