@@ -178,7 +178,7 @@ pub(crate) fn scene_unsupported_op_budget(
                 seen_opacity_mask = true;
                 use crate::core::OpacityMask;
                 let ok = match mask {
-                    OpacityMask::Gradient(paint) => {
+                    OpacityMask::Gradient(paint, _) => {
                         paint.is_finite() && gradient_stop_count(paint) <= 8
                     }
                     OpacityMask::Path(path, _) => path.is_finite(),
@@ -260,7 +260,9 @@ pub(super) enum MaskDst {
 /// One resolved opacity mask for the prepare phase.
 #[derive(Clone)]
 pub(crate) enum PreparedMask {
-    Gradient(crate::core::Paint),
+    /// Local-space paint plus the forward transform to
+    /// device logical space (KMF.3 gradient contract).
+    Gradient(crate::core::Paint, crate::core::Transform2D),
     Raster(PreparedPath),
 }
 
@@ -418,14 +420,9 @@ pub(super) fn pack_gradient(
         let p = transform.map_point(point);
         [p.x, p.y]
     };
-    let scale = {
-        let det = transform.determinant().abs().sqrt();
-        if det.is_finite() && det > 0.0 {
-            det
-        } else {
-            1.0
-        }
-    };
+    // KMF.3: no scalar radius scaling — radial gradients
+    // pack their ellipse axes (below) so anisotropic
+    // transforms evaluate exactly in the shader.
     let scaled_alpha =
         |alpha: u8| -> u8 { ((u32::from(alpha) * u32::from(paint.opacity) + 127) / 255) as u8 };
     let mut grad = GradAttrs::blank();
@@ -474,7 +471,16 @@ pub(super) fn pack_gradient(
             }
             grad.kind = 2.0;
             grad.center = map(*center);
-            grad.radius = *radius * scale;
+            grad.radius = *radius;
+            // Ellipse axes: v_grad_from/to (unused for
+            // radial) carry A*(r, 0) and A*(0, r) as vectors;
+            // the shader solves rel = alpha*u + beta*v and
+            // t = |ab| (exact affine radial evaluation).
+            let c = transform.map_point(*center);
+            let u = transform.map_point(crate::core::Point::new(center.x + *radius, center.y));
+            let v = transform.map_point(crate::core::Point::new(center.x, center.y + *radius));
+            grad.from = [u.x - c.x, u.y - c.y];
+            grad.to = [v.x - c.x, v.y - c.y];
             for (i, stop) in stops.iter().enumerate() {
                 grad.stops[i] = premult4(stop.color, scaled_alpha(stop.alpha));
                 grad.positions[i] = stop.position;

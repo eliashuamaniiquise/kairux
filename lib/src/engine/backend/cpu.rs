@@ -1271,7 +1271,9 @@ impl RenderBackend for CpuBackend {
                 }
                 DrawCommand::PushOpacityMask(mask) => {
                     let entry = match mask {
-                        OpacityMask::Gradient(paint) => Some(MaskEntry::Gradient(paint.clone())),
+                        OpacityMask::Gradient(paint, transform) => {
+                            Some(MaskEntry::Gradient(paint.clone(), transform.inverse()))
+                        }
                         OpacityMask::Path(path, transform) => {
                             let density = self.surface.density();
                             let (main_w, main_h) = self.surface.pixel_dimensions();

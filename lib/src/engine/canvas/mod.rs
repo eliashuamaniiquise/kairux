@@ -134,44 +134,6 @@ impl<'list> Canvas<'list> {
         }
     }
 
-    /// Maps every point of a gradient brush through `transform`
-    /// (mask gradients are sampled in device logical space).
-    fn transform_gradient(paint: &Paint, transform: Transform2D) -> Paint {
-        let map = |point: Point| transform.map_point(point);
-        let brush = match &paint.brush {
-            Brush::Solid(_) => paint.brush.clone(),
-            Brush::LinearGradient {
-                from,
-                to,
-                top,
-                bottom,
-            } => Brush::LinearGradient {
-                from: map(*from),
-                to: map(*to),
-                top: *top,
-                bottom: *bottom,
-            },
-            Brush::LinearGradientMulti { from, to, stops } => Brush::LinearGradientMulti {
-                from: map(*from),
-                to: map(*to),
-                stops: stops.clone(),
-            },
-            Brush::RadialGradient {
-                center,
-                radius,
-                stops,
-            } => Brush::RadialGradient {
-                center: map(*center),
-                radius: *radius,
-                stops: stops.clone(),
-            },
-        };
-        Paint {
-            brush,
-            ..paint.clone()
-        }
-    }
-
     fn rotated_depth(&self) -> usize {
         self.clips
             .iter()
@@ -474,8 +436,13 @@ impl PaintSink for Canvas<'_> {
 
     fn push_opacity_mask(&mut self, mask: &OpacityMask) {
         let recorded = match mask {
-            OpacityMask::Gradient(paint) => {
-                OpacityMask::Gradient(Self::transform_gradient(paint, self.transform))
+            OpacityMask::Gradient(paint, transform) => {
+                // KMF.3: the gradient stays in local space;
+                // the composed transform travels with it and
+                // sampling applies its inverse (exact under
+                // anisotropic transforms, unlike the former
+                // center-only mapping for radial brushes).
+                OpacityMask::Gradient(paint.clone(), self.transform.concat(*transform))
             }
             OpacityMask::Path(path, transform) => {
                 OpacityMask::Path(path.clone(), self.transform.concat(*transform))

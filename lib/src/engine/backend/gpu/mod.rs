@@ -4107,13 +4107,13 @@ impl GpuBackend {
                 }
                 DrawCommand::PushOpacityMask(mask) => {
                     match mask {
-                        crate::core::OpacityMask::Gradient(paint) => {
+                        crate::core::OpacityMask::Gradient(paint, transform) => {
                             // CPU sample_alpha ignores paint
                             // opacity; normalize it away so the
                             // packed stops carry true alphas.
                             let mut normalized = paint.clone();
                             normalized.opacity = 255;
-                            out_masks[idx] = Some(PreparedMask::Gradient(normalized));
+                            out_masks[idx] = Some(PreparedMask::Gradient(normalized, *transform));
                         }
                         crate::core::OpacityMask::Path(path, transform) => {
                             if !path.is_finite() {
@@ -5033,7 +5033,7 @@ impl GpuBackend {
                 && let Some(mask) = opacity_masks.get(mask_cmd).and_then(|m| m.as_ref())
             {
                 match mask {
-                    PreparedMask::Gradient(_) => {
+                    PreparedMask::Gradient(..) => {
                         sets.set_cur_mask_grad = alloc1!(mask_grad_layout, cur_view);
                     }
                     PreparedMask::Raster(pp) => {
@@ -5234,7 +5234,10 @@ impl GpuBackend {
                     .flatten()
                     .filter(|lp| {
                         lp.mask_cmd.is_some_and(|mc| {
-                            matches!(opacity_masks.get(mc), Some(Some(PreparedMask::Gradient(_))))
+                            matches!(
+                                opacity_masks.get(mc),
+                                Some(Some(PreparedMask::Gradient(..)))
+                            )
                         })
                     })
                     .count();
@@ -8064,6 +8067,26 @@ mod tests {
         .expect("radial packs");
         assert_eq!(radial.kind, 2.0);
         assert_eq!(radial.center, [105.0, 55.0]);
+        assert_eq!(radial.radius, 10.0, "radius stays local (axes carry scale)");
+        assert_eq!(radial.from, [10.0, 0.0], "ellipse axis u = A*(r,0)");
+        assert_eq!(radial.to, [0.0, 10.0], "ellipse axis v = A*(0,r)");
+
+        // Anisotropic scale: axes stretch per-direction (the
+        // shader solves rel = alpha*u + beta*v, t = |ab|).
+        let scaled = pack_gradient(
+            &Paint {
+                brush: Brush::radial(
+                    Point::new(5.0, 5.0),
+                    10.0,
+                    vec![GradientStop::new(0.0, Color(9, 9, 9))],
+                ),
+                ..Paint::default()
+            },
+            crate::core::Transform2D::from_scale(4.0, 1.0),
+        )
+        .expect("scaled radial packs");
+        assert_eq!(scaled.from, [40.0, 0.0]);
+        assert_eq!(scaled.to, [0.0, 10.0]);
 
         // More than 8 stops: None (never truncated).
         let many = pack_gradient(

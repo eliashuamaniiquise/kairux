@@ -10,14 +10,18 @@
 //! phases are untouched (masks compose with clips, they do
 //! not replace them).
 
-use crate::core::{Brush, GradientStop, Paint, Point};
+use crate::core::{Brush, GradientStop, Paint, Point, Transform2D};
 
 use super::super::surface::RgbaSurface;
 
 #[derive(Clone)]
 pub(crate) enum MaskEntry {
-    /// Analytic gradient alpha (device logical space).
-    Gradient(Paint),
+    /// Analytic gradient alpha. `paint` is in local space;
+    /// the optional inverse maps device logical points back
+    /// to local space for sampling (KMF.3). `None` means the
+    /// paint is already in device logical space (singular
+    /// transforms and direct test constructions).
+    Gradient(Paint, Option<Transform2D>),
     /// Rasterized path coverage (device physical space).
     Raster {
         origin_x: i64,
@@ -190,14 +194,17 @@ impl MaskEntry {
     /// the backend, which owns density/clip rasterization).
     #[allow(dead_code)] // exercised by mask unit tests
     pub(crate) fn from_gradient(paint: Paint) -> Self {
-        Self::Gradient(paint)
+        Self::Gradient(paint, None)
     }
 
     /// Mask factor at a device pixel given in both physical
     /// (raster masks) and logical (gradient masks) coordinates.
     pub(crate) fn factor_at(&self, device_physical: (i64, i64), device_logical: Point) -> u8 {
         match self {
-            MaskEntry::Gradient(paint) => paint.sample_alpha(device_logical),
+            MaskEntry::Gradient(paint, inverse) => match inverse {
+                Some(inv) => paint.sample_alpha(inv.map_point(device_logical)),
+                None => paint.sample_alpha(device_logical),
+            },
             MaskEntry::Raster {
                 origin_x,
                 origin_y,
@@ -275,7 +282,7 @@ impl MaskEntry {
                     }
                 }
             }
-            MaskEntry::Gradient(paint) => {
+            MaskEntry::Gradient(paint, inverse) => {
                 // KPA-06A fast path for multi-stop linear
                 // gradients: hoist axis/length and interpolate
                 // only the alpha channel (premultiplied alpha is
@@ -283,7 +290,22 @@ impl MaskEntry {
                 // (logical point, dot, division, lerp rounding)
                 // is identical to `Paint::sample_alpha`, so
                 // factors are bit-identical.
-                if let Brush::LinearGradientMulti { from, to, stops } = &paint.brush {
+                if let Brush::LinearGradientMulti {
+                    from: local_from,
+                    to: local_to,
+                    stops,
+                } = &paint.brush
+                {
+                    // Linear t is affine-invariant: evaluate
+                    // the fast path on device-mapped endpoints
+                    // (identical t, local paint preserved).
+                    let (from, to) = match inverse {
+                        Some(inv) => match inv.inverse() {
+                            Some(fwd) => (fwd.map_point(*local_from), fwd.map_point(*local_to)),
+                            None => (*local_from, *local_to),
+                        },
+                        None => (*local_from, *local_to),
+                    };
                     let axis_x = to.x - from.x;
                     let axis_y = to.y - from.y;
                     let len2 = axis_x * axis_x + axis_y * axis_y;
@@ -376,6 +398,35 @@ mod tests {
     use crate::core::{Color, GradientStop, Premultiplied};
 
     #[test]
+    fn radial_mask_samples_in_local_space_under_anisotropy() {
+        // KMF.3/MAT-06: forward diag(4, 1) (inverse 0.25, 1).
+        // Device x=20 is local x=5 (t=0.5, mid alpha); the
+        // historical center-only mapping kept radius 10 in
+        // device space and would already be at t=2 (clamped 0).
+        let paint = Paint {
+            brush: crate::core::Brush::radial(
+                Point::new(0.0, 0.0),
+                10.0,
+                vec![
+                    GradientStop::new(0.0, Color(255, 255, 255)),
+                    GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
+                ],
+            ),
+            ..Paint::default()
+        };
+        let mask = MaskEntry::Gradient(paint, Some(Transform2D::from_scale(0.25, 1.0)));
+        assert_eq!(mask.factor_at((0, 0), Point::new(0.0, 0.0)), 255);
+        let mid = mask.factor_at((20, 0), Point::new(20.0, 0.0));
+        assert!(
+            (120..=135).contains(&mid),
+            "local t=0.5 midpoint alpha: {mid}"
+        );
+        assert_eq!(mask.factor_at((40, 0), Point::new(40.0, 0.0)), 0);
+        // y is unscaled: device y=10 is local t=1.
+        assert_eq!(mask.factor_at((0, 10), Point::new(0.0, 10.0)), 0);
+    }
+
+    #[test]
     fn gradient_mask_fades_across_the_layer() {
         let mask = MaskEntry::from_gradient(Paint {
             brush: crate::core::Brush::linear_multi(
@@ -413,7 +464,7 @@ mod tests {
             },
             ..Paint::default()
         };
-        let mask = MaskEntry::Gradient(paint.clone());
+        let mask = MaskEntry::Gradient(paint.clone(), None);
         let make = || {
             let mut surface = RgbaSurface::new_transparent_physical(37, 23).unwrap();
             for (i, p) in surface.pixels_mut().iter_mut().enumerate() {

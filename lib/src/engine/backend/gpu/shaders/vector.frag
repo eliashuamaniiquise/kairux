@@ -54,7 +54,16 @@ void main() {
         float t = len2 > 0.0 ? clamp(dot(v_logical - v_grad_from, axis) / len2, 0.0, 1.0) : 0.0;
         col = sample_stops(t);
     } else {
-        float t = v_grad_radius > 0.0 ? clamp(distance(v_logical, v_grad_center) / v_grad_radius, 0.0, 1.0) : 0.0;
+        float t = 0.0;
+        if (v_grad_radius > 0.0) {
+            vec2 rel = v_logical - v_grad_center;
+            float det = v_grad_from.x * v_grad_to.y - v_grad_from.y * v_grad_to.x;
+            if (det != 0.0) {
+                vec2 ab = vec2(rel.x * v_grad_to.y - rel.y * v_grad_to.x,
+                               v_grad_from.x * rel.y - v_grad_from.y * rel.x) / det;
+                t = clamp(length(ab), 0.0, 1.0);
+            }
+        }
         col = sample_stops(t);
     }
     out_color = vec4(col.rgb, col.a * cov);

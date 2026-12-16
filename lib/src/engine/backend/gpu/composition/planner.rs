@@ -337,7 +337,7 @@ pub(crate) fn layer_compat_error(
             DrawCommand::PushOpacityMask(mask) => {
                 use crate::core::OpacityMask;
                 match mask {
-                    OpacityMask::Gradient(paint) => {
+                    OpacityMask::Gradient(paint, _) => {
                         if !paint.is_finite() || super::super::gradient_stop_count(paint) > 8 {
                             return Some("PushOpacityMask");
                         }

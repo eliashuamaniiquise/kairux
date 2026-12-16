@@ -46,7 +46,7 @@ impl GpuBackend {
             (e.rp_clear, e.fb_clear, e.width, e.height)
         };
         match mask {
-            PreparedMask::Gradient(paint) => {
+            PreparedMask::Gradient(paint, transform) => {
                 // Render area = plan rect (the vector quad
                 // is built in plan space; the bucketed entry
                 // may be larger — see sub-rect targets).
@@ -83,7 +83,7 @@ impl GpuBackend {
                         VK_INDEX_TYPE_UINT32,
                     );
                 }
-                let grad = super::super::pack_gradient(paint, crate::core::Transform2D::IDENTITY)
+                let grad = super::super::pack_gradient(paint, *transform)
                     .expect("gradient mask pack (compat checked)");
                 let saved = (
                     self.rec_origin_x,

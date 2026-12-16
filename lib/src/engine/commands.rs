@@ -658,9 +658,15 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
             DrawCommand::PushOpacityMask(mask) => {
                 mix(&mut hasher, 12u8);
                 match mask {
-                    crate::core::OpacityMask::Gradient(p) => {
+                    crate::core::OpacityMask::Gradient(p, t) => {
                         mix(&mut hasher, 0u8);
                         paint(&mut hasher, p);
+                        mix(&mut hasher, t.a.to_bits());
+                        mix(&mut hasher, t.b.to_bits());
+                        mix(&mut hasher, t.c.to_bits());
+                        mix(&mut hasher, t.d.to_bits());
+                        mix(&mut hasher, t.e.to_bits());
+                        mix(&mut hasher, t.f.to_bits());
                     }
                     crate::core::OpacityMask::Path(p, t) => {
                         mix(&mut hasher, 1u8);

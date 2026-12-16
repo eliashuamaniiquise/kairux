@@ -129,9 +129,12 @@ impl LayerOptions {
 /// exactly once (through its premultiplied channels).
 #[derive(Clone, Debug)]
 pub enum OpacityMask {
-    /// Gradient alpha (the paint's sampled alpha per point, in
-    /// device logical space). Use the constructors below.
-    Gradient(Paint),
+    /// Gradient alpha: the paint (in local space) sampled per
+    /// point through the inverse of `transform`, which maps
+    /// local space to device logical space (KMF.3, MAT-06).
+    /// Use the constructors below (identity transform: the
+    /// paint is already in device logical space).
+    Gradient(Paint, Transform2D),
     /// Path coverage (flattened and rasterized by the backend,
     /// bounded like a fill; the transform maps the path's local
     /// space to device logical space).
@@ -142,19 +145,25 @@ impl OpacityMask {
     /// Vertical/horizontal fade from `from` to `to` through the
     /// given stops (sorted/clamped like gradient brushes).
     pub fn linear_gradient(from: Point, to: Point, stops: Vec<GradientStop>) -> Self {
-        Self::Gradient(Paint {
-            brush: Brush::linear_multi(from, to, stops),
-            ..Paint::default()
-        })
+        Self::Gradient(
+            Paint {
+                brush: Brush::linear_multi(from, to, stops),
+                ..Paint::default()
+            },
+            Transform2D::IDENTITY,
+        )
     }
 
     /// Radial fade around `center`, reaching the last stop at
     /// `radius` logical pixels.
     pub fn radial_gradient(center: Point, radius: f32, stops: Vec<GradientStop>) -> Self {
-        Self::Gradient(Paint {
-            brush: Brush::radial(center, radius, stops),
-            ..Paint::default()
-        })
+        Self::Gradient(
+            Paint {
+                brush: Brush::radial(center, radius, stops),
+                ..Paint::default()
+            },
+            Transform2D::IDENTITY,
+        )
     }
 
     /// Coverage of a path used as the mask shape.
@@ -168,7 +177,12 @@ impl OpacityMask {
     /// from the mask surface, not from sampling).
     pub fn sample_alpha(&self, point: Point) -> u8 {
         match self {
-            OpacityMask::Gradient(paint) => paint.sample_alpha(point),
+            OpacityMask::Gradient(paint, transform) => match transform.inverse() {
+                Some(inverse) => paint.sample_alpha(inverse.map_point(point)),
+                // Singular transform: documented fallback to
+                // sampling the local paint at the device point.
+                None => paint.sample_alpha(point),
+            },
             OpacityMask::Path(..) => 255,
         }
     }
