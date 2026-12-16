@@ -10,6 +10,7 @@ pub(crate) mod itemize;
 mod kerning;
 mod layout;
 mod manager;
+pub(crate) mod normalize;
 pub(crate) mod opentype;
 mod parser;
 mod quality;
@@ -21,6 +22,8 @@ mod unicode_tables;
 pub(crate) mod unicode_props;
 #[rustfmt::skip] // generated tables (Unicode 15.0.0, KTE.1): keep generator output stable
 mod unicode_props_tables;
+#[rustfmt::skip] // generated tables (Unicode 15.0.0, KTE.1B): keep generator output stable
+mod unicode_norm_tables;
 mod subpixel;
 
 pub use hinting::{AlignmentZone, HintAxis, HintMetrics, Hinting, HintingConfig, HintingMode};
