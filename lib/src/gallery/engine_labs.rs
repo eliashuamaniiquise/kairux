@@ -1175,7 +1175,7 @@ fn graphics_lab(
                 theme,
                 "Spatial (KMF.9/KGA.1)",
                 format!(
-                    "invres={residual:.2e} orient3d={orient} ray-aabb={hit:?} meshes={} verts={} idx={} inst={} bytes={} resgen={} scenegen={}/{}/{} elig={} bounds=[{:.1},{:.1}]..[{:.1},{:.1}]",
+                    "invres={residual:.2e} orient3d={orient} ray-aabb={hit:?} meshes={} verts={} idx={} inst={} bytes={} resgen={} scenegen={}/{}/{} elig={} bounds=[{:.1},{:.1}]..[{:.1},{:.1}] gpu-meshes={} gpu-vtx={}B gpu-idx={}B uploads={} depthfmt={} target={}x{}({}B)",
                     resources.live_count(),
                     mesh.vertex_count(),
                     mesh.index_count(),
@@ -1190,6 +1190,14 @@ fn graphics_lab(
                     world.min.y,
                     world.max.x,
                     world.max.y,
+                    d.spatial_meshes,
+                    d.spatial_vertex_bytes,
+                    d.spatial_index_bytes,
+                    d.spatial_uploads,
+                    d.spatial_depth_format,
+                    d.spatial_target_width,
+                    d.spatial_target_height,
+                    d.spatial_target_bytes,
                 ),
             )
         })

@@ -24,6 +24,7 @@ mod effects;
 mod glyph_atlas;
 mod path_mask_cache;
 mod prepared;
+mod spatial;
 mod texture_cache;
 mod vector;
 pub(super) mod vulkan;
@@ -182,6 +183,10 @@ pub(crate) struct PersistentTarget {
 }
 
 pub(crate) struct GpuBackend {
+    /// KGA.2 spatial GPU resources (mesh cache, target):
+    /// backend-owned, lazily allocated, untouched by
+    /// ordinary 2D frames.
+    spatial: spatial::SpatialGpuState,
     pipeline: GpuPipeline,
     color_image: Option<GpuImage>,
     depth_image: Option<GpuImage>,
@@ -622,6 +627,7 @@ impl GpuBackend {
             frame_no: 0,
             budget,
             ctx,
+            spatial: spatial::SpatialGpuState::default(),
         };
         backend.create_target(physical)?;
         backend.init_image_resources()?;
@@ -1189,6 +1195,15 @@ impl RenderBackend for GpuBackend {
             max_compute_workgroup_invocations: self.ctx.info.max_compute_workgroup_invocations,
             draw_calls: self.stats.draw_calls,
             memory_bytes: self.stats.memory_bytes,
+            spatial_meshes: self.spatial_diagnostics().meshes,
+            spatial_vertex_bytes: self.spatial_diagnostics().vertex_bytes,
+            spatial_index_bytes: self.spatial_diagnostics().index_bytes,
+            spatial_retired_bytes: self.spatial_diagnostics().retired_bytes,
+            spatial_uploads: self.spatial_diagnostics().uploads,
+            spatial_depth_format: self.spatial_diagnostics().depth_format,
+            spatial_target_width: self.spatial_diagnostics().target_width,
+            spatial_target_height: self.spatial_diagnostics().target_height,
+            spatial_target_bytes: self.spatial_diagnostics().target_bytes,
             unsupported_ops: self.stats.unsupported_summary(),
             unsupported_count: self.stats.unsupported_count,
             submit_duration: self.stats.submit_duration,
@@ -2442,6 +2457,7 @@ impl GpuBackend {
         self.texture_cache
             .retire_for_batch(pending.len(), total_bytes, self.frame_no);
         self.process_retired_textures();
+        self.spatial_process_retired();
 
         // Expand RGB -> RGBA into the reusable scratch and
         // create every target before the single transfer.
@@ -3888,6 +3904,7 @@ impl GpuBackend {
             sets.push(texture.set_stencil);
         }
         self.free_sets_filtered(&sets);
+        self.spatial_process_retired_forced();
     }
 
     /// Drops atlas pages retired at least 3 frames ago
@@ -5176,6 +5193,7 @@ impl GpuBackend {
         self.stats.vector_coverage_duration = Duration::ZERO;
         self.frame_no += 1;
         self.process_retired_textures();
+        self.spatial_process_retired();
         let mut quads = 0usize;
         let mut image_quads = 0usize;
         let mut vector_quads = 0usize;

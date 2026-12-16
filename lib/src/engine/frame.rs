@@ -326,6 +326,23 @@ pub struct GpuInfo {
     pub draw_calls: usize,
     /// Bytes of GPU resources currently held.
     pub memory_bytes: usize,
+    /// KGA.2 spatial GPU meshes cached (0 when unused).
+    pub spatial_meshes: usize,
+    /// Requested live spatial vertex-buffer bytes.
+    pub spatial_vertex_bytes: usize,
+    /// Requested live spatial index-buffer bytes.
+    pub spatial_index_bytes: usize,
+    /// Spatial buffers pending deferred retirement.
+    pub spatial_retired_bytes: usize,
+    /// Completed spatial mesh uploads.
+    pub spatial_uploads: u64,
+    /// Selected spatial depth format (VkFormat; 0 = none).
+    pub spatial_depth_format: u32,
+    /// Spatial target extent (0 = not allocated).
+    pub spatial_target_width: u32,
+    pub spatial_target_height: u32,
+    /// Allocated spatial target bytes (memory requirements).
+    pub spatial_target_bytes: usize,
     /// Summary of skipped operations ("DrawPath×3, ...").
     pub unsupported_ops: String,
     /// Total skipped operations in the last frame.

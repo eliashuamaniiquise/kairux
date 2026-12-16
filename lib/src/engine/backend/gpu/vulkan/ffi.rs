@@ -126,8 +126,20 @@ pub(crate) const VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: u32 = 1;
 pub(crate) const VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT: VkFlags = 0x1;
 pub(crate) const VK_ACCESS_SHADER_READ_BIT: VkFlags = 0x0000_0020;
 pub(crate) const VK_ACCESS_TRANSFER_WRITE_BIT: VkFlags = 0x0000_1000;
+/// Values verified against vulkan_core.h (offsetof/enum probe).
+pub(crate) const VK_ACCESS_INDEX_READ_BIT: VkFlags = 0x0000_0002;
+pub(crate) const VK_ATTACHMENT_LOAD_OP_DONT_CARE: u32 = 2;
+pub(crate) const VK_ATTACHMENT_STORE_OP_DONT_CARE: u32 = 1;
+pub(crate) const VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT: VkFlags = 0x0000_0200;
+pub(crate) const VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT: VkFlags = 0x0000_0004;
+pub(crate) const VK_PIPELINE_STAGE_VERTEX_SHADER_BIT: VkFlags = 0x0000_0008;
+pub(crate) const VK_COMPARE_OP_LESS: u32 = 1;
 pub(crate) const VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: u32 = 7;
 pub(crate) const VK_FORMAT_D24_UNORM_S8_UINT: u32 = 129;
+/// Depth-only formats (KGA.2 spatial target selection);
+/// values verified against vulkan_core.h.
+pub(crate) const VK_FORMAT_D16_UNORM: u32 = 124;
+pub(crate) const VK_FORMAT_D32_SFLOAT: u32 = 126;
 pub(crate) const VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x0000_0020;
 pub(crate) const VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: u32 = 3;
 pub(crate) const VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL: u32 = 4;
@@ -1319,6 +1331,8 @@ mod abi_tests {
         assert_eq!(VK_FORMAT_R32G32_SFLOAT, 103);
         assert_eq!(VK_FORMAT_R32G32B32_SFLOAT, 106);
         assert_eq!(VK_FORMAT_R32G32B32A32_SFLOAT, 109);
+        assert_eq!(VK_FORMAT_D16_UNORM, 124);
+        assert_eq!(VK_FORMAT_D32_SFLOAT, 126);
         assert_eq!(VK_FORMAT_D16_UNORM_S8_UINT, 128);
         assert_eq!(VK_FORMAT_D24_UNORM_S8_UINT, 129);
         assert_eq!(VK_FORMAT_D32_SFLOAT_S8_UINT, 130);

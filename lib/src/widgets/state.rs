@@ -532,6 +532,18 @@ pub struct DiagnosticsInfo {
     pub gsub_program_bytes: usize,
     /// Retained GPOS program bytes (KTE.3C accounting).
     pub gpos_program_bytes: usize,
+    /// KGA.2 spatial GPU state (0 when the spatial path is
+    /// unused; ordinary 2D frames never allocate these).
+    pub spatial_meshes: usize,
+    pub spatial_vertex_bytes: usize,
+    pub spatial_index_bytes: usize,
+    pub spatial_retired_bytes: usize,
+    pub spatial_uploads: u64,
+    /// Selected spatial depth format (0 = none allocated).
+    pub spatial_depth_format: u32,
+    pub spatial_target_width: u32,
+    pub spatial_target_height: u32,
+    pub spatial_target_bytes: usize,
     pub glyph_hits: u64,
     pub glyph_misses: u64,
     /// Debug representations of pending invalidation and lifecycle.

@@ -40,7 +40,13 @@ pub(crate) struct GpuBuffer {
     unmap: Option<super::loader::PFN_vkUnmapMemory>,
     pub(crate) buffer: VkBuffer,
     pub(crate) memory: VkDeviceMemory,
+    /// Requested buffer size (what callers asked for).
     pub(crate) size: VkDeviceSize,
+    /// `VkMemoryRequirements.size` from creation time:
+    /// the actual allocation granularity (>= size). Kept
+    /// distinct so diagnostics never conflate requested
+    /// bytes with allocated requirements (KGA.2 §15).
+    pub(crate) requirements_size: VkDeviceSize,
     mapped: *mut std::os::raw::c_void,
 }
 
@@ -125,6 +131,7 @@ impl GpuBuffer {
                 buffer,
                 memory,
                 size,
+                requirements_size: requirements.size,
                 mapped: ptr::null_mut(),
             })
         }
@@ -254,6 +261,33 @@ impl GpuImage {
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             ctx.info.depth_stencil_format,
             VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+        )
+    }
+
+    /// Depth-only (or depth+stencil fallback) target for
+    /// the KGA.2 spatial render target. The caller selects
+    /// the format by capability probe (see
+    /// `gpu::spatial`); aspect matches the selection.
+    pub(crate) fn create_spatial_depth_target(
+        ctx: &VulkanContext,
+        width: u32,
+        height: u32,
+        format: u32,
+        has_stencil: bool,
+    ) -> GpuResult<Self> {
+        let aspect = if has_stencil {
+            VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
+        } else {
+            VK_IMAGE_ASPECT_DEPTH_BIT
+        };
+        Self::create_with_usage(
+            ctx,
+            width,
+            height,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            format,
+            aspect,
         )
     }
 
