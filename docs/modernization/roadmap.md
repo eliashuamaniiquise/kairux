@@ -1808,6 +1808,21 @@ with matching-step operation charging, and profiling-led
 performance assessment (precheck/memo rejected on
 evidence; sorted class cache retained).
 
+KTE.1B (completed): Unicode 15.0.0 canonical
+normalization foundation (UAX #15) — vendored
+DerivedNormalizationProps/CompositionExclusions/
+NormalizationTest with SHA-256 provenance, generated
+CCC/decomposition/composition/Quick_Check tables,
+recursive decomposition + stable canonical ordering +
+blocking-correct composition + algorithmic Hangul,
+full conformance corpus green (19 074 records x 6
+assertions NFC/NFD). Shaping integration is font-aware
+and source-preserving (per-grapheme choice original >
+NFC > NFD by font-chain coverage), closing the KTE.3D
+Roboto o+U+0308 differential gap (original 7-text corpus
+now 7/7 vs HarfBuzz). Typography Lab normalization
+diagnostics added. No NFKC/NFKD, no bidi started.
+
 KMF.6A/KMF.6B/KMF.7 (completed, Mathematical
 Consolidation II): constant-time periodic animation
 advance (MAT-09: modular Loop/PingPong/Times folding,

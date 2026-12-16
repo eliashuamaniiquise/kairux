@@ -888,3 +888,81 @@ boundaries. Script itemization (KTE.2) provides the
 logical runs; levels are computed from Bidi_Class
 (KTE.1), never from Script. Directional shaping ranges
 must respect font/run boundaries established here.
+
+## KTE.1B implemented — Unicode normalization foundation
+
+Closes the KTE.3D differential gap (`o + U+0308` shaped to
+`.notdef` because Roboto's cmap lacks the mark while
+HarfBuzz composed it). Two distinct contracts:
+
+**Canonical normalization (UAX #15, Unicode 15.0.0)** —
+`typography/normalize.rs` over generated tables
+(`unicode_norm_tables.rs`, `scripts/gen_unicode_norm.py`;
+vendored `DerivedNormalizationProps.txt`,
+`CompositionExclusions.txt`, `NormalizationTest.txt` added
+with SHA-256 provenance): 388 CCC ranges, 2061 canonical
+decompositions (3087 targets; compatibility mappings never
+emitted), 941 composition pairs (Full_Composition_
+Exclusion filtered at generation; cross-checked against
+the derived exclusion set), NFC/NFD Quick_Check=N ranges.
+Recursive decomposition (measured DAG depth 3, runtime
+bound 8), stable canonical ordering (stable sort per
+combining run, no quadratic path), composition with
+blocking rules and correct starter tracking, algorithmic
+Hangul (no syllable tables). Full conformance:
+NormalizationTest.txt 19 074 records × 6 NFC/NFD
+assertions, 0 failures (NFKC/NFKD out of scope, not
+claimed). Internal `pub(crate)` only; no new public API.
+
+**Font-aware shaping policy** — normalization is a
+transient, per-grapheme-cluster shaping decision in
+`layout.rs`, never a rewrite of user text. Original
+scalars win whenever the font chain covers them (existing
+behavior, golden and bench checksums unchanged); only
+when they do not does the cluster fall back to NFC, then
+NFD, each requiring full coverage (real glyph gid != 0
+somewhere in the ordered `FontLookup` chain). Annotated
+scalars carry original UTF-8 byte ranges through
+decomposition (inherited), ordering (travel with scalar)
+and composition (union span), so `GlyphItem` byte ranges,
+ligature spans, caret and editing contracts are preserved
+on the original text. Small clusters (<=16 scalars) are
+evaluated on stack buffers with zero allocation unless a
+non-original representation wins; the heap path is bounded
+by `expansion_cap` (8x input + 16; generated max expansion
+is 4) with deterministic fallback to the original form.
+ASCII and never-decomposing text skip the gate entirely.
+
+Differential vs HarfBuzz (15-text corpus, Roboto):
+11 MATCH including the full original 7-text KTE.3D corpus
+(now 7/7) and the o+diaeresis regression (gid 715).
+Three classified differences, none a normalization defect:
+Greek alpha+acute and a+acute+dotbelow (HarfBuzz always
+decomposes then recomposes; we preserve the covered
+original order/form — canonically equivalent renderings),
+and Hangul jamo (ids/advances identical .notdef; only
+cluster merging differs — no Korean face in Roboto).
+
+Performance (interleaved x5, baseline pre-KTE.1B vs
+candidate): allocation counts and bytes identical on
+ASCII, precomposed Latin, combining marks, mixed scripts,
+Hangul and warm cache; decomposed Latin allocates fewer
+(some clusters compose to single glyphs). Residual CPU
+cost is coverage probing on normalization-gated clusters
+(combining-heavy +21%, Hangul syllables whose forms are
+all uncovered +44% wall in the probe) — no acceleration
+is claimed; correctness takes precedence, and the warm
+FontManager cache path is unaffected.
+
+### KTE.4 readiness update (normalization boundaries)
+
+Normalization (KTE.1B) runs at shaping time over original
+logical order with per-scalar source ranges; it is not a
+bidi stage. UAX #9 must still resolve paragraph direction
+from Bidi_Class (never Script) over the *original* text,
+then level runs feed directional shaping ranges whose
+glyphs keep these source associations through mirroring
+substitution and line-level visual reordering. Caret
+affinity across embedding boundaries remains KTE.7 work.
+Canonical reordering is normalization-internal only and
+must not be conflated with visual reordering.
