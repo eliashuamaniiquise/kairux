@@ -160,6 +160,58 @@ fn curves_endpoints_monotonicity_and_spring_overshoot() {
 }
 
 #[test]
+fn spring_overdamped_response_is_analytic_and_distinct() {
+    // MAT-10 probe: frequency 3, zeta 1.5, t = 0.1. The
+    // former code returned the critically damped value
+    // 0.561960 here; the true overdamped response is
+    // 0.431323 (two-real-pole analytic solution).
+    let overdamped = Curve::spring(3.0, 1.5);
+    let critical = Curve::spring(3.0, 1.0);
+    assert!((overdamped.transform(0.0)).abs() < 1e-6);
+    let expected: [(f32, f32); 4] = [
+        (0.01, 0.014799),
+        (0.1, 0.431323),
+        (0.5, 0.968007),
+        (1.0, 0.999126),
+    ];
+    for (t, want) in expected {
+        let got = overdamped.transform(t);
+        assert!((got - want).abs() < 1e-5, "t={t}: got {got} want {want}");
+    }
+    // Slower than critical at every probe point, monotonic,
+    // and never overshoots above 1.
+    let mut previous = overdamped.transform(0.0);
+    for step in 1..=200 {
+        let t = step as f32 / 200.0;
+        let value = overdamped.transform(t);
+        assert!(value >= previous - 1e-6, "monotonic at {t}");
+        assert!(value <= 1.0 + 1e-6, "no overshoot at {t}: {value}");
+        if step % 20 == 0 {
+            assert!(
+                value < critical.transform(t) - 1e-4,
+                "overdamped lags critical at {t}"
+            );
+        }
+        previous = value;
+    }
+    // Continuity across the critical point: zeta = 1.001
+    // must sit within a hair of the critical response (and
+    // just below the underdamped zeta = 0.999 side).
+    let near = Curve::spring(3.0, 1.001).transform(0.1);
+    let at = critical.transform(0.1);
+    assert!((at - near).abs() < 2e-3, "critical {at} vs near {near}");
+    // The documented clamp still applies above 1.5.
+    assert_eq!(
+        Curve::spring(3.0, 99.0).transform(0.37),
+        overdamped.transform(0.37)
+    );
+    assert_eq!(
+        Curve::spring(3.0, 1.5).transform(0.37),
+        overdamped.transform(0.37)
+    );
+}
+
+#[test]
 fn controller_progress_is_frame_rate_independent() {
     let spec = AnimationSpec::new(Duration::from_millis(1000), Curve::Linear);
     let coarse = AnimationController::new(spec);

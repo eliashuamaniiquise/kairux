@@ -79,9 +79,10 @@ pub enum Curve {
         x2: f32,
         y2: f32,
     },
-    /// Normalized-time underdamped spring: overshoots then
-    /// settles near 1 by t=1 (analytic damped oscillator in
-    /// normalized time, not a physical simulation).
+    /// Normalized-time analytic spring (damped oscillator
+    /// in normalized time, not a physical simulation):
+    /// underdamped below a damping ratio of 1 (overshoots),
+    /// critically damped at 1, truly overdamped above 1.
     Spring {
         frequency: f32,
         damping_ratio: f32,
@@ -152,7 +153,10 @@ impl Curve {
         Curve::EaseInOut
     }
     /// Spring with the given cycles over the duration and
-    /// damping ratio (underdamped below 1 overshoots).
+    /// damping ratio. The ratio is clamped to `[0.05, 1.5]`:
+    /// below 1 the response is underdamped and overshoots;
+    /// at 1 it is critically damped; above 1 it is the true
+    /// overdamped response (two real poles, no overshoot).
     pub fn spring(frequency: f32, damping_ratio: f32) -> Self {
         Curve::Spring {
             frequency,
@@ -193,7 +197,27 @@ impl Curve {
                     let wd = omega * (1.0 - zeta * zeta).sqrt();
                     let decay = (-zeta * omega * t).exp();
                     1.0 - decay * ((wd * t).cos() + (zeta * omega / wd) * (wd * t).sin())
+                } else if zeta > 1.0 {
+                    // True overdamped step response (two
+                    // real poles at -ω(ζ∓δ), δ = √(ζ²-1)):
+                    // x(t) = 1 - e^(-ζωt) * (cosh(δωt) +
+                    //        (ζ/δ) * sinh(δωt)), evaluated
+                    // through the pole exponentials
+                    // e^(-aωt) and e^(-bωt) in f64. Both
+                    // exponents are non-positive, so a huge
+                    // ωt underflows to the settled value 1
+                    // instead of overflowing cosh/sinh, and
+                    // the (ζ-1)(ζ+1) discriminant keeps the
+                    // near-critical limit accurate.
+                    let zeta = f64::from(zeta);
+                    let u = f64::from(omega) * f64::from(t);
+                    let delta = ((zeta - 1.0) * (zeta + 1.0)).sqrt();
+                    let e_slow = (-(zeta - delta) * u).exp();
+                    let e_fast = (-(zeta + delta) * u).exp();
+                    let term = (zeta / delta) * 0.5 * (e_slow - e_fast) + 0.5 * (e_slow + e_fast);
+                    (1.0 - term) as f32
                 } else {
+                    // Critically damped step response.
                     1.0 - (-omega * t).exp() * (1.0 + omega * t)
                 }
             }
