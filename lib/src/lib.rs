@@ -45,8 +45,9 @@ pub use core::{
     CustomPaint, EdgePadding, FillRule, GradientStop, HorizontalAlignment, ImageFilter, Insets,
     LayerOptions, Length, MainAxisAlignment, OpacityMask, OverflowPolicy, Paint, PaintSink,
     PaintStyle, Path, Point, Premultiplied, Rect, ScrollDirection, ScrollId, ScrollPhysics, Size,
-    StrokeCap, StrokeJoin, Transform2D, TransformOrigin, Vector, VerticalAlignment, View, button,
-    column, horizontal_scroll, row, row_or_column, scroll_view, transform_view, vertical_scroll,
+    StrokeCap, StrokeJoin, StrokeSpace, Transform2D, TransformOrigin, Vector, VerticalAlignment,
+    View, button, column, horizontal_scroll, row, row_or_column, scroll_view, transform_view,
+    vertical_scroll,
 };
 pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{

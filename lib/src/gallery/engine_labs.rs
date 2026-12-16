@@ -808,6 +808,76 @@ impl CustomPaint for PrimScene {
         (460, 240)
     }
     fn paint(&self, canvas: &mut dyn PaintSink) {
+        if self.kind == 6 {
+            // KMF.3 affine demos: same geometry twice under
+            // diag(4, 1) — top row historical Device scalar
+            // width, second row Local geometric outlines.
+            let draw_strokes = |canvas: &mut dyn PaintSink, space: crate::StrokeSpace| {
+                let p = Paint::stroke(Color(30, 30, 30), 2.0).with_stroke_space(space);
+                canvas.draw_line(Point::new(10.0, 0.0), Point::new(10.0, 30.0), &p);
+                canvas.draw_line(Point::new(20.0, 15.0), Point::new(45.0, 15.0), &p);
+                let mut l = crate::Path::new();
+                l.move_to(Point::new(54.0, 28.0));
+                l.line_to(Point::new(54.0, 6.0));
+                l.line_to(Point::new(68.0, 6.0));
+                canvas.draw_path(&l, &p);
+                let cap = p.with_cap(crate::StrokeCap::Round);
+                canvas.draw_line(Point::new(78.0, 15.0), Point::new(86.0, 15.0), &cap);
+            };
+            canvas.save();
+            canvas.translate(crate::Vector::new(6.0, 12.0));
+            canvas.scale(4.0, 1.0);
+            draw_strokes(canvas, crate::StrokeSpace::Device);
+            canvas.restore();
+            canvas.save();
+            canvas.translate(crate::Vector::new(6.0, 68.0));
+            canvas.scale(4.0, 1.0);
+            draw_strokes(canvas, crate::StrokeSpace::Local);
+            canvas.restore();
+            // Radial gradient under scale(2, 1): direct fill
+            // (left) vs the same definition as an opacity
+            // mask over white (right) must coincide.
+            let stops = vec![
+                crate::GradientStop::new(0.0, Color(255, 255, 255)),
+                crate::GradientStop::new(1.0, Color(30, 60, 200)),
+            ];
+            let direct = Paint {
+                brush: crate::Brush::radial(Point::new(28.0, 22.0), 20.0, stops.clone()),
+                ..Paint::default()
+            };
+            canvas.save();
+            canvas.translate(crate::Vector::new(6.0, 128.0));
+            canvas.scale(2.0, 1.0);
+            canvas.draw_rect(Rect::new(0.0, 0.0, 56.0, 44.0), &direct);
+            canvas.restore();
+            canvas.save();
+            canvas.translate(crate::Vector::new(230.0, 128.0));
+            canvas.scale(2.0, 1.0);
+            canvas.draw_rect(
+                Rect::new(0.0, 0.0, 56.0, 44.0),
+                &Paint::solid(Color(10, 10, 10)),
+            );
+            canvas.push_opacity_mask(&crate::OpacityMask::radial_gradient(
+                Point::new(28.0, 22.0),
+                20.0,
+                vec![
+                    crate::GradientStop::new(0.0, Color(255, 255, 255)),
+                    crate::GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
+                ],
+            ));
+            canvas.save_layer_with_bounds(
+                Rect::new(-4.0, -4.0, 64.0, 52.0),
+                &crate::LayerOptions::default(),
+            );
+            canvas.draw_rect(
+                Rect::new(0.0, 0.0, 56.0, 44.0),
+                &Paint::solid(Color(255, 255, 255)),
+            );
+            canvas.restore_layer();
+            canvas.pop_opacity_mask();
+            canvas.restore();
+            return;
+        }
         let solid = Paint::solid(Color(40, 110, 220));
         let stroke = Paint {
             style: crate::PaintStyle::Stroke,
@@ -860,13 +930,14 @@ fn graphics_lab(
     state: &LabsState,
     key: &WidgetKey,
 ) -> View {
-    const KINDS: [&str; 6] = [
+    const KINDS: [&str; 7] = [
         "Circles",
         "Ellipses",
         "Lines H",
         "Lines V",
         "Lines diag",
         "Grad+clip+rot",
+        "Stroke affine",
     ];
     for (index, _) in KINDS.iter().enumerate() {
         let prim = index as u32;
@@ -962,6 +1033,49 @@ fn graphics_lab(
                     "spring z1.5@0.1={over:.3} z1@0.1={crit:.3} pingpong350ms={:.2} dir{}",
                     pingpong.progress(),
                     pingpong.direction()
+                ),
+            )
+        })
+        .child({
+            // KMF.3 live math checks (real calls): reference
+            // perpendicular widths under diag(4, 1) for a
+            // width-2 stroke, and a radial mask sample that
+            // must match direct local-space evaluation.
+            let a = crate::Transform2D::from_scale(4.0, 1.0);
+            let det = a.determinant().abs();
+            let len_of = |t: crate::Vector| {
+                let p = a.map_point(crate::Point::new(t.x, t.y));
+                let o = a.map_point(crate::Point::new(0.0, 0.0));
+                crate::Vector::new(p.x - o.x, p.y - o.y).length()
+            };
+            let w = 2.0f32;
+            let vert = w * det / len_of(crate::Vector::new(0.0, 1.0));
+            let horiz = w * det / len_of(crate::Vector::new(1.0, 0.0));
+            let mask = crate::OpacityMask::Gradient(
+                Paint {
+                    brush: crate::Brush::radial(
+                        crate::Point::new(0.0, 0.0),
+                        10.0,
+                        vec![
+                            crate::GradientStop::new(0.0, Color(255, 255, 255)),
+                            crate::GradientStop::with_alpha(
+                                1.0,
+                                Color(255, 255, 255),
+                                0,
+                            ),
+                        ],
+                    ),
+                    ..Paint::default()
+                },
+                a,
+            );
+            let mid = mask.sample_alpha(crate::Point::new(20.0, 0.0));
+            row(
+                theme,
+                "Math checks (KMF.3)",
+                format!(
+                    "diag(4,1) w=2 local vert={vert:.1} horiz={horiz:.1} device={:.1} radialmask@20={mid}",
+                    w * det.sqrt()
                 ),
             )
         })
