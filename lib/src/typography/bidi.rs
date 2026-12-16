@@ -723,15 +723,26 @@ pub(crate) fn resolve(text: &str, direction: ParagraphDirection) -> Vec<Resolved
 /// on the original text's char_indices without collecting
 /// a second string: callers pass the paragraph's chars).
 pub(crate) fn resolve_chars(chars: &[char], direction: ParagraphDirection) -> Vec<ResolvedLevel> {
+    let classes: Vec<BidiClass> = chars.iter().map(|&c| bidi_class(c)).collect();
+    resolve_with_classes(chars, &classes, direction)
+}
+
+/// `resolve_chars` with precomputed classes (layout path:
+/// classes are already materialized for the context).
+pub(crate) fn resolve_with_classes(
+    chars: &[char],
+    classes: &[BidiClass],
+    direction: ParagraphDirection,
+) -> Vec<ResolvedLevel> {
+    debug_assert_eq!(chars.len(), classes.len());
     let mut out = Vec::with_capacity(chars.len());
     let mut start = 0;
     while start < chars.len() {
         let mut end = start + 1;
-        while end < chars.len() && bidi_class(chars[end - 1]) != BidiClass::B {
+        while end < chars.len() && classes[end - 1] != BidiClass::B {
             end += 1;
         }
-        let classes: Vec<BidiClass> = chars[start..end].iter().map(|&c| bidi_class(c)).collect();
-        let (_, levels) = resolve_paragraph(&chars[start..end], &classes, direction);
+        let (_, levels) = resolve_paragraph(&chars[start..end], &classes[start..end], direction);
         out.extend(levels);
         start = end;
     }
@@ -768,12 +779,13 @@ pub(crate) fn paragraph_level_chars(chars: &[char], direction: ParagraphDirectio
 /// strong/embedding/isolate character that can produce
 /// odd resolved levels is present. Otherwise every
 /// resolved level is even and L2 is the identity, so the
-/// existing shaping path is preserved exactly.
-pub(crate) fn needs_directional(chars: &[char], direction: ParagraphDirection) -> bool {
+/// existing shaping path is preserved exactly. Scans the
+/// text in place (no allocation on the fast path).
+pub(crate) fn needs_directional(text: &str, direction: ParagraphDirection) -> bool {
     if direction == ParagraphDirection::Rtl {
         return true;
     }
-    chars.iter().any(|&c| {
+    text.chars().any(|c| {
         matches!(
             bidi_class(c),
             BidiClass::R

@@ -606,14 +606,14 @@ impl TextLayout {
         // pre-KTE.4 path below.
         let bidi_ctx: Option<BidiContext> = {
             let dir = config.paragraph_direction;
-            let chars: Vec<char> = text.chars().collect();
-            if super::bidi::needs_directional(&chars, dir) {
+            if super::bidi::needs_directional(text, dir) {
+                let chars: Vec<char> = text.chars().collect();
                 let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
                 let classes: Vec<super::unicode_props::BidiClass> = chars
                     .iter()
                     .map(|&c| super::unicode_props::bidi_class(c))
                     .collect();
-                let levels = super::bidi::resolve_chars(&chars, dir);
+                let levels = super::bidi::resolve_with_classes(&chars, &classes, dir);
                 Some(BidiContext {
                     starts,
                     levels,
