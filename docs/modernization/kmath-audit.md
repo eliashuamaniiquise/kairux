@@ -588,3 +588,81 @@ mixed 26.0→26.7ms, same workload).
   match an independent f64 reference to <1e-7; dispatched
   vs scalar blur parity (SIMD included) unchanged; golden
   frames unchanged.
+
+## KMF.3 implemented (MAT-04 stroke, MAT-06 gradients)
+
+### MAT-04 — stroke coordinate spaces
+
+Previous semantics (preserved as the default): outlines
+are built in device space with scalar width
+`w * density * sqrt(|det|)` in all three CPU sites and the
+shared GPU preparation (`prepare_contours`), so under
+diag(4, 1) with w=2 both orientations measure 4 device px
+(pinned by permanent tests).
+
+New `StrokeSpace::Local` mode (`Paint::stroke_space`,
+default `Device` for compatibility): device-flattened
+contours (existing tolerance preserved) map back through
+the inverse total, outline at the authored width in local
+space (caps/joins/miters geometrically in local space),
+then map forward through the full affine. Reference
+widths `w*|det|/|A*t|` verified exactly: vertical 8,
+horizontal 2 under diag(4, 1); round caps become ellipses
+(extending 4 device px past the endpoint there);
+reflections mirror the outline (uniform winding flip,
+NonZero-safe); shear shears the outline. Singular or
+non-finite totals yield no outline in Local mode; Device
+keeps its historical linear-scale fallback of 1.0.
+Visual bounds (`command_device_bounds`) already expand in
+local space by width/miter terms before transforming, so
+both modes are covered (pinned by test); KMF.2 preserved.
+
+### MAT-06 — gradient coordinate contract
+
+Contract: gradients evaluate in their local coordinate
+system, `p_local = inverse(T) * p_device`, for fills and
+masks on both backends. Findings and fixes:
+
+- CPU fills already sampled through `inverse_total`
+  (correct, unchanged).
+- GPU fills approximated radial radius as `r*sqrt(|det|)`
+  (wrong anisotropically). Fixed without ABI change:
+  `pack_gradient` now writes the ellipse axes
+  `A*(r,0)` / `A*(0,r)` into the previously unused
+  from/to attributes and the four evaluating shaders
+  (vector, vector_blend, rect, mask_grad; SPIR-V
+  recompiled with glslc) solve `rel = alpha*u + beta*v`,
+  `t = |ab|`. Singular axes fall back to t=0 (documented).
+- Opacity masks pre-transformed the brush at record time
+  (linear endpoints: correct; radial center-only with
+  unscaled radius: wrong even under uniform scale).
+  `OpacityMask::Gradient` now carries `(Paint, Transform2D)`
+  (local paint + forward transform, mirroring the `Path`
+  variant); CPU sampling applies the inverse per pixel
+  (identity shortcut when the transform is identity),
+  GPU packing uses the same forward transform. Singular
+  mask transforms sample the local paint at the device
+  point (documented fallback). Public API change is
+  additive for constructors (identity transform) and
+  documented here; direct variant construction gains the
+  transform field.
+
+Degenerate gradients keep existing semantics (zero-length
+linear / zero-radius radial evaluate at t=0; non-finite
+brushes are rejected by `Paint::is_finite` before raster).
+Performance (interleaved x5 vs pre-KMF.3): allocations
+and bytes identical on axis strokes, uniform/aniso device
+strokes, curved strokes, radial fill and radial mask;
+medians within a few percent except radial-mask CPU
+(+20% with identical allocations, persisting with the
+identity shortcut — attributed to binary layout rather
+than the inverse mapping, not hidden). Golden frames and
+bench checksums unchanged without regeneration; strict
+Vulkan suite passes on the recompiled shaders.
+
+Residuals carried forward unchanged: MAT-05 tessellation
+error budgets (local flattening inherits device-flatness
+via the inverse-mapped contours), MAT-15 robust
+predicates, MAT-18 differential geometry, MAT-20 curve
+representation, MAT-33 error bounds, KMF.9 spatial types
+(not introduced).

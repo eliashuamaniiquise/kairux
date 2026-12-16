@@ -1838,6 +1838,16 @@ Roboto o+U+0308 differential gap (original 7-text corpus
 now 7/7 vs HarfBuzz). Typography Lab normalization
 diagnostics added. No NFKC/NFKD, no bidi started.
 
+KMF.3 (completed): affine stroke geometry and gradient
+transformation mathematics — `StrokeSpace::Local`
+geometric outlines beside the historical Device scalar
+mode (default, unchanged), exact local-space gradient
+evaluation on CPU and GPU (elliptical radial via shader
+axes, recompiled SPIR-V), and a corrected opacity-mask
+gradient contract carrying its transform. MAT-04/06
+fixtures permanent; golden/bench unchanged. Details in
+kmath-audit.md KMF.3 record.
+
 KMF.6A/KMF.6B/KMF.7 (completed, Mathematical
 Consolidation II): constant-time periodic animation
 advance (MAT-09: modular Loop/PingPong/Times folding,
