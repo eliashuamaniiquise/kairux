@@ -323,15 +323,66 @@ fn align_positions_child_within_allocated_space() {
 #[test]
 fn padding_widget_matches_functional_padding() {
     let functional = column([text("A", INK)]).padding(3).background(RED);
-    let declarative = Padding::new(3)
+    let padded = Padding::new(3)
         .child(Text::new("A").color(INK))
         .background(RED)
         .build();
+    // Since KDX-R0 a root stack adopts the full frame size
+    // (background fills the window) while the padded text
+    // root keeps its measured rect, so full-frame equality
+    // no longer holds. The padding equivalence itself —
+    // intrinsic size and the glyph's offset/background —
+    // is unchanged and is what this test now pins.
+    assert_eq!(intrinsic(&functional), intrinsic(&padded));
+    assert!(intrinsic(&padded).0 > intrinsic(&text("A", INK)).0);
+    let (fw, fh) = intrinsic(&functional);
+    let f1 = render(&functional, 30, 30, 1.0);
+    let f2 = render(&padded, 30, 30, 1.0);
+    assert_eq!(pixel(&f1, 30, 0, 0), RED);
     assert_eq!(
-        render(&functional, 30, 30, 1.0).pixels(),
-        render(&declarative, 30, 30, 1.0).pixels()
+        pixel(&f2, 30, 0, 0),
+        RED,
+        "padding zone paints the background"
     );
-    assert!(intrinsic(&declarative).0 > intrinsic(&text("A", INK)).0);
+    for y in 0..fh.min(30) {
+        for x in 0..fw.min(30) {
+            assert_eq!(
+                pixel(&f1, 30, x, y),
+                pixel(&f2, 30, x, y),
+                "padded glyph rect must match at {x},{y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn root_and_nested_stacks_adopt_the_offered_size() {
+    // KDX-R0 fill semantics: a layout stack's arranged rect
+    // (and its background) fills the allotment its parent
+    // offers — the full frame at the root, the box when
+    // nested — instead of shrink-wrapping its content.
+    // Measure sizes are unchanged (parents still size by
+    // content); only the arranged rect grows.
+    let root = Column::new().child(Text::new("A")).background(RED).build();
+    let frame = render(&root, 30, 30, 1.0);
+    assert_eq!(
+        pixel(&frame, 30, 29, 29),
+        RED,
+        "root column fills the frame"
+    );
+    assert_eq!(pixel(&frame, 30, 29, 0), RED);
+
+    let nested = SizedBox::new()
+        .size(30, 20)
+        .child(Column::new().child(Text::new("A")).background(RED).build())
+        .build();
+    let frame = render(&nested, 30, 30, 1.0);
+    assert_eq!(
+        pixel(&frame, 30, 29, 19),
+        RED,
+        "nested column fills its box"
+    );
+    assert_eq!(pixel(&frame, 30, 29, 20), CLEAR, "but not beyond the box");
 }
 
 #[test]

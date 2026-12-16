@@ -17,6 +17,7 @@ NOT VERIFIED, DEFERRED, BLOCKED.
 | F5 | ~98–100% of one core in debug with periodic ticks | Performance limitation (two stacked causes, §7): scheduler grid never advanced on idle due slots (FIXED) + debug full-render cost (MITIGATED by measurement; release is 1.4–18% by backend/size) |
 | F6 | Static viewport-branching apps did not rebuild on resize events | Framework defect → FIXED (§4) |
 | F7 | Physical scroll/click interaction unverified | NOT VERIFIED (no pointer injection in this environment) |
+| F8 | Root/nested `Row`/`Column` shrink-wrapped to content instead of adopting the offered allotment (backgrounds did not fill the window/box) | Framework defect → FIXED (§5, fill semantics) |
 
 ## 2. Canonical metric flow and units
 
@@ -138,6 +139,23 @@ construction, no new engine):
   variant state is collected by the usual GC; application
   state claimed outside the variants survives (hoist with
   application/signal scope — see KDX.0 controller model).
+
+**Fill semantics (F8, FIXED).** A layout stack's arranged
+rect now adopts the size its parent offers, on both axes:
+the root stack fills the whole window, a stack inside a
+sized box fills that box, and flex/stretch allotments are
+unchanged. Measure is untouched — parents still size by
+content during measure, so siblings never lose space to a
+filling stack — only the arranged rect (background,
+borders, damage) grows to the allotment. When content is
+larger than the allotment the natural size wins and the
+existing overflow inspector reports it; fill never creates
+overflow. Exception: stacks carrying a button identity
+keep their measured hit rect unless the parent allots more
+via flex/stretch, so controls never silently become
+full-window click targets. Regression:
+`root_and_nested_stacks_adopt_the_offered_size` plus the
+unchanged fractional-density hit-testing contract.
 
 Existing primitives audited as sufficient and reused:
 `Row`, `Column`, `Stack`, `Flexible`/`Expanded`, `Wrap`,

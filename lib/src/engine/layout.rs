@@ -1040,27 +1040,52 @@ impl<'a> Layout<'a> {
         } else if let Some(axis) = self.axis {
             let (main, cross) = axis.orient(width, height);
             let (natural_main, natural_cross) = axis.orient(self.width, self.height);
-            // With flex or with non-start alignment the container
-            // adopts the available size in order to distribute;
-            // with neither, it keeps its natural size.
-            let main = if self
-                .children
-                .iter()
-                .any(|(_, _, child)| effective_flex(child.view, axis) != 0)
-                || self.view.main_alignment != MainAxisAlignment::Start
-            {
-                natural_main.max(main)
-            } else {
-                natural_main
-            };
-            let cross =
-                if self.view.stretch || self.view.cross_alignment != CrossAxisAlignment::Start {
+            // A layout stack adopts the size its parent
+            // offers: measured sizes still govern how much
+            // space siblings claim during measure, so parents
+            // sizing by content are unaffected, but the
+            // arranged rect (background, borders) fills the
+            // allotment — the root stack paints the whole
+            // window and a stack inside a sized box fills
+            // that box (KDX-R0 fill semantics). When the
+            // offered size is the measured size (the common
+            // nested case) this is a no-op; when the content
+            // is larger, natural size wins and the overflow
+            // is reported by the existing inspector.
+            //
+            // Interactive stacks (a stack carrying a button
+            // identity) are the exception: their hit rect
+            // stays the measured control bounds unless the
+            // parent allots more through flex/stretch in
+            // `arrange`, so a button never silently becomes
+            // a full-window target by being a root or by
+            // sitting in a sized box.
+            if self.view.button.is_some() {
+                let main = if self
+                    .children
+                    .iter()
+                    .any(|(_, _, child)| effective_flex(child.view, axis) != 0)
+                    || self.view.main_alignment != MainAxisAlignment::Start
+                {
+                    natural_main.max(main)
+                } else {
+                    natural_main
+                };
+                let cross = if self.view.stretch
+                    || self.view.cross_alignment != CrossAxisAlignment::Start
+                {
                     natural_cross.max(cross)
                 } else {
                     natural_cross
                 };
-            let (width, height) = axis.orient(main, cross);
-            self.arrange(width, height);
+                let (width, height) = axis.orient(main, cross);
+                self.arrange(width, height);
+            } else {
+                let main = natural_main.max(main);
+                let cross = natural_cross.max(cross);
+                let (width, height) = axis.orient(main, cross);
+                self.arrange(width, height);
+            }
         }
     }
 

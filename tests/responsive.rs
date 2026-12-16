@@ -208,7 +208,7 @@ fn representative_sizes_classify_and_reflow_without_panic() {
                 "cell-{i} bounds finite at {width}x{height}"
             );
         }
-        assert!(distinct_row_ys(&rt).len() >= 1);
+        assert!(!distinct_row_ys(&rt).is_empty());
     }
     // Fractional densities at a phone size.
     for density in [1.25f32, 1.5, 2.0, 3.0] {
