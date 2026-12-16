@@ -738,3 +738,62 @@ tolerance criterion) and translucent-strokes-1000
 (12 130 channel values, 0.44%, max delta 13 — adaptive
 join arcs within the certified 0.25 px sagitta vs the
 previous fixed-step 0.048 px at that radius).
+
+## KMF.8 implemented (spatial GPU coverage)
+
+Baseline architecture: one compute dispatch per mask job;
+every sample point scans every edge (work =
+pixels x edges x S^2), with S=8/4 chosen by a size
+threshold, Auto-mode rejection above 8M estimated
+evaluations, per-job limits (262 144 edges / 16.7M
+pixels) and aggregate per-frame SSBO admission caps
+(64 MiB edge + 64 MiB output, KMF.8A/REN-08). MAT-12
+dispatch-dimension safety was already complete; MAT-13
+is a sampling-model difference (CPU 4 analytic sub-rows
+vs GPU SxS point grid), now pinned by analytic strip
+fixtures (CPU within sub-row quantization, GPU within
+one sample step; no parity claimed).
+
+Spatial reduction adopted conditionally: horizontal
+32px bands. For the +x ray-cast shader model, edges
+whose y-range misses a band cannot cross any ray in it
+— for both fill rules, with no winding baseline needed
+(each sample is independent). Banding activates only
+when the estimated banded work at least halves the
+unbanded estimate; otherwise the legacy single dispatch
+over distinct edges runs unchanged (measured: tall-edge
+scenes would otherwise pay 25x dispatches for no gain).
+Horizontal edges are dropped from banded lists (they
+never satisfy the half-open crossing test). Reference
+counts are checked against the edge budget before
+allocation; overflow falls back to the legacy single
+band, then to counted Hybrid by the existing limits.
+Push constants grew one u32 (`band_y`, 28->32 B);
+SPIR-V recompiled; strict Vulkan suite passes.
+
+Measured (RADV, interleaved): explicit-GPU wall times
+are at parity with/without banding on the baseline
+scenes (brute-force y-rejection is already cheap; the
+earlier ~20% radial-mask delta vs pre-KMF.3 is not
+reproduced against the immediate baseline and was not
+attributable to the inverse mapping — identity-shortcut
+experiment). The demonstrated benefit is routing
+accuracy: Auto-mode work estimates now reflect per-band
+references, and per-dispatch work is bounded by band
+height. Diagnostics expose edges, references, bands,
+dispatches and last-frame estimated work
+(DiagnosticsInfo + Vulkan Lab).
+
+KMF.4 truncation hardening: segment-budget exhaustion
+now always preserves each curve's endpoint, so limited
+contours stay complete (coarse) instead of silently
+open; depth/budget flags remain the uncertified signal.
+
+Residuals: MAT-15 exact predicates (shader crossing
+test uses f32 division by (y2-y1); near-horizontal edges
+rely on the same half-open convention as the CPU
+scanline), singular-gradient CPU/GPU fallback divergence
+(KMF.3-H, degenerate only), per-chunk submit latency
+with many-band jobs. KMF.10A and KMF.9 can build on the
+banded work accounting and certified tessellation
+contracts; no 3D types introduced.

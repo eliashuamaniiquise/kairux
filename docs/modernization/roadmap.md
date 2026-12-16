@@ -1838,6 +1838,18 @@ Roboto o+U+0308 differential gap (original 7-text corpus
 now 7/7 vs HarfBuzz). Typography Lab normalization
 diagnostics added. No NFKC/NFKD, no bidi started.
 
+KMF.8 (completed): spatial GPU coverage — conditional
+32px horizontal banding for the ray-cast coverage shader
+(activates only at >=2x estimated work reduction; legacy
+single dispatch otherwise), per-band work estimates in
+Auto routing, checked reference budgets with Hybrid
+fallback, band diagnostics in DiagnosticsInfo/Vulkan Lab,
+endpoint-preserving budget truncation, and analytic
+MAT-13 strip fixtures pinning CPU/GPU sampling contracts.
+Measured wall parity on RADV (brute-force y-rejection
+already cheap); benefit is routing accuracy and bounded
+per-dispatch work.
+
 KMF.4 (completed): adaptive tessellation and certified
 geometric error — sagitta-budgeted arc steps
 (`4*asin(sqrt(tol/2r))`), sigma_max affine arc bound for
