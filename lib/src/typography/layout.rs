@@ -585,6 +585,60 @@ impl TextLayout {
                 )?;
                 continue;
             }
+            // KTE.1B font-aware canonical normalization: only
+            // clusters whose scalars can decompose or carry a
+            // combining class are candidates (ASCII and plain
+            // text keep the existing path untouched). The
+            // original representation wins whenever the font
+            // chain covers it; NFC, then NFD, are used only
+            // when it does not (e.g. Roboto lacks U+0308 in
+            // its cmap but has the composed U+00F6). Source
+            // byte ranges travel with every scalar, so the
+            // stored text and editing state never change.
+            let needs_norm = !cluster.is_ascii()
+                && cluster.chars().any(|c| {
+                    super::normalize::has_canonical_decomposition(c)
+                        || super::normalize::canonical_combining_class(c) != 0
+                });
+            if needs_norm
+                && let Some(chosen) = Self::normalized_representation(lookup, cluster, start)
+            {
+                let mut first = true;
+                let mut cluster_font = FontId(0);
+                for item in &chosen {
+                    let mapped = if item.ch == '\t' { ' ' } else { item.ch };
+                    let (fid, gid) = if first {
+                        let resolved = lookup.resolve_char(mapped)?;
+                        cluster_font = resolved.0;
+                        first = false;
+                        resolved
+                    } else {
+                        match lookup.parser_for(cluster_font).and_then(|parser| {
+                            match parser.glyph_id(mapped) {
+                                Ok(Some(gid)) => Some(gid),
+                                _ => None,
+                            }
+                        }) {
+                            Some(gid) => (cluster_font, gid),
+                            None => lookup.resolve_char(mapped)?,
+                        }
+                    };
+                    Self::push_glyph_item(
+                        lookup,
+                        &mut paragraph,
+                        &mut scale_cache,
+                        &mut next_uid,
+                        fid,
+                        gid,
+                        mapped,
+                        item.start as usize,
+                        item.end as usize,
+                        item.ch,
+                        font_size,
+                    )?;
+                }
+                continue;
+            }
             let mut buf = [('\0', 0usize); 16];
             let mut n = 0usize;
             let mut overflow = false;
@@ -771,6 +825,52 @@ impl TextLayout {
             });
         }
         Ok(())
+    }
+
+    /// Font-aware canonical representation for one grapheme
+    /// cluster (KTE.1B): `Some` only when the original
+    /// scalars are not fully covered by the font chain but
+    /// the NFC form (preferred) or the NFD form is. `None`
+    /// keeps the existing shaping path untouched, including
+    /// its per-character fallback resolution. Coverage is
+    /// existence of a real glyph (gid != 0) somewhere in the
+    /// ordered lookup chain, mirroring `resolve_char`.
+    fn normalized_representation(
+        lookup: &mut FontLookup<'_>,
+        cluster: &str,
+        start: usize,
+    ) -> Option<Vec<super::normalize::NormScalar>> {
+        use super::normalize::{NormScalar, compose_annotated, decompose_annotated, expansion_cap};
+        let original: Vec<NormScalar> = cluster
+            .char_indices()
+            .map(|(rel, ch)| {
+                NormScalar::new(
+                    ch,
+                    (start + rel) as u32,
+                    (start + rel + ch.len_utf8()) as u32,
+                )
+            })
+            .collect();
+        let covered = |lookup: &mut FontLookup<'_>, items: &[NormScalar]| -> bool {
+            items.iter().all(|item| {
+                let mapped = if item.ch == '\t' { ' ' } else { item.ch };
+                matches!(lookup.resolve_char(mapped), Ok((_, gid)) if gid.0 != 0)
+            })
+        };
+        if covered(lookup, &original) {
+            return None;
+        }
+        let decomposed = decompose_annotated(&original, expansion_cap(original.len()))?;
+        let composed = compose_annotated(&decomposed);
+        let differs = composed.len() != original.len()
+            || composed.iter().zip(&original).any(|(a, b)| a.ch != b.ch);
+        if differs && covered(lookup, &composed) {
+            return Some(composed);
+        }
+        if covered(lookup, &decomposed) {
+            return Some(decomposed);
+        }
+        None
     }
 
     fn validate(style: &TextStyle, config: &LayoutConfig) -> Result<(), LayoutError> {
@@ -1660,6 +1760,76 @@ mod tests {
         assert_eq!(line.runs.len(), 1);
         assert_eq!(line.runs[0].byte_range, 0..3);
         assert_eq!(line.runs[0].glyph_range, 0..line.glyphs.len());
+    }
+
+    #[test]
+    fn decomposed_diaeresis_uses_composed_glyph_when_mark_missing() {
+        // KTE.1B regression (KTE.3D differential gap): Roboto's
+        // cmap has no U+0308, so the decomposed form shaped
+        // to .notdef. The font-aware policy composes to
+        // U+00F6 (gid 715) while keeping the source span.
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let result = TextLayout::layout(
+            &parser,
+            "o\u{0308}",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let line = &result.lines[0];
+        assert_eq!(line.glyphs.len(), 1, "composed to a single glyph");
+        assert_eq!(line.glyphs[0].id.0, 715);
+        assert_eq!(line.glyphs[0].byte_index, 0);
+        assert_eq!(line.runs[0].byte_range, 0..3);
+    }
+
+    #[test]
+    fn precomposed_missing_falls_back_to_decomposed_glyphs() {
+        // Roboto lacks U+01F4 in cmap but has G + U+0301:
+        // the policy shapes the NFD form and GSUB ccmp then
+        // composes it to the glyph the font does contain
+        // (gid 1201) — a real glyph, never .notdef, spanning
+        // the original scalar.
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let result = TextLayout::layout(
+            &parser,
+            "\u{01F4}",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let glyphs = &result.lines[0].glyphs;
+        assert!(
+            glyphs.iter().all(|g| g.id.0 != 0),
+            "no .notdef glyphs: {glyphs:?}"
+        );
+        assert_eq!(glyphs[0].byte_index, 0);
+        assert_eq!(result.lines[0].runs[0].byte_range, 0..2);
+        let ids: Vec<u16> = glyphs.iter().map(|g| g.id.0).collect();
+        assert_eq!(ids, vec![1201], "ccmp-composed G + combining acute");
+    }
+
+    #[test]
+    fn covered_decomposed_input_keeps_existing_shaping() {
+        // When the font chain covers the original scalars,
+        // shaping is unchanged: e + U+0301 still goes through
+        // the existing path (GSUB ccmp composes to gid 703).
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let result = TextLayout::layout(
+            &parser,
+            "e\u{0301}",
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let glyphs = &result.lines[0].glyphs;
+        assert_eq!(glyphs.len(), 1);
+        assert_eq!(glyphs[0].id.0, 703);
+        assert_eq!(glyphs[0].byte_index, 0);
+        assert_eq!(result.lines[0].runs[0].byte_range, 0..3);
     }
 
     #[test]
