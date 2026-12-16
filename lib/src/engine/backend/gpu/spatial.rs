@@ -41,9 +41,14 @@ pub(crate) const SPATIAL_PUSH_BYTES: usize = 80;
 pub(crate) const MAX_SPATIAL_VERTEX_BYTES: usize = 384 * 1024 * 1024;
 /// Aggregate live index-buffer budget (requested bytes).
 pub(crate) const MAX_SPATIAL_INDEX_BYTES: usize = 128 * 1024 * 1024;
-/// Pending-retirement budget: new uploads refuse while the
-/// backlog exceeds this (they proceed again as frames age
-/// the retirements out; no forced idle is used).
+/// Pending-retirement SOFT budget (KRA.3 §8 clarification):
+/// new uploads refuse while the backlog exceeds this
+/// (they proceed again as frames age the retirements out;
+/// no forced idle is used). Retirement itself is never
+/// refused — pending bytes can exceed this transiently
+/// under churn because destruction safety outranks memory
+/// reclamation. It is a pressure threshold, NOT a hard
+/// allocation bound.
 pub(crate) const MAX_SPATIAL_RETIRED_BYTES: usize = 256 * 1024 * 1024;
 /// Per-upload staging bound (one mesh's positions+indices;
 /// validated CPU meshes top out near 24 MiB).
