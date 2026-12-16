@@ -241,6 +241,12 @@ pub(crate) fn flatten_detailed(
                 }
                 if let Some(contour) = &mut current {
                     flatten_quad(&mut contour.points, from, c, point, 0, &mut budget);
+                    // KMF.8 §13: budget exhaustion must never
+                    // drop a curve endpoint — contours stay
+                    // complete (coarse), never silently open.
+                    if contour.points.last() != Some(&point) {
+                        contour.points.push(point);
+                    }
                 }
                 pen = Some(point);
             }
@@ -258,6 +264,9 @@ pub(crate) fn flatten_detailed(
                 }
                 if let Some(contour) = &mut current {
                     flatten_cubic(&mut contour.points, from, c1, c2, point, 0, &mut budget);
+                    if contour.points.last() != Some(&point) {
+                        contour.points.push(point);
+                    }
                 }
                 pen = Some(point);
             }
@@ -431,6 +440,12 @@ mod tests {
             budget.segment_count <= 9,
             "segments: {}",
             budget.segment_count
+        );
+        // KMF.8 §13: even when truncated, the curve endpoint
+        // survives (complete coarse contour, never open).
+        assert_eq!(
+            budget.contours[0].points.last().unwrap(),
+            &(1_000_000.0, 0.0)
         );
     }
 
