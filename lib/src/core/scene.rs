@@ -627,10 +627,16 @@ pub struct PreparedScene {
 
 /// Explicit picking work budgets (KGA.3 §25). Exceeding
 /// either refuses to claim a nearest hit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickBudgets {
     pub max_candidates: usize,
     pub max_triangles: usize,
+    /// Optional ray-parameter range cap (KGA.4 §20):
+    /// hits with `t > max_t` are not reported. Camera
+    /// callers pass `far - near` (ray origin sits on the
+    /// near plane) so geometric picking agrees with the
+    /// visible frustum range. `None` = unbounded (legacy).
+    pub max_t: Option<f32>,
 }
 
 impl Default for PickBudgets {
@@ -638,6 +644,7 @@ impl Default for PickBudgets {
         Self {
             max_candidates: MAX_INSTANCES,
             max_triangles: 4_000_000,
+            max_t: None,
         }
     }
 }
@@ -766,6 +773,9 @@ impl SpatialScene {
                 let Some((t, bary)) = ray_triangle_watertight(&local_ray, a, b, c) else {
                     continue;
                 };
+                if budgets.max_t.is_some_and(|max_t| t > max_t) {
+                    continue; // beyond permitted range (KGA.4 §20)
+                }
                 if best.as_ref().is_some_and(|h| t >= h.t) {
                     continue; // nearer, or exact tie -> earlier wins
                 }
@@ -1315,6 +1325,7 @@ mod tests {
         let tight = PickBudgets {
             max_candidates: 100,
             max_triangles: 1,
+            ..Default::default()
         };
         let r = scene.pick(&res, &ray, &tight);
         assert_eq!(r.status, PickStatus::BudgetExhausted);
@@ -1323,6 +1334,7 @@ mod tests {
         let tight_c = PickBudgets {
             max_candidates: 0,
             max_triangles: 100,
+            ..Default::default()
         };
         assert_eq!(
             scene.pick(&res, &ray, &tight_c).status,
@@ -1399,6 +1411,36 @@ mod tests {
         let hit = r.hit.unwrap();
         assert!(approx(hit.t, 1.0, 1e-3), "exit face t={}", hit.t);
         assert!(hit.geometric_normal.z < -0.9);
+    }
+
+    #[test]
+    fn pick_max_t_range_excludes_far_geometry() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        scene
+            .add_instance(
+                &res,
+                cube,
+                Affine3D::from_translation(Vec3::new(0.0, 0.0, -50.0)),
+                true,
+            )
+            .unwrap();
+        let ray = Ray3D::new(Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -1.0));
+        // Geometry front face at t=54: unbounded finds it,
+        // a camera-like range (far-near = 10) must not
+        // report it as a visible hit.
+        assert_eq!(
+            scene.pick(&res, &ray, &PickBudgets::default()).status,
+            PickStatus::Hit
+        );
+        let ranged = PickBudgets {
+            max_t: Some(10.0),
+            ..Default::default()
+        };
+        let r = scene.pick(&res, &ray, &ranged);
+        assert_eq!(r.status, PickStatus::Miss);
+        assert!(r.hit.is_none());
     }
 
     #[test]

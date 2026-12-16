@@ -611,6 +611,27 @@ mod tests {
     }
 
     #[test]
+    fn derived_cache_is_scoped_per_camera_instance() {
+        // KGA.4 §7: generation equality across independent
+        // cameras must not alias derived data (the cache
+        // lives inside each Camera instance).
+        let mut a = persp_camera();
+        let mut b = Camera::look_at(
+            Vec3::new(3.0, 2.0, 4.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            CameraProjection::Perspective { fov_y_radians: 0.5 },
+            0.5,
+            10.0,
+        )
+        .unwrap();
+        assert_eq!(a.generations(), b.generations());
+        let da = a.derived().unwrap();
+        let db = b.derived().unwrap();
+        assert_ne!(da.view_proj, db.view_proj);
+        assert_ne!(da.projection, db.projection);
+    }
+
+    #[test]
     fn generation_invalidation_and_exhaustion() {
         let mut cam = persp_camera();
         let before = cam.derived().unwrap();

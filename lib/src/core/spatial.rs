@@ -1338,23 +1338,51 @@ impl Aabb3d {
     }
 
     /// Conservative affine-transformed bounds: all eight
-    /// corners transformed, then widened by one f32 ULP
-    /// per side so rounding cannot shrink the result.
+    /// corners evaluated in f64 (inputs are exact in f64;
+    /// products/sums accumulate ~1e-16 relative error
+    /// against the largest term instead of f32's ~1e-7,
+    /// which is what makes cancellation cases safe), then
+    /// narrowed to f32 and widened by one ULP per side.
+    /// One ULP of the RESULT alone would not bound f32
+    /// accumulation error under cancellation (KGA.4 §19);
+    /// the f64 evaluation is the correction.
     pub fn transform_affine(self, t: &Affine3D) -> Self {
-        let mut lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-        let mut hi = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let m = [
+            [t.linear.cols[0].x, t.linear.cols[1].x, t.linear.cols[2].x],
+            [t.linear.cols[0].y, t.linear.cols[1].y, t.linear.cols[2].y],
+            [t.linear.cols[0].z, t.linear.cols[1].z, t.linear.cols[2].z],
+        ];
+        let tr = [
+            f64::from(t.translation.x),
+            f64::from(t.translation.y),
+            f64::from(t.translation.z),
+        ];
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
         for &x in &[self.min.x, self.max.x] {
             for &y in &[self.min.y, self.max.y] {
                 for &z in &[self.min.z, self.max.z] {
-                    let p = t.apply_point(Vec3::new(x, y, z));
-                    lo = lo.min(p);
-                    hi = hi.max(p);
+                    let p = [f64::from(x), f64::from(y), f64::from(z)];
+                    for axis in 0..3 {
+                        let v = tr[axis]
+                            + f64::from(m[axis][0]) * p[0]
+                            + f64::from(m[axis][1]) * p[1]
+                            + f64::from(m[axis][2]) * p[2];
+                        if v < lo[axis] {
+                            lo[axis] = v;
+                        }
+                        if v > hi[axis] {
+                            hi[axis] = v;
+                        }
+                    }
                 }
             }
         }
+        let shrink = |v: f64| (v as f32).next_down();
+        let grow = |v: f64| (v as f32).next_up();
         Self {
-            min: Vec3::new(lo.x.next_down(), lo.y.next_down(), lo.z.next_down()),
-            max: Vec3::new(hi.x.next_up(), hi.y.next_up(), hi.z.next_up()),
+            min: Vec3::new(shrink(lo[0]), shrink(lo[1]), shrink(lo[2])),
+            max: Vec3::new(grow(hi[0]), grow(hi[1]), grow(hi[2])),
         }
     }
 }
@@ -2292,6 +2320,50 @@ mod tests {
         let signed = pl.signed_distance(Vec3::new(0.0, 0.0, 2.0)).unwrap();
         assert!(approx(signed, 2.0, 1e-6));
         assert!(Plane3D::from_points(Vec3::ZERO, Vec3::UNIT_X, Vec3::UNIT_X * 2.0).is_none());
+    }
+
+    #[test]
+    fn transformed_bounds_survive_cancellation() {
+        // KGA.4 §19: large translation + rotation, where
+        // f32 accumulation error (~magnitude x eps) dwarfs
+        // one ULP of the small result. Reference corners in
+        // f64 (independent computation) must be contained.
+        let aabb =
+            Aabb3d::from_min_max(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)).unwrap();
+        let rot = Quat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0), 0.9).unwrap();
+        let t = Affine3D {
+            linear: rot.to_mat3(),
+            translation: Vec3::new(1.0e6, -2.0e6, 3.0e5),
+        };
+        let grown = aabb.transform_affine(&t);
+        // Independent f64 reference corners.
+        let m = t.linear;
+        let tr = t.translation;
+        for &x in &[aabb.min.x, aabb.max.x] {
+            for &y in &[aabb.min.y, aabb.max.y] {
+                for &z in &[aabb.min.z, aabb.max.z] {
+                    let p = Vec3::new(x, y, z);
+                    let expect = Vec3::new(
+                        (f64::from(m.cols[0].x) * f64::from(x)
+                            + f64::from(m.cols[1].x) * f64::from(y)
+                            + f64::from(m.cols[2].x) * f64::from(z)
+                            + f64::from(tr.x)) as f32,
+                        (f64::from(m.cols[0].y) * f64::from(x)
+                            + f64::from(m.cols[1].y) * f64::from(y)
+                            + f64::from(m.cols[2].y) * f64::from(z)
+                            + f64::from(tr.y)) as f32,
+                        (f64::from(m.cols[0].z) * f64::from(x)
+                            + f64::from(m.cols[1].z) * f64::from(y)
+                            + f64::from(m.cols[2].z) * f64::from(z)
+                            + f64::from(tr.z)) as f32,
+                    );
+                    assert!(
+                        grown.contains_point(expect),
+                        "corner {expect:?} outside grown {grown:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
