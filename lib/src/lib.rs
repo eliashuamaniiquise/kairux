@@ -39,6 +39,10 @@ pub(crate) mod windows_input;
 
 pub use app::launch as run_app;
 pub use app::{App, AppError};
+pub use core::spatial::{
+    Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Mat3, Mat4, Plane3D, Quat, Ray3D,
+    Vec3, Vec4,
+};
 pub(crate) use core::{Axis, Content, Flow};
 pub use core::{
     BlendMode, Bounds, BoxConstraints, Brush, ButtonId, Color, ColorA, CrossAxisAlignment,

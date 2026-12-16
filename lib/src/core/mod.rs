@@ -14,6 +14,7 @@ mod effects;
 mod geometry;
 mod paint;
 mod semantics;
+pub mod spatial;
 mod vector;
 mod view;
 
