@@ -17,7 +17,7 @@ pub(super) mod curves;
 mod scanline;
 mod stroke;
 
-use crate::core::{FillRule, Paint, PaintStyle};
+use crate::core::{FillRule, Paint, PaintStyle, Point, StrokeSpace};
 use crate::core::{Path, Transform2D};
 
 use super::surface::{Clip, EffectiveClip, RgbaSurface, Surface};
@@ -27,6 +27,91 @@ use super::surface::{Clip, EffectiveClip, RgbaSurface, Surface};
 fn total_mapping(transform: Transform2D, density: f32) -> (Transform2D, Option<Transform2D>) {
     let total = Transform2D::from_scale(density, density).concat(transform);
     (total, total.inverse())
+}
+
+/// Stroke outlines in device physical pixels for one
+/// `StrokeSpace` (KMF.3, MAT-04) — the single stroke
+/// geometry authority shared by the CPU rasterizer and
+/// the GPU coverage path.
+///
+/// `Device` (historical): outlines are built in device
+/// space at `width * density * sqrt(|det|)` (fallback 1.0
+/// for degenerate determinants). `Local`: the device-
+/// flattened contours are mapped back to local space
+/// (preserving the existing device-space flattening
+/// tolerance), outlined at the authored width, then
+/// mapped forward through the full affine — caps and
+/// joins transform geometrically. Singular or non-finite
+/// totals yield no outline in `Local` mode.
+fn stroke_outlines_mode(
+    contours_device: &[curves::FlatContour],
+    total: Transform2D,
+    inverse_total: Option<Transform2D>,
+    transform: Transform2D,
+    paint: &Paint,
+    density: f32,
+) -> Vec<curves::FlatContour> {
+    match paint.stroke_space {
+        StrokeSpace::Device => {
+            let det = transform.determinant().abs();
+            let linear_scale = det.sqrt();
+            let linear_scale = if linear_scale.is_finite() && linear_scale > 0.0 {
+                linear_scale
+            } else {
+                1.0
+            };
+            stroke::stroke_outlines(
+                contours_device,
+                paint.stroke_width * density * linear_scale,
+                paint.cap,
+                paint.join,
+                paint.miter_limit,
+            )
+        }
+        StrokeSpace::Local => {
+            let Some(inverse) = inverse_total else {
+                return Vec::new();
+            };
+            if !total.is_finite() {
+                return Vec::new();
+            }
+            let local: Vec<curves::FlatContour> = contours_device
+                .iter()
+                .map(|c| curves::FlatContour {
+                    points: c
+                        .points
+                        .iter()
+                        .map(|&(x, y)| {
+                            let p = inverse.map_point(Point::new(x, y));
+                            (p.x, p.y)
+                        })
+                        .collect(),
+                    closed: c.closed,
+                })
+                .collect();
+            let outlines = stroke::stroke_outlines(
+                &local,
+                paint.stroke_width,
+                paint.cap,
+                paint.join,
+                paint.miter_limit,
+            );
+            outlines
+                .into_iter()
+                .map(|c| curves::FlatContour {
+                    points: c
+                        .points
+                        .iter()
+                        .map(|&(x, y)| {
+                            let p = total.map_point(Point::new(x, y));
+                            (p.x, p.y)
+                        })
+                        .collect(),
+                    closed: c.closed,
+                })
+                .collect()
+        }
+    }
 }
 
 /// Rasterizes one vector path with `paint` under `transform`,
@@ -56,22 +141,8 @@ pub(super) fn draw_path(
             scanline::composite_mask(surface, &mask, paint, inverse_total, &clip.rotated);
         }
         PaintStyle::Stroke => {
-            // Stroke width follows the geometry: local width ×
-            // density × average linear transform scale.
-            let det = transform.determinant().abs();
-            let linear_scale = det.sqrt();
-            let linear_scale = if linear_scale.is_finite() && linear_scale > 0.0 {
-                linear_scale
-            } else {
-                1.0
-            };
-            let outlines = stroke::stroke_outlines(
-                &contours,
-                paint.stroke_width * density * linear_scale,
-                paint.cap,
-                paint.join,
-                paint.miter_limit,
-            );
+            let outlines =
+                stroke_outlines_mode(&contours, total, inverse_total, transform, paint, density);
             if outlines.is_empty() {
                 return;
             }
@@ -102,25 +173,13 @@ fn prepare_contours(
     if paint.opacity == 0 || !paint.is_finite() {
         return None;
     }
-    let (total, _) = total_mapping(transform, density);
+    let (total, inverse_total) = total_mapping(transform, density);
     let contours = curves::flatten(path, total, 1.0);
     match paint.style {
         PaintStyle::Fill => Some((contours, paint.fill_rule)),
         PaintStyle::Stroke => {
-            let det = transform.determinant().abs();
-            let linear_scale = det.sqrt();
-            let linear_scale = if linear_scale.is_finite() && linear_scale > 0.0 {
-                linear_scale
-            } else {
-                1.0
-            };
-            let outlines = stroke::stroke_outlines(
-                &contours,
-                paint.stroke_width * density * linear_scale,
-                paint.cap,
-                paint.join,
-                paint.miter_limit,
-            );
+            let outlines =
+                stroke_outlines_mode(&contours, total, inverse_total, transform, paint, density);
             if outlines.is_empty() {
                 None
             } else {
@@ -330,8 +389,8 @@ pub(super) fn draw_path_rgba(
         return;
     }
     let (total, inverse_total) = total_mapping(transform, density);
-    let contours = curves::flatten(path, total, 1.0);
-    let contours = translate_contours(&contours, -(origin_x as f32), -(origin_y as f32));
+    let device_contours = curves::flatten(path, total, 1.0);
+    let contours = translate_contours(&device_contours, -(origin_x as f32), -(origin_y as f32));
 
     match paint.style {
         PaintStyle::Fill => {
@@ -348,20 +407,15 @@ pub(super) fn draw_path_rgba(
             );
         }
         PaintStyle::Stroke => {
-            let det = transform.determinant().abs();
-            let linear_scale = det.sqrt();
-            let linear_scale = if linear_scale.is_finite() && linear_scale > 0.0 {
-                linear_scale
-            } else {
-                1.0
-            };
-            let outlines = stroke::stroke_outlines(
-                &contours,
-                paint.stroke_width * density * linear_scale,
-                paint.cap,
-                paint.join,
-                paint.miter_limit,
+            let outlines = stroke_outlines_mode(
+                &device_contours,
+                total,
+                inverse_total,
+                transform,
+                paint,
+                density,
             );
+            let outlines = translate_contours(&outlines, -(origin_x as f32), -(origin_y as f32));
             if outlines.is_empty() {
                 return;
             }
@@ -417,6 +471,153 @@ mod tests {
         });
         draw_path(&mut surface, path, Transform2D::IDENTITY, paint, &clip);
         surface.pixels().to_vec()
+    }
+
+    fn outlines_bounds(outlines: &[curves::FlatContour]) -> (f32, f32, f32, f32) {
+        let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for outline in outlines {
+            for &(x, y) in &outline.points {
+                b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+            }
+        }
+        b
+    }
+
+    fn mode_outlines(
+        device_points: &[(f32, f32)],
+        transform: Transform2D,
+        space: crate::core::StrokeSpace,
+        cap: StrokeCap,
+    ) -> Vec<curves::FlatContour> {
+        let paint = Paint::stroke(Color(255, 255, 255), 2.0)
+            .with_stroke_space(space)
+            .with_cap(cap);
+        stroke_outlines_mode(
+            &[curves::FlatContour {
+                points: device_points.to_vec(),
+                closed: false,
+            }],
+            transform,
+            transform.inverse(),
+            transform,
+            &paint,
+            1.0,
+        )
+    }
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn device_mode_keeps_historical_scalar_width() {
+        // MAT-04 historical semantics under diag(4, 1), width
+        // 2: scalar width is 2*sqrt(4) = 4 in every direction.
+        let t = Transform2D::from_scale(4.0, 1.0);
+        let vertical = mode_outlines(
+            &[(40.0, 0.0), (40.0, 20.0)],
+            t,
+            crate::core::StrokeSpace::Device,
+            StrokeCap::Butt,
+        );
+        let (x0, _, x1, _) = outlines_bounds(&vertical);
+        assert!(approx(x1 - x0, 4.0), "vertical device thickness {x0}..{x1}");
+        let horizontal = mode_outlines(
+            &[(0.0, 10.0), (80.0, 10.0)],
+            t,
+            crate::core::StrokeSpace::Device,
+            StrokeCap::Butt,
+        );
+        let (_, y0, _, y1) = outlines_bounds(&horizontal);
+        assert!(
+            approx(y1 - y0, 4.0),
+            "horizontal device thickness {y0}..{y1}"
+        );
+    }
+
+    #[test]
+    fn local_mode_transforms_outline_geometrically() {
+        // MAT-04 local-space expectations under diag(4, 1):
+        // vertical segment is 8 device px thick, horizontal
+        // stays 2 (w_perp = w*|det|/|A*t|).
+        let t = Transform2D::from_scale(4.0, 1.0);
+        let vertical = mode_outlines(
+            &[(40.0, 0.0), (40.0, 20.0)],
+            t,
+            crate::core::StrokeSpace::Local,
+            StrokeCap::Butt,
+        );
+        let (x0, _, x1, _) = outlines_bounds(&vertical);
+        assert!(approx(x1 - x0, 8.0), "vertical local thickness {x0}..{x1}");
+        let horizontal = mode_outlines(
+            &[(0.0, 10.0), (80.0, 10.0)],
+            t,
+            crate::core::StrokeSpace::Local,
+            StrokeCap::Butt,
+        );
+        let (_, y0, _, y1) = outlines_bounds(&horizontal);
+        assert!(
+            approx(y1 - y0, 2.0),
+            "horizontal local thickness {y0}..{y1}"
+        );
+
+        // Round cap: local half-width 1 extends the endpoint
+        // by 1 local px -> 4 device px past x=80 (not 2).
+        let capped = mode_outlines(
+            &[(0.0, 10.0), (80.0, 10.0)],
+            t,
+            crate::core::StrokeSpace::Local,
+            StrokeCap::Round,
+        );
+        let (_, _, cx1, _) = outlines_bounds(&capped);
+        assert!(approx(cx1, 84.0), "round cap transformed: max_x {cx1}");
+
+        // Shear x += y: the horizontal outline rect shears
+        // to x 9..31, y 9..11 in device space.
+        let shear = Transform2D::from_skew(1.0, 0.0);
+        let sheared = mode_outlines(
+            &[(10.0, 10.0), (30.0, 10.0)],
+            shear,
+            crate::core::StrokeSpace::Local,
+            StrokeCap::Butt,
+        );
+        let (sx0, sy0, sx1, sy1) = outlines_bounds(&sheared);
+        assert!(
+            approx(sx0, 9.0) && approx(sx1, 31.0) && approx(sy0, 9.0) && approx(sy1, 11.0),
+            "sheared bounds {sx0},{sy0}..{sx1},{sy1}"
+        );
+
+        // Reflection: thickness preserved, geometry mirrored.
+        let reflect = Transform2D::from_scale(-4.0, 1.0);
+        let mirrored = mode_outlines(
+            &[(-40.0, 0.0), (-40.0, 20.0)],
+            reflect,
+            crate::core::StrokeSpace::Local,
+            StrokeCap::Butt,
+        );
+        let (rx0, _, rx1, _) = outlines_bounds(&mirrored);
+        assert!(approx(rx1 - rx0, 8.0), "reflected thickness {rx0}..{rx1}");
+        assert!(rx1 < -30.0, "reflected to negative x: {rx0}..{rx1}");
+    }
+
+    #[test]
+    fn local_mode_singular_transform_draws_nothing() {
+        let t = Transform2D::from_scale(0.0, 1.0);
+        let local = mode_outlines(
+            &[(0.0, 0.0), (0.0, 20.0)],
+            t,
+            crate::core::StrokeSpace::Local,
+            StrokeCap::Butt,
+        );
+        assert!(local.is_empty(), "singular local transform: no outline");
+        // Historical device fallback (scale 1.0) is preserved.
+        let device = mode_outlines(
+            &[(0.0, 0.0), (0.0, 20.0)],
+            t,
+            crate::core::StrokeSpace::Device,
+            StrokeCap::Butt,
+        );
+        assert!(!device.is_empty(), "device fallback still outlines");
     }
 
     #[test]

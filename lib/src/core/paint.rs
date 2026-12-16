@@ -100,6 +100,28 @@ pub enum StrokeJoin {
     Bevel,
 }
 
+/// Coordinate space in which a stroke outline is built
+/// (KMF.3, MAT-04).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StrokeSpace {
+    /// Historical compatibility semantics (default): the
+    /// outline is built in device space with the scalar
+    /// width `w * density * sqrt(|det(transform)|)`, so
+    /// anisotropic transforms thicken/thin every direction
+    /// by the same average factor.
+    #[default]
+    Device,
+    /// Local-space geometric semantics: the outline is
+    /// built in local coordinates at the authored width
+    /// (caps/joins included) and then mapped through the
+    /// full affine transform, so a vertical segment under
+    /// `diag(4, 1)` is 4x thicker than a horizontal one,
+    /// round caps become ellipses, and reflections/shears
+    /// apply to the whole outline. Singular or non-finite
+    /// transforms produce no outline.
+    Local,
+}
+
 /// One stop of a multi-stop or radial gradient: `position` in
 /// `0..=1` along the gradient axis (sorted ascending by the
 /// `Brush` constructors), with its own alpha.
@@ -209,8 +231,14 @@ pub struct Paint {
     pub brush: Brush,
     pub style: PaintStyle,
     /// Stroke width in local logical pixels (ignored when
-    /// filling); scaled by transform and density like geometry.
+    /// filling). Interpretation follows `stroke_space`:
+    /// `Device` scales it by density and the transform's
+    /// average linear scale; `Local` is the authored width
+    /// of the local-space outline.
     pub stroke_width: f32,
+    /// Coordinate space for stroke outline construction
+    /// (see `StrokeSpace`); `Device` by default.
+    pub stroke_space: StrokeSpace,
     /// Global opacity multiplier, 0 (invisible) .. 255 (opaque).
     pub opacity: u8,
     pub fill_rule: FillRule,
@@ -232,6 +260,7 @@ impl Default for Paint {
             brush: Brush::Solid(Color(0, 0, 0)),
             style: PaintStyle::Fill,
             stroke_width: 1.0,
+            stroke_space: StrokeSpace::Device,
             opacity: 255,
             fill_rule: FillRule::NonZero,
             cap: StrokeCap::Butt,
@@ -290,6 +319,13 @@ impl Paint {
 
     pub fn with_miter_limit(mut self, limit: f32) -> Self {
         self.miter_limit = limit;
+        self
+    }
+
+    /// Selects the stroke coordinate space (see
+    /// `StrokeSpace`); `Device` is the historical default.
+    pub fn with_stroke_space(mut self, space: StrokeSpace) -> Self {
+        self.stroke_space = space;
         self
     }
 

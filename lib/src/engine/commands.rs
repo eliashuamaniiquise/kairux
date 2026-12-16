@@ -751,6 +751,23 @@ mod tests {
         }
         let stroke_bounds = command_device_bounds(&stroke_cmd).expect("stroke bounds");
         assert!(stroke_bounds.0 < fill_bounds.0 && stroke_bounds.2 > fill_bounds.2);
+        // KMF.3: local-space stroke bounds under diag(4, 1)
+        // cover the transformed outline (x 36..44 for a
+        // width-2 vertical segment at local x=10).
+        let mut vline = Path::new();
+        vline.move_to(Point::new(10.0, 0.0));
+        vline.line_to(Point::new(10.0, 20.0));
+        let local_cmd = DrawCommand::DrawPath {
+            path: vline,
+            transform: Transform2D::from_scale(4.0, 1.0),
+            paint: Paint::stroke(Color(255, 255, 255), 2.0)
+                .with_stroke_space(crate::core::StrokeSpace::Local),
+        };
+        let local_bounds = command_device_bounds(&local_cmd).expect("local stroke bounds");
+        assert!(
+            local_bounds.0 <= 36 && local_bounds.2 >= 44,
+            "local outline x 36..44 inside {local_bounds:?}"
+        );
         assert_eq!(
             command_device_bounds(&DrawCommand::PushClip(Clip {
                 left: 0,

@@ -24,7 +24,8 @@ pub use geometry::{
     MainAxisAlignment, OverflowPolicy, VerticalAlignment, WindowInsets,
 };
 pub use paint::{
-    Brush, CustomPaint, FillRule, GradientStop, Paint, PaintSink, PaintStyle, StrokeCap, StrokeJoin,
+    Brush, CustomPaint, FillRule, GradientStop, Paint, PaintSink, PaintStyle, StrokeCap,
+    StrokeJoin, StrokeSpace,
 };
 pub use semantics::{
     AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
