@@ -1576,6 +1576,135 @@ fn typography_lab(
                     theme,
                     "Canonical normalization is a Unicode equivalence service; the shaping policy above it preserves the original form whenever the font chain covers it.",
                 ));
+                // KTE.4: bidirectional diagnostics on real
+                // resolution + Roboto shaping (levels, visual
+                // order, mirroring). Roboto has no Hebrew or
+                // Arabic faces: literal Hebrew shows .notdef
+                // advances but bidi ordering is still real;
+                // a system Noto Hebrew face is used when the
+                // host provides one.
+                {
+                    use crate::typography::bidi::{
+                        ParagraphDirection, ResolvedLevel, paragraph_level, resolve, visual_order,
+                    };
+                    use crate::typography::unicode_props::bidi_class;
+                    let demo =
+                        |label: &str, sample: &str, dir: ParagraphDirection| -> crate::View {
+                            let resolved = resolve(sample, dir);
+                            let classes: Vec<_> = sample.chars().map(bidi_class).collect();
+                            let para = paragraph_level(sample, dir);
+                            let levels: Vec<String> = resolved
+                                .iter()
+                                .map(|l| match l {
+                                    ResolvedLevel::Level(v) => v.to_string(),
+                                    ResolvedLevel::Removed => "x".to_string(),
+                                })
+                                .collect();
+                            let order = visual_order(
+                                &(0..classes.len()).collect::<Vec<_>>(),
+                                &resolved,
+                                &classes,
+                                para,
+                            );
+                            let glyphs = TextLayout::layout(
+                                &parser,
+                                sample,
+                                &TextStyle::new(20.0),
+                                &LayoutConfig::default(),
+                            )
+                            .map(|r| {
+                                r.lines[0]
+                                    .glyphs
+                                    .iter()
+                                    .map(|g| format!("{}@{}", g.id.0, g.byte_index))
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
+                            .unwrap_or_default();
+                            row(
+                                theme,
+                                label,
+                                format!(
+                                    "para={para} levels=[{}] visual={order:?} glyphs={glyphs}",
+                                    levels.join(" ")
+                                ),
+                            )
+                        };
+                    col = col.child(
+                        Text::new("Bidirectional algorithm (KTE.4, UAX #9)")
+                            .color(theme.colors.on_surface)
+                            .wrap(crate::TextWrap::Word),
+                    );
+                    col = col.child(demo(
+                        "abc + Hebrew + def (LTR paragraph)",
+                        "abc\u{5D0}\u{5D1}def",
+                        ParagraphDirection::Auto,
+                    ));
+                    col = col.child(demo(
+                        "Hebrew + digits (auto RTL paragraph)",
+                        "\u{5D0}12",
+                        ParagraphDirection::Auto,
+                    ));
+                    col = col.child(demo(
+                        "RLO override with brackets (mirroring)",
+                        "\u{202E}(ab)\u{202C}",
+                        ParagraphDirection::Ltr,
+                    ));
+                    col = col.child(demo(
+                        "FSI isolate with Latin inside",
+                        "a\u{2068}bc\u{2069}d",
+                        ParagraphDirection::Ltr,
+                    ));
+                    // Optional system Hebrew face for real
+                    // glyphs (dev hosts only; absent elsewhere).
+                    const NOTO_HEBREW: &str = "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf";
+                    let hebrew_sample = "\u{5D0}\u{5D1} abc 12";
+                    let hebrew_row = |col: Column| -> Column {
+                        col.child(hint(
+                            theme,
+                            "No system Noto Sans Hebrew on this host: literal Hebrew rows above use Roboto .notdef advances (ordering is still real).",
+                        ))
+                    };
+                    match std::fs::read(NOTO_HEBREW) {
+                        Ok(bytes) => {
+                            let font = Font::new(FontFamily::Roboto, bytes.as_slice());
+                            match FontParser::parse(&font) {
+                                Ok(hebrew_parser) => {
+                                    let laid = TextLayout::layout_with_fonts(
+                                        &[
+                                            (crate::typography::FontId(0), &parser),
+                                            (crate::typography::FontId(1), &hebrew_parser),
+                                        ],
+                                        hebrew_sample,
+                                        &TextStyle::new(20.0),
+                                        &LayoutConfig::default(),
+                                    );
+                                    let glyphs = laid
+                                        .map(|r| {
+                                            r.lines[0]
+                                                .glyphs
+                                                .iter()
+                                                .map(|g| format!("{}@{}", g.id.0, g.byte_index))
+                                                .collect::<Vec<_>>()
+                                                .join(" ")
+                                        })
+                                        .unwrap_or_default();
+                                    col = col.child(row(
+                                        theme,
+                                        "Hebrew with system Noto Sans Hebrew fallback",
+                                        format!("glyphs={glyphs}"),
+                                    ));
+                                }
+                                Err(_) => col = hebrew_row(col),
+                            }
+                        }
+                        Err(_) => col = hebrew_row(col),
+                    }
+                    col = col.child(hint(
+                        theme,
+                        "Bidi ordering is not Arabic joining or complex-script shaping (KTE.5+); editing stays logical, visual caret affinity is KTE.7 work.",
+                    ));
+                }
             }
         }
     }

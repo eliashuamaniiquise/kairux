@@ -115,8 +115,12 @@ fn first_strong_level(
 fn least_greater(level: u8, odd: bool) -> u8 {
     let next = level.saturating_add(1);
     if odd {
-        if next % 2 == 0 { next + 1 } else { next }
-    } else if next % 2 == 1 {
+        if next.is_multiple_of(2) {
+            next + 1
+        } else {
+            next
+        }
+    } else if !next.is_multiple_of(2) {
         next + 1
     } else {
         next
@@ -586,7 +590,7 @@ fn apply_implicit_rules(
             if units[open_idx].cur != BidiClass::ON || units[close_idx].cur != BidiClass::ON {
                 continue;
             }
-            let embedding = if units[open_idx].level.unwrap_or(0) % 2 == 0 {
+            let embedding = if units[open_idx].level.unwrap_or(0).is_multiple_of(2) {
                 BidiClass::L
             } else {
                 BidiClass::R
@@ -685,7 +689,7 @@ fn apply_implicit_rules(
                 let unit = &mut units[idx];
                 unit.cur = if before == after {
                     before
-                } else if unit.level.unwrap_or(0) % 2 == 0 {
+                } else if unit.level.unwrap_or(0).is_multiple_of(2) {
                     BidiClass::L
                 } else {
                     BidiClass::R

@@ -1593,6 +1593,7 @@ impl TextLayout {
     }
 
     /// Finishes a line and computes its positions.
+    #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn finish_line(
         current: &mut LineBuilder,
         result: &mut LayoutResult,
