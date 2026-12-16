@@ -471,6 +471,7 @@ impl Transform2D {
     /// is applied — near-singular matrices invert whenever
     /// the result is representable; precision loss from
     /// f32 storage of the *input* remains (documented).
+    #[inline]
     pub fn inverse(self) -> Option<Transform2D> {
         if !self.is_finite() {
             return None;
@@ -827,12 +828,226 @@ impl Path {
     }
 }
 
+/// Exact sign of the orientation determinant
+/// `(b-a) x (c-a)` (MAT-15 filtered predicate).
+///
+/// Stage A evaluates the determinant in f64 with
+/// Shewchuk's error bound
+/// `(3e + 16e^2) * (|dx1*dy2| + |dy1*dx2|)`, `e = 2^-53`:
+/// outside the bound the f64 sign is provably the exact
+/// sign for the given f32 inputs. Inside the bound an
+/// exact expansion-arithmetic evaluation (Dekker
+/// two-products and grow-expansions over the exact f64
+/// differences of the f32 inputs) decides the sign, so
+/// the result is exact for all finite f32 inputs —
+/// unlike an absolute-epsilon cross test, whose meaning
+/// changes with coordinate scale. Non-finite inputs
+/// yield 0 (degenerate). This predicates signs only;
+/// intersection *coordinates* remain approximate
+/// constructions elsewhere.
+pub(crate) fn orient2d_sign(a: Point, b: Point, c: Point) -> i8 {
+    if !(a.x.is_finite()
+        && a.y.is_finite()
+        && b.x.is_finite()
+        && b.y.is_finite()
+        && c.x.is_finite()
+        && c.y.is_finite())
+    {
+        return 0;
+    }
+    let (ax, ay) = (f64::from(a.x), f64::from(a.y));
+    let dx1 = f64::from(b.x) - ax;
+    let dy1 = f64::from(b.y) - ay;
+    let dx2 = f64::from(c.x) - ax;
+    let dy2 = f64::from(c.y) - ay;
+    let detleft = dx1 * dy2;
+    let detright = dy1 * dx2;
+    let det = detleft - detright;
+    let eps = f64::EPSILON * 0.5;
+    let errbound = (3.0 * eps + 16.0 * eps * eps) * (detleft.abs() + detright.abs());
+    if det > errbound {
+        return 1;
+    }
+    if det < -errbound {
+        return -1;
+    }
+    orient2d_exact(ax, ay, b, c)
+}
+
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    let e = (a - (s - bb)) + (b - bb);
+    (s, e)
+}
+
+fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    let splitter = 134217729.0f64; // 2^27 + 1
+    let ca = splitter * a;
+    let ahi = ca - (ca - a);
+    let alo = a - ahi;
+    let cb = splitter * b;
+    let bhi = cb - (cb - b);
+    let blo = b - bhi;
+    let e = ((ahi * bhi - p) + ahi * blo + alo * bhi) + alo * blo;
+    (p, e)
+}
+
+fn grow_expansion(expansion: &mut Vec<f64>, b: f64) {
+    let mut q = b;
+    for i in 0..expansion.len() {
+        let (s, e) = two_sum(expansion[i], q);
+        expansion[i] = e;
+        q = s;
+    }
+    expansion.push(q);
+}
+
+fn add_product(expansion: &mut Vec<f64>, a: f64, b: f64, sign: f64) {
+    let (p, e) = two_product(a, b);
+    grow_expansion(expansion, sign * e);
+    grow_expansion(expansion, sign * p);
+}
+
+fn orient2d_exact(ax: f64, ay: f64, b: Point, c: Point) -> i8 {
+    let (dx1s, dx1e) = two_sum(f64::from(b.x), -ax);
+    let (dy1s, dy1e) = two_sum(f64::from(b.y), -ay);
+    let (dx2s, dx2e) = two_sum(f64::from(c.x), -ax);
+    let (dy2s, dy2e) = two_sum(f64::from(c.y), -ay);
+    let mut expansion: Vec<f64> = Vec::with_capacity(16);
+    for (u, v) in [(dx1s, dy2s), (dx1s, dy2e), (dx1e, dy2s), (dx1e, dy2e)] {
+        add_product(&mut expansion, u, v, 1.0);
+    }
+    for (u, v) in [(dy1s, dx2s), (dy1s, dx2e), (dy1e, dx2s), (dy1e, dx2e)] {
+        add_product(&mut expansion, u, v, -1.0);
+    }
+    for &x in expansion.iter().rev() {
+        if x > 0.0 {
+            return 1;
+        }
+        if x < 0.0 {
+            return -1;
+        }
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn inverse_residuals_are_scale_aware() {
+        // KMF.10A §6: R = I - A*A^-1 measured against the
+        // scale-aware bound |R| <= tol * |A|_F * |A^-1|_F,
+        // distinguishing representability from conditioning.
+        fn residual_ok(m: Transform2D, tol: f64) -> bool {
+            let Some(inv) = m.inverse() else {
+                return false;
+            };
+            let (a, b, c, d) = (
+                f64::from(m.a),
+                f64::from(m.b),
+                f64::from(m.c),
+                f64::from(m.d),
+            );
+            let (ia, ib, ic, id) = (
+                f64::from(inv.a),
+                f64::from(inv.b),
+                f64::from(inv.c),
+                f64::from(inv.d),
+            );
+            let r = [
+                a * ia + c * ib - 1.0,
+                a * ic + c * id,
+                b * ia + d * ib,
+                b * ic + d * id - 1.0,
+            ];
+            let frob = |x: f64, y: f64, z: f64, w: f64| (x * x + y * y + z * z + w * w).sqrt();
+            let bound = tol * frob(a, b, c, d) * frob(ia, ib, ic, id);
+            r.iter().all(|v| v.abs() <= bound)
+        }
+        for m in [
+            Transform2D::IDENTITY,
+            Transform2D::from_rotation(0.7),
+            Transform2D::from_scale(4.0, 1.0),
+            Transform2D::from_scale(1e20, 1e20),
+            Transform2D::from_scale(1e-25, 1e-25),
+            Transform2D::from_skew(2.5, -1.5),
+            Transform2D::from_scale(-3.0, 7.0),
+        ] {
+            assert!(residual_ok(m, 1e-6), "ordinary residual for {m:?}");
+        }
+        // Ill-conditioned but representable: diag(1, 1e-12)
+        // has condition 1e12; the f32-stored inverse bounds
+        // the achievable residual, asserted scale-aware.
+        assert!(residual_ok(Transform2D::from_scale(1.0, 1e-12), 1e-4));
+        // Near-singular with translation cancellation is
+        // still invertible when the determinant is nonzero
+        // in f64 intermediates.
+        let shifted =
+            Transform2D::from_translation(1e8, -1e8).concat(Transform2D::from_scale(1e-8, 1e-8));
+        assert!(residual_ok(shifted, 1e-4));
+        // Exactly singular -> None (representability).
+        assert!(Transform2D::from_scale(0.0, 1.0).inverse().is_none());
+        assert!(
+            Transform2D {
+                a: 1.0,
+                b: 1.0,
+                c: 2.0,
+                d: 2.0,
+                e: 5.0,
+                f: 6.0,
+            }
+            .inverse()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn orient2d_sign_matches_exact_integer_reference() {
+        fn exact(a: (i128, i128), b: (i128, i128), c: (i128, i128)) -> i8 {
+            let det = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+            det.signum() as i8
+        }
+        let pt = |x: i128, y: i128| Point::new(x as f32, y as f32);
+        // Deterministic LCG over small integer coords (exact
+        // in f32 and in the i128 reference).
+        let mut state = 0x1234_5678_9ABC_DEF0u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % 2001) as i128 - 1000
+        };
+        for _ in 0..20_000 {
+            let (a, b, c) = ((next(), next()), (next(), next()), (next(), next()));
+            assert_eq!(
+                orient2d_sign(pt(a.0, a.1), pt(b.0, b.1), pt(c.0, c.1)),
+                exact(a, b, c),
+                "a={a:?} b={b:?} c={c:?}"
+            );
+        }
+        // Near-collinear triples at large scale (f32 cross
+        // thresholds misjudge these; the sign is exact).
+        let cases: [((i128, i128), (i128, i128), (i128, i128)); 4] = [
+            ((0, 0), (1_000_000, 1_000_000), (2_000_000, 2_000_001)),
+            ((0, 0), (1_000_000, 1_000_000), (2_000_000, 1_999_999)),
+            ((0, 0), (1_000_000, 1_000_000), (2_000_000, 2_000_000)),
+            ((-1_000_000, 5), (0, 0), (1_000_000, -5)),
+        ];
+        for (a, b, c) in cases {
+            assert_eq!(
+                orient2d_sign(pt(a.0, a.1), pt(b.0, b.1), pt(c.0, c.1)),
+                exact(a, b, c),
+                "a={a:?} b={b:?} c={c:?}"
+            );
+        }
     }
 
     #[test]

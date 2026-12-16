@@ -285,13 +285,23 @@ pub(crate) fn stroke_outlines_detailed(
             let (Some(d1), Some(d2)) = (unit(sub(v, prev)), unit(sub(next, v))) else {
                 continue;
             };
-            let cross = d1.0 * d2.1 - d1.1 * d2.0;
-            if cross.abs() < 1e-9 {
+            // KMF.10A/MAT-15: exact orientation sign replaces
+            // the former absolute 1e-9 cross threshold, whose
+            // meaning changed with coordinate scale (a real
+            // turn at 1e20 scale has |cross| ~ 1e-12 in unit
+            // terms but displaces geometry by ~1e8 px).
+            let orient = crate::core::orient2d_sign(
+                crate::core::Point::new(prev.0, prev.1),
+                crate::core::Point::new(v.0, v.1),
+                crate::core::Point::new(next.0, next.1),
+            );
+            if orient == 0 {
                 continue; // straight through or exact reversal
             }
-            // Outer side: cross > 0 turns clockwise (y-down), the
-            // convex side is the right (-perp) side; and conversely.
-            let outer_sign: f32 = if cross > 0.0 { -1.0 } else { 1.0 };
+            // Outer side: orient > 0 turns clockwise (y-down),
+            // the convex side is the right (-perp) side; and
+            // conversely.
+            let outer_sign: f32 = if orient > 0 { -1.0 } else { 1.0 };
             let n1o = mul(perp_offset(d1, half), outer_sign);
             let n2o = mul(perp_offset(d2, half), outer_sign);
             let outer1 = add(v, n1o);
@@ -530,5 +540,24 @@ mod tests {
         let (_, limited) =
             stroke_outlines_detailed(&c, 2e12, StrokeCap::Round, StrokeJoin::Miter, 4.0, 0.25);
         assert!(limited, "step budget clamping flagged");
+    }
+
+    #[test]
+    fn tiny_turn_at_huge_scale_still_joins() {
+        // KMF.10A/MAT-15: a ~5e-13 rad turn at 1e20 scale
+        // displaced geometry by ~5e7 px; the former absolute
+        // 1e-9 cross threshold skipped the join entirely.
+        // Exact orientation keeps it, so the outer join
+        // polygon exists with points near the vertex offset.
+        let c = [contour(&[(0.0, 0.0), (1e20, 0.0), (2e20, 1e8)], false)];
+        let outlines = stroke_outlines(&c, 4.0, StrokeCap::Butt, StrokeJoin::Miter, 10.0);
+        // Two segment quads + one join polygon.
+        assert_eq!(outlines.len(), 3, "join polygon generated");
+        let has_outer = outlines.iter().any(|o| {
+            o.points
+                .iter()
+                .any(|&(x, y)| (x - 1e20).abs() < 3.0 && (y + 2.0).abs() < 0.01)
+        });
+        assert!(has_outer, "outer join point near (1e20, -2)");
     }
 }
