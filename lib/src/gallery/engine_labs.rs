@@ -10,8 +10,8 @@ use super::diagnostics::{fmt_ms, fmt_opt_ms};
 use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    BuildContext, Button, Card, Column, Custom, Expanded, LinearProgressIndicator, Row,
-    ScrollController, Signal, Text, TextField, Widget, WidgetKey,
+    BuildContext, Button, Card, Column, Custom, Expanded, GestureDetector, LinearProgressIndicator,
+    Row, ScrollController, Signal, Text, TextField, Widget, WidgetKey,
 };
 use crate::{
     ButtonId, Color, CustomPaint, LayoutDebugConfig, Paint, PaintSink, Point, Rect, ScrollId, View,
@@ -34,6 +34,90 @@ struct LabsState {
     unicode_sample: usize,
     font_metrics: FontMetricsDemo,
     controller: ScrollController,
+}
+
+/// Spatial Studio interaction state (KGA.3): camera orbit
+/// angles/distance, projection mode, and the last tapped
+/// logical point used for picking. Signals (not LabsState
+/// fields) because GestureDetector callbacks write them.
+#[derive(Clone)]
+struct SpatialStudioState {
+    yaw: Signal<f32>,
+    pitch: Signal<f32>,
+    dist: Signal<f32>,
+    ortho: Signal<bool>,
+    pick: Signal<Option<(f32, f32)>>,
+}
+
+impl Default for SpatialStudioState {
+    fn default() -> Self {
+        Self {
+            yaw: Signal::new(0.7),
+            pitch: Signal::new(0.45),
+            dist: Signal::new(6.5),
+            ortho: Signal::new(false),
+            pick: Signal::new(None),
+        }
+    }
+}
+
+/// Shared Spatial Studio scene (build-time picking and
+/// paint-time projection construct identical authorities):
+/// a rotated cube instance plus a scaled triangle instance
+/// offset right/down/back. Returns both instance ids.
+fn spatial_demo_scene() -> (
+    crate::SpatialResources,
+    crate::SpatialScene,
+    crate::InstanceId,
+    crate::InstanceId,
+) {
+    use crate::core::mesh::fixtures;
+    use crate::core::spatial::{Affine3D, Mat3, Quat, Vec3};
+    let mut resources = crate::SpatialResources::new();
+    let cube = resources.insert(fixtures::cube()).unwrap();
+    let tri = resources.insert(fixtures::triangle()).unwrap();
+    let q = Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0), 0.8).unwrap();
+    let mut scene = crate::SpatialScene::new();
+    let cube_inst = scene
+        .add_instance(&resources, cube, Affine3D::from_rotation_quat(q), true)
+        .unwrap();
+    let tri_inst = scene
+        .add_instance(
+            &resources,
+            tri,
+            Affine3D::from_linear_translation(
+                Mat3::from_diagonal(Vec3::new(1.6, 1.6, 1.6)),
+                Vec3::new(2.3, -0.9, -1.2),
+            ),
+            true,
+        )
+        .unwrap();
+    (resources, scene, cube_inst, tri_inst)
+}
+
+/// Orbit camera for the Spatial Studio viewport
+/// (460x240 logical, density 1 in paint coordinates).
+fn spatial_demo_camera(
+    yaw: f32,
+    pitch: f32,
+    dist: f32,
+    ortho: bool,
+) -> Option<(crate::Camera, crate::Viewport)> {
+    use crate::core::spatial::Vec3;
+    let eye = Vec3::new(
+        dist * yaw.sin() * pitch.cos(),
+        dist * pitch.sin(),
+        dist * yaw.cos() * pitch.cos(),
+    );
+    let projection = if ortho {
+        crate::CameraProjection::Orthographic { half_height: 2.2 }
+    } else {
+        crate::CameraProjection::Perspective { fov_y_radians: 1.0 }
+    };
+    let mut camera = crate::Camera::look_at(eye, Vec3::ZERO, projection, 0.1, 100.0)?;
+    let viewport = crate::Viewport::new(crate::Rect::new(0.0, 0.0, 460.0, 240.0), 460, 240, 1.0)?;
+    camera.set_aspect(viewport.aspect()?);
+    Some((camera, viewport))
 }
 
 /// KMF.5/MAT-08 font-metrics demonstration data, measured once
@@ -801,6 +885,12 @@ fn scroll_lab(
 struct PrimScene {
     kind: u32,
     count: usize,
+    // Spatial Studio camera snapshot (kind 7 only).
+    yaw: f32,
+    pitch: f32,
+    dist: f32,
+    ortho: bool,
+    selected: Option<u64>,
 }
 
 impl CustomPaint for PrimScene {
@@ -809,38 +899,36 @@ impl CustomPaint for PrimScene {
     }
     fn paint(&self, canvas: &mut dyn PaintSink) {
         if self.kind == 7 {
-            // KGA.1 spatial resource/scene demo: a validated
-            // cube mesh held once in SpatialResources, placed
-            // by a scene instance, folded by prepare(), and
-            // wireframed from its indexed edges through the
-            // CPU projection (not native GPU 3D rendering).
-            use crate::core::mesh::fixtures;
-            use crate::core::spatial::{
-                Affine3D, Quat, Vec3, look_at_rh, perspective_rh, project_point,
+            // Spatial Studio (KGA.3): validated mesh
+            // resources in a real SpatialScene, prepared
+            // with frustum culling, wireframed through the
+            // interactive Camera + Viewport mapping via the
+            // 2D Canvas (CPU mathematical projection, NOT
+            // native GPU 3D rendering). Tap the scene to
+            // pick; drag to orbit (see controls row).
+            use crate::core::spatial::Vec3;
+            let Some((mut camera, viewport)) =
+                spatial_demo_camera(self.yaw, self.pitch, self.dist, self.ortho)
+            else {
+                return;
             };
-            use crate::{SpatialResources, SpatialScene};
-            let view = look_at_rh(Vec3::new(3.5, 2.5, 5.0), Vec3::ZERO, Vec3::UNIT_Y).unwrap();
-            let proj = perspective_rh(1.0, 460.0 / 220.0, 0.1, 100.0).unwrap();
-            let mvp = proj * view;
-            let to_px = |p: Vec3| -> Option<(f32, f32)> {
-                let ndc = project_point(&mvp, p)?;
-                Some((
-                    (ndc.x * 0.5 + 0.5) * 440.0 + 10.0,
-                    (0.5 - ndc.y * 0.5) * 220.0 + 10.0,
-                ))
+            let Some(derived) = camera.derived() else {
+                return;
             };
-            let q = Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0), 0.8).unwrap();
-            let mut resources = SpatialResources::new();
-            let cube = resources.insert(fixtures::cube()).unwrap();
-            let mut scene = SpatialScene::new();
-            scene
-                .add_instance(&resources, cube, Affine3D::from_rotation_quat(q), true)
-                .unwrap();
-            let dark = Paint::stroke(Color(30, 30, 30), 1.5);
-            let packet = scene.prepare(&resources, None);
+            let (resources, scene, _, _) = spatial_demo_scene();
+            let to_px = |p: Vec3| -> Option<crate::Point> {
+                derived.project_to_viewport(&viewport, p).map(|(pt, _)| pt)
+            };
+            let packet = scene.prepare(&resources, Some(&derived.frustum));
             for entry in packet.eligible() {
                 let Some(mesh) = resources.get(entry.mesh) else {
                     continue;
+                };
+                let selected = self.selected == Some(entry.instance.0);
+                let paint = if selected {
+                    Paint::stroke(Color(205, 80, 0), 2.5)
+                } else {
+                    Paint::stroke(Color(30, 30, 30), 1.5)
                 };
                 let world: Vec<Vec3> = mesh
                     .positions
@@ -858,29 +946,22 @@ impl CustomPaint for PrimScene {
                         if let (Some(pa), Some(pb)) =
                             (to_px(world[a as usize]), to_px(world[b as usize]))
                         {
-                            canvas.draw_line(
-                                crate::Point::new(pa.0, pa.1),
-                                crate::Point::new(pb.0, pb.1),
-                                &dark,
-                            );
+                            canvas.draw_line(pa, pb, &paint);
                         }
                     }
                 }
             }
-            // Rotated axes (quaternion), length 2.
+            // Camera basis axes at the origin (length 2),
+            // projected through the same viewport mapping.
             let origin = to_px(Vec3::ZERO);
             for (axis, color) in [
-                (Vec3::UNIT_X, Color(220, 60, 60)),
-                (Vec3::UNIT_Y, Color(40, 180, 80)),
-                (Vec3::UNIT_Z, Color(60, 80, 230)),
+                (derived.right, Color(220, 60, 60)),
+                (derived.up, Color(40, 180, 80)),
+                (derived.backward, Color(60, 80, 230)),
             ] {
-                let end = to_px(q.rotate_vector(axis * 2.0));
+                let end = to_px(axis * 2.0);
                 if let (Some(o), Some(e)) = (origin, end) {
-                    canvas.draw_line(
-                        crate::Point::new(o.0, o.1),
-                        crate::Point::new(e.0, e.1),
-                        &Paint::stroke(color, 3.0),
-                    );
+                    canvas.draw_line(o, e, &Paint::stroke(color, 2.5));
                 }
             }
             return;
@@ -1038,7 +1119,71 @@ fn graphics_lab(
             },
         );
     }
-    let d = ctx.diagnostics();
+    // Spatial Studio state (KGA.3): observed camera/pick
+    // signals, build-time picking against the real scene.
+    // (Obtained before diagnostics(), whose borrow is held
+    // by the rows below.)
+    let studio = ctx
+        .state::<SpatialStudioState>(&WidgetKey::new("gallery-labs", "spatial-studio"), || {
+            SpatialStudioState::default()
+        })
+        .clone();
+    let cam_yaw = ctx.observe(&studio.yaw);
+    let cam_pitch = ctx.observe(&studio.pitch);
+    let cam_dist = ctx.observe(&studio.dist);
+    let cam_ortho = ctx.observe(&studio.ortho);
+    let pick_point = ctx.observe(&studio.pick);
+    let (studio_scene, studio_camera) = (
+        spatial_demo_scene(),
+        spatial_demo_camera(cam_yaw, cam_pitch, cam_dist, cam_ortho),
+    );
+    let (pick_status_text, pick_selected): (String, Option<u64>) = match (pick_point, studio_camera)
+    {
+        (Some((px, py)), Some((mut camera, viewport))) => match camera.derived() {
+            Some(derived) => match derived.picking_ray(&viewport, crate::Point::new(px, py)) {
+                Some(ray) => {
+                    let (resources, scene, cube_inst, tri_inst) = &studio_scene;
+                    let report = scene.pick(resources, &ray, &crate::PickBudgets::default());
+                    let ordinal = |id: crate::InstanceId| {
+                        if id == *cube_inst {
+                            "cube"
+                        } else if id == *tri_inst {
+                            "triangle"
+                        } else {
+                            "?"
+                        }
+                    };
+                    match report.hit {
+                        Some(hit) => (
+                            format!(
+                                "pick=hit {} tri={} t={:.2} cand={} tested={}",
+                                ordinal(hit.instance),
+                                hit.triangle_index,
+                                hit.t,
+                                report.candidates,
+                                report.tested_triangles,
+                            ),
+                            Some(hit.instance.0),
+                        ),
+                        None => (
+                            format!(
+                                "pick={:?} cand={} tested={}",
+                                report.status, report.candidates, report.tested_triangles,
+                            ),
+                            None,
+                        ),
+                    }
+                }
+                None => ("pick=outside-viewport".to_string(), None),
+            },
+            None => ("pick=no-derived".to_string(), None),
+        },
+        (Some(_), None) => ("pick=no-camera".to_string(), None),
+        (None, _) => ("pick=none (tap scene)".to_string(), None),
+    };
+    // Owned clone: widget callbacks below need &mut ctx
+    // while these rows read diagnostics.
+    let d = ctx.diagnostics().clone();
     let mut kind_row = Row::new().spacing(6);
     for (index, label) in KINDS.iter().enumerate() {
         kind_row = kind_row.child(Button::new(*label).id(ButtonId(2300 + index as u64)));
@@ -1057,15 +1202,107 @@ fn graphics_lab(
         .child(
             crate::widgets::SizedBox::new()
                 .height(240)
-                .child(
+                .child(if state.prim == 7 {
+                    // Spatial Studio interaction: tap picks,
+                    // drag orbits (KGA.3). Callbacks write
+                    // the studio Signals; the next rebuild
+                    // re-derives camera + picking.
+                    let pick_signal = studio.pick.clone();
+                    let yaw_signal = studio.yaw.clone();
+                    let pitch_signal = studio.pitch.clone();
+                    GestureDetector::new()
+                        .key(WidgetKey::new("gallery-labs", "spatial-studio-gesture"))
+                        .on_tap(move |event| {
+                            pick_signal.set(Some(event.position));
+                        })
+                        .on_pan_update(move |event| {
+                            let next_yaw =
+                                (yaw_signal.get() + event.delta.0 * 0.005).rem_euclid(6.283_185_5);
+                            yaw_signal.set(next_yaw);
+                            let next_pitch =
+                                (pitch_signal.get() + event.delta.1 * 0.005).clamp(-1.4, 1.4);
+                            pitch_signal.set(next_pitch);
+                        })
+                        .child(Custom::from_paint(PrimScene {
+                            kind: state.prim,
+                            count: state.prim_count,
+                            yaw: cam_yaw,
+                            pitch: cam_pitch,
+                            dist: cam_dist,
+                            ortho: cam_ortho,
+                            selected: pick_selected,
+                        }))
+                        .build(ctx)
+                } else {
                     Custom::from_paint(PrimScene {
                         kind: state.prim,
                         count: state.prim_count,
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        dist: 6.5,
+                        ortho: false,
+                        selected: None,
                     })
-                    .build(),
-                )
+                    .build()
+                })
                 .build(),
         )
+        .child({
+            // Spatial Studio controls (KGA.3): orbit, zoom,
+            // reset, projection toggle — all write the same
+            // Signals the gestures use.
+            let yaw_s = studio.yaw.clone();
+            let pitch_s = studio.pitch.clone();
+            let dist_s = studio.dist.clone();
+            let ortho_s = studio.ortho.clone();
+            Row::new()
+                .spacing(6)
+                .child(Button::new("Orbit L").callback(ctx, "spatial-orbit-l", move || {
+                    yaw_s.set((yaw_s.get() - 0.2).rem_euclid(6.283_185_5));
+                }))
+                .child(Button::new("Orbit R").callback(ctx, "spatial-orbit-r", {
+                    let yaw_s = studio.yaw.clone();
+                    move || {
+                        yaw_s.set((yaw_s.get() + 0.2).rem_euclid(6.283_185_5));
+                    }
+                }))
+                .child(Button::new("Orbit U").callback(ctx, "spatial-orbit-u", move || {
+                    pitch_s.set((pitch_s.get() + 0.15).clamp(-1.4, 1.4));
+                }))
+                .child(Button::new("Orbit D").callback(ctx, "spatial-orbit-d", {
+                    let pitch_s = studio.pitch.clone();
+                    move || {
+                        pitch_s.set((pitch_s.get() - 0.15).clamp(-1.4, 1.4));
+                    }
+                }))
+                .child(Button::new("Zoom +").callback(ctx, "spatial-zoom-in", move || {
+                    dist_s.set((dist_s.get() * 0.85).clamp(2.5, 20.0));
+                }))
+                .child(Button::new("Zoom -").callback(ctx, "spatial-zoom-out", {
+                    let dist_s = studio.dist.clone();
+                    move || {
+                        dist_s.set((dist_s.get() * 1.18).clamp(2.5, 20.0));
+                    }
+                }))
+                .child(Button::new("Reset view").callback(ctx, "spatial-reset", {
+                    let yaw_s = studio.yaw.clone();
+                    let pitch_s = studio.pitch.clone();
+                    let dist_s = studio.dist.clone();
+                    move || {
+                        yaw_s.set(0.7);
+                        pitch_s.set(0.45);
+                        dist_s.set(6.5);
+                    }
+                }))
+                .child(Button::new(if cam_ortho { "Ortho" } else { "Persp" }).callback(
+                    ctx,
+                    "spatial-proj",
+                    move || {
+                        ortho_s.set(!ortho_s.get());
+                    },
+                ))
+                .build()
+        })
         .child({
             // KMF.4 tessellation diagnostics (real engine
             // flattening): segment counts and budget flags.
@@ -1175,7 +1412,7 @@ fn graphics_lab(
                 theme,
                 "Spatial (KMF.9/KGA.1)",
                 format!(
-                    "invres={residual:.2e} orient3d={orient} ray-aabb={hit:?} meshes={} verts={} idx={} inst={} bytes={} resgen={} scenegen={}/{}/{} elig={} bounds=[{:.1},{:.1}]..[{:.1},{:.1}] gpu-meshes={} gpu-vtx={}B gpu-idx={}B uploads={} depthfmt={} target={}x{}({}B)",
+                    "invres={residual:.2e} orient3d={orient} ray-aabb={hit:?} meshes={} verts={} idx={} inst={} bytes={} resgen={} scenegen={}/{}/{} elig={} bounds=[{:.1},{:.1}]..[{:.1},{:.1}] gpu-meshes={} gpu-vtx={}B gpu-idx={}B uploads={} depthfmt={} target={}x{}({}B) cam=yaw{:.2} pitch{:.2} dist{:.1} {} {}",
                     resources.live_count(),
                     mesh.vertex_count(),
                     mesh.index_count(),
@@ -1198,6 +1435,11 @@ fn graphics_lab(
                     d.spatial_target_width,
                     d.spatial_target_height,
                     d.spatial_target_bytes,
+                    cam_yaw,
+                    cam_pitch,
+                    cam_dist,
+                    if cam_ortho { "ortho" } else { "persp" },
+                    pick_status_text,
                 ),
             )
         })
