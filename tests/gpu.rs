@@ -326,7 +326,7 @@ fn gpu_anisotropic_linear_gradient_matches_cpu() {
     let mut cpu = Frame::new(240, 120, Color(12, 12, 16)).unwrap();
     cpu.render(&view).unwrap();
     // Device (0, 10) is local (0, 10): t = 0.5 -> mid gray.
-    let mid = cpu.pixels()[10 * 240 + 0];
+    let mid = cpu.pixels()[10 * 240];
     assert!(
         (100..=155).contains(&i32::from(mid.0)),
         "CPU t=0.5 midpoint: {mid:?}"

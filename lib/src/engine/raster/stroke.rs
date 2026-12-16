@@ -81,16 +81,15 @@ pub(crate) const MAX_OUTLINE_POINTS: usize = 1_000_000;
 /// solved stably as `4*asin(sqrt(tol/(2r)))` (KMF.4).
 /// Falls back to PI/8 for degenerate inputs.
 fn arc_theta_max(radius: f32, tolerance: f32) -> f64 {
-    if !(radius.is_finite() && radius > 0.0) || !(tolerance > 0.0) {
-        return f64::from(std::f32::consts::FRAC_PI_8);
+    let fallback = f64::from(std::f32::consts::FRAC_PI_8);
+    if radius.is_finite() && radius > 0.0 && tolerance > 0.0 {
+        let ratio = (f64::from(tolerance) / (2.0 * f64::from(radius))).clamp(0.0, 1.0);
+        let theta = 4.0 * ratio.sqrt().asin();
+        if theta > 0.0 && theta.is_finite() {
+            return theta;
+        }
     }
-    let ratio = (f64::from(tolerance) / (2.0 * f64::from(radius))).clamp(0.0, 1.0);
-    let theta = 4.0 * ratio.sqrt().asin();
-    if theta > 0.0 && theta.is_finite() {
-        theta
-    } else {
-        f64::from(std::f32::consts::FRAC_PI_8)
-    }
+    fallback
 }
 
 /// Checked step count for sweeping `delta_abs` at `radius`
@@ -98,7 +97,7 @@ fn arc_theta_max(radius: f32, tolerance: f32) -> f64 {
 fn arc_steps(delta_abs: f32, radius: f32, tolerance: f32) -> (usize, bool) {
     let theta = arc_theta_max(radius, tolerance);
     let raw = (f64::from(delta_abs) / theta).ceil();
-    if !(raw > 1.0) {
+    if raw <= 1.0 || raw.is_nan() {
         (1, false)
     } else if raw > MAX_ARC_STEPS as f64 {
         (MAX_ARC_STEPS, true)

@@ -1838,6 +1838,18 @@ Roboto o+U+0308 differential gap (original 7-text corpus
 now 7/7 vs HarfBuzz). Typography Lab normalization
 diagnostics added. No NFKC/NFKD, no bidi started.
 
+KMF.4 (completed): adaptive tessellation and certified
+geometric error — sagitta-budgeted arc steps
+(`4*asin(sqrt(tol/2r))`), sigma_max affine arc bound for
+Local strokes, documented Bezier stopping contract
+(quadratic <= 0.5 tol, cubic <= 0.75 tol one-sided),
+bounded subdivision with depth/budget diagnostics,
+f64-stable midpoint/distance helpers. Two bench
+checksums regenerated after pixel quantification;
+golden frames unchanged. KMF.3-H (below in history)
+corrected affine linear-gradient evaluation to the
+covector form on CPU and GPU.
+
 KMF.3 (completed): affine stroke geometry and gradient
 transformation mathematics — `StrokeSpace::Local`
 geometric outlines beside the historical Device scalar

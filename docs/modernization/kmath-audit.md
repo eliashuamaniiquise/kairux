@@ -666,3 +666,75 @@ via the inverse-mapped contours), MAT-15 robust
 predicates, MAT-18 differential geometry, MAT-20 curve
 representation, MAT-33 error bounds, KMF.9 spatial types
 (not introduced).
+
+## KMF.3-H correction (affine linear gradients)
+
+The KMF.3 assumption "linear t is affine-invariant" was
+false: projecting onto device-mapped endpoints is exact
+only for similarities. Counterexample (diag(4,1),
+a=(0,0), b=(10,10), p=(0,10)): local t = 0.5, device
+projection = 100/1700 = 0.0588. Fixed everywhere with
+the covector `g = A^-T d / (d.d)`, `t = dot(q - A*a, g)`:
+GPU shaders (4 files, SPIR-V recompiled; from/to now
+carry point+covector, no ABI change), GPU packing, and
+the CPU mask fast path — which now applies only under
+identity/similarity transforms (bit-identical legacy
+path), with exact per-pixel local sampling otherwise.
+Radial axes now use the linear part directly
+(`A*(r,0)`, `A*(0,r)` via map_vector; no subtraction
+cancellation), with finiteness guards. Singular
+transforms: CPU fills sample the local origin (existing
+contract, now also used by CPU masks); GPU falls back
+to t=0 (documented degenerate divergence).
+
+## KMF.4 implemented (adaptive tessellation, MAT-05)
+
+Circular arcs (stroke caps/joins): step count from the
+sagitta budget `theta_max = 4*asin(sqrt(tol/(2r)))`
+(tol = 0.25 physical px), replacing fixed PI/8 steps.
+Measured: r=1000 semicircle error drops from ~19 px
+(fixed steps at clamp) to <= 0.25 px; small caps use
+fewer steps than before (bench bytes -21% on the
+small-caps workload). Step and total outline point
+budgets clamp with bevel/butt deterministic fallback
+and explicit reporting.
+
+Affine bound: Local-mode arc tolerance divides by
+`sigma_max(T)` (largest singular value of the total
+linear part incl. density, f64; never sqrt(det)):
+`device_error <= sigma_max * local_error`.
+
+Bezier flattening contract (documented in curves.rs):
+stopping on control-to-chord-segment distance <= tol
+bounds curve-to-chord deviation at 0.5*tol (quadratic)
+and 0.75*tol (cubic) w.r.t. the chord line, since
+perpendicular distance <= segment distance. Symmetric
+Hausdorff distance is not claimed. `flatten_detailed`
+reports depth-limit and segment-budget exhaustion
+and no certified bound applies after those stops;
+defaults preserve prior behavior within the new total
+budget (1M curve segments). Stroke centerline error is
+certified as above; thick-stroke outline error is
+bounded by centerline error plus outline construction
+in the same space (no universal stroke certification
+claimed beyond the arc sagitta and centerline bounds).
+Centerline flattening for Local strokes happens in
+device space first, so its tolerance is already
+device-denominated.
+
+Numerical stability: midpoint and squared-length paths
+use f64 intermediates where demonstrated (midpoints
+always, segment distance above 1e15 magnitudes);
+stroke unit/perpendicular/miter lengths use hypot.
+Residuals: MAT-15 exact predicates (near-collinear
+join threshold remains absolute 1e-9 in local units),
+MAT-18/20/33 and KMF.9 unchanged as future work.
+
+Golden/bench: golden frames unchanged. Two bench
+checksums regenerated explicitly after quantification:
+bezier-1000 (3 channel values differ, max delta 3 —
+f64-midpoint ulp differences under the identical
+tolerance criterion) and translucent-strokes-1000
+(12 130 channel values, 0.44%, max delta 13 — adaptive
+join arcs within the certified 0.25 px sagitta vs the
+previous fixed-step 0.048 px at that radius).
