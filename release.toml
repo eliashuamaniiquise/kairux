@@ -10,9 +10,9 @@
 # tree is the one consumers pin. Do not point this field at a revision
 # that is not reachable from the public remote.
 
-framework_version = "0.0.2"
-framework_revision = "31c1440c10a6d43626f122920443e26a5c7390d2"
-compatible_cli_version = "0.0.2"
+framework_version = "0.0.3"
+framework_revision = "c9de31d588dc0225d4a612e4fde77f71dc500b10"
+compatible_cli_version = "0.0.3"
 template_schema = 2
 minimum_rust_version = "1.88"
 supported_platforms = ["android", "linux", "windows", "macos"]
