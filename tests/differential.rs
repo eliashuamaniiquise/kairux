@@ -28,6 +28,13 @@ const CORPUS: &[&str] = &[
     "\u{301}x",                 // leading combining mark
     "\u{1100}\u{1161}\u{11A8}", // Hangul jamo (no Korean font: shaping unsupported)
     "\u{E9}",                   // precomposed e-acute (covered original)
+    // KTE.4 directional shaping (visual order; Hebrew is
+    // .notdef in Roboto on both sides). Expected DIFF by
+    // convention: hb-shape orders by whole-buffer direction,
+    // not per-paragraph UBA visual order (the normative
+    // BidiTest/BidiCharacterTest corpora are authoritative):
+    "abc\u{5D0}\u{5D1}def",
+    "\u{5D0}12abc",
 ];
 
 #[test]
