@@ -426,8 +426,8 @@ fn process_one<A: kairux::app::Application>(
         if cx.is_nan() || cy.is_nan() {
             return (false, None);
         }
-        let vertical = unsafe { AMotionEvent_getAxisValue(event, 0, AMOTION_AXIS_VSCROLL) };
-        let horizontal = unsafe { AMotionEvent_getAxisValue(event, 0, AMOTION_AXIS_HSCROLL) };
+        let vertical = unsafe { AMotionEvent_getAxisValue(event, AMOTION_AXIS_VSCROLL, 0) };
+        let horizontal = unsafe { AMotionEvent_getAxisValue(event, AMOTION_AXIS_HSCROLL, 0) };
         let outcome = dispatch(
             state,
             Event::Scroll {

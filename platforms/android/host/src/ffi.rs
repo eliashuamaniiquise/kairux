@@ -139,7 +139,16 @@ unsafe extern "C" {
     pub(super) fn AMotionEvent_getX(event: *const c_void, index: usize) -> f32;
     pub(super) fn AMotionEvent_getY(event: *const c_void, index: usize) -> f32;
     pub(super) fn AMotionEvent_getToolType(event: *const c_void, index: usize) -> c_int;
-    pub(super) fn AMotionEvent_getAxisValue(event: *const c_void, index: usize, axis: c_int) -> f32;
+    // NDK order is (event, axis, pointer_index) — NOT
+    // (event, index, axis): with the swapped declaration
+    // the axis constant (VSCROLL=10) reached the runtime
+    // as a pointer index and libinput aborted the process
+    // on the first ACTION_SCROLL (SIGABRT, on device).
+    pub(super) fn AMotionEvent_getAxisValue(
+        event: *const c_void,
+        axis: c_int,
+        pointer_index: usize,
+    ) -> f32;
     pub(super) fn AMotionEvent_getEventTime(event: *const c_void) -> i64;
     pub(super) fn AMotionEvent_getMetaState(event: *const c_void) -> c_int;
     pub(super) fn AKeyEvent_getAction(event: *const c_void) -> c_int;
