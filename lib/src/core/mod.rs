@@ -12,11 +12,19 @@
 mod color;
 mod effects;
 mod geometry;
+pub mod mesh;
 mod paint;
+mod scene;
 mod semantics;
 pub mod spatial;
 mod vector;
 mod view;
+
+pub use mesh::{MeshBounds, MeshData, MeshError};
+pub use scene::{
+    InstanceId, MeshId, PrepareStats, PreparedInstance, PreparedScene, SceneError,
+    SceneGenerations, SpatialInstance, SpatialResources, SpatialScene,
+};
 
 pub use color::{BlendMode, Color, ColorA, Premultiplied};
 pub use effects::{ImageFilter, LayerOptions, OpacityMask};

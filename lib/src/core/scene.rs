@@ -1,0 +1,815 @@
+//! Spatial resource store and minimal scene (KGA.1).
+//!
+//! Ownership model: `SpatialResources` alone owns mesh
+//! data behind generational `MeshId` handles.
+//! `SpatialScene` owns lightweight instances that reference
+//! mesh IDs plus an `Affine3D` transform — vertex data is
+//! never duplicated per instance. `prepare` folds both
+//! into an immutable transient packet for a future
+//! renderer; the packet is not a second authority.
+//!
+//! The scene is flat by design (world transforms only). It
+//! is plain data consumed by the application layer and
+//! read at frame preparation; it does not introduce a
+//! second Runtime, StateStore, widget tree, or event loop.
+
+use crate::core::mesh::{MAX_MESH_BYTES, MeshBounds, MeshData, MeshError};
+use crate::core::spatial::{Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Vec3};
+
+/// Maximum simultaneously retained meshes.
+pub const MAX_MESH_RESOURCES: usize = 1024;
+/// Maximum accounted aggregate retained mesh bytes.
+pub const MAX_TOTAL_MESH_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum instances in one scene.
+pub const MAX_INSTANCES: usize = 100_000;
+
+/// Store/scene failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneError {
+    Mesh(MeshError),
+    TooManyResources {
+        count: usize,
+    },
+    TotalBytesExceeded {
+        bytes: usize,
+    },
+    TooManyInstances {
+        count: usize,
+    },
+    /// Generation would overflow u32; the slot is retired
+    /// permanently rather than risking handle aliasing.
+    GenerationExhausted,
+    /// Instance references a mesh that does not resolve.
+    UnknownMesh,
+}
+
+impl std::fmt::Display for SceneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mesh(e) => write!(f, "{e}"),
+            Self::TooManyResources { count } => {
+                write!(
+                    f,
+                    "{count} mesh resources still live (limit {MAX_MESH_RESOURCES})"
+                )
+            }
+            Self::TotalBytesExceeded { bytes } => {
+                write!(
+                    f,
+                    "aggregate mesh bytes {bytes} exceed limit {MAX_TOTAL_MESH_BYTES}"
+                )
+            }
+            Self::TooManyInstances { count } => {
+                write!(f, "{count} instances (limit {MAX_INSTANCES})")
+            }
+            Self::GenerationExhausted => write!(f, "mesh handle generation exhausted"),
+            Self::UnknownMesh => write!(f, "mesh handle does not resolve to a live resource"),
+        }
+    }
+}
+
+impl std::error::Error for SceneError {}
+
+impl From<MeshError> for SceneError {
+    fn from(e: MeshError) -> Self {
+        Self::Mesh(e)
+    }
+}
+
+/// Generational mesh handle: `(slot, generation)`. A stale
+/// handle never resolves after its slot is reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MeshId {
+    pub slot: u32,
+    pub generation: u32,
+}
+
+/// Stable instance identity: monotonic, never reused
+/// within a scene's lifetime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct InstanceId(pub u64);
+
+struct MeshEntry {
+    generation: u32,
+    mesh: MeshData,
+    bounds: Option<MeshBounds>,
+    bytes: usize,
+}
+
+enum Slot {
+    Live(Box<MeshEntry>),
+    /// Freed slot awaiting reuse; `generation` is the
+    /// generation the next occupant will carry.
+    Free {
+        generation: u32,
+    },
+    /// Generation overflowed: never reused again.
+    Retired,
+}
+
+/// Owns all mesh resources. The single authority for CPU
+/// mesh data; instances reference it by `MeshId`.
+#[derive(Default)]
+pub struct SpatialResources {
+    slots: Vec<Slot>,
+    free_slots: Vec<u32>,
+    live_count: usize,
+    retained_bytes: usize,
+    generation: u64,
+}
+
+impl SpatialResources {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Validates and registers a mesh. Budgets (per-mesh,
+    /// aggregate bytes, resource count) are checked before
+    /// any allocation beyond the input's own storage.
+    pub fn insert(&mut self, mesh: MeshData) -> Result<MeshId, SceneError> {
+        mesh.validate()?;
+        let bytes = mesh.accounted_bytes();
+        if bytes > MAX_MESH_BYTES {
+            return Err(MeshError::MeshTooLarge { bytes }.into());
+        }
+        if self.live_count >= MAX_MESH_RESOURCES {
+            return Err(SceneError::TooManyResources {
+                count: self.live_count,
+            });
+        }
+        let new_total = self
+            .retained_bytes
+            .checked_add(bytes)
+            .ok_or(SceneError::TotalBytesExceeded { bytes: usize::MAX })?;
+        if new_total > MAX_TOTAL_MESH_BYTES {
+            return Err(SceneError::TotalBytesExceeded { bytes: new_total });
+        }
+        let bounds = mesh.bounds();
+        let id = if let Some(slot) = self.free_slots.pop() {
+            let Slot::Free { generation } = self.slots[slot as usize] else {
+                unreachable!("free list only holds Free slots")
+            };
+            self.slots[slot as usize] = Slot::Live(Box::new(MeshEntry {
+                generation,
+                mesh,
+                bounds,
+                bytes,
+            }));
+            MeshId { slot, generation }
+        } else {
+            let slot = self.slots.len() as u32;
+            self.slots.push(Slot::Live(Box::new(MeshEntry {
+                generation: 0,
+                mesh,
+                bounds,
+                bytes,
+            })));
+            MeshId {
+                slot,
+                generation: 0,
+            }
+        };
+        self.live_count += 1;
+        self.retained_bytes = new_total;
+        self.generation = self.generation.saturating_add(1);
+        Ok(id)
+    }
+
+    fn entry(&self, id: MeshId) -> Option<&MeshEntry> {
+        match self.slots.get(id.slot as usize) {
+            Some(Slot::Live(entry)) if entry.generation == id.generation => Some(entry),
+            _ => None,
+        }
+    }
+
+    /// Live mesh for a handle; stale or invalid handles
+    /// return `None`.
+    pub fn get(&self, id: MeshId) -> Option<&MeshData> {
+        self.entry(id).map(|e| &e.mesh)
+    }
+
+    pub fn bounds(&self, id: MeshId) -> Option<Option<MeshBounds>> {
+        self.entry(id).map(|e| e.bounds)
+    }
+
+    /// Generation carried by a live handle (for prepared
+    /// packets); `None` for stale handles.
+    pub fn generation_of(&self, id: MeshId) -> Option<u32> {
+        self.entry(id).map(|e| e.generation)
+    }
+
+    /// Removes a mesh and frees its slot for reuse with a
+    /// bumped generation. Returns `false` for stale
+    /// handles. Instances referencing the id stop
+    /// resolving (prepared packets mark them ineligible).
+    pub fn remove(&mut self, id: MeshId) -> bool {
+        let Some(Slot::Live(entry)) = self.slots.get(id.slot as usize) else {
+            return false;
+        };
+        if entry.generation != id.generation {
+            return false;
+        }
+        // Next occupant generation; on u32 overflow the
+        // slot retires permanently (never reused, so no
+        // stale handle can ever alias a future resource).
+        let replacement = match id.generation.checked_add(1) {
+            Some(next) => Slot::Free { generation: next },
+            None => Slot::Retired,
+        };
+        let Slot::Live(old) = std::mem::replace(&mut self.slots[id.slot as usize], replacement)
+        else {
+            unreachable!()
+        };
+        self.live_count -= 1;
+        self.retained_bytes = self.retained_bytes.saturating_sub(old.bytes);
+        if matches!(self.slots[id.slot as usize], Slot::Free { .. }) {
+            self.free_slots.push(id.slot);
+        }
+        self.generation = self.generation.saturating_add(1);
+        true
+    }
+
+    /// Replaces the mesh behind a handle, keeping the same
+    /// `(slot, generation)` identity. Validates first;
+    /// budgets account the size delta.
+    pub fn replace(&mut self, id: MeshId, mesh: MeshData) -> Result<(), SceneError> {
+        mesh.validate()?;
+        let bytes = mesh.accounted_bytes();
+        let bounds = mesh.bounds();
+        let Some(Slot::Live(entry)) = self.slots.get_mut(id.slot as usize) else {
+            return Err(SceneError::UnknownMesh);
+        };
+        if entry.generation != id.generation {
+            return Err(SceneError::UnknownMesh);
+        }
+        let new_total = self
+            .retained_bytes
+            .checked_sub(entry.bytes)
+            .and_then(|b| b.checked_add(bytes))
+            .ok_or(SceneError::TotalBytesExceeded { bytes: usize::MAX })?;
+        if new_total > MAX_TOTAL_MESH_BYTES {
+            return Err(SceneError::TotalBytesExceeded { bytes: new_total });
+        }
+        if bytes > MAX_MESH_BYTES {
+            return Err(MeshError::MeshTooLarge { bytes }.into());
+        }
+        entry.mesh = mesh;
+        entry.bounds = bounds;
+        entry.bytes = bytes;
+        self.retained_bytes = new_total;
+        self.generation = self.generation.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.live_count
+    }
+
+    /// Accounted retained bytes across live meshes.
+    pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes
+    }
+
+    /// Bumped on every insert/remove/replace (saturating).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// One spatial instance: mesh reference + world transform
+/// + visibility. Data only; no widget involvement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpatialInstance {
+    pub id: InstanceId,
+    pub mesh: MeshId,
+    pub transform: Affine3D,
+    pub visible: bool,
+}
+
+/// Change-kind generations of a scene (§16). Each counter
+/// saturates rather than wrapping (aliasing a prepared
+/// packet must never become possible).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneGenerations {
+    pub structure: u64,
+    pub transforms: u64,
+    pub visibility: u64,
+}
+
+/// Flat minimal scene: ordered instances referencing mesh
+/// resources owned elsewhere. Membership order is
+/// insertion order; preparation preserves it.
+#[derive(Default)]
+pub struct SpatialScene {
+    instances: Vec<SpatialInstance>,
+    next_instance: u64,
+    generations: SceneGenerations,
+}
+
+impl SpatialScene {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds an instance; the mesh must currently resolve
+    /// in `resources`. Bounded by `MAX_INSTANCES`.
+    pub fn add_instance(
+        &mut self,
+        resources: &SpatialResources,
+        mesh: MeshId,
+        transform: Affine3D,
+        visible: bool,
+    ) -> Result<InstanceId, SceneError> {
+        if resources.get(mesh).is_none() {
+            return Err(SceneError::UnknownMesh);
+        }
+        if self.instances.len() >= MAX_INSTANCES {
+            return Err(SceneError::TooManyInstances {
+                count: self.instances.len(),
+            });
+        }
+        let id = InstanceId(self.next_instance);
+        self.next_instance = self.next_instance.saturating_add(1);
+        self.instances.push(SpatialInstance {
+            id,
+            mesh,
+            transform,
+            visible,
+        });
+        self.generations.structure = self.generations.structure.saturating_add(1);
+        Ok(id)
+    }
+
+    pub fn remove_instance(&mut self, id: InstanceId) -> bool {
+        let Some(pos) = self.instances.iter().position(|i| i.id == id) else {
+            return false;
+        };
+        self.instances.remove(pos);
+        self.generations.structure = self.generations.structure.saturating_add(1);
+        true
+    }
+
+    pub fn set_transform(&mut self, id: InstanceId, transform: Affine3D) -> bool {
+        let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) else {
+            return false;
+        };
+        inst.transform = transform;
+        self.generations.transforms = self.generations.transforms.saturating_add(1);
+        true
+    }
+
+    pub fn set_visible(&mut self, id: InstanceId, visible: bool) -> bool {
+        let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) else {
+            return false;
+        };
+        inst.visible = visible;
+        self.generations.visibility = self.generations.visibility.saturating_add(1);
+        true
+    }
+
+    pub fn get(&self, id: InstanceId) -> Option<&SpatialInstance> {
+        self.instances.iter().find(|i| i.id == id)
+    }
+
+    pub fn instance_count(&self) -> usize {
+        self.instances.len()
+    }
+
+    pub fn generations(&self) -> SceneGenerations {
+        self.generations
+    }
+
+    /// Folds instances against current resources into an
+    /// immutable prepared packet. Optionally classifies
+    /// each instance against a frustum: `Outside` is never
+    /// eligible; `Intersecting` always stays eligible
+    /// (conservative). Unbounded world bounds (non-finite
+    /// transform results) classify as `Intersecting`.
+    pub fn prepare(
+        &self,
+        resources: &SpatialResources,
+        frustum: Option<&Frustum>,
+    ) -> PreparedScene {
+        let mut entries = Vec::with_capacity(self.instances.len());
+        let mut invisible = 0usize;
+        let mut unresolved = 0usize;
+        let mut culled = 0usize;
+        for inst in &self.instances {
+            let resolved = resources.generation_of(inst.mesh);
+            let entry_bounds = resources.bounds(inst.mesh);
+            let (world_aabb, world_sphere) = match entry_bounds {
+                Some(Some(b)) => transform_bounds(&b, &inst.transform),
+                Some(None) => (
+                    None,
+                    BoundingSphere {
+                        center: inst.transform.apply_point(Vec3::ZERO),
+                        radius: 0.0,
+                    },
+                ),
+                None => (
+                    None,
+                    BoundingSphere {
+                        center: Vec3::ZERO,
+                        radius: f32::INFINITY,
+                    },
+                ),
+            };
+            let empty_mesh = matches!(entry_bounds, Some(None));
+            let classification = match frustum {
+                None => FrustumClass::Inside,
+                Some(f) => classify(&f, world_aabb.as_ref(), &world_sphere, empty_mesh),
+            };
+            let eligible = inst.visible
+                && resolved.is_some()
+                && !matches!(classification, FrustumClass::Outside);
+            if !inst.visible {
+                invisible += 1;
+            } else if resolved.is_none() {
+                unresolved += 1;
+            } else if matches!(classification, FrustumClass::Outside) {
+                culled += 1;
+            }
+            entries.push(PreparedInstance {
+                instance: inst.id,
+                mesh: inst.mesh,
+                mesh_generation: resolved,
+                transform: inst.transform,
+                world_aabb,
+                world_sphere,
+                classification,
+                eligible,
+            });
+        }
+        PreparedScene {
+            resources_generation: resources.generation(),
+            scene_generations: self.generations,
+            entries,
+            stats: PrepareStats {
+                invisible,
+                unresolved,
+                culled,
+            },
+        }
+    }
+}
+
+/// Conservative world bounds of local mesh bounds under an
+/// affine transform. Returns `None` bounds when any
+/// transformed corner is non-finite (unrepresentable):
+/// reported as unbounded sphere instead of a wrong box.
+fn transform_bounds(local: &MeshBounds, t: &Affine3D) -> (Option<Aabb3d>, BoundingSphere) {
+    let aabb = local.aabb.transform_affine(t);
+    if aabb.min.is_finite() && aabb.max.is_finite() {
+        (Some(aabb), local.sphere.transform_affine(t))
+    } else {
+        (
+            None,
+            BoundingSphere {
+                center: t.apply_point(local.sphere.center),
+                radius: f32::INFINITY,
+            },
+        )
+    }
+}
+
+fn classify(
+    frustum: &Frustum,
+    world_aabb: Option<&Aabb3d>,
+    world_sphere: &BoundingSphere,
+    empty_mesh: bool,
+) -> FrustumClass {
+    if empty_mesh {
+        // No geometry: nothing can be outside or inside
+        // meaningfully; treat as intersecting (conservative
+        // for eligibility of a zero-area draw).
+        return FrustumClass::Intersecting;
+    }
+    match world_aabb {
+        Some(aabb) => frustum.classify_aabb(aabb),
+        None => {
+            let class = frustum.classify_sphere(world_sphere);
+            if matches!(class, FrustumClass::Outside) && world_sphere.radius.is_infinite() {
+                FrustumClass::Intersecting
+            } else {
+                class
+            }
+        }
+    }
+}
+
+/// One prepared instance row. Vertex data is never
+/// duplicated here; `mesh_generation` pins which resource
+/// generation the packet was built against.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreparedInstance {
+    pub instance: InstanceId,
+    pub mesh: MeshId,
+    pub mesh_generation: Option<u32>,
+    pub transform: Affine3D,
+    /// `None` = unbounded/unrepresentable (never culled).
+    pub world_aabb: Option<Aabb3d>,
+    pub world_sphere: BoundingSphere,
+    pub classification: FrustumClass,
+    pub eligible: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrepareStats {
+    pub invisible: usize,
+    pub unresolved: usize,
+    pub culled: usize,
+}
+
+/// Immutable transient packet: `(resources_generation,
+/// scene_generations)` identify exactly which persistent
+/// state it was folded from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedScene {
+    pub resources_generation: u64,
+    pub scene_generations: SceneGenerations,
+    pub entries: Vec<PreparedInstance>,
+    pub stats: PrepareStats,
+}
+
+impl PreparedScene {
+    pub fn eligible_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.eligible).count()
+    }
+
+    /// Draw-eligible entries in scene order.
+    pub fn eligible(&self) -> impl Iterator<Item = &PreparedInstance> {
+        self.entries.iter().filter(|e| e.eligible)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::mesh::fixtures;
+    use super::*;
+
+    fn cube_world() -> (SpatialResources, Vec<MeshId>) {
+        let mut res = SpatialResources::new();
+        let id = res.insert(fixtures::cube()).unwrap();
+        (res, vec![id])
+    }
+
+    #[test]
+    fn generational_handles_reject_stale_reuse() {
+        let (mut res, ids) = cube_world();
+        let first = ids[0];
+        assert!(res.get(first).is_some());
+        assert!(res.remove(first));
+        assert!(res.get(first).is_none());
+        let second = res.insert(fixtures::cube()).unwrap();
+        assert_eq!(second.slot, first.slot, "slot reused after free");
+        assert_ne!(second.generation, first.generation);
+        assert!(res.get(first).is_none(), "stale handle must not resolve");
+        assert!(res.get(second).is_some());
+        assert!(!res.remove(first), "stale remove is a no-op");
+        let _ = res.bounds(second);
+    }
+
+    #[test]
+    fn invalid_handles_never_resolve_or_panic() {
+        let res = SpatialResources::new();
+        assert!(
+            res.get(MeshId {
+                slot: 99,
+                generation: 0
+            })
+            .is_none()
+        );
+        assert!(
+            res.get(MeshId {
+                slot: u32::MAX,
+                generation: u32::MAX
+            })
+            .is_none()
+        );
+        assert!(
+            res.bounds(MeshId {
+                slot: 0,
+                generation: 7
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn resource_budgets_are_enforced_before_retention() {
+        let mut res = SpatialResources::new();
+        // Invalid mesh rejected without consuming a slot.
+        let mut bad = fixtures::cube();
+        bad.positions[0].y = f32::NAN;
+        assert!(res.insert(bad).is_err());
+        assert_eq!(res.live_count(), 0);
+        assert_eq!(res.retained_bytes(), 0);
+
+        let id = res.insert(fixtures::cube()).unwrap();
+        let bytes = res.retained_bytes();
+        assert!(bytes > 0);
+        // Replacement accounting: same-size replace keeps bytes.
+        res.replace(id, fixtures::cube()).unwrap();
+        assert_eq!(res.retained_bytes(), bytes);
+        assert!(
+            res.replace(
+                MeshId {
+                    slot: 42,
+                    generation: 0
+                },
+                fixtures::cube()
+            )
+            .is_err()
+        );
+        assert!(res.remove(id));
+        assert_eq!(res.retained_bytes(), 0);
+        assert_eq!(res.live_count(), 0);
+    }
+
+    #[test]
+    fn shared_mesh_instances_and_prepared_packet() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        let base = scene.generations();
+        let a = scene
+            .add_instance(
+                &res,
+                cube,
+                Affine3D::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+                true,
+            )
+            .unwrap();
+        let b = scene
+            .add_instance(
+                &res,
+                cube,
+                Affine3D::from_translation(Vec3::new(-5.0, 0.0, 0.0)),
+                false,
+            )
+            .unwrap();
+        assert_eq!(scene.generations().structure, base.structure + 2);
+
+        let packet = scene.prepare(&res, None);
+        assert_eq!(packet.entries.len(), 2);
+        assert_eq!(packet.eligible_count(), 1);
+        assert_eq!(packet.stats.invisible, 1);
+        assert_eq!(packet.entries[0].instance, a);
+        assert_eq!(packet.entries[1].instance, b);
+        // World bounds: cube [-1,1]^3 translated by +5x.
+        let w = packet.entries[0].world_aabb.unwrap();
+        assert!(
+            w.min.x >= 3.9 && w.min.x <= 4.1 && w.max.x >= 5.9 && w.max.x <= 6.1,
+            "translated bounds {w:?}"
+        );
+
+        // Transform mutation bumps only the transform counter.
+        let g = scene.generations();
+        assert!(scene.set_transform(b, Affine3D::IDENTITY));
+        assert_eq!(scene.generations().transforms, g.transforms + 1);
+        assert_eq!(scene.generations().structure, g.structure);
+        assert!(scene.set_visible(b, true));
+        assert_eq!(scene.generations().visibility, g.visibility + 1);
+        assert_eq!(scene.prepare(&res, None).eligible_count(), 2);
+
+        // Removal keeps order of the survivors.
+        assert!(scene.remove_instance(a));
+        assert!(!scene.remove_instance(a));
+        let packet = scene.prepare(&res, None);
+        assert_eq!(packet.entries[0].instance, b);
+    }
+
+    #[test]
+    fn unknown_mesh_and_deleted_mesh_become_ineligible() {
+        let (mut res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        assert_eq!(
+            scene.add_instance(
+                &res,
+                MeshId {
+                    slot: 9,
+                    generation: 0
+                },
+                Affine3D::IDENTITY,
+                true
+            ),
+            Err(SceneError::UnknownMesh)
+        );
+        scene
+            .add_instance(&res, cube, Affine3D::IDENTITY, true)
+            .unwrap();
+        assert!(res.remove(cube));
+        let packet = scene.prepare(&res, None);
+        assert_eq!(packet.eligible_count(), 0);
+        assert_eq!(packet.stats.unresolved, 1);
+        assert!(packet.entries[0].mesh_generation.is_none());
+    }
+
+    #[test]
+    fn instance_bounds_are_conservative_under_general_affines() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let transforms = [
+            Affine3D::from_translation(Vec3::new(3.0, -2.0, 7.0)),
+            Affine3D::from_scale(Vec3::new(4.0, 0.25, -2.0)),
+            Affine3D {
+                linear: crate::core::spatial::Mat3::from_rows([
+                    Vec3::new(0.0, -2.0, 0.5),
+                    Vec3::new(2.0, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 3.0),
+                ]),
+                translation: Vec3::new(10.0, 0.0, -4.0),
+            },
+        ];
+        let mesh = res.get(cube).unwrap();
+        let mut scene = SpatialScene::new();
+        for t in &transforms {
+            scene.add_instance(&res, cube, *t, true).unwrap();
+        }
+        let packet = scene.prepare(&res, None);
+        for (entry, t) in packet.entries.iter().zip(&transforms) {
+            let aabb = entry.world_aabb.unwrap();
+            for p in &mesh.positions {
+                assert!(
+                    aabb.contains_point(t.apply_point(*p)),
+                    "vertex outside world bounds"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn frustum_culling_is_conservative() {
+        use crate::core::spatial::{look_at_rh, perspective_rh};
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let view = look_at_rh(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, Vec3::UNIT_Y).unwrap();
+        let proj = perspective_rh(1.2, 1.5, 0.1, 100.0).unwrap();
+        let frustum = Frustum::from_view_projection(&(proj * view));
+        let mut scene = SpatialScene::new();
+        scene
+            .add_instance(&res, cube, Affine3D::IDENTITY, true)
+            .unwrap();
+        scene
+            .add_instance(
+                &res,
+                cube,
+                Affine3D::from_translation(Vec3::new(0.0, 0.0, 40.0)),
+                true,
+            )
+            .unwrap();
+        let packet = scene.prepare(&res, Some(&frustum));
+        assert!(packet.entries[0].eligible, "center cube visible");
+        assert!(!packet.entries[1].eligible, "behind-camera cube culled");
+        assert_eq!(packet.stats.culled, 1);
+        // Without a frustum both are eligible (no culling).
+        assert_eq!(scene.prepare(&res, None).eligible_count(), 2);
+    }
+
+    #[test]
+    fn unrepresentable_transform_bounds_stay_eligible() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        let huge = Affine3D::from_scale(Vec3::new(3e38, 3e38, 3e38));
+        scene.add_instance(&res, cube, huge, true).unwrap();
+        let packet = scene.prepare(&res, None);
+        assert!(packet.entries[0].eligible);
+        assert!(
+            packet.entries[0].world_sphere.radius.is_infinite()
+                || packet.entries[0].world_aabb.is_none()
+                || packet.entries[0].world_aabb.unwrap().max.x.is_infinite()
+        );
+    }
+
+    #[test]
+    fn scene_scales_to_budget_with_shared_mesh() {
+        let (res, ids) = cube_world();
+        let cube = ids[0];
+        let mut scene = SpatialScene::new();
+        for i in 0..10_000u32 {
+            scene
+                .add_instance(
+                    &res,
+                    cube,
+                    Affine3D::from_translation(Vec3::new(i as f32, 0.0, 0.0)),
+                    true,
+                )
+                .unwrap();
+        }
+        let packet = scene.prepare(&res, None);
+        assert_eq!(packet.entries.len(), 10_000);
+        assert_eq!(packet.eligible_count(), 10_000);
+        assert_eq!(res.live_count(), 1, "one shared mesh for all instances");
+    }
+
+    #[test]
+    fn type_sizes_are_compact() {
+        assert_eq!(size_of::<MeshId>(), 8);
+        assert_eq!(size_of::<InstanceId>(), 8);
+        assert_eq!(size_of::<SpatialInstance>(), 72);
+        assert!(size_of::<PreparedInstance>() <= 128);
+        assert_eq!(size_of::<SceneGenerations>(), 24);
+    }
+}
