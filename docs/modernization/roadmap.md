@@ -1838,6 +1838,21 @@ Roboto o+U+0308 differential gap (original 7-text corpus
 now 7/7 vs HarfBuzz). Typography Lab normalization
 diagnostics added. No NFKC/NFKD, no bidi started.
 
+KMF.9 (completed): native spatial mathematics — `core::spatial`
+(Vec3/Vec4/Mat3/Mat4/Quat/Affine3D, RH/Y-up/column-major
+conventions, Vulkan [0,1] clip depth, f64-intermediate
+inversion with pivoting and checked narrowing, inverse-
+transpose normals, perspective/orthographic/look-at,
+project/unproject, Ray3D/Plane3D/Aabb3d/BoundingSphere/
+Frustum, ray-plane/AABB/sphere/triangle intersections,
+filtered+exact `orient3d_sign`). 13 property/edge-case
+test groups with i128 reference verification; 5-sample
+release benchmarks recorded; Graphics Lab cube/axes
+demonstration through the existing 2D Canvas. CPU math
+only: no scene graph, camera runtime, GPU 3D, or mesh/
+depth resources (KGA.1+). No pin change. See the KMF.9
+record in kmath-audit.md.
+
 KMF.10A (completed): integrated 2D mathematical
 acceptance — MAT-01..14 classified against current code
 (corrected/contract/approximation/residual per item in

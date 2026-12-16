@@ -933,3 +933,76 @@ matrix storage/composition convention (current 2D:
 sign canonicalization, perspective divide guards,
 and density handling at the presentation boundary
 only. No production 3D types introduced here.
+
+## KMF.9 native spatial mathematics
+
+New module `core::spatial` (zero dependencies, stack-only):
+`Vec3`, `Vec4`, `Mat3`, `Mat4`, `Quat`, `Affine3D`, `Ray3D`,
+`Plane3D`, `Aabb3d`, `BoundingSphere`, `Frustum`, plus
+`perspective_rh`, `orthographic_rh`, `look_at_rh`,
+`project_point`/`unproject_point`, ray intersection
+functions, and `orient3d_sign`.
+
+Conventions (verified against Vulkan clip rules): right-
+handed world, +Y up, camera forward -Z; column vectors;
+column-major storage (`cols[c]` = image of basis c),
+composition right-to-left; radians; Vulkan clip depth
+[0, 1] (z=0 at near). Vulkan mandates no world
+handedness — this is a Kairux choice documented here.
+The 2D logical screen space and `Transform2D` are
+unchanged; spatial types do not appear in view/widget/
+command structures.
+
+Numerical contracts extend MAT-33: f64 intermediates for
+lengths/determinants/pivoting inversion (Gauss-Jordan
+with partial pivoting for Mat4, f64 adjugate for Mat3),
+representability-checked narrowing (no result is claimed
+representable merely because the input is finite), no
+determinant thresholds for singularity (exactly-singular
+pivots only), scale-aware Frobenius residuals in both
+multiplication orders in tests, and conservative bounds
+(one-ULP widening for transformed AABBs, Frobenius
+maximum-stretch radius for spheres — never determinant-
+average scaling).
+
+`orient3d_sign` is MAT-15's 3D counterpart: f64 filtered
+evaluation with a conservative error bound and an exact
+Dekker-expansion fallback (two-sum/two-product chains
+over exact f32 differences). Verified against an i128
+reference on 20 000 deterministic cases plus coplanar
+perturbations. Exact for all finite f32 inputs (triple
+products stay representable in f64). Non-finite inputs
+return 0. Intersections (ray-plane/AABB/sphere/triangle)
+are approximate constructions, not watertight predicates.
+
+Sizes (bytes/align): Vec3 12/4, Vec4 16/4, Mat3 36/4,
+Mat4 64/4, Quat 16/4, Affine3D 48/4, Ray3D 24/4,
+Plane3D 16/4, Aabb3d 24/4, BoundingSphere 16/4,
+Frustum 96/4. CPU representations only; no GPU upload
+layouts exposed (repr(C) is not std140/std430).
+
+Benchmarks (release, deterministic varying inputs,
+black_box, 200 000 ops, 5 samples, medians): vec3
+dot+cross 10.3 ns/op, vec3 normalized 25.9, mat3 mul
+19.0, mat3 inverse 25.3, mat4 mul 48.4, mat4 inverse
+109.2, quat mul+rotate 25.8, quat slerp 102.4, affine
+point 3.3, ray-triangle 0.9, aabb transform 37.6,
+frustum classify 0.9 ns/op. Scalar stack code with no
+allocations; no SIMD introduced (portable scalar
+fallback is the reference; optimization evidence did
+not justify architecture-specific unsafe code).
+
+Gallery: Graphics Lab gained a `Spatial 3D` demo
+projected cube wireframe plus quaternion-rotated axes
+via the existing 2D Canvas (CPU mathematics only, not
+native GPU 3D rendering) and a live diagnostics row
+(MVP inverse residual, ray-AABB hit, orient3d sign).
+
+No renderer, scene graph, camera runtime, mesh/depth
+resources, or GPU spatial contracts were introduced.
+KGA.1 baseline contracts are documented in roadmap.md.
+KMF.10B (spatial acceptance) should add: GPU layout
+contracts when a consumer exists, SIMD evaluation with
+the scalar reference kept, arch-independent 1.88 checks
+for the new module, and watertightness evidence if
+ray-triangle ever feeds picking/culling decisions.
