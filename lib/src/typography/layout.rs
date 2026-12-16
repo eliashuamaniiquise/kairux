@@ -840,7 +840,58 @@ impl TextLayout {
         cluster: &str,
         start: usize,
     ) -> Option<Vec<super::normalize::NormScalar>> {
-        use super::normalize::{NormScalar, compose_annotated, decompose_annotated, expansion_cap};
+        use super::normalize::{
+            NormScalar, compose_annotated, compose_in_place, decompose_annotated, decompose_stack,
+            expansion_cap,
+        };
+        let covered = |lookup: &mut FontLookup<'_>, items: &[NormScalar]| -> bool {
+            items.iter().all(|item| {
+                let mapped = if item.ch == '\t' { ' ' } else { item.ch };
+                matches!(lookup.resolve_char(mapped), Ok((_, gid)) if gid.0 != 0)
+            })
+        };
+        // Covered originals keep the existing path at zero
+        // extra allocation (the common case).
+        let original_covered = cluster.chars().all(|ch| {
+            let mapped = if ch == '\t' { ' ' } else { ch };
+            matches!(lookup.resolve_char(mapped), Ok((_, gid)) if gid.0 != 0)
+        });
+        if original_covered {
+            return None;
+        }
+        let scalar_count = cluster.chars().count();
+        if scalar_count <= 16 {
+            // Stack evaluation: no allocation unless a
+            // non-original representation actually wins.
+            let mut annotated = [NormScalar::new('\0', 0, 0); 16];
+            for (slot, (rel, ch)) in annotated.iter_mut().zip(cluster.char_indices()) {
+                *slot = NormScalar::new(
+                    ch,
+                    (start + rel) as u32,
+                    (start + rel + ch.len_utf8()) as u32,
+                );
+            }
+            let mut buf = [NormScalar::new('\0', 0, 0); 64];
+            if let Some(n) = decompose_stack(&annotated[..scalar_count], &mut buf) {
+                let nfd_covered = covered(lookup, &buf[..n]);
+                let m = compose_in_place(&mut buf[..n]);
+                let differs =
+                    m != scalar_count || buf[..m].iter().map(|i| i.ch).ne(cluster.chars());
+                if differs && covered(lookup, &buf[..m]) {
+                    return Some(buf[..m].to_vec());
+                }
+                if nfd_covered {
+                    // Composition overwrote the decomposed
+                    // prefix; recompute it on the stack.
+                    let mut again = [NormScalar::new('\0', 0, 0); 64];
+                    let n2 = decompose_stack(&annotated[..scalar_count], &mut again)?;
+                    return Some(again[..n2].to_vec());
+                }
+                return None;
+            }
+            // Stack buffer overflow: fall through to the
+            // heap path below.
+        }
         let original: Vec<NormScalar> = cluster
             .char_indices()
             .map(|(rel, ch)| {
@@ -851,15 +902,6 @@ impl TextLayout {
                 )
             })
             .collect();
-        let covered = |lookup: &mut FontLookup<'_>, items: &[NormScalar]| -> bool {
-            items.iter().all(|item| {
-                let mapped = if item.ch == '\t' { ' ' } else { item.ch };
-                matches!(lookup.resolve_char(mapped), Ok((_, gid)) if gid.0 != 0)
-            })
-        };
-        if covered(lookup, &original) {
-            return None;
-        }
         let decomposed = decompose_annotated(&original, expansion_cap(original.len()))?;
         let composed = compose_annotated(&decomposed);
         let differs = composed.len() != original.len()

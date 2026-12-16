@@ -165,17 +165,54 @@ fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
         .is_ok()
 }
 
+/// Output sink for decomposition (heap Vec or fixed stack
+/// buffer; the stack path lets shaping evaluate small
+/// grapheme clusters with zero allocation).
+trait ScalarSink {
+    fn push_item(&mut self, item: NormScalar);
+    fn len(&self) -> usize;
+}
+
+impl ScalarSink for Vec<NormScalar> {
+    fn push_item(&mut self, item: NormScalar) {
+        self.push(item);
+    }
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+}
+
+struct StackSink<'a> {
+    buf: &'a mut [NormScalar],
+    len: usize,
+}
+
+impl ScalarSink for StackSink<'_> {
+    fn push_item(&mut self, item: NormScalar) {
+        // Callers pass a cap no larger than the buffer and
+        // check `len() > cap` after every push; the guard
+        // here is belt-and-braces against a stale cap.
+        if self.len < self.buf.len() {
+            self.buf[self.len] = item;
+            self.len += 1;
+        }
+    }
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+
 /// Recursive canonical decomposition of one annotated
 /// scalar into `out`; false when the depth bound or the
 /// caller's output cap is exceeded (checked per push, so
 /// at most one scalar past the cap is ever produced).
-fn decompose_one(
+fn decompose_one<S: ScalarSink>(
     ch: char,
     start: u32,
     end: u32,
     depth: u32,
     cap: usize,
-    out: &mut Vec<NormScalar>,
+    out: &mut S,
 ) -> bool {
     if depth > MAX_DECOMP_DEPTH {
         return false;
@@ -183,7 +220,7 @@ fn decompose_one(
     let cp = ch as u32;
     if let Some((l, v, t)) = decompose_hangul(cp) {
         for piece in [l, v].into_iter().chain(t) {
-            out.push(NormScalar::new(piece, start, end));
+            out.push_item(NormScalar::new(piece, start, end));
             if out.len() > cap {
                 return false;
             }
@@ -192,7 +229,7 @@ fn decompose_one(
     }
     match direct_decomposition(cp) {
         None => {
-            out.push(NormScalar::new(ch, start, end));
+            out.push_item(NormScalar::new(ch, start, end));
             out.len() <= cap
         }
         Some(targets) => {
@@ -250,35 +287,62 @@ pub(crate) fn decompose_annotated(input: &[NormScalar], cap: usize) -> Option<Ve
     Some(out)
 }
 
-/// NFC composition of canonically ordered decomposed input
-/// (UAX #15 D117): a combining scalar composes with the
-/// last starter only when it is not blocked (previous
-/// combining class is 0 or lower than this scalar's) and a
-/// composition pair exists. Composed scalars span the
-/// union of both source ranges.
-pub(crate) fn compose_annotated(input: &[NormScalar]) -> Vec<NormScalar> {
-    let mut out: Vec<NormScalar> = Vec::with_capacity(input.len());
+/// NFD into a fixed stack buffer: the decomposed length,
+/// or `None` when it exceeds the buffer (callers fall back
+/// to the heap path). No allocation.
+pub(crate) fn decompose_stack(input: &[NormScalar], buf: &mut [NormScalar]) -> Option<usize> {
+    let mut sink = StackSink { buf, len: 0 };
+    for item in input {
+        if !decompose_one(item.ch, item.start, item.end, 0, sink.buf.len(), &mut sink) {
+            return None;
+        }
+    }
+    canonical_order(&mut sink.buf[..sink.len]);
+    Some(sink.len)
+}
+
+/// NFC composition (UAX #15 D117) in place over
+/// canonically ordered decomposed input: returns the new
+/// length (consumed scalars are compacted away). A
+/// combining scalar composes with the last starter only
+/// when it is not blocked (previous combining class is 0
+/// or lower than this scalar's) and a composition pair
+/// exists. Composed scalars span the union of both source
+/// ranges. The write index never passes the read index,
+/// so in-place compaction is sound.
+pub(crate) fn compose_in_place(items: &mut [NormScalar]) -> usize {
+    let mut write = 0usize;
     let mut starter: Option<usize> = None;
     let mut last_cc: u8 = 0;
-    for &item in input {
+    for r in 0..items.len() {
+        let item = items[r];
         let cc = canonical_combining_class(item.ch);
         if let Some(si) = starter
             && (last_cc == 0 || last_cc < cc)
-            && let Some(composite) = compose_pair(out[si].ch, item.ch)
+            && let Some(composite) = compose_pair(items[si].ch, item.ch)
         {
-            out[si].ch = composite;
-            out[si].start = out[si].start.min(item.start);
-            out[si].end = out[si].end.max(item.end);
+            items[si].ch = composite;
+            items[si].start = items[si].start.min(item.start);
+            items[si].end = items[si].end.max(item.end);
             continue;
         }
-        out.push(item);
+        items[write] = item;
         if cc == 0 {
-            starter = Some(out.len() - 1);
+            starter = Some(write);
             last_cc = 0;
         } else {
             last_cc = cc;
         }
+        write += 1;
     }
+    write
+}
+
+/// NFC composition of canonically ordered decomposed input.
+pub(crate) fn compose_annotated(input: &[NormScalar]) -> Vec<NormScalar> {
+    let mut out: Vec<NormScalar> = input.to_vec();
+    let len = compose_in_place(&mut out);
+    out.truncate(len);
     out
 }
 
