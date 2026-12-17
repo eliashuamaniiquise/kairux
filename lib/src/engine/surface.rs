@@ -17,17 +17,20 @@
 //! endpoint/edge with `round(value × density)` (halves
 //! away from zero), so adjacent rectangles share edges
 //! without gaps or overlaps; at densities 1 and 2 the
-//! result is exact. Clip rectangles instead convert
-//! conservatively — `floor(min × density)` /
-//! `ceil(max × density)` (KCP.01C) — because endpoint
-//! rounding could scale a non-empty logical clip to an
-//! empty physical clip at density < 1 (a 1px clip at
-//! x=10, density 0.75, rounded to [8, 8)). Callers clamp
-//! the scaled clip to the physical target, so the
-//! expansion (under 1px per edge) can never permit a
-//! write outside the surface; it only preserves coverage
-//! the logical clip already granted.
-
+//! result is exact. Clip rectangles use the same
+//! endpoint rounding plus a non-empty coverage guarantee
+//! (KCP.01C): endpoint rounding alone could scale a
+//! non-empty logical clip to an empty physical clip at
+//! density < 1 (a 1px clip at x=10, density 0.75, rounds
+//! to [8, 8)), erasing the clipped content, so an axis
+//! that would collapse expands to the single physical
+//! pixel at `floor(min × density)`. Full floor/ceil clip
+//! expansion was evaluated and rejected with evidence: it
+/// breaks scroll-blit pixel identity (the blitted frame
+/// must stay pixel-identical to a full render), while the
+/// guarantee changes pixels only where content was
+/// previously — incorrectly — invisible. Callers clamp
+/// scaled clips to the physical target.
 use std::io::{self, Write};
 
 use crate::Color;
@@ -44,18 +47,21 @@ pub(crate) struct Clip {
 }
 
 impl Clip {
-    /// Scales all edges to physical pixels
-    /// conservatively (KCP.01C): minimum edges floor,
-    /// maximum edges ceil, so coverage granted by the
-    /// logical clip is never lost to rounding and a
-    /// non-empty logical clip never scales to empty.
-    /// Callers clamp the result to the physical target.
+    /// Scales all edges to physical pixels by endpoint
+    /// rounding, with the KCP.01C non-empty coverage
+    /// guarantee: an axis whose logical range is non-empty
+    /// but rounds to empty expands from
+    /// `floor(min × density)` to cover the origin+size
+    /// fill extent of the same bounds. Callers clamp the
+    /// result to the physical target.
     pub(super) fn scaled_f32(self, density: f32) -> Self {
+        let (left, right) = scaled_axis(self.left, self.right, density);
+        let (top, bottom) = scaled_axis(self.top, self.bottom, density);
         Self {
-            left: scaled_floor(self.left, density),
-            top: scaled_floor(self.top, density),
-            right: scaled_ceil(self.right, density),
-            bottom: scaled_ceil(self.bottom, density),
+            left,
+            top,
+            right,
+            bottom,
         }
     }
 
@@ -202,20 +208,31 @@ pub(super) fn scaled_size(value: usize, density: f32) -> usize {
     physical_dimension(value, density).unwrap_or(usize::MAX)
 }
 
-/// `floor(value × density)` for conservative clip minima
-/// (KCP.01C). Products of a `usize` logical value and a
-/// validated density (0 < d ≤ 8) are finite in f64, and
-/// the float-to-int cast saturates at `usize::MAX`.
+/// `floor(value × density)`, used only by the clip
+/// non-empty guarantee (KCP.01C). Products of a `usize`
+/// logical value and a validated density (0 < d ≤ 8) are
+/// finite in f64, and the float-to-int cast saturates.
 pub(super) fn scaled_floor(value: usize, density: f32) -> usize {
     let scaled = (value as f64 * f64::from(density)).floor();
     if scaled > 0.0 { scaled as usize } else { 0 }
 }
 
-/// `ceil(value × density)` for conservative clip maxima
-/// (KCP.01C). See `scaled_floor`.
-pub(super) fn scaled_ceil(value: usize, density: f32) -> usize {
-    let scaled = (value as f64 * f64::from(density)).ceil();
-    if scaled > 0.0 { scaled as usize } else { 0 }
+/// Rounds one clip axis to physical pixels, expanding a
+/// collapsed non-empty range so it still covers what the
+/// origin+size fill model would paint for the same bounds
+/// (`round(min × density)` origin, `round(width ×
+/// density)` size), starting at `floor(min × density)`
+/// (KCP.01C). An empty logical range stays empty, and
+/// non-collapsed axes keep plain endpoint rounding.
+fn scaled_axis(min: usize, max: usize, density: f32) -> (usize, usize) {
+    let (lo, hi) = (scaled_size(min, density), scaled_size(max, density));
+    if min < max && lo >= hi {
+        let lo = scaled_floor(min, density);
+        let fill_end = scaled_size(min, density).saturating_add(scaled_size(max - min, density));
+        (lo, fill_end.max(lo + 1))
+    } else {
+        (lo, hi)
+    }
 }
 
 /// Scaled and rounded signed coordinate.
@@ -682,10 +699,11 @@ impl RgbaSurface {
 mod tests {
     use super::*;
 
-    /// KCP.01C: clip scaling floors minima and ceils
-    /// maxima, so a non-empty logical clip can never scale
-    /// to an empty physical clip (endpoint rounding turned
-    /// [10, 11) at 0.75x into [8, 8)).
+    /// KCP.01C: endpoint rounding can collapse a non-empty
+    /// logical clip to an empty physical clip ([10, 11) at
+    /// 0.75x rounds to [8, 8)); the guarantee expands the
+    /// collapsed axis to the pixel at floor(min*density).
+    /// Axes that do not collapse keep endpoint rounding.
     #[test]
     fn clip_scaling_is_conservative_and_never_empty() {
         let clip = Clip {
@@ -697,8 +715,8 @@ mod tests {
         .scaled_f32(0.75);
         assert_eq!(
             (clip.left, clip.top, clip.right, clip.bottom),
-            (7, 3, 9, 7),
-            "floor(10*.75)=7 ceil(11*.75)=9; floor(5*.75)=3 ceil(9*.75)=7"
+            (7, 4, 9, 7),
+            "x collapses (round 8..8) -> floor(10*.75)=7 .. fill end round(10*.75)+round(1*.75)=9; y rounds 4..7"
         );
 
         // Density 1 is the identity, and integer densities
