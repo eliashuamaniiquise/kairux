@@ -148,6 +148,11 @@ resize) have **zero** physical error by construction.
   conversion divides points by the current backing
   density once, with the AppKit Y-flip preserved.
   Unit tests added; execution pending.
+  **Superseded by KCP.01D §6:** that division is a
+  confirmed double conversion — post-KCP.01B the frame
+  logical space *is* points, so dividing by backing
+  scale misplaces hits by that factor. Correction owned
+  by KCP.01F; see `kcp01d-linux-display-discovery.md`.
 - **Android:** MotionEvent physical coords minus content
   offset, divided by fractional activity density with
   floor — single conversion site set, unchanged.

@@ -1943,6 +1943,25 @@ the surface density, exactly once) with unit tests;
 layout/glyph cache coherence verified. See
 kcp01c-physical-coordinate-density-contract.md.
 
+KCP.01D (completed within demonstrated scope): Linux
+native display discovery — libXrandr is loaded
+dynamically (no link-time dependency; missing
+library/extension/version falls back safely), active
+monitors are snapshotted into owned data, selection is
+deterministic largest-intersection with primary
+tie-breaking, and effective density resolves by an
+explicit precedence (explicit AppConfig override via new
+explicitness tracking → XSettings scaling factor →
+Xft.dpi hint → 1.0 fallback) with `DensitySource`
+provenance in diagnostics. Physical panel DPI is never
+used as UI density. Verified natively under
+Wayland/XWayland with two real outputs (startup
+discovery, monitor move eDP-1 → HDMI-A-1, explicit
+override). Also records a CONFIRMED macOS pointer
+double-conversion defect (AppKit points divided by
+backing scale) for correction in KCP.01F. See
+kcp01d-linux-display-discovery.md.
+
 KGA.3 (completed): spatial camera, viewport mathematics
 and interactive picking — validated `Camera` with
 generation-keyed derived data (VP/inverse/frustum),

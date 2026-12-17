@@ -245,8 +245,8 @@ diagnostics for future work.
 |--------|--------------------|---------------|-------|---------|
 | Window client/surface size | ConfigureNotify → Resize (logical via div_ceil(scale)) | **not propagated** (no WM_SIZE handling) | **not propagated** (fixed contentRect, no delegate) | ANativeWindow content rect → physical resize |
 | Physical pixels | X11 window px | bitmap extent (creation size) | backing px (creation) | buffer px |
-| Density/scale | config integer `scale` (no detection, no fractional) | config integer `scale` | config integer `scale` | activity density (fractional) |
-| Monitor identity/work area | not queried | not queried | not queried | not exposed as monitor concept |
+| Density/scale | config integer `scale` (no detection, no fractional) — **superseded by KCP.01D**: explicit override or discovered (XSettings / Xft.dpi hint / fallback) with provenance | config integer `scale` | config integer `scale` (backing scale queried since KCP.01B) | activity density (fractional) |
+| Monitor identity/work area | not queried — **superseded by KCP.01D**: XRandR monitors queried (selection + diagnostics; work area still not used) | not queried | not queried | not exposed as monitor concept |
 | Orientation | derived from rect aspect | derived (once sizes propagate) | derived (same) | derived + activity config changes |
 | Safe-area/system insets | 0 (X11 has none) | 0 | 0 | content-rect insets → `set_window_insets` |
 | Keyboard occlusion | n/a desktop | n/a desktop | n/a desktop | IME tracking exists |
