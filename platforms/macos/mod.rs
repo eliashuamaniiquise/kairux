@@ -7,7 +7,10 @@ use crate::runtime::{AppConfig, Application, Event, PointerButton, Runtime, Surf
 use crate::{Color, Frame};
 use objc::*;
 
-const WINDOW_STYLE: usize = (1 << 0) | (1 << 1) | (1 << 2); // Titled, closable, miniaturizable.
+// Titled, closable, miniaturizable, resizable
+// (NSResizableWindowMask, KCP.01B): without bit 3 AppKit
+// never offers interactive resizing.
+const WINDOW_STYLE: usize = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3);
 const BACKING_BUFFERED: usize = 2;
 const ACTIVATION_REGULAR: isize = 0;
 const LEFT_MOUSE_DOWN: usize = 1;
@@ -58,12 +61,17 @@ fn scaled_extent(extent: usize, scale: usize) -> io::Result<usize> {
     extent
         .checked_mul(scale)
         .filter(|&points| (1..=i16::MAX as usize).contains(&points))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "dimensiones AppKit inválidas"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid AppKit dimensions"))
 }
 
 fn present(view: Id, frame: &Frame, size: Size) -> io::Result<()> {
     let width = size.width as usize;
     let height = size.height as usize;
+    if width == 0 || height == 0 {
+        // Temporarily unavailable surface: keep the last
+        // presented image; never allocate a zero-sized rep.
+        return Ok(());
+    }
     let stride = width * 4;
     let byte_count = stride * height;
     // AppKit reserves and owns the RGBA rows. The representation keeps its buffer alive.
@@ -113,10 +121,14 @@ fn present(view: Id, frame: &Frame, size: Size) -> io::Result<()> {
     Ok(())
 }
 
-fn pointer_position(point: Point, size: Size, scale: usize) -> (usize, usize) {
+/// Converts AppKit points to logical coordinates with the
+/// *current effective density* (KCP.01B: previously the
+/// configured integer scale, which disagrees with the
+/// surface whenever backing scale differs from it).
+fn pointer_position(point: Point, size: Size, density: f32) -> (usize, usize) {
     let coordinate = |position: f64, extent: f64| {
-        if position >= 0.0 && position < extent {
-            position as usize / scale
+        if position >= 0.0 && position < extent && density > 0.0 {
+            (position / f64::from(density)) as usize
         } else {
             usize::MAX
         }
@@ -126,6 +138,104 @@ fn pointer_position(point: Point, size: Size, scale: usize) -> (usize, usize) {
         coordinate(point.x, size.width),
         coordinate(size.height - point.y, size.height),
     )
+}
+
+/// Pure content-points → [`SurfaceMetrics`] conversion
+/// (KCP.01B, unit-tested): physical size is the AppKit
+/// point size scaled by the actual backing scale factor,
+/// rounded; logical size then derives by the shared frame
+/// rule. An unusable backing scale (non-finite, zero, or
+/// beyond the supported bound) falls back to the
+/// configured scale.
+fn metrics_from_content(
+    size: Size,
+    backing_scale: f64,
+    fallback_scale: usize,
+) -> io::Result<SurfaceMetrics> {
+    if !size.width.is_finite()
+        || !size.height.is_finite()
+        || size.width <= 0.0
+        || size.height <= 0.0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "AppKit content size must be positive",
+        ));
+    }
+    let backing_ok = backing_scale.is_finite()
+        && backing_scale > 0.0
+        && backing_scale <= f64::from(SurfaceMetrics::MAX_DENSITY);
+    let density_source = if backing_ok {
+        backing_scale
+    } else {
+        fallback_scale as f64
+    };
+    let to_physical = |points: f64| (points * density_source).round() as usize;
+    SurfaceMetrics::new(
+        to_physical(size.width),
+        to_physical(size.height),
+        density_source as f32,
+    )
+}
+
+/// Current content-area size in AppKit points.
+///
+/// # Safety invariants
+///
+/// `window` is the live `NSWindow` owned by `run`, queried
+/// on the main thread. ABI: `NSRect` is 32 bytes — on
+/// x86_64 macOS (SysV) it is returned through a hidden
+/// sret pointer, on arm64 it is returned in registers;
+/// each form calls `objc_msgSend` with exactly that
+/// signature. Other architectures report a zero size,
+/// which the caller classifies as unavailable.
+fn content_size(window: Id) -> Size {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut rect = Rect {
+            origin: Point { x: 0.0, y: 0.0 },
+            size: Size {
+                width: 0.0,
+                height: 0.0,
+            },
+        };
+        // SAFETY: same address-of-objc_msgSend cast the
+        // `send!` macro performs, here with the sret form.
+        let call: unsafe extern "C" fn(*mut Rect, Id, Sel) =
+            unsafe { std::mem::transmute(objc_msgSend as unsafe extern "C" fn()) };
+        // SAFETY: sret form per the x86_64 macOS PCS for a
+        // 32-byte struct return; `rect` outlives the call.
+        unsafe { call(&mut rect, window, sel_registerName(c"contentRect".as_ptr())) };
+        rect.size
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: arm64 PCS returns NSRect in registers.
+        unsafe { send!(window, c"contentRect" => Rect) }.size
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = window;
+        Size {
+            width: 0.0,
+            height: 0.0,
+        }
+    }
+}
+
+/// Queries the window's actual content metrics: point
+/// size plus backing scale factor converted to physical
+/// pixels (KCP.01B §19 preparation; complete monitor
+/// transition policy remains later KCP work).
+///
+/// # Safety invariants
+///
+/// Same lifetime/thread requirements as `content_size`;
+/// `backingScaleFactor` is a scalar `double` getter.
+fn query_surface(window: Id, fallback_scale: usize) -> io::Result<(Size, SurfaceMetrics)> {
+    let size = content_size(window);
+    let backing = unsafe { send!(window, c"backingScaleFactor" => f64) };
+    Ok((size, metrics_from_content(size, backing, fallback_scale)?))
 }
 
 fn event_loop(
@@ -150,11 +260,21 @@ fn event_loop(
             );
             if !event.is_null() {
                 let kind = send!(event, c"type" => usize);
-                let handled = matches!(kind, LEFT_MOUSE_DOWN | LEFT_MOUSE_UP)
-                    && handle_event(event, kind, send!(event, c"window" => Id) == window)?;
+                // KCP.01B: the handler runs for every event
+                // (it reconciles surface metrics first, then
+                // consumes mouse clicks); unhandled events
+                // keep their previous routing to AppKit.
+                let handled =
+                    handle_event(event, kind, send!(event, c"window" => Id) == window)?;
                 if !handled {
                     send!(app, c"sendEvent:" => (), event => Id);
                 }
+            } else {
+                // No event this iteration: still reconcile,
+                // so an externally imposed change (e.g. a
+                // backing-scale transition delivered without
+                // an input event) is picked up.
+                handle_event(ptr::null_mut(), 0, false)?;
             }
             send!(app, c"updateWindows" => ());
         }
@@ -167,24 +287,14 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     if unsafe { pthread_main_np() } == 0 {
         return Err(io::Error::other("AppKit requires the main thread"));
     }
-    // KCP.01A adapter: this host does not yet install a
-    // resize delegate or read backingScaleFactor (deferred
-    // to KCP.01B), so the window is created at the requested
-    // size and that size is the actual surface by
-    // construction. Construct the Runtime against explicit
-    // surface metrics (density 1.0, exactly as before) so
-    // the shared contract holds.
     let (width, height) = config.dimensions();
-    let surface = SurfaceMetrics::new(width, height, 1.0)?;
-    let mut runtime = Runtime::new_with_surface_metrics(config, application, surface)?;
-    crate::app::discover_fallback_fonts(&mut runtime);
-    let size = Size {
+    let requested_size = Size {
         width: scaled_extent(width, scale)? as f64,
         height: scaled_extent(height, scale)? as f64,
     };
     let rect = Rect {
         origin: Point { x: 0.0, y: 0.0 },
-        size,
+        size: requested_size,
     };
     let _pool = Pool::new();
 
@@ -223,17 +333,72 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         (app, window, view)
     };
 
-    present(view.0, runtime.frame(), size)?;
+    // KCP.01B host-first metrics: the window exists now, so
+    // query its actual content rect and backing scale
+    // before constructing the Runtime — the first build
+    // observes real surface metrics. A failed query falls
+    // back to the requested rect at the configured scale;
+    // the reconciliation below corrects it on the next
+    // event-loop iteration.
+    let (initial_size, initial_metrics) = match query_surface(window.0, scale) {
+        Ok(pair) => pair,
+        Err(_) => (
+            requested_size,
+            metrics_from_content(requested_size, scale as f64, scale)?,
+        ),
+    };
+    let initial_density = initial_metrics.density();
+    let mut runtime = Runtime::new_with_surface_metrics(config, application, initial_metrics)?;
+    crate::app::discover_fallback_fonts(&mut runtime);
+    let mut current_size = initial_size;
+    let mut current_density = initial_density;
+    let mut surface_suspended = false;
+
+    present(view.0, runtime.frame(), current_size)?;
     unsafe {
         send!(window.0, c"center" => ());
         send!(window.0, c"makeKeyAndOrderFront:" => (), ptr::null_mut() => Id);
         send!(app, c"activateIgnoringOtherApps:" => (), YES => Bool);
     }
+    let window_id = window.0;
+    let view_id = view.0;
     let result = event_loop(app, window.0, |event, kind, belongs_to_window| {
-        let key = unsafe { send!(window.0, c"isKeyWindow" => Bool) } != NO;
-        let (x, y) = if belongs_to_window && key {
+        // Surface reconciliation first (KCP.01B): a finished
+        // live resize (AppKit tracking ends inside sendEvent)
+        // or a backing-scale change is applied through the
+        // canonical resize_surface path before the pointer
+        // event below is converted with fresh metrics.
+        // Minimized windows suspend presentation only; an
+        // unavailable/invalid query keeps the last surface
+        // and application state untouched.
+        let minimized = unsafe { send!(window_id, c"isMiniaturized" => Bool) } != NO;
+        if minimized {
+            surface_suspended = true;
+        } else if let Ok((new_size, metrics)) = query_surface(window_id, scale) {
+            let changed = new_size.width != current_size.width
+                || new_size.height != current_size.height
+                || metrics.density() != current_density;
+            if changed {
+                let outcome = runtime.resize_surface(metrics)?;
+                current_size = new_size;
+                current_density = metrics.density();
+                surface_suspended = false;
+                if outcome.render_needed {
+                    runtime.render()?;
+                }
+                present(view_id, runtime.frame(), current_size)?;
+            } else if surface_suspended {
+                surface_suspended = false;
+                present(view_id, runtime.frame(), current_size)?;
+            }
+        }
+        if event.is_null() || (kind != LEFT_MOUSE_DOWN && kind != LEFT_MOUSE_UP) {
+            return Ok(false);
+        }
+        let key = unsafe { send!(window_id, c"isKeyWindow" => Bool) } != NO;
+        let (x, y) = if belongs_to_window && key && !surface_suspended {
             let point = unsafe { send!(event, c"locationInWindow" => Point) };
-            pointer_position(point, size, scale)
+            pointer_position(point, current_size, current_density)
         } else {
             (usize::MAX, usize::MAX)
         };
@@ -262,9 +427,9 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 })?
                 .render_needed
         };
-        if repaint {
+        if repaint && !surface_suspended {
             runtime.render()?;
-            present(view.0, runtime.frame(), size)?;
+            present(view_id, runtime.frame(), current_size)?;
         }
         // Content clicks belong to Kairux. AppKit keeps the window frame,
         // title-bar controls, and activation.
@@ -272,4 +437,59 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     });
     unsafe { send!(window.0, c"orderOut:" => (), ptr::null_mut() => Id) };
     result
+}
+
+/// KCP.01B content-metrics conversion contracts. Pure
+/// logic; runs wherever the macOS target is tested.
+#[cfg(test)]
+mod metrics_tests {
+    use super::{Size, metrics_from_content};
+
+    fn size(width: f64, height: f64) -> Size {
+        Size { width, height }
+    }
+
+    #[test]
+    fn backing_scale_two_doubles_physical_keeps_logical_points() {
+        let metrics = metrics_from_content(size(800.0, 600.0), 2.0, 1).unwrap();
+        assert_eq!(metrics.physical_width(), 1600);
+        assert_eq!(metrics.physical_height(), 1200);
+        assert_eq!(metrics.density(), 2.0);
+        assert_eq!(metrics.logical_dimensions(), (800, 600));
+    }
+
+    #[test]
+    fn fractional_backing_scale_rounds_physical() {
+        let metrics = metrics_from_content(size(100.0, 50.0), 1.25, 1).unwrap();
+        assert_eq!(metrics.physical_width(), 125);
+        assert_eq!(metrics.physical_height(), 63);
+        assert_eq!(metrics.density(), 1.25);
+    }
+
+    #[test]
+    fn unusable_backing_falls_back_to_configured_scale() {
+        for backing in [0.0, -1.0, f64::NAN, f64::INFINITY, 99.0] {
+            let metrics = metrics_from_content(size(800.0, 600.0), backing, 2).unwrap();
+            assert_eq!(metrics.density(), 2.0, "backing {backing}");
+            assert_eq!(metrics.physical_width(), 1600);
+        }
+    }
+
+    #[test]
+    fn nonpositive_or_nonfinite_points_are_rejected() {
+        for bad in [
+            size(0.0, 600.0),
+            size(800.0, 0.0),
+            size(-1.0, 600.0),
+            size(f64::NAN, 600.0),
+            size(800.0, f64::INFINITY),
+        ] {
+            assert!(metrics_from_content(bad, 2.0, 1).is_err());
+        }
+    }
+
+    #[test]
+    fn zero_fallback_scale_is_rejected() {
+        assert!(metrics_from_content(size(800.0, 600.0), 0.0, 0).is_err());
+    }
 }
