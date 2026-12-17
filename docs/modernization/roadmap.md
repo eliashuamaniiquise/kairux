@@ -1883,6 +1883,26 @@ debug CPU-backend at fullscreen. Windows/macOS resize
 propagation and retained-boundary conditional pruning are
 deferred follow-ups. See kdx-r0-responsive-runtime.md.
 
+KCP.01A (completed): native surface initialization
+contract — application configuration no longer participates
+as authoritative dimensions/density during Runtime
+initialization. New validated `SurfaceMetrics` (actual
+physical size + effective density) is the single metrics
+contract: Linux startup is host-first (window created at
+the requested size, window-manager assignment awaited,
+Runtime constructed against the actual surface, first
+build already at real dimensions — measured 2 builds →
+1 build under niri tiling); Windows/macOS take the same
+contract through explicit metrics at density 1.0 with
+behavior unchanged (real resize propagation is KCP.01B);
+explicit offscreen construction (`Runtime::new`, `--ppm`,
+tests) keeps exact-size semantics. `window.rc` fields and
+`App::size()` remain as documented preferences (no removal
+in this milestone). The Linux CPU/GPU density inconsistency
+(CPU resize emitted 1.0, GPU emitted `scale`) is fixed by
+a single metrics conversion. See
+kcp01a-native-surface-initialization.md.
+
 KGA.3 (completed): spatial camera, viewport mathematics
 and interactive picking — validated `Camera` with
 generation-keyed derived data (VP/inverse/frustum),
