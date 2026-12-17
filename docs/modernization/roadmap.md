@@ -1924,6 +1924,25 @@ discarded, Gallery reflow); Android unchanged
 (host-first migration is KCP.01G). See
 kcp01b-native-surface-lifecycle.md.
 
+KCP.01C (completed within demonstrated scope): physical
+coordinate and density contract — integer logical
+representation preserved with exact physical dimensions
+stored independently (Option A; logical representation
+error ≤0.5px, native physical error zero by
+construction). `Event::Resize` is documented as the
+legacy logical compatibility path; all native hosts
+apply exact `SurfaceMetrics` via `resize_surface`
+(physical-only changes with identical rounded logical
+size rebuild correctly). Confirmed clip defect fixed:
+endpoint rounding scaled a 1px logical clip at density
+0.75 to empty; clips now carry a non-empty coverage
+guarantee (full floor/ceil expansion was evaluated and
+rejected — it breaks scroll-blit pixel identity).
+Pointer conversion is unified per host (floor divide by
+the surface density, exactly once) with unit tests;
+layout/glyph cache coherence verified. See
+kcp01c-physical-coordinate-density-contract.md.
+
 KGA.3 (completed): spatial camera, viewport mathematics
 and interactive picking — validated `Camera` with
 generation-keyed derived data (VP/inverse/frustum),
