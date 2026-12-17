@@ -647,3 +647,65 @@ fn adjacent_buttons_hit_test_after_fractional_resize() {
     );
     assert!(rt.pointer_up(edge, y));
 }
+
+// ---------------------------------------------------------------------
+// KCP.01H configuration independence: minimal (rc-less)
+// configuration is a first-class startup path; legacy
+// explicit preferences keep working unchanged.
+// ---------------------------------------------------------------------
+
+/// The smallest supported application configuration: no
+/// width, height or scale keys at all. Size and density
+/// stay implicit, permitting native resolution.
+#[test]
+fn minimal_config_without_size_or_scale_parses_to_implicit_defaults() {
+    let config: AppConfig = "title = Minimal\ntheme = dark\nfont = roboto\n"
+        .parse()
+        .unwrap();
+    assert_eq!(config.dimensions(), (640, 420));
+    assert_eq!(config.scale(), 1);
+    assert!(!config.scale_explicit(), "no scale key was supplied");
+}
+
+/// Legacy window.rc content keeps parsing as explicit
+/// initial-size and density preferences (compatibility).
+#[test]
+fn legacy_window_rc_content_parses_as_explicit_preferences() {
+    let config: AppConfig = "width = 1360\nheight = 840\nscale = 2\n".parse().unwrap();
+    assert_eq!(config.dimensions(), (1360, 840));
+    assert_eq!(config.scale(), 2);
+    assert!(config.scale_explicit());
+}
+
+#[test]
+fn zero_scale_is_rejected() {
+    assert!("scale = 0".parse::<AppConfig>().is_err());
+    assert!("width = 640\nscale = 0".parse::<AppConfig>().is_err());
+}
+
+/// Offscreen rendering from a minimal config needs no
+/// window.rc, no monitor, and no native surface: the
+/// documented defaults are the explicit offscreen size.
+#[test]
+fn render_app_with_minimal_config_uses_documented_defaults() {
+    let (app, _probe) = ProbeApp::new();
+    let config: AppConfig = "title = Minimal\ntheme = light\n".parse().unwrap();
+    let frame = kairux::app::render_app(&config, &app).unwrap();
+    assert_eq!(frame.dimensions(), (640, 420));
+    assert_eq!(frame.pixel_dimensions(), (640, 420));
+}
+
+/// Native startup from a completely implicit configuration
+/// (AppConfig::default, as `App::new(app).run()` resolves
+/// when the application supplies no overrides) builds
+/// exactly once at the actual surface (also covered by
+/// native_startup_without_explicit_size_preference).
+#[test]
+fn implicit_default_config_builds_at_actual_surface() {
+    let (app, probe) = ProbeApp::new();
+    let rt = Runtime::new_with_surface_metrics(AppConfig::default(), app, metrics(1919, 1079, 1.0))
+        .unwrap();
+    assert_eq!(probe.builds.get(), 1);
+    assert_eq!(rt.dimensions(), (1919, 1079));
+    assert_eq!(probe.seen.borrow()[0], (1919.0, 1079.0, 1.0, 1));
+}
