@@ -35,8 +35,7 @@ const BITMAP_PROPERTY: [u16; 12] = {
 /// button, alongside the existing caption/system/minimize
 /// affordances. Outer geometry is derived from the client
 /// size via AdjustWindowRectEx at creation.
-const STYLE: u32 =
-    WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZEBOX;
+const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZEBOX;
 
 struct Bitmap {
     pixels: RefCell<Vec<u32>>,

@@ -264,8 +264,7 @@ fn event_loop(
                 // (it reconciles surface metrics first, then
                 // consumes mouse clicks); unhandled events
                 // keep their previous routing to AppKit.
-                let handled =
-                    handle_event(event, kind, send!(event, c"window" => Id) == window)?;
+                let handled = handle_event(event, kind, send!(event, c"window" => Id) == window)?;
                 if !handled {
                     send!(app, c"sendEvent:" => (), event => Id);
                 }
