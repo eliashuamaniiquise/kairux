@@ -77,7 +77,7 @@ pub use material::MaterialTheme;
 pub use material::MaterialTheme as Theme;
 pub use runtime::{
     AppConfig, Application, AsyncValue, CancellationToken, CursorKind, KeyChord, KeyCode,
-    KeyModifiers, PointerDevice, Runtime, ServiceRegistry, TaskHandle, TaskHub,
+    KeyModifiers, PointerDevice, Runtime, ServiceRegistry, SurfaceMetrics, TaskHandle, TaskHub,
 };
 pub use state::State;
 pub use typography::{
@@ -127,7 +127,7 @@ pub mod prelude {
     pub use crate::material::{MaterialApp, MaterialTheme, Scaffold};
     pub use crate::runtime::{
         AppConfig, Application, CursorKind, KeyChord, KeyCode, KeyModifiers, PointerDevice,
-        PointerId, Runtime,
+        PointerId, Runtime, SurfaceMetrics,
     };
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
     pub use crate::ui;

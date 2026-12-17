@@ -56,6 +56,17 @@ use crate::{
 };
 
 /// Application startup configuration.
+///
+/// Configuration is a *preference* surface, not a metrics
+/// authority (KCP.01A): `width`/`height` express the
+/// requested initial window size on native hosts and the
+/// explicit render size for offscreen/headless construction
+/// (`Runtime::new`, `--ppm` export, tests). Once a native
+/// surface exists, [`SurfaceMetrics`] reported by the host
+/// are authoritative for layout and rendering; a window on
+/// a 4K display may still have a small logical viewport.
+/// `scale` is the requested integer density for desktop
+/// hosts until a host reports a measured density.
 pub struct AppConfig {
     title: CString,
     width: usize,
@@ -75,10 +86,27 @@ impl AppConfig {
         &self.title
     }
 
+    /// Requested logical window size (preference, KCP.01A).
+    ///
+    /// On native hosts this is only the initial size the
+    /// host asks the window system for; the compositor may
+    /// assign another size, which then arrives as
+    /// [`SurfaceMetrics`] and governs layout. In explicit
+    /// offscreen construction (`Runtime::new`, `render_app`)
+    /// it is the exact render size.
     pub fn dimensions(&self) -> (usize, usize) {
         (self.width, self.height)
     }
 
+    /// Requested integer density for desktop hosts.
+    ///
+    /// Hosts use it as the effective density for
+    /// physical↔logical conversion until they can report a
+    /// measured one (fractional-density discovery is
+    /// deferred platform work, KCP.01C). It is not a
+    /// substitute for consistent host metrics: every host
+    /// resize branch must emit the same density it used to
+    /// create the surface.
     pub fn scale(&self) -> usize {
         self.scale
     }
@@ -148,11 +176,12 @@ impl AppConfig {
         self
     }
 
-    /// Replaces the logical window size (builder style,
-    /// Phase M01/API-12). Zero dimensions, or sizes whose
-    /// scaled product exceeds the parser's `i16` bound,
-    /// are ignored (previous size kept), matching the
-    /// `FromStr` validation rules.
+    /// Replaces the requested logical window size (builder
+    /// style, Phase M01/API-12; preference semantics per
+    /// KCP.01A — see [`AppConfig::dimensions`]). Zero
+    /// dimensions, or sizes whose scaled product exceeds
+    /// the parser's `i16` bound, are ignored (previous size
+    /// kept), matching the `FromStr` validation rules.
     pub fn with_dimensions(mut self, width: usize, height: usize) -> Self {
         let valid = width > 0
             && height > 0
@@ -266,6 +295,111 @@ impl FromStr for AppConfig {
         config.theme_mode = mode;
         config.theme = ThemeMode::resolve(mode, None).with_font_family(font);
         Ok(config)
+    }
+}
+
+/// Authoritative native surface metrics (KCP.01A).
+///
+/// The actual physical pixel dimensions of a native window
+/// surface plus the effective density mapping them to
+/// logical units:
+///
+/// ```text
+/// logical_width  = physical_width  / density
+/// logical_height = physical_height / density
+/// ```
+///
+/// Physical dimensions are authoritative for the render
+/// target and are stored exactly; logical dimensions are
+/// derived by rounding (`round(physical / density)`, the
+/// same rule the frame surface applies), so reconstructing
+/// physical size from the rounded logical size may differ
+/// by at most one physical pixel per axis on odd sizes.
+/// Monitor dimensions are never surface metrics: a window
+/// on a 4K display may have a much smaller surface.
+///
+/// This type is the single metrics contract shared by
+/// native startup (`Runtime::new_with_surface_metrics`),
+/// resize events and offscreen construction; there is no
+/// second global viewport state. A zero-sized or invalid
+/// surface is rejected by [`SurfaceMetrics::validate`]
+/// before any frame allocation or application build.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceMetrics {
+    physical_width: usize,
+    physical_height: usize,
+    density: f32,
+}
+
+impl SurfaceMetrics {
+    /// Maximum supported density (8×), matching the frame
+    /// surface validation bound.
+    pub const MAX_DENSITY: f32 = 8.0;
+
+    /// Creates validated metrics. Zero physical dimensions
+    /// and non-finite or out-of-range densities are errors.
+    pub fn new(physical_width: usize, physical_height: usize, density: f32) -> io::Result<Self> {
+        let metrics = Self {
+            physical_width,
+            physical_height,
+            density,
+        };
+        metrics.validate()?;
+        Ok(metrics)
+    }
+
+    /// Checks the surface validity contract (KCP.01A §12):
+    /// positive physical dimensions and a finite density in
+    /// `(0, MAX_DENSITY]`. Minimized/hidden surfaces surface
+    /// upstream as zero dimensions and are rejected here
+    /// rather than allocated as fallback render targets.
+    pub fn validate(&self) -> io::Result<()> {
+        if self.physical_width == 0 || self.physical_height == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "surface metrics: physical dimensions must be positive",
+            ));
+        }
+        if !self.density.is_finite() || self.density <= 0.0 || self.density > Self::MAX_DENSITY {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "surface metrics: density must be finite and within (0, 8]",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Actual surface width in physical pixels.
+    pub fn physical_width(&self) -> usize {
+        self.physical_width
+    }
+
+    /// Actual surface height in physical pixels.
+    pub fn physical_height(&self) -> usize {
+        self.physical_height
+    }
+
+    /// Effective density (logical = physical / density).
+    pub fn density(&self) -> f32 {
+        self.density
+    }
+
+    /// Logical viewport size derived from the physical
+    /// size and density by rounding, clamped to at least
+    /// 1×1 (a 1px surface at 8× density rounds to 0 logical
+    /// pixels; the physical size remains authoritative).
+    /// This matches the frame surface derivation exactly
+    /// for every valid input.
+    pub fn logical_dimensions(&self) -> (usize, usize) {
+        (
+            Self::logical(self.physical_width, self.density),
+            Self::logical(self.physical_height, self.density),
+        )
+    }
+
+    fn logical(physical: usize, density: f32) -> usize {
+        let scaled = (physical as f64 / f64::from(density)).round();
+        if scaled <= 1.0 { 1 } else { scaled as usize }
     }
 }
 

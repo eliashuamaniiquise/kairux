@@ -6,20 +6,71 @@ use super::*;
 
 impl<A: Application> Runtime<A> {
     /// Builds and renders the first root with the configured theme.
-    pub fn new(mut config: AppConfig, application: A) -> io::Result<Self> {
+    ///
+    /// Explicit-size (offscreen/headless) construction: the
+    /// configured dimensions are the exact render size at
+    /// density 1.0. Native startup must use
+    /// [`Runtime::new_with_surface_metrics`] with metrics
+    /// obtained from the actual native surface so the first
+    /// build never runs against preference dimensions the
+    /// window system did not assign (KCP.01A).
+    pub fn new(config: AppConfig, application: A) -> io::Result<Self> {
+        let (width, height) = config.dimensions();
+        Self::new_with_surface_metrics(
+            config,
+            application,
+            SurfaceMetrics::new(width, height, 1.0)?,
+        )
+    }
+
+    /// Builds and renders the first root against validated
+    /// native surface metrics (KCP.01A).
+    ///
+    /// The frame is created at the logical size derived
+    /// from `surface` and its render target is then set to
+    /// the exact physical size before any application build
+    /// runs, so the first build, layout and paint already
+    /// observe the actual surface. Invalid metrics (zero
+    /// size, non-finite or out-of-range density) fail here,
+    /// before frame allocation, service registration or any
+    /// application lifecycle effect. Configuration
+    /// width/height remain a window-size *request* consumed
+    /// by the host that produced `surface`; they do not
+    /// participate in this construction.
+    pub fn new_with_surface_metrics(
+        mut config: AppConfig,
+        application: A,
+        surface: SurfaceMetrics,
+    ) -> io::Result<Self> {
+        surface.validate()?;
         // Initial mode resolution (M07.1): explicit themes
         // are kept; otherwise resolve Light/Dark/System with
         // no host report yet (deterministic light fallback).
         if !config.theme_is_explicit() {
             config.theme = config.effective_theme(None);
         }
-        let (width, height) = config.dimensions();
+        let (width, height) = surface.logical_dimensions();
         let mut frame = Frame::with_backend_preference(
             width,
             height,
             config.theme().colors.surface,
             config.backend_preference(),
         )?;
+        // Make the exact physical size authoritative before
+        // the first build: the backend was created at the
+        // rounded logical size with density 1.0, and for odd
+        // physical sizes `round(logical * density)` could
+        // differ from the actual surface by one pixel.
+        if surface.density() != 1.0
+            || surface.physical_width() != width
+            || surface.physical_height() != height
+        {
+            frame.resize_physical_with_density(
+                surface.physical_width(),
+                surface.physical_height(),
+                surface.density(),
+            )?;
+        }
         let mut store = StateStore::default();
         let diagnostics = {
             let (logical_width, logical_height) = frame.dimensions();
