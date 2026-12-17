@@ -11,6 +11,13 @@ pub(super) type LParam = isize;
 type WindowProc = unsafe extern "system" fn(Hwnd, u32, WParam, LParam) -> isize;
 
 pub(super) const WM_DESTROY: u32 = 0x0002;
+pub(super) const WM_SIZE: u32 = 0x0005;
+/// `WM_SIZE` wParam values (WinUser.h).
+pub(super) const SIZE_RESTORED: usize = 0;
+pub(super) const SIZE_MINIMIZED: usize = 1;
+pub(super) const SIZE_MAXIMIZED: usize = 2;
+/// `WM_DPICHANGED`: lParam points to a suggested RECT.
+pub(super) const WM_DPICHANGED: u32 = 0x02e0;
 pub(super) const WM_SETFOCUS: u32 = 0x0007;
 pub(super) const WM_KILLFOCUS: u32 = 0x0008;
 pub(super) const WM_PAINT: u32 = 0x000f;
@@ -36,6 +43,15 @@ pub(super) const GMEM_MOVEABLE: u32 = 0x0002;
 pub(super) const WS_CAPTION: u32 = 0x00c0_0000;
 pub(super) const WS_SYSMENU: u32 = 0x0008_0000;
 pub(super) const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+/// Resizable frame + maximize box (KCP.01B): without
+/// WS_THICKFRAME the OS never offers interactive resizing
+/// regardless of WM_SIZE handling.
+pub(super) const WS_THICKFRAME: u32 = 0x0004_0000;
+pub(super) const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+/// SetWindowPos flags used to apply a WM_DPICHANGED
+/// suggested rectangle without disturbing z-order/focus.
+pub(super) const SWP_NOZORDER: u32 = 0x0004;
+pub(super) const SWP_NOACTIVATE: u32 = 0x0010;
 pub(super) const CW_USEDEFAULT: i32 = i32::MIN;
 pub(super) const SW_SHOW: i32 = 5;
 pub(super) const IDC_ARROW: usize = 32512;
@@ -155,6 +171,18 @@ unsafe extern "system" {
     pub(super) fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: WParam, lparam: LParam) -> isize;
     pub(super) fn PostQuitMessage(exit_code: i32);
     pub(super) fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: i32) -> i32;
+    /// Authoritative drawable-area size (KCP.01B): the
+    /// client rectangle, never the outer window rectangle.
+    pub(super) fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    pub(super) fn SetWindowPos(
+        hwnd: Hwnd,
+        insert_after: *mut c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
     pub(super) fn BeginPaint(hwnd: Hwnd, paint: *mut PaintStruct) -> Hdc;
     pub(super) fn EndPaint(hwnd: Hwnd, paint: *const PaintStruct) -> i32;
     pub(super) fn SetPropW(hwnd: Hwnd, name: *const u16, value: *mut c_void) -> i32;

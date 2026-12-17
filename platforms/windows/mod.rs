@@ -30,7 +30,13 @@ const BITMAP_PROPERTY: [u16; 12] = {
     }
     wide
 };
-const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+/// Resizable window (KCP.01B): WS_THICKFRAME enables
+/// interactive resizing and WS_MAXIMIZEBOX the maximize
+/// button, alongside the existing caption/system/minimize
+/// affordances. Outer geometry is derived from the client
+/// size via AdjustWindowRectEx at creation.
+const STYLE: u32 =
+    WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_MAXIMIZEBOX;
 
 struct Bitmap {
     pixels: RefCell<Vec<u32>>,
@@ -199,6 +205,94 @@ fn scaled_extent(extent: usize, scale: usize) -> io::Result<i32> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid Win32 dimensions"))
 }
 
+/// Pure WM_SIZE translation outcome (KCP.01B, unit-tested
+/// on Windows): apply the metrics, or suspend presentation
+/// without touching the frame.
+enum SizeTransition {
+    Apply(SurfaceMetrics),
+    Suspend,
+}
+
+/// Translates a `WM_SIZE` wParam plus the *actual* client
+/// extent (from `GetClientRect`, never the packed lParam or
+/// the outer window rectangle) into a surface transition.
+///
+/// Minimized windows and zero-sized client areas suspend:
+/// no zero-sized framebuffer or bitmap is ever allocated
+/// for them, and application state is untouched. Density
+/// remains the configured `scale` (the same conversion the
+/// startup path used); per-monitor DPI policy is KCP.01C.
+fn size_transition(wparam: usize, client: (i32, i32), scale: usize) -> SizeTransition {
+    if wparam == SIZE_MINIMIZED {
+        return SizeTransition::Suspend;
+    }
+    // SIZE_RESTORED and SIZE_MAXIMIZED both present at the
+    // client size; the client rectangle below is the
+    // authority either way.
+    let _presenting_size = wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED;
+    let (width, height) = client;
+    if width <= 0 || height <= 0 {
+        return SizeTransition::Suspend;
+    }
+    match SurfaceMetrics::new(width as usize, height as usize, scale as f32) {
+        Ok(metrics) => SizeTransition::Apply(metrics),
+        // Invalid requested density (e.g. scale 0 through the
+        // host API): treat the surface as unavailable rather
+        // than failing the message loop.
+        Err(_) => SizeTransition::Suspend,
+    }
+}
+
+/// Current drawable client extent. A failed query reports
+/// `(0, 0)`, which `size_transition` classifies as suspend.
+///
+/// # Safety invariants
+///
+/// `hwnd` is the live window created and owned by `run`;
+/// the rectangle outlives the call.
+fn client_extent(hwnd: Hwnd) -> (i32, i32) {
+    let mut rect = Rect::default();
+    if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
+        return (0, 0);
+    }
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
+/// Applies the current client metrics through the single
+/// canonical surface path (`Runtime::resize_surface`):
+/// recreates the presentation bitmap in place when (and
+/// only when) the surface actually changed, and tracks
+/// presentation suspension separately from application
+/// lifetime. Used by WM_SIZE, WM_DPICHANGED and the
+/// post-creation reconciliation with the same semantics.
+fn reconcile_client_surface<A: Application>(
+    runtime: &mut Runtime<A>,
+    bitmap: &mut Bitmap,
+    hwnd: Hwnd,
+    scale: usize,
+    suspended: &mut bool,
+) -> io::Result<EventOutcome> {
+    match size_transition(SIZE_RESTORED, client_extent(hwnd), scale) {
+        SizeTransition::Apply(metrics) => {
+            *suspended = false;
+            let outcome = runtime.resize_surface(metrics)?;
+            if outcome.render_needed {
+                // In-place replacement: the window property
+                // keeps pointing at this allocation, and the
+                // old pixel buffer drops with the assignment
+                // (no stale pointer, no stretching of the old
+                // frame into the new client area).
+                *bitmap = Bitmap::new(runtime.frame(), scale)?;
+            }
+            Ok(outcome)
+        }
+        SizeTransition::Suspend => {
+            *suspended = true;
+            Ok(EventOutcome::default())
+        }
+    }
+}
+
 fn pointer_position(position: LParam, scale: usize) -> (usize, usize) {
     // Win32 packs X and Y as signed 16-bit integers.
     let coordinate =
@@ -337,19 +431,24 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         .encode_utf16()
         .chain([0])
         .collect();
-    // KCP.01A adapter: this host does not yet propagate
-    // WM_SIZE/WM_DPICHANGED (deferred to KCP.01B), so the
-    // window is created at the requested size and that size
-    // is the actual surface by construction. Construct the
-    // Runtime against explicit surface metrics (density 1.0,
-    // exactly as before) so the shared contract holds and a
-    // future host-first geometry query slots in here.
+    // KCP.01B: the Runtime is constructed before the window
+    // (as in KCP.01A) at the requested size, then reconciled
+    // against the actual client rectangle immediately after
+    // creation below — creation-time WM_SIZE notifications
+    // go to the window procedure, so no pending-metrics
+    // state is needed and no global Runtime pointer exists.
+    // Density remains the configured scale conversion
+    // (metrics at density 1.0 for the requested logical
+    // size, exactly as before); per-monitor DPI policy is
+    // KCP.01C.
     let (logical_width, logical_height) = config.dimensions();
     let surface = SurfaceMetrics::new(logical_width, logical_height, 1.0)?;
     let mut runtime = Runtime::new_with_surface_metrics(config, application, surface)?;
     crate::app::discover_fallback_fonts(&mut runtime);
     let class: Vec<_> = "Kairux.Surface.1".encode_utf16().chain([0]).collect();
-    let bitmap = Bitmap::new(runtime.frame(), scale)?;
+    // Boxed so resize recreation keeps the allocation the
+    // window property points at (KCP.01B presentation resize).
+    let mut bitmap = Box::new(Bitmap::new(runtime.frame(), scale)?);
     bitmap.update(runtime.frame());
 
     let instance = unsafe { GetModuleHandleW(ptr::null()) };
@@ -386,11 +485,30 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         return Err(io::Error::last_os_error());
     }
     let _window = Window(hwnd);
-    let bitmap_ptr = ptr::from_ref(&bitmap).cast_mut().cast();
+    let bitmap_ptr = ptr::from_ref(bitmap.as_ref()).cast_mut().cast();
     if unsafe { SetPropW(hwnd, BITMAP_PROPERTY.as_ptr(), bitmap_ptr) } == 0 {
         return Err(io::Error::last_os_error());
     }
     unsafe { ShowWindow(hwnd, SW_SHOW) };
+    // Initial reconciliation (KCP.01B): apply the actual
+    // client metrics now, before the message loop. If the
+    // window system assigned a different client size than
+    // requested, this performs the one correction rebuild
+    // through the canonical path; identical metrics are a
+    // duplicate no-op.
+    let mut surface_suspended = false;
+    let initial = reconcile_client_surface(
+        &mut runtime,
+        &mut bitmap,
+        hwnd,
+        scale,
+        &mut surface_suspended,
+    )?;
+    if initial.render_needed && !surface_suspended {
+        runtime.render()?;
+        bitmap.update(runtime.frame());
+        unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+    }
 
     // Single clipboard contract (WIN-01): the Runtime
     // resolves Ctrl+C/X/V centrally against this provider.
@@ -417,6 +535,62 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 surrogates.reset();
                 runtime.set_window_focused(false);
                 Ok(EventOutcome::default())
+            }
+            (true, WM_SIZE) => {
+                // Authoritative metrics come from
+                // GetClientRect inside the transition, never
+                // from the packed lParam (16-bit fields) or
+                // the outer window rectangle. Minimized or
+                // zero-sized clients suspend presentation
+                // only; application state and tasks continue.
+                match size_transition(message.wparam, client_extent(hwnd), scale) {
+                    SizeTransition::Suspend => {
+                        surface_suspended = true;
+                        Ok(EventOutcome::default())
+                    }
+                    SizeTransition::Apply(metrics) => {
+                        surface_suspended = false;
+                        let outcome = runtime.resize_surface(metrics)?;
+                        if outcome.render_needed {
+                            *bitmap = Bitmap::new(runtime.frame(), scale)?;
+                        }
+                        Ok(outcome)
+                    }
+                }
+            }
+            (true, WM_DPICHANGED) => {
+                // Minimum plumbing (KCP.01B): honor the
+                // OS-suggested rectangle, then reconcile the
+                // actual client metrics at the unchanged
+                // effective density. This process declares no
+                // DPI-awareness context (pre-existing), so
+                // per-monitor fractional density and pointer
+                // parity remain KCP.01C work; no system-wide
+                // or post-creation awareness transition is
+                // attempted.
+                //
+                // SAFETY: WM_DPICHANGED lParam is a pointer to
+                // the suggested RECT owned by the message, per
+                // WinUser.h; it is read synchronously here.
+                let suggested = unsafe { &*(message.lparam as *const Rect) };
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        ptr::null_mut(),
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                reconcile_client_surface(
+                    &mut runtime,
+                    &mut bitmap,
+                    hwnd,
+                    scale,
+                    &mut surface_suspended,
+                )
             }
             (true, WM_KEYDOWN | WM_SYSKEYDOWN) => {
                 let vk = message.wparam as u32;
@@ -546,11 +720,78 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 Ok(EventOutcome::default())
             }
         }?;
-        let repaint = outcome.render_needed;
+        // While the surface is suspended (minimized or
+        // zero-sized) nothing is presented and no bitmap is
+        // touched; the Runtime and tasks keep their own
+        // lifecycle. Restoration clears the flag via WM_SIZE
+        // and the reconciled outcome repaints below.
+        let repaint = outcome.render_needed && !surface_suspended;
         if repaint {
             runtime.render()?;
             bitmap.update(runtime.frame());
             unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
         }
+    }
+}
+
+/// KCP.01B WM_SIZE translation contracts. These run only on
+/// Windows; they pin the pure classification the message
+/// loop applies per notification.
+#[cfg(test)]
+mod size_transition_tests {
+    use super::{SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SizeTransition, size_transition};
+
+    #[test]
+    fn minimized_suspends_even_with_stale_extent() {
+        assert!(matches!(
+            size_transition(SIZE_MINIMIZED, (800, 600), 1),
+            SizeTransition::Suspend
+        ));
+    }
+
+    #[test]
+    fn zero_client_suspends_without_allocation() {
+        assert!(matches!(
+            size_transition(SIZE_RESTORED, (0, 0), 1),
+            SizeTransition::Suspend
+        ));
+        assert!(matches!(
+            size_transition(SIZE_RESTORED, (800, 0), 1),
+            SizeTransition::Suspend
+        ));
+    }
+
+    #[test]
+    fn restored_and_maximized_apply_client_metrics() {
+        for wparam in [SIZE_RESTORED, SIZE_MAXIMIZED] {
+            match size_transition(wparam, (1024, 768), 1) {
+                SizeTransition::Apply(metrics) => {
+                    assert_eq!(metrics.physical_width(), 1024);
+                    assert_eq!(metrics.physical_height(), 768);
+                    assert_eq!(metrics.density(), 1.0);
+                    assert_eq!(metrics.logical_dimensions(), (1024, 768));
+                }
+                SizeTransition::Suspend => panic!("valid client area must apply"),
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_density_uses_config_scale() {
+        match size_transition(SIZE_RESTORED, (1600, 900), 2) {
+            SizeTransition::Apply(metrics) => {
+                assert_eq!(metrics.density(), 2.0);
+                assert_eq!(metrics.logical_dimensions(), (800, 450));
+            }
+            SizeTransition::Suspend => panic!("valid client area must apply"),
+        }
+    }
+
+    #[test]
+    fn zero_scale_suspends_instead_of_panicking() {
+        assert!(matches!(
+            size_transition(SIZE_RESTORED, (800, 600), 0),
+            SizeTransition::Suspend
+        ));
     }
 }
