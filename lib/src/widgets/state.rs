@@ -518,6 +518,14 @@ pub struct DiagnosticsInfo {
     pub physical_height: usize,
     /// Effective density, finite and positive when a frame exists.
     pub density: f32,
+    /// Provenance of `density` (KCP.01D): explicit override,
+    /// discovered native scale, font-DPI hint, fallback, or
+    /// offscreen construction.
+    pub density_source: crate::runtime::DensitySource,
+    /// Monitor the window currently sits on, when the host
+    /// can determine it (Linux XRandR, KCP.01D); diagnostic
+    /// only — never a layout constraint.
+    pub display_monitor: Option<String>,
     /// Window insets in logical px (Phase 07C): system-bar
     /// areas outside the frame's drawable area, as reported
     /// by the host via `Runtime::set_window_insets`.

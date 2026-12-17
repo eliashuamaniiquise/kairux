@@ -38,9 +38,29 @@ impl<A: Application> Runtime<A> {
     /// by the host that produced `surface`; they do not
     /// participate in this construction.
     pub fn new_with_surface_metrics(
+        config: AppConfig,
+        application: A,
+        surface: SurfaceMetrics,
+    ) -> io::Result<Self> {
+        Self::new_with_surface_and_density_source(
+            config,
+            application,
+            surface,
+            DensitySource::Offscreen,
+            None,
+        )
+    }
+
+    /// Surface-first construction with density provenance
+    /// and current-monitor diagnostics (KCP.01D, host use).
+    /// The provenance is diagnostic metadata only; the
+    /// authoritative metrics remain `surface`.
+    pub(crate) fn new_with_surface_and_density_source(
         mut config: AppConfig,
         application: A,
         surface: SurfaceMetrics,
+        density_source: DensitySource,
+        display_monitor: Option<String>,
     ) -> io::Result<Self> {
         surface.validate()?;
         // Initial mode resolution (M07.1): explicit themes
@@ -84,6 +104,8 @@ impl<A: Application> Runtime<A> {
                 physical_width,
                 physical_height,
                 density: frame.density(),
+                density_source,
+                display_monitor: display_monitor.clone(),
                 inset_top: 0.0,
                 inset_left: 0.0,
                 inset_bottom: 0.0,
@@ -506,6 +528,8 @@ impl<A: Application> Runtime<A> {
             live_layouts: Default::default(),
             keyboard_scroll: keyboard_scroll::KeyboardScroll::default(),
             window_insets: crate::widgets::WindowInsets::ZERO,
+            density_source,
+            display_monitor,
             consumed_insets: None,
             layout_debug_config,
             builder_constraints,

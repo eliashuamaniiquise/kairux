@@ -146,6 +146,7 @@ pub struct App<A: Application> {
     theme: Option<MaterialTheme>,
     theme_mode: Option<crate::material::ThemeMode>,
     dimensions: Option<(usize, usize)>,
+    scale: Option<usize>,
     backend: Option<BackendPreference>,
 }
 
@@ -157,6 +158,7 @@ impl<A: Application> App<A> {
             theme: None,
             theme_mode: None,
             dimensions: None,
+            scale: None,
             backend: None,
         }
     }
@@ -187,6 +189,15 @@ impl<A: Application> App<A> {
         self
     }
 
+    /// Density override (KCP.01D): marks the requested
+    /// scale explicit, pinning host density resolution to
+    /// this value instead of native discovery. Invalid
+    /// scales are ignored by `AppConfig::with_scale`.
+    pub fn scale(mut self, scale: usize) -> Self {
+        self.scale = Some(scale);
+        self
+    }
+
     /// Backend preference override.
     pub fn backend(mut self, preference: BackendPreference) -> Self {
         self.backend = Some(preference);
@@ -210,6 +221,9 @@ impl<A: Application> App<A> {
         }
         if let Some((width, height)) = self.dimensions {
             config = config.with_dimensions(width, height);
+        }
+        if let Some(scale) = self.scale {
+            config = config.with_scale(scale);
         }
         if let Some(preference) = self.backend {
             config = config.with_backend_preference(preference);
@@ -272,6 +286,43 @@ mod tests {
         // invalid override is dropped at resolution.
         let app = App::new(NoopApp).size(320, 240).size(0, 10);
         assert_eq!(app.config().unwrap().dimensions(), (640, 420));
+    }
+
+    /// KCP.01D: only an explicitly supplied scale pins
+    /// density; the implicit default permits discovery.
+    #[test]
+    fn scale_explicitness_tracks_supply() {
+        let implicit: AppConfig = "width = 320\nheight = 240".parse().unwrap();
+        assert!(!implicit.scale_explicit());
+        assert_eq!(implicit.scale(), 1);
+
+        let parsed: AppConfig = "scale = 2".parse().unwrap();
+        assert!(parsed.scale_explicit());
+        assert_eq!(parsed.scale(), 2);
+
+        let built = AppConfig::default().with_scale(3);
+        assert!(built.scale_explicit());
+        assert_eq!(built.scale(), 3);
+
+        // Invalid overrides keep previous value and flag.
+        let kept = AppConfig::default().with_scale(0);
+        assert!(!kept.scale_explicit());
+        let kept_explicit: AppConfig = "scale = 2".parse().unwrap();
+        let still = kept_explicit.with_scale(0);
+        assert!(still.scale_explicit());
+        assert_eq!(still.scale(), 2);
+
+        // App builder scale override resolves explicit.
+        struct NoopApp;
+        impl Application for NoopApp {
+            fn build(&self, _theme: &MaterialTheme) -> crate::View {
+                crate::column([])
+            }
+        }
+        let app = App::new(NoopApp).scale(2);
+        let resolved = app.config().unwrap();
+        assert!(resolved.scale_explicit());
+        assert_eq!(resolved.scale(), 2);
     }
 
     #[test]

@@ -76,8 +76,9 @@ pub use material::MaterialTheme;
 /// `docs/modernization/public-api-spec.md` §Themes.
 pub use material::MaterialTheme as Theme;
 pub use runtime::{
-    AppConfig, Application, AsyncValue, CancellationToken, CursorKind, KeyChord, KeyCode,
-    KeyModifiers, PointerDevice, Runtime, ServiceRegistry, SurfaceMetrics, TaskHandle, TaskHub,
+    AppConfig, Application, AsyncValue, CancellationToken, CursorKind, DensitySource, KeyChord,
+    KeyCode, KeyModifiers, PointerDevice, Runtime, ServiceRegistry, SurfaceMetrics, TaskHandle,
+    TaskHub,
 };
 pub use state::State;
 pub use typography::{

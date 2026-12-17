@@ -20,6 +20,8 @@ impl<A: Application> Runtime<A> {
             physical_width,
             physical_height,
             density: self.frame.density(),
+            density_source: self.density_source,
+            display_monitor: self.display_monitor.clone(),
             inset_top: self.window_insets.top,
             inset_left: self.window_insets.left,
             inset_bottom: self.window_insets.bottom,

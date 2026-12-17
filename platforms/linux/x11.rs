@@ -176,8 +176,10 @@ pub(super) struct ConfigureEvent {
     display: *mut Display,
     event: Window,
     pub window: Window,
-    x: c_int,
-    y: c_int,
+    /// Position relative to the parent (root) window,
+    /// border included (XConfigureEvent x/y semantics).
+    pub x: c_int,
+    pub y: c_int,
     pub width: c_int,
     pub height: c_int,
     border_width: c_int,
@@ -434,6 +436,11 @@ unsafe extern "C" {
         event: *mut XEvent,
     ) -> c_int;
     pub(super) fn XFree(pointer: *mut c_void) -> c_int;
+    /// Returns an Xlib-owned string; release with `XFree`.
+    pub(super) fn XGetAtomName(display: *mut Display, atom: Atom) -> *mut c_char;
+    /// Returns the RESOURCE_MANAGER property string owned
+    /// by the display connection (do not free), or null.
+    pub(super) fn XResourceManagerString(display: *mut Display) -> *mut c_char;
     pub(super) fn XPutImage(
         display: *mut Display,
         window: Window,

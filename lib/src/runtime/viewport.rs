@@ -45,6 +45,23 @@ impl<A: Application> Runtime<A> {
         self.finish_surface_resize(before)
     }
 
+    /// Installs density provenance for diagnostics
+    /// (KCP.01D, Linux host use). Diagnostic metadata
+    /// only: the frame's applied metrics remain
+    /// authoritative.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn set_density_source(&mut self, source: DensitySource) {
+        self.density_source = source;
+    }
+
+    /// Installs the current monitor identity for
+    /// diagnostics (KCP.01D, Linux host use), or `None`
+    /// when the host cannot determine it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_display_monitor(&mut self, monitor: Option<String>) {
+        self.display_monitor = monitor;
+    }
+
     fn surface_snapshot(&self) -> ((usize, usize), (usize, usize), f32) {
         (
             self.frame.dimensions(),

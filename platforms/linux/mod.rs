@@ -1,5 +1,6 @@
 //! Native presentation via X11, with a TrueColor visual.
 mod clipboard;
+mod display;
 mod keyboard;
 mod x11;
 
@@ -7,11 +8,12 @@ use std::time::{Duration, Instant};
 use std::{io, ptr};
 
 use crate::runtime::{
-    AppConfig, Application, CursorKind, Event, EventOutcome, KeyModifiers, PointerButton,
-    PointerDevice, PointerId, Runtime, SurfaceMetrics,
+    AppConfig, Application, CursorKind, DensitySource, Event, EventOutcome, KeyModifiers,
+    PointerButton, PointerDevice, PointerId, Runtime, SurfaceMetrics,
 };
 use crate::{Color, Frame};
 use clipboard::X11Clipboard;
+use display::select_monitor;
 use keyboard::{KeyAction, KeyboardInput};
 use x11::*;
 
@@ -144,33 +146,26 @@ impl Image {
         })
     }
 
-    fn update(&self, frame: &Frame, scale: usize, visual: &Visual) {
-        let (width, _) = frame.dimensions();
-        let (physical_width, _) = frame.pixel_dimensions();
-        let density = physical_width / width;
-        if density != 1 {
-            for y in 0..self.height as usize {
-                let source_y = y * density / scale;
-                let row = &frame.pixels()[source_y * physical_width..][..physical_width];
-                for x in 0..self.width as usize {
-                    let color = row[x * density / scale];
-                    unsafe { XPutPixel(self.raw, x as c_int, y as c_int, pixel(color, visual)) };
-                }
-            }
+    /// Copies the frame into the XImage by nearest-ratio
+    /// sampling (KCP.01D). The image is always created at
+    /// the surface's exact physical size, so this is 1:1;
+    /// the ratio form keeps any transient mismatch safe
+    /// without the old integer-density/scale division
+    /// (which truncated wrongly at fractional densities).
+    fn update(&self, frame: &Frame, visual: &Visual) {
+        let (src_w, src_h) = frame.pixel_dimensions();
+        let (dst_w, dst_h) = (self.width as usize, self.height as usize);
+        if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
             return;
         }
-        for (y, row) in frame.pixels().chunks_exact(width).enumerate() {
-            for (x, &color) in row.iter().enumerate() {
-                let value = pixel(color, visual);
-                let left = x * scale;
-                let top = y * scale;
-                let right = (left + scale).min(self.width as usize);
-                let bottom = (top + scale).min(self.height as usize);
-                for py in top..bottom {
-                    for px in left..right {
-                        unsafe { XPutPixel(self.raw, px as c_int, py as c_int, value) };
-                    }
-                }
+        let pixels = frame.pixels();
+        for y in 0..dst_h {
+            let source_y = (y as u64 * src_h as u64 / dst_h as u64) as usize;
+            let row = &pixels[source_y * src_w..(source_y + 1) * src_w];
+            for x in 0..dst_w {
+                let source_x = (x as u64 * src_w as u64 / dst_w as u64) as usize;
+                let color = row[source_x];
+                unsafe { XPutPixel(self.raw, x as c_int, y as c_int, pixel(color, visual)) };
             }
         }
     }
@@ -268,27 +263,25 @@ unsafe extern "C" fn x_error_handler(_display: *mut Display, _event: *mut c_void
 fn linux_surface_metrics(
     physical_width: c_uint,
     physical_height: c_uint,
-    scale: usize,
+    density: f32,
 ) -> io::Result<SurfaceMetrics> {
-    SurfaceMetrics::new(
-        physical_width as usize,
-        physical_height as usize,
-        scale as f32,
-    )
+    SurfaceMetrics::new(physical_width as usize, physical_height as usize, density)
 }
 
 /// Converts one X11 physical pixel coordinate to logical
-/// pixels (KCP.01C): `floor(physical / scale)` — the same
-/// density the surface metrics carry, applied exactly
+/// pixels (KCP.01C/D): `floor(physical / density)` — the
+/// same effective density the surface metrics carry
+/// (explicit override or discovered), applied exactly
 /// once — with the `usize::MAX` sentinel for positions
 /// outside the physical image extent (negative or beyond).
-/// `scale` is nonzero here because `linux_surface_metrics`
-/// validated it before the event loop started.
-fn logical_pointer(value: c_int, extent: c_uint, scale: usize) -> usize {
-    usize::try_from(value)
-        .ok()
-        .filter(|&value| value < extent as usize)
-        .map_or(usize::MAX, |value| value / scale)
+fn logical_pointer(value: c_int, extent: c_uint, density: f32) -> usize {
+    if value < 0
+        || value as c_uint >= extent
+        || density.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+    {
+        return usize::MAX;
+    }
+    (value as f32 / density) as usize
 }
 
 /// Bounded wait for the window manager's initial size
@@ -316,7 +309,13 @@ fn await_initial_geometry(
     window: Window,
     requested_width: c_uint,
     requested_height: c_uint,
-) -> io::Result<(std::collections::VecDeque<XEvent>, c_uint, c_uint)> {
+) -> io::Result<(
+    std::collections::VecDeque<XEvent>,
+    c_int,
+    c_int,
+    c_uint,
+    c_uint,
+)> {
     let deadline = Instant::now() + Duration::from_millis(1000);
     // Tiling/compositing window managers commonly send an
     // initial ConfigureNotify echoing the requested size
@@ -331,7 +330,7 @@ fn await_initial_geometry(
     const REQUESTED_SIZE_GRACE: Duration = Duration::from_millis(100);
     let start = Instant::now();
     let mut queued = std::collections::VecDeque::new();
-    let mut assigned: Option<(c_uint, c_uint)> = None;
+    let mut assigned: Option<(c_int, c_int, c_uint, c_uint)> = None;
     let mut last_configure_at: Option<Instant> = None;
     let mut event = XEvent { pad: [0; 24] };
     loop {
@@ -343,7 +342,12 @@ fn await_initial_geometry(
                     && (1..=u16::MAX as c_int).contains(&config.width)
                     && (1..=u16::MAX as c_int).contains(&config.height)
                 {
-                    assigned = Some((config.width as c_uint, config.height as c_uint));
+                    assigned = Some((
+                        config.x,
+                        config.y,
+                        config.width as c_uint,
+                        config.height as c_uint,
+                    ));
                     last_configure_at = Some(Instant::now());
                 }
             } else {
@@ -356,7 +360,7 @@ fn await_initial_geometry(
         } else {
             let requested_size = (requested_width, requested_height);
             let settled = match (assigned, last_configure_at) {
-                (Some(size), _) if size != requested_size => true,
+                (Some((_, _, w, h)), _) if (w, h) != requested_size => true,
                 (Some(_), Some(at)) => at.elapsed() >= REQUESTED_SIZE_GRACE,
                 _ => false,
             };
@@ -369,8 +373,8 @@ fn await_initial_geometry(
             wait_for_x_input(display, Some(wait), None)?;
         }
     }
-    if let Some((width, height)) = assigned {
-        return Ok((queued, width, height));
+    if let Some((x, y, width, height)) = assigned {
+        return Ok((queued, x, y, width, height));
     }
     let (mut root, mut x, mut y, mut border) = (0 as Window, 0 as c_int, 0 as c_int, 0 as c_uint);
     let (mut width, mut height) = (0 as c_uint, 0 as c_uint);
@@ -390,9 +394,9 @@ fn await_initial_geometry(
         && (1..=u16::MAX as c_uint).contains(&width)
         && (1..=u16::MAX as c_uint).contains(&height)
     {
-        Ok((queued, width, height))
+        Ok((queued, x, y, width, height))
     } else {
-        Ok((queued, requested_width, requested_height))
+        Ok((queued, 0, 0, requested_width, requested_height))
     }
 }
 
@@ -430,6 +434,15 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     let gc = unsafe { XDefaultGC(display, screen) };
     let mut delete = unsafe { XInternAtom(display, c"WM_DELETE_WINDOW".as_ptr(), 0) };
     let protocols = unsafe { XInternAtom(display, c"WM_PROTOCOLS".as_ptr(), 0) };
+    let root = unsafe { XRootWindow(display, screen) };
+    // KCP.01D native display discovery (best-effort): loads
+    // libXrandr dynamically, selects change notifications
+    // on the root window, and snapshots monitors plus
+    // scaling settings. Missing capabilities degrade to
+    // the documented density policy; startup never waits
+    // on optional information beyond these synchronous
+    // queries.
+    let mut display_state = display::DisplayState::new(display, root);
 
     // KCP.01A host-first startup: create and map the window
     // at the *requested* size (the configuration
@@ -441,7 +454,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     let window = unsafe {
         XCreateSimpleWindow(
             display,
-            XRootWindow(display, screen),
+            root,
             0,
             0,
             requested_width,
@@ -457,10 +470,41 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         XMapWindow(display, window);
         XFlush(display);
     }
-    let (mut early_events, actual_width, actual_height) =
+    let (mut early_events, start_x, start_y, actual_width, actual_height) =
         await_initial_geometry(display, window, requested_width, requested_height)?;
-    let surface_metrics = linux_surface_metrics(actual_width, actual_height, scale)?;
-    let mut runtime = Runtime::new_with_surface_metrics(config, application, surface_metrics)?;
+    // KCP.01D density resolution: an explicit config scale
+    // pins the density; otherwise the discovered hierarchy
+    // applies (XSettings factor, then Xft.dpi hint, then
+    // the 1.0 fallback). A resolved density that cannot
+    // form a valid surface (sub-logical tiny surface at
+    // extreme density) retries at the fallback, labeled
+    // as such in diagnostics.
+    let explicit_density = config.scale_explicit().then_some(scale as f32);
+    let (initial_density, initial_source) = display_state.resolved_density(explicit_density);
+    let (surface_metrics, mut effective_density, density_source) =
+        match linux_surface_metrics(actual_width, actual_height, initial_density) {
+            Ok(metrics) => (metrics, initial_density, initial_source),
+            Err(_) => (
+                linux_surface_metrics(actual_width, actual_height, 1.0)?,
+                1.0,
+                DensitySource::Fallback,
+            ),
+        };
+    let mut last_rect = (
+        start_x,
+        start_y,
+        actual_width as c_int,
+        actual_height as c_int,
+    );
+    let initial_monitor = select_monitor(&display_state.monitors, last_rect)
+        .map(|index| display_state.monitors[index].name.clone());
+    let mut runtime = Runtime::new_with_surface_and_density_source(
+        config,
+        application,
+        surface_metrics,
+        density_source,
+        initial_monitor,
+    )?;
     crate::app::discover_fallback_fonts(&mut runtime);
     // System appearance contract (M07.1): there is no
     // dependency-free X11/Wayland source for the user's
@@ -477,7 +521,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
 
     let mut image = Image::new(display, visual_ptr, depth, actual_width, actual_height)?;
     if !runtime.frame().presents_natively() {
-        image.update(runtime.frame(), scale, visual);
+        image.update(runtime.frame(), visual);
     }
 
     let present = |image: &Image, native: bool| unsafe {
@@ -504,13 +548,12 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     };
 
     let (natural_width, natural_height) = runtime.intrinsic_size().map_err(io::Error::other)?;
+    let hint_extent = |logical: usize, actual: c_uint| {
+        ((logical as f32 * effective_density).round() as usize).clamp(1, actual as usize)
+    };
     let mut size_hints = SizeHints::minimum(
-        natural_width
-            .saturating_mul(scale)
-            .clamp(1, actual_width as usize) as c_int,
-        natural_height
-            .saturating_mul(scale)
-            .clamp(1, actual_height as usize) as c_int,
+        hint_extent(natural_width, actual_width) as c_int,
+        hint_extent(natural_height, actual_height) as c_int,
     );
     unsafe {
         XSetWMNormalHints(display, window, &mut size_hints);
@@ -600,7 +643,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 let outcome = runtime.tick(Instant::now())?;
                 if outcome.rendered {
                     if !runtime.frame().presents_natively() {
-                        image.update(runtime.frame(), scale, visual);
+                        image.update(runtime.frame(), visual);
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
@@ -629,12 +672,18 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 }
                 let width = config.width as c_uint;
                 let height = config.height as c_uint;
+                last_rect = (config.x, config.y, config.width, config.height);
+                if let Some(index) = select_monitor(&display_state.monitors, last_rect) {
+                    runtime.set_display_monitor(Some(display_state.monitors[index].name.clone()));
+                }
                 // Single metrics conversion for both backends
                 // (KCP.01A): the CPU branch previously emitted
                 // density 1.0 while the GPU branch emitted the
                 // configured scale, so the same window resize
                 // produced different logical sizes per backend.
-                let metrics = linux_surface_metrics(width, height, scale)?;
+                // KCP.01D: the density is the resolved
+                // effective density (explicit or discovered).
+                let metrics = linux_surface_metrics(width, height, effective_density)?;
                 if runtime.frame().presents_natively() {
                     if (width, height) != native_size {
                         native_size = (width, height);
@@ -652,7 +701,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 let next_image = Image::new(display, visual_ptr, depth, width, height)?;
                 runtime.resize_surface(metrics)?;
                 runtime.render()?;
-                next_image.update(runtime.frame(), scale, visual);
+                next_image.update(runtime.frame(), visual);
                 image = next_image;
                 present(&image, runtime.frame().presents_natively());
             }
@@ -672,7 +721,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 if key_outcome.render_needed {
                     runtime.render()?;
                     if !runtime.frame().presents_natively() {
-                        image.update(runtime.frame(), scale, visual);
+                        image.update(runtime.frame(), visual);
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
@@ -687,8 +736,8 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
             BUTTON_PRESS | BUTTON_RELEASE => {
                 let pointer = unsafe { event.button };
                 // A release outside the window also cancels the press.
-                let x = logical_pointer(pointer.x, image.width, scale);
-                let y = logical_pointer(pointer.y, image.height, scale);
+                let x = logical_pointer(pointer.x, image.width, effective_density);
+                let y = logical_pointer(pointer.y, image.height, effective_density);
                 let outcome = match (kind, pointer.button) {
                     (BUTTON_PRESS, PRIMARY_BUTTON) => {
                         primary_down = true;
@@ -758,7 +807,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 if repaint {
                     runtime.render()?;
                     if !runtime.frame().presents_natively() {
-                        image.update(runtime.frame(), scale, visual);
+                        image.update(runtime.frame(), visual);
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
@@ -775,8 +824,8 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 // the prefix with x/y at the same offsets
                 // (XButtonEvent/XMotionEvent structs).
                 let pointer = unsafe { event.button };
-                let x = logical_pointer(pointer.x, image.width, scale);
-                let y = logical_pointer(pointer.y, image.height, scale);
+                let x = logical_pointer(pointer.x, image.width, effective_density);
+                let y = logical_pointer(pointer.y, image.height, effective_density);
                 // Motion while the primary button is down is a
                 // tracked contact move (M05.1 arena), never hover
                 // (GST-10); free motion is Hover (Phase 07G).
@@ -802,7 +851,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 if outcome.render_needed {
                     runtime.render()?;
                     if !runtime.frame().presents_natively() {
-                        image.update(runtime.frame(), scale, visual);
+                        image.update(runtime.frame(), visual);
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
@@ -825,7 +874,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 {
                     runtime.render()?;
                     if !runtime.frame().presents_natively() {
-                        image.update(runtime.frame(), scale, visual);
+                        image.update(runtime.frame(), visual);
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
@@ -855,7 +904,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 {
                     runtime.render()?;
                     if !runtime.frame().presents_natively() {
-                        image.update(runtime.frame(), scale, visual);
+                        image.update(runtime.frame(), visual);
                     }
                     present(&image, runtime.frame().presents_natively());
                 }
@@ -892,6 +941,31 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 // paste): drop the scratch property.
                 clipboard.discard_conversion_property();
             }
+            _ if display_state.is_randr_event(kind) => {
+                // KCP.01D monitor transition: refresh the
+                // snapshot (event-driven, never polled),
+                // re-resolve density, and apply a density
+                // change through the canonical surface path.
+                // Monitor identity alone updates diagnostics
+                // for the next build; application state and
+                // services are untouched either way.
+                display_state.refresh(display, root);
+                if let Some(index) = select_monitor(&display_state.monitors, last_rect) {
+                    runtime.set_display_monitor(Some(display_state.monitors[index].name.clone()));
+                }
+                let (new_density, new_source) = display_state.resolved_density(explicit_density);
+                if new_density != effective_density {
+                    let metrics = linux_surface_metrics(image.width, image.height, new_density)?;
+                    effective_density = new_density;
+                    runtime.set_density_source(new_source);
+                    runtime.resize_surface(metrics)?;
+                    runtime.render()?;
+                    if !runtime.frame().presents_natively() {
+                        image.update(runtime.frame(), visual);
+                    }
+                    present(&image, runtime.frame().presents_natively());
+                }
+            }
             _ => {}
         }
 
@@ -902,7 +976,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
             let outcome = runtime.tick(Instant::now())?;
             if outcome.rendered {
                 if !runtime.frame().presents_natively() {
-                    image.update(runtime.frame(), scale, visual);
+                    image.update(runtime.frame(), visual);
                 }
                 present(&image, runtime.frame().presents_natively());
             }
@@ -920,27 +994,27 @@ mod surface_metrics_tests {
     /// conversion itself (including the rounding rule).
     #[test]
     fn linux_metrics_are_backend_independent() {
-        let unit = linux_surface_metrics(954, 1072, 1).unwrap();
+        let unit = linux_surface_metrics(954, 1072, 1.0).unwrap();
         assert_eq!(unit.physical_width(), 954);
         assert_eq!(unit.physical_height(), 1072);
         assert_eq!(unit.density(), 1.0);
         assert_eq!(unit.logical_dimensions(), (954, 1072));
 
-        let scaled = linux_surface_metrics(1273, 801, 2).unwrap();
+        let scaled = linux_surface_metrics(1273, 801, 2.0).unwrap();
         assert_eq!(scaled.density(), 2.0);
         // 1273/2 = 636.5 -> round 637; 801/2 = 400.5 -> 401.
         assert_eq!(scaled.logical_dimensions(), (637, 401));
 
-        let thirds = linux_surface_metrics(1000, 999, 3).unwrap();
+        let thirds = linux_surface_metrics(1000, 999, 3.0).unwrap();
         assert_eq!(thirds.density(), 3.0);
         assert_eq!(thirds.logical_dimensions(), (333, 333));
     }
 
     #[test]
     fn linux_metrics_reject_zero_scale() {
-        assert!(linux_surface_metrics(800, 600, 0).is_err());
-        assert!(linux_surface_metrics(0, 600, 1).is_err());
-        assert!(linux_surface_metrics(800, 0, 1).is_err());
+        assert!(linux_surface_metrics(800, 600, 0.0).is_err());
+        assert!(linux_surface_metrics(0, 600, 1.0).is_err());
+        assert!(linux_surface_metrics(800, 0, 1.0).is_err());
     }
 
     /// KCP.01C pointer contract: floor division by the
@@ -949,11 +1023,14 @@ mod surface_metrics_tests {
     #[test]
     fn linux_pointer_conversion() {
         use super::logical_pointer;
-        assert_eq!(logical_pointer(0, 1273, 2), 0);
-        assert_eq!(logical_pointer(1272, 1273, 2), 636);
-        assert_eq!(logical_pointer(1273, 1273, 2), usize::MAX);
-        assert_eq!(logical_pointer(-1, 1273, 2), usize::MAX);
-        assert_eq!(logical_pointer(100, 800, 1), 100);
-        assert_eq!(logical_pointer(801, 800, 1), usize::MAX);
+        assert_eq!(logical_pointer(0, 1273, 2.0), 0);
+        assert_eq!(logical_pointer(1272, 1273, 2.0), 636);
+        assert_eq!(logical_pointer(1273, 1273, 2.0), usize::MAX);
+        assert_eq!(logical_pointer(-1, 1273, 2.0), usize::MAX);
+        assert_eq!(logical_pointer(100, 800, 1.0), 100);
+        assert_eq!(logical_pointer(801, 800, 1.0), usize::MAX);
+        // Fractional discovered density: floor division once.
+        assert_eq!(logical_pointer(1919, 1920, 1.5), 1279);
+        assert_eq!(logical_pointer(100, 800, 0.0), usize::MAX);
     }
 }

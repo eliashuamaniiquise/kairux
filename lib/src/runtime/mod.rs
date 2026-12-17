@@ -72,6 +72,11 @@ pub struct AppConfig {
     width: usize,
     height: usize,
     scale: usize,
+    /// Whether `scale` was explicitly supplied (parser key
+    /// or `with_scale`), as opposed to the implicit default
+    /// (KCP.01D): only an explicit value pins the density;
+    /// the implicit default permits native discovery.
+    scale_explicit: bool,
     theme: MaterialTheme,
     theme_mode: ThemeMode,
     /// True once a concrete theme was installed explicitly
@@ -100,7 +105,10 @@ impl AppConfig {
 
     /// Requested integer density for desktop hosts.
     ///
-    /// Hosts use it as the effective density for
+    /// Only meaningful as an override when explicit (see
+    /// [`AppConfig::scale_explicit`]); the implicit default
+    /// value 1 lets hosts resolve density natively
+    /// (KCP.01D). Hosts use the resolved density for
     /// physical↔logical conversion until they can report a
     /// measured one (fractional-density discovery is
     /// deferred platform work, KCP.01C). It is not a
@@ -109,6 +117,37 @@ impl AppConfig {
     /// create the surface.
     pub fn scale(&self) -> usize {
         self.scale
+    }
+
+    /// Whether the density was explicitly requested via
+    /// the `scale` key or [`AppConfig::with_scale`]
+    /// (KCP.01D). When false, `scale()` is the implicit
+    /// default (1) and native hosts may resolve the
+    /// effective density from platform discovery instead.
+    pub fn scale_explicit(&self) -> bool {
+        self.scale_explicit
+    }
+
+    /// Replaces the requested integer density and marks it
+    /// explicit (builder style, KCP.01D). Zero, or scales
+    /// whose product with the current dimensions exceeds
+    /// the parser's `i16` bound, are ignored (previous
+    /// value and explicitness kept), matching `with_dimensions`.
+    pub fn with_scale(mut self, scale: usize) -> Self {
+        let valid = scale > 0
+            && self
+                .width
+                .checked_mul(scale)
+                .is_some_and(|v| v <= i16::MAX as usize)
+            && self
+                .height
+                .checked_mul(scale)
+                .is_some_and(|v| v <= i16::MAX as usize);
+        if valid {
+            self.scale = scale;
+            self.scale_explicit = true;
+        }
+        self
     }
 
     pub fn theme(&self) -> &MaterialTheme {
@@ -210,6 +249,7 @@ impl Default for AppConfig {
             width: 640,
             height: 420,
             scale: 1,
+            scale_explicit: false,
             theme: MaterialTheme::light(),
             theme_mode: ThemeMode::Light,
             theme_explicit: false,
@@ -263,7 +303,10 @@ impl FromStr for AppConfig {
                 }
                 "width" => config.width = dimension()?,
                 "height" => config.height = dimension()?,
-                "scale" => config.scale = dimension()?,
+                "scale" => {
+                    config.scale = dimension()?;
+                    config.scale_explicit = true;
+                }
                 "theme" => match value {
                     "light" => mode = ThemeMode::Light,
                     "dark" => mode = ThemeMode::Dark,
@@ -296,6 +339,33 @@ impl FromStr for AppConfig {
         config.theme = ThemeMode::resolve(mode, None).with_font_family(font);
         Ok(config)
     }
+}
+
+/// Provenance of the effective density (KCP.01D).
+///
+/// Distinguishes measured/discovered density from
+/// estimates and fallbacks so diagnostics never present a
+/// fallback as detected native scale. Hosts install the
+/// source alongside the metrics they apply; offscreen
+/// construction reports `Offscreen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DensitySource {
+    /// Explicit `AppConfig` scale override.
+    ExplicitOverride,
+    /// XSettings window scaling factor (Linux hosts).
+    XSettings,
+    /// Measured native scale reported by the host (e.g.
+    /// the AppKit backing scale factor on macOS).
+    NativeScale,
+    /// Xft.dpi hint (font DPI / 96): an estimate of
+    /// effective scale, not a measured compositor scale.
+    FontDpiHint,
+    /// Safe default when no reliable source exists.
+    #[default]
+    Fallback,
+    /// Offscreen/headless construction: density is fixed
+    /// by the explicit construction contract.
+    Offscreen,
 }
 
 /// Authoritative native surface metrics (KCP.01A).
@@ -650,6 +720,16 @@ pub struct Runtime<A: Application> {
     /// Host-reported window insets (Phase 07C, logical px),
     /// installed into every build's diagnostics snapshot.
     window_insets: crate::widgets::WindowInsets,
+    /// Provenance of the effective density (KCP.01D):
+    /// installed by native hosts, carried into every
+    /// build's diagnostics snapshot. Display metadata is
+    /// diagnostic only — it never overrides the frame's
+    /// authoritative surface metrics.
+    density_source: DensitySource,
+    /// Name of the monitor the window currently sits on,
+    /// when the host can determine it (Linux XRandR,
+    /// KCP.01D). Diagnostic only, like `density_source`.
+    display_monitor: Option<String>,
     /// Window-inset area the host frame already excludes
     /// (Phase 07H.2): `None` assumes the host sized the
     /// frame inside the content rect, i.e. all reported
