@@ -1903,6 +1903,27 @@ in this milestone). The Linux CPU/GPU density inconsistency
 a single metrics conversion. See
 kcp01a-native-surface-initialization.md.
 
+KCP.01B (completed within demonstrated scope): native
+surface lifecycle and resize propagation through the
+single `Runtime::resize_surface` path (exact physical
+metrics; duplicates discarded; changed metrics rebuild
+once). Windows is now resizable (WS_THICKFRAME |
+WS_MAXIMIZEBOX) with WM_SIZE applied from GetClientRect,
+minimize/zero-client presentation suspension, in-place
+bitmap recreation, post-creation reconciliation, and
+WM_DPICHANGED geometry plumbing at unchanged density.
+macOS gains the resizable style mask plus event-loop
+content/backing-scale reconciliation (actual
+backingScaleFactor reported; pointer conversion by
+effective density). Both are cross-compiled and
+clippy-clean (incl. Rust 1.88 and both Apple arches) but
+NOT EXECUTED on native hardware in this environment —
+native runtime/visual acceptance remains pending there.
+Linux verified natively (resize builds exact, duplicates
+discarded, Gallery reflow); Android unchanged
+(host-first migration is KCP.01G). See
+kcp01b-native-surface-lifecycle.md.
+
 KGA.3 (completed): spatial camera, viewport mathematics
 and interactive picking — validated `Camera` with
 generation-keyed derived data (VP/inverse/frustum),

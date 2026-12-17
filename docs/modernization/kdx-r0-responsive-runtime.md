@@ -258,6 +258,12 @@ diagnostics for future work.
   NSWindow resize notification → `Event::Resize`, with
   native acceptance on real hosts. Until then, responsive
   claims do not extend to those hosts beyond compile checks.
+  **Superseded by KCP.01B** (`kcp01b-native-surface-lifecycle.md`):
+  both hosts now implement resize propagation through
+  `SurfaceMetrics`/`resize_surface` and cross-compile
+  cleanly, but native execution/visual acceptance on
+  Windows/macOS remains pending — the "beyond compile
+  checks" caution still applies to runtime claims.
 - Linux density is configuration-driven; detecting output
   scale (and fractional scaling) needs an XRandR/Wayland
   host decision (DEFERRED, Wayland-native out of scope).
