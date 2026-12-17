@@ -3,7 +3,9 @@ mod objc;
 
 use std::{io, ptr};
 
-use crate::runtime::{AppConfig, Application, Event, PointerButton, Runtime, SurfaceMetrics};
+use crate::runtime::{
+    AppConfig, Application, DensitySource, Event, PointerButton, Runtime, SurfaceMetrics,
+};
 use crate::{Color, Frame};
 use objc::*;
 
@@ -339,15 +341,33 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     // back to the requested rect at the configured scale;
     // the reconciliation below corrects it on the next
     // event-loop iteration.
-    let (initial_size, initial_metrics) = match query_surface(window.0, scale) {
-        Ok(pair) => pair,
-        Err(_) => (
-            requested_size,
-            metrics_from_content(requested_size, scale as f64, scale)?,
-        ),
+    // KCP.01D provenance (diagnostics only): a successful
+    // query reports the measured backing scale; the
+    // fallback path records explicit/fallback honestly.
+    // Full monitor/scale policy remains KCP.01F.
+    let (initial_size, initial_metrics, density_source) = match query_surface(window.0, scale) {
+        Ok((size, metrics)) => (size, metrics, DensitySource::NativeScale),
+        Err(_) => {
+            let source = if config.scale_explicit() {
+                DensitySource::ExplicitOverride
+            } else {
+                DensitySource::Fallback
+            };
+            (
+                requested_size,
+                metrics_from_content(requested_size, scale as f64, scale)?,
+                source,
+            )
+        }
     };
     let initial_density = initial_metrics.density();
-    let mut runtime = Runtime::new_with_surface_metrics(config, application, initial_metrics)?;
+    let mut runtime = Runtime::new_with_surface_and_density_source(
+        config,
+        application,
+        initial_metrics,
+        density_source,
+        None,
+    )?;
     crate::app::discover_fallback_fonts(&mut runtime);
     let mut current_size = initial_size;
     let mut current_density = initial_density;
@@ -378,6 +398,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 || new_size.height != current_size.height
                 || metrics.density() != current_density;
             if changed {
+                runtime.set_density_source(DensitySource::NativeScale);
                 let outcome = runtime.resize_surface(metrics)?;
                 current_size = new_size;
                 current_density = metrics.density();

@@ -9,8 +9,8 @@ use std::{cell::RefCell, io, ptr, sync::OnceLock};
 
 use crate::editing::{Clipboard, ClipboardService};
 use crate::runtime::{
-    AppConfig, Application, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers, PointerButton,
-    Runtime, SurfaceMetrics,
+    AppConfig, Application, DensitySource, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers,
+    PointerButton, Runtime, SurfaceMetrics,
 };
 use crate::windows_input::{
     KeyAction, SurrogateState, classify, decode_utf16le_bytes, modifiers_from_states,
@@ -442,7 +442,21 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     // KCP.01C.
     let (logical_width, logical_height) = config.dimensions();
     let surface = SurfaceMetrics::new(logical_width, logical_height, 1.0)?;
-    let mut runtime = Runtime::new_with_surface_metrics(config, application, surface)?;
+    // KCP.01D provenance (diagnostics only): the density
+    // stays the configured scale; explicitness decides
+    // the label. Native DPI policy remains KCP.01E.
+    let density_source = if config.scale_explicit() {
+        DensitySource::ExplicitOverride
+    } else {
+        DensitySource::Fallback
+    };
+    let mut runtime = Runtime::new_with_surface_and_density_source(
+        config,
+        application,
+        surface,
+        density_source,
+        None,
+    )?;
     crate::app::discover_fallback_fonts(&mut runtime);
     let class: Vec<_> = "Kairux.Surface.1".encode_utf16().chain([0]).collect();
     // Boxed so resize recreation keeps the allocation the

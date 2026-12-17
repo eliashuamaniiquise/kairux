@@ -152,6 +152,19 @@ pub(super) fn build(
                         d.physical_height as f32 / d.density
                     )
                 }))
+                // KCP.01D: density provenance and current
+                // monitor (Linux XRandR) when the host can
+                // determine them; unavailable is shown as such.
+                .child(line({
+                    let d = ctx.diagnostics();
+                    match &d.display_monitor {
+                        Some(name) => format!(
+                            "Density source: {:?} · monitor: {name}",
+                            d.density_source
+                        ),
+                        None => format!("Density source: {:?}", d.density_source),
+                    }
+                }))
                 .child(line(format!(
                     "Orientation: {:?} · automatic class: {:?}",
                     viewport.orientation(),
