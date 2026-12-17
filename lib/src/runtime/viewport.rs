@@ -30,7 +30,7 @@ impl<A: Application> Runtime<A> {
     /// separately. Unchanged metrics (duplicate native
     /// notifications) skip all rebuild work; changed metrics
     /// rebuild the root exactly once (KDX-R0.6 semantics,
-    /// shared with [`Runtime::resize_event`]). While
+    /// shared with the `Event::Resize` handler). While
     /// suspended, the change merges a rebuild invalidation
     /// for resume instead of building (existing M06.6
     /// contract via `resize_physical_with_density`).
