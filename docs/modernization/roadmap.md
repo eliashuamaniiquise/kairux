@@ -1962,6 +1962,29 @@ double-conversion defect (AppKit points divided by
 backing scale) for correction in KCP.01F. See
 kcp01d-linux-display-discovery.md.
 
+KCP.01H (framework-level accepted; template migration
+proposed): configuration independence — conventional
+Linux applications run with no `desktop/window.rc`, no
+width/height/scale keys, and no manual density handling:
+native hosts resolve actual surface size and effective
+density (KCP.01A–D), and one build at the real surface
+is the norm for rc-less, legacy-explicit, and discovered
+configurations alike. The framework needed **no code
+changes** (regression tests only): minimal config parses
+to implicit defaults, legacy window.rc content still
+parses as explicit preferences, offscreen rendering
+keeps explicit dimensions. CLI/web template migration
+is specified and validated in isolated temporary copies
+(CLI 18/18 integration tests, web 29/29 incl. generator
+parity, generated app runs on Linux, Android compile
+check clean) but **not applied** to the secondary
+repositories and must ship only with a repinned,
+published framework revision. Physical Android
+acceptance is BLOCKED (no device attached); KCP.01G
+(Android host-first) is not present in this repository
+and remains deferred without blocking independence.
+See kcp01h-configuration-independence.md.
+
 KGA.3 (completed): spatial camera, viewport mathematics
 and interactive picking — validated `Camera` with
 generation-keyed derived data (VP/inverse/frustum),
