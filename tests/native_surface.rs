@@ -409,6 +409,31 @@ fn resize_surface_repeated_cycles_preserve_state_and_services_once() {
     assert_eq!(rt.dimensions(), (800, 600));
 }
 
+/// KCP.01C conservative clip bounds: a 1-logical-px-wide
+/// clipped container at x=10 must remain visible at
+/// density 0.75. Endpoint rounding scaled its clip to the
+/// empty range [8, 8), erasing the content; conservative
+/// floor/ceil scaling keeps [7, 9).
+#[test]
+fn clipped_sliver_survives_sub_unit_density() {
+    use kairux::Frame;
+    use kairux::widgets::sized_box;
+
+    const RED: Color = Color(200, 30, 30);
+    let inner = sized_box(Some(5), Some(10), None).background(RED);
+    let clipped = sized_box(Some(1), Some(10), Some(inner)).overflow(kairux::OverflowPolicy::Clip);
+    let view = kairux::widgets::column([clipped]).padding(10);
+
+    let mut frame = Frame::new(40, 30, Color(0, 0, 0)).unwrap();
+    frame.resize_with_density_f32(40, 30, 0.75).unwrap();
+    assert_eq!(frame.pixel_dimensions(), (30, 23));
+    frame.render(&view).unwrap();
+    assert!(
+        frame.pixels().contains(&RED),
+        "1px logical sliver at density 0.75 must not be clipped away"
+    );
+}
+
 #[test]
 fn sub_logical_surface_is_rejected_and_frame_untouched() {
     // 1 physical px at 8x density: the derived logical size
@@ -429,4 +454,196 @@ fn sub_logical_surface_is_rejected_and_frame_untouched() {
     assert_eq!(rt.dimensions(), (800, 600));
     assert_eq!(probe.builds.get(), 1);
     let _ = &mut rt;
+}
+
+// ---------------------------------------------------------------------
+// KCP.01C mathematical contract: exact physical authority,
+// integer logical representation, error bounds.
+// ---------------------------------------------------------------------
+
+/// §29.4: two surfaces with identical rounded logical
+/// dimensions but different physical dimensions are NOT
+/// duplicates — the physical change must rebuild.
+#[test]
+fn physical_only_change_with_same_logical_rebuilds() {
+    let (app, probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(1273, 801, 2.0)).unwrap();
+    assert_eq!(rt.dimensions(), (637, 401));
+
+    // 1274x802 @2.0 rounds to the same logical 637x401.
+    let outcome = rt.resize_surface(metrics(1274, 802, 2.0)).unwrap();
+    assert!(
+        outcome.rebuilt,
+        "physical-only change must not be deduplicated"
+    );
+    assert_eq!(rt.pixel_dimensions(), (1274, 802));
+    assert_eq!(rt.dimensions(), (637, 401));
+    assert_eq!(probe.builds.get(), 2);
+}
+
+/// §29.1-3: physical dimensions are preserved exactly for
+/// every supported density; logical derives by
+/// round(physical / density) independently recomputed here.
+#[test]
+fn physical_dimensions_preserved_across_density_matrix() {
+    use kairux::Frame;
+
+    let densities = [0.75f32, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 2.75, 3.0, 4.0, 8.0];
+    let sizes = [
+        (1273usize, 1071usize),
+        (954, 1072),
+        (1919, 1079),
+        (512, 384),
+    ];
+    for (pw, ph) in sizes {
+        for density in densities {
+            let surface = SurfaceMetrics::new(pw, ph, density).unwrap();
+            let mut frame = Frame::new(8, 8, Color(0, 0, 0)).unwrap();
+            frame.resize_physical_with_density(pw, ph, density).unwrap();
+            assert_eq!(
+                frame.pixel_dimensions(),
+                (pw, ph),
+                "physical must be exact at {pw}x{ph}@{density}"
+            );
+            let expected = (
+                (pw as f64 / f64::from(density)).round() as usize,
+                (ph as f64 / f64::from(density)).round() as usize,
+            );
+            assert_eq!(
+                frame.dimensions(),
+                expected,
+                "logical at {pw}x{ph}@{density}"
+            );
+            assert_eq!(surface.logical_dimensions(), expected);
+        }
+    }
+
+    // 4K spot checks at the two most common densities.
+    for density in [1.0f32, 2.0] {
+        let mut frame = Frame::new(8, 8, Color(0, 0, 0)).unwrap();
+        frame
+            .resize_physical_with_density(3840, 2160, density)
+            .unwrap();
+        assert_eq!(frame.pixel_dimensions(), (3840, 2160));
+        assert_eq!(
+            frame.dimensions(),
+            (
+                (3840.0 / f64::from(density)) as usize,
+                (2160.0 / f64::from(density)) as usize
+            )
+        );
+    }
+}
+
+/// §29 (overflow): absurd physical sizes fail at the
+/// checked pixel-count multiplication before any allocation
+/// is attempted, and no application lifecycle effect runs.
+#[test]
+fn oversized_surface_rejected_without_allocation_or_init() {
+    let (app, probe) = ProbeApp::new();
+    let huge = metrics(1 << 33, 1 << 33, 1.0);
+    assert!(Runtime::new_with_surface_metrics(config(640, 420), app, huge).is_err());
+    assert_eq!(probe.builds.get(), 0);
+    assert_eq!(probe.services.get(), 0);
+    assert_eq!(probe.state_inits.get(), 0);
+}
+
+/// §14: densities far below 1 are valid within the
+/// contract (logical grows, physical stays exact).
+#[test]
+fn tiny_density_scales_logical_up() {
+    use kairux::Frame;
+
+    let mut frame = Frame::new(8, 8, Color(0, 0, 0)).unwrap();
+    frame.resize_physical_with_density(100, 80, 0.1).unwrap();
+    assert_eq!(frame.pixel_dimensions(), (100, 80));
+    assert_eq!(frame.dimensions(), (1000, 800));
+}
+
+/// §26: a surface change while suspended merges a rebuild
+/// (no build runs suspended); resume applies it once at
+/// the latest metrics.
+#[test]
+fn suspended_resize_reconciles_on_resume() {
+    let (app, probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(800, 600, 1.0)).unwrap();
+    rt.pause().unwrap();
+    let outcome = rt.resize_surface(metrics(1024, 768, 1.0)).unwrap();
+    assert!(!outcome.rebuilt, "nothing builds while suspended");
+    assert_eq!(probe.builds.get(), 1);
+    assert_eq!(
+        rt.pixel_dimensions(),
+        (1024, 768),
+        "frame geometry already applied"
+    );
+
+    rt.resume().unwrap();
+    rt.flush().unwrap();
+    assert_eq!(probe.builds.get(), 2);
+    assert_eq!(probe.seen.borrow()[1], (1024.0, 768.0, 1.0, 2));
+    assert_eq!(probe.state_inits.get(), 1);
+}
+
+struct HitApp;
+
+impl Application for HitApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let _ = ctx;
+        Row::new()
+            .child(Button::new("AAAA").id(ButtonId(1)))
+            .child(Button::new("BBBB").id(ButtonId(2)))
+            .build()
+    }
+}
+
+/// §16/§29.13: after a fractional-density resize, hit
+/// testing and layout share the same integer logical
+/// contract — the shared edge between adjacent buttons
+/// hit-tests cleanly on both sides with no overlap gap.
+#[test]
+fn adjacent_buttons_hit_test_after_fractional_resize() {
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), HitApp, metrics(800, 600, 1.0))
+            .unwrap();
+    rt.resize_surface(metrics(1273, 801, 2.0)).unwrap();
+    assert_eq!(rt.dimensions(), (637, 401));
+    // Hosts render after applying surface metrics; hit areas
+    // repopulate on render (resize cleared them).
+    rt.render().unwrap();
+
+    let bounds = |label: &str| {
+        rt.semantics_tree()
+            .iter()
+            .find(|n| n.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("label {label} present"))
+            .bounds
+    };
+    let a = bounds("AAAA");
+    let b = bounds("BBBB");
+    // Adjacent: B starts exactly where A ends (shared edge).
+    assert_eq!(a.0 + a.2, b.0, "buttons share one edge: {a:?} vs {b:?}");
+    let y = (a.1 + a.3 / 2.0) as usize;
+    let edge = (a.0 + a.2) as usize;
+
+    assert!(rt.pointer_down(edge - 1, y));
+    assert_eq!(
+        rt.pressed_button(),
+        Some(ButtonId(1)),
+        "last px of A hits A"
+    );
+    assert!(rt.pointer_up(edge - 1, y));
+
+    assert!(rt.pointer_down(edge, y));
+    assert_eq!(
+        rt.pressed_button(),
+        Some(ButtonId(2)),
+        "first px of B hits B"
+    );
+    assert!(rt.pointer_up(edge, y));
 }

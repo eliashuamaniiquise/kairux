@@ -144,10 +144,11 @@ impl KeyChord {
 /// Platform-independent event in logical `Frame` buffer
 /// coordinates.
 ///
-/// There are no surface-available/lost variants: the engine
-/// `Surface` is an always-present in-memory buffer and no host
-/// consumes a separable native surface yet; they will be
-/// defined when that consumer exists. Lifecycle events
+/// There are no surface-available/lost variants: native
+/// hosts apply surface changes through the exact
+/// `Runtime::resize_surface` path (KCP.01B), and surface
+/// suspension is presentation-only host state, not a
+/// Runtime event. Lifecycle events
 /// (`Suspended`/`Resumed`/`CloseRequested`) are runtime
 /// administration, not user input, and are processed while
 /// suspended (unless the runtime already terminated).
@@ -161,9 +162,17 @@ impl KeyChord {
 ///   (`0` when a host genuinely cannot supply one).
 /// - `Scroll` delta is in logical pixels; a positive value
 ///   moves the content down.
-/// - `Resize` carries logical dimensions and physical density
-///   (1 or 2); any other value is rejected by `Frame` with an
-///   error that `dispatch` propagates without an outcome.
+/// - `Resize` is the legacy *logical* compatibility path: it
+///   carries logical dimensions plus a fractional density,
+///   and the physical size it reconstructs
+///   (`round(logical × density)`) can differ from the actual
+///   native surface by up to `density/2` pixels — the
+///   original physical dimensions are unrecoverable from it
+///   (KCP.01C). Native hosts must use
+///   `Runtime::resize_surface` with exact
+///   [`SurfaceMetrics`](crate::SurfaceMetrics) instead;
+///   invalid densities are rejected by `Frame` and
+///   propagated by `dispatch` without an outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// Primary button press at logical `(x, y)`: normalized
@@ -313,7 +322,10 @@ pub enum Event {
         delta: isize,
         horizontal_delta: isize,
     },
-    /// New logical dimensions and physical density.
+    /// New logical dimensions and physical density
+    /// (legacy logical compatibility path; reconstructs
+    /// physical size by rounding — see the enum docs.
+    /// Native hosts use `Runtime::resize_surface`).
     Resize {
         width: usize,
         height: usize,

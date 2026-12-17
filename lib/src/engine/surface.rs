@@ -13,12 +13,20 @@
 //! (e.g. 1080 px at 2.75× ⇒ 393 logical), without forcing the
 //! native window to an artificial size.
 //!
-//! Rounding policy: each endpoint/edge is transformed
-//! with `round(value × density)` (halves away from
-//! zero). Transforming both endpoints of adjacent
-//! rectangles guarantees shared edges without gaps or
-//! overlaps; at densities 1 and 2 the result is exact and
-//! identical to the previous integer calculation.
+//! Rounding policy: fill geometry transforms each
+//! endpoint/edge with `round(value × density)` (halves
+//! away from zero), so adjacent rectangles share edges
+//! without gaps or overlaps; at densities 1 and 2 the
+//! result is exact. Clip rectangles instead convert
+//! conservatively — `floor(min × density)` /
+//! `ceil(max × density)` (KCP.01C) — because endpoint
+//! rounding could scale a non-empty logical clip to an
+//! empty physical clip at density < 1 (a 1px clip at
+//! x=10, density 0.75, rounded to [8, 8)). Callers clamp
+//! the scaled clip to the physical target, so the
+//! expansion (under 1px per edge) can never permit a
+//! write outside the surface; it only preserves coverage
+//! the logical clip already granted.
 
 use std::io::{self, Write};
 
@@ -36,14 +44,18 @@ pub(crate) struct Clip {
 }
 
 impl Clip {
-    /// Scales all edges to physical pixels, rounding
-    /// each endpoint separately.
+    /// Scales all edges to physical pixels
+    /// conservatively (KCP.01C): minimum edges floor,
+    /// maximum edges ceil, so coverage granted by the
+    /// logical clip is never lost to rounding and a
+    /// non-empty logical clip never scales to empty.
+    /// Callers clamp the result to the physical target.
     pub(super) fn scaled_f32(self, density: f32) -> Self {
         Self {
-            left: scaled_size(self.left, density),
-            top: scaled_size(self.top, density),
-            right: scaled_size(self.right, density),
-            bottom: scaled_size(self.bottom, density),
+            left: scaled_floor(self.left, density),
+            top: scaled_floor(self.top, density),
+            right: scaled_ceil(self.right, density),
+            bottom: scaled_ceil(self.bottom, density),
         }
     }
 
@@ -188,6 +200,22 @@ pub(super) fn logical_dimension(physical: usize, density: f32) -> Option<usize> 
 /// (saturation semantics of the previous calculations).
 pub(super) fn scaled_size(value: usize, density: f32) -> usize {
     physical_dimension(value, density).unwrap_or(usize::MAX)
+}
+
+/// `floor(value × density)` for conservative clip minima
+/// (KCP.01C). Products of a `usize` logical value and a
+/// validated density (0 < d ≤ 8) are finite in f64, and
+/// the float-to-int cast saturates at `usize::MAX`.
+pub(super) fn scaled_floor(value: usize, density: f32) -> usize {
+    let scaled = (value as f64 * f64::from(density)).floor();
+    if scaled > 0.0 { scaled as usize } else { 0 }
+}
+
+/// `ceil(value × density)` for conservative clip maxima
+/// (KCP.01C). See `scaled_floor`.
+pub(super) fn scaled_ceil(value: usize, density: f32) -> usize {
+    let scaled = (value as f64 * f64::from(density)).ceil();
+    if scaled > 0.0 { scaled as usize } else { 0 }
 }
 
 /// Scaled and rounded signed coordinate.
@@ -653,6 +681,45 @@ impl RgbaSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// KCP.01C: clip scaling floors minima and ceils
+    /// maxima, so a non-empty logical clip can never scale
+    /// to an empty physical clip (endpoint rounding turned
+    /// [10, 11) at 0.75x into [8, 8)).
+    #[test]
+    fn clip_scaling_is_conservative_and_never_empty() {
+        let clip = Clip {
+            left: 10,
+            top: 5,
+            right: 11,
+            bottom: 9,
+        }
+        .scaled_f32(0.75);
+        assert_eq!(
+            (clip.left, clip.top, clip.right, clip.bottom),
+            (7, 3, 9, 7),
+            "floor(10*.75)=7 ceil(11*.75)=9; floor(5*.75)=3 ceil(9*.75)=7"
+        );
+
+        // Density 1 is the identity, and integer densities
+        // scale exactly as before.
+        let base = Clip {
+            left: 3,
+            top: 4,
+            right: 9,
+            bottom: 10,
+        };
+        let unit = base.scaled_f32(1.0);
+        assert_eq!(
+            (unit.left, unit.top, unit.right, unit.bottom),
+            (3, 4, 9, 10)
+        );
+        let doubled = base.scaled_f32(2.0);
+        assert_eq!(
+            (doubled.left, doubled.top, doubled.right, doubled.bottom),
+            (6, 8, 18, 20)
+        );
+    }
 
     #[test]
     fn new_surface_has_logical_and_physical_dimensions() {
