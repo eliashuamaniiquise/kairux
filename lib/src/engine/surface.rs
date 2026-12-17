@@ -23,14 +23,15 @@
 //! non-empty logical clip to an empty physical clip at
 //! density < 1 (a 1px clip at x=10, density 0.75, rounds
 //! to [8, 8)), erasing the clipped content, so an axis
-//! that would collapse expands to the single physical
-//! pixel at `floor(min × density)`. Full floor/ceil clip
-//! expansion was evaluated and rejected with evidence: it
-/// breaks scroll-blit pixel identity (the blitted frame
-/// must stay pixel-identical to a full render), while the
-/// guarantee changes pixels only where content was
-/// previously — incorrectly — invisible. Callers clamp
-/// scaled clips to the physical target.
+//! that would collapse expands from `floor(min × density)`
+//! to cover the origin+size fill extent of the same
+//! bounds. Full floor/ceil clip expansion was evaluated
+//! and rejected with evidence: it breaks scroll-blit
+//! pixel identity (the blitted frame must stay
+//! pixel-identical to a full render), while the guarantee
+//! changes pixels only where content was previously —
+//! incorrectly — invisible. Callers clamp scaled clips
+//! to the physical target.
 use std::io::{self, Write};
 
 use crate::Color;
