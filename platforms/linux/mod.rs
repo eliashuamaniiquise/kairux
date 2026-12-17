@@ -277,6 +277,20 @@ fn linux_surface_metrics(
     )
 }
 
+/// Converts one X11 physical pixel coordinate to logical
+/// pixels (KCP.01C): `floor(physical / scale)` — the same
+/// density the surface metrics carry, applied exactly
+/// once — with the `usize::MAX` sentinel for positions
+/// outside the physical image extent (negative or beyond).
+/// `scale` is nonzero here because `linux_surface_metrics`
+/// validated it before the event loop started.
+fn logical_pointer(value: c_int, extent: c_uint, scale: usize) -> usize {
+    usize::try_from(value)
+        .ok()
+        .filter(|&value| value < extent as usize)
+        .map_or(usize::MAX, |value| value / scale)
+}
+
 /// Bounded wait for the window manager's initial size
 /// assignment after mapping (KCP.01A host-first geometry).
 ///
@@ -673,14 +687,8 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
             BUTTON_PRESS | BUTTON_RELEASE => {
                 let pointer = unsafe { event.button };
                 // A release outside the window also cancels the press.
-                let logical = |value, extent| {
-                    usize::try_from(value)
-                        .ok()
-                        .filter(|&value| value < extent as usize)
-                        .map_or(usize::MAX, |value| value / scale)
-                };
-                let x = logical(pointer.x, image.width);
-                let y = logical(pointer.y, image.height);
+                let x = logical_pointer(pointer.x, image.width, scale);
+                let y = logical_pointer(pointer.y, image.height, scale);
                 let outcome = match (kind, pointer.button) {
                     (BUTTON_PRESS, PRIMARY_BUTTON) => {
                         primary_down = true;
@@ -767,14 +775,8 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 // the prefix with x/y at the same offsets
                 // (XButtonEvent/XMotionEvent structs).
                 let pointer = unsafe { event.button };
-                let logical = |value, extent| {
-                    usize::try_from(value)
-                        .ok()
-                        .filter(|&value| value < extent as usize)
-                        .map_or(usize::MAX, |value| value / scale)
-                };
-                let x = logical(pointer.x, image.width);
-                let y = logical(pointer.y, image.height);
+                let x = logical_pointer(pointer.x, image.width, scale);
+                let y = logical_pointer(pointer.y, image.height, scale);
                 // Motion while the primary button is down is a
                 // tracked contact move (M05.1 arena), never hover
                 // (GST-10); free motion is Hover (Phase 07G).
@@ -939,5 +941,19 @@ mod surface_metrics_tests {
         assert!(linux_surface_metrics(800, 600, 0).is_err());
         assert!(linux_surface_metrics(0, 600, 1).is_err());
         assert!(linux_surface_metrics(800, 0, 1).is_err());
+    }
+
+    /// KCP.01C pointer contract: floor division by the
+    /// same density the surface metrics carry, sentinel
+    /// outside the physical extent, no double conversion.
+    #[test]
+    fn linux_pointer_conversion() {
+        use super::logical_pointer;
+        assert_eq!(logical_pointer(0, 1273, 2), 0);
+        assert_eq!(logical_pointer(1272, 1273, 2), 636);
+        assert_eq!(logical_pointer(1273, 1273, 2), usize::MAX);
+        assert_eq!(logical_pointer(-1, 1273, 2), usize::MAX);
+        assert_eq!(logical_pointer(100, 800, 1), 100);
+        assert_eq!(logical_pointer(801, 800, 1), usize::MAX);
     }
 }

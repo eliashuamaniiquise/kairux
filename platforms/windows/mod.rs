@@ -738,7 +738,25 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
 /// loop applies per notification.
 #[cfg(test)]
 mod size_transition_tests {
-    use super::{SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SizeTransition, size_transition};
+    use super::{
+        SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SizeTransition, pointer_position,
+        size_transition,
+    };
+
+    /// KCP.01C: LGWORD-packed client coordinates convert
+    /// by floor division with the configured scale — the
+    /// same density the surface metrics carry.
+    #[test]
+    fn pointer_position_truncates_by_scale() {
+        // lParam packs signed 16-bit x (low word), y (high).
+        let packed = |x: i16, y: i16| -> isize {
+            ((y as u16 as u32) << 16 | x as u16 as u32) as i32 as isize
+        };
+        assert_eq!(pointer_position(packed(0, 0), 2), (0, 0));
+        assert_eq!(pointer_position(packed(1272, 801), 2), (636, 400));
+        assert_eq!(pointer_position(packed(-1, 10), 1).0, usize::MAX);
+        assert_eq!(pointer_position(packed(100, 100), 1), (100, 100));
+    }
 
     #[test]
     fn minimized_suspends_even_with_stale_extent() {

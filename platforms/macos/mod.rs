@@ -442,7 +442,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
 /// logic; runs wherever the macOS target is tested.
 #[cfg(test)]
 mod metrics_tests {
-    use super::{Size, metrics_from_content};
+    use super::{Point, Size, metrics_from_content, pointer_position};
 
     fn size(width: f64, height: f64) -> Size {
         Size { width, height }
@@ -490,5 +490,28 @@ mod metrics_tests {
     #[test]
     fn zero_fallback_scale_is_rejected() {
         assert!(metrics_from_content(size(800.0, 600.0), 0.0, 0).is_err());
+    }
+
+    /// KCP.01C: AppKit points are logical already at
+    /// density 1; at backing scale 2 the same point maps
+    /// to half the logical value. Y is measured from the
+    /// bottom in AppKit and flipped to the top origin.
+    #[test]
+    fn pointer_position_divides_points_by_density_once() {
+        let bounds = size(200.0, 100.0);
+        // Bottom row in AppKit coords (y just above the
+        // bottom edge) -> last logical row after the flip,
+        // divided by density: 99.5/2 truncates to 49.
+        let (x, y) = pointer_position(Point { x: 0.0, y: 0.5 }, bounds, 2.0);
+        assert_eq!((x, y), (0, 49));
+        // Near top-right in AppKit points (y close to height).
+        let (x, y) = pointer_position(Point { x: 199.0, y: 99.0 }, bounds, 2.0);
+        assert_eq!((x, y), (99, 0));
+        // Density 1 is the identity on points.
+        let (x, y) = pointer_position(Point { x: 10.0, y: 90.0 }, bounds, 1.0);
+        assert_eq!((x, y), (10, 10));
+        // Outside points are the sentinel, never clamped in.
+        let (x, y) = pointer_position(Point { x: 200.0, y: 50.0 }, bounds, 1.0);
+        assert_eq!((x, y), (usize::MAX, 50));
     }
 }

@@ -137,6 +137,21 @@ pub(super) fn build(
                     viewport.available_height(),
                     viewport.density
                 )))
+                // KCP.01C: the authoritative physical surface
+                // behind the logical viewport. Exact logical
+                // (physical / density) may differ by <1px from
+                // the integer layout size after rounding.
+                .child(line({
+                    let d = ctx.diagnostics();
+                    format!(
+                        "Surface: {}×{} physical @ {:.2} (exact logical {:.1}×{:.1})",
+                        d.physical_width,
+                        d.physical_height,
+                        d.density,
+                        d.physical_width as f32 / d.density,
+                        d.physical_height as f32 / d.density
+                    )
+                }))
                 .child(line(format!(
                     "Orientation: {:?} · automatic class: {:?}",
                     viewport.orientation(),
