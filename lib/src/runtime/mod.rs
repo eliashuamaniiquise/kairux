@@ -353,6 +353,14 @@ impl SurfaceMetrics {
     /// `(0, MAX_DENSITY]`. Minimized/hidden surfaces surface
     /// upstream as zero dimensions and are rejected here
     /// rather than allocated as fallback render targets.
+    ///
+    /// A surface whose derived logical size would round to
+    /// zero on either axis (physical size below half the
+    /// density, e.g. 3px at 8x) is likewise invalid: the
+    /// frame surface rejects logical-zero targets, so such
+    /// metrics are classified here as temporarily
+    /// unavailable rather than allocated. Real window
+    /// surfaces are orders of magnitude above this bound.
     pub fn validate(&self) -> io::Result<()> {
         if self.physical_width == 0 || self.physical_height == 0 {
             return Err(io::Error::new(
@@ -364,6 +372,14 @@ impl SurfaceMetrics {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "surface metrics: density must be finite and within (0, 8]",
+            ));
+        }
+        let rounds_to_zero =
+            |physical: usize| (physical as f64 / f64::from(self.density)).round() < 1.0;
+        if rounds_to_zero(self.physical_width) || rounds_to_zero(self.physical_height) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "surface metrics: physical size too small for density (logical size would be zero)",
             ));
         }
         Ok(())

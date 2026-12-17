@@ -290,3 +290,143 @@ fn cpu_vulkan_metric_equivalence() {
     assert_eq!(gpu.dimensions(), (637, 401));
     assert_eq!(gpu.pixel_dimensions(), (1273, 801));
 }
+
+// ---------------------------------------------------------------------
+// KCP.01B native surface lifecycle through Runtime::resize_surface:
+// the single canonical path hosts use for actual surface changes.
+// ---------------------------------------------------------------------
+
+#[test]
+fn resize_surface_grows_then_shrinks_exactly() {
+    let (app, probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(640, 420, 1.0)).unwrap();
+
+    let grown = rt.resize_surface(metrics(1600, 900, 1.0)).unwrap();
+    assert!(grown.rebuilt && grown.render_needed);
+    assert_eq!(rt.dimensions(), (1600, 900));
+    assert_eq!(rt.pixel_dimensions(), (1600, 900));
+    assert_eq!(probe.seen.borrow()[1], (1600.0, 900.0, 1.0, 2));
+
+    let shrunk = rt.resize_surface(metrics(640, 420, 1.0)).unwrap();
+    assert!(shrunk.rebuilt);
+    assert_eq!(rt.dimensions(), (640, 420));
+    assert_eq!(rt.pixel_dimensions(), (640, 420));
+    assert_eq!(probe.builds.get(), 3);
+}
+
+#[test]
+fn resize_surface_width_only_and_height_only() {
+    let (app, probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(800, 600, 1.0)).unwrap();
+
+    rt.resize_surface(metrics(1024, 600, 1.0)).unwrap();
+    assert_eq!(rt.dimensions(), (1024, 600));
+    assert_eq!(probe.seen.borrow()[1], (1024.0, 600.0, 1.0, 2));
+
+    rt.resize_surface(metrics(1024, 480, 1.0)).unwrap();
+    assert_eq!(rt.dimensions(), (1024, 480));
+    assert_eq!(probe.seen.borrow()[2], (1024.0, 480.0, 1.0, 3));
+}
+
+#[test]
+fn resize_surface_duplicate_metrics_skip_rebuild() {
+    let (app, probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(1280, 800, 1.0)).unwrap();
+    for _ in 0..3 {
+        let outcome = rt.resize_surface(metrics(1280, 800, 1.0)).unwrap();
+        assert!(!outcome.rebuilt && !outcome.render_needed);
+    }
+    assert_eq!(probe.builds.get(), 1);
+}
+
+#[test]
+fn resize_surface_density_change_same_physical() {
+    // Same physical surface, density 1.0 -> 2.0: pixel
+    // dimensions stay exact, logical viewport halves, and
+    // the root rebuilds once against the new density.
+    let (app, probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(1000, 800, 1.0)).unwrap();
+    let outcome = rt.resize_surface(metrics(1000, 800, 2.0)).unwrap();
+    assert!(outcome.rebuilt);
+    assert_eq!(rt.pixel_dimensions(), (1000, 800));
+    assert_eq!(rt.dimensions(), (500, 400));
+    assert_eq!(probe.seen.borrow()[1], (500.0, 400.0, 2.0, 2));
+}
+
+#[test]
+fn resize_surface_keeps_exact_odd_physical_dimensions() {
+    // The exact-physical path: 1273x801 @2.0 stays 1273x801.
+    let (app, _probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(1273, 801, 2.0)).unwrap();
+    rt.resize_surface(metrics(1273, 801, 2.0)).unwrap();
+    assert_eq!(rt.pixel_dimensions(), (1273, 801));
+    assert_eq!(rt.dimensions(), (637, 401));
+
+    // Contrast with the logical Event::Resize path (documented
+    // KCP.01C limitation): logical 637x401 @2.0 reconstructs
+    // physical 1274x802. Hosts must use resize_surface to
+    // retain the exact native size until KCP.01C.
+    let (app2, _probe2) = ProbeApp::new();
+    let mut legacy =
+        Runtime::new_with_surface_metrics(config(640, 420), app2, metrics(1273, 801, 2.0)).unwrap();
+    legacy
+        .dispatch(Event::Resize {
+            width: 637,
+            height: 401,
+            density: 2.0,
+        })
+        .unwrap();
+    assert_eq!(legacy.pixel_dimensions(), (1274, 802));
+}
+
+#[test]
+fn resize_surface_repeated_cycles_preserve_state_and_services_once() {
+    let (app, probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(800, 600, 1.0)).unwrap();
+    for (w, h) in [
+        (1024, 768),
+        (800, 600),
+        (1280, 800),
+        (640, 420),
+        (1024, 768),
+        (800, 600),
+    ] {
+        rt.resize_surface(metrics(w, h, 1.0)).unwrap();
+    }
+    // 1 initial build + 6 cycle builds; claimed state is the
+    // same storage throughout (value increments per build)
+    // and its initializer plus services() ran exactly once.
+    assert_eq!(probe.builds.get(), 7);
+    assert_eq!(probe.state_inits.get(), 1);
+    assert_eq!(probe.services.get(), 1);
+    assert_eq!(probe.seen.borrow()[6].3, 7);
+    assert_eq!(rt.dimensions(), (800, 600));
+}
+
+#[test]
+fn sub_logical_surface_is_rejected_and_frame_untouched() {
+    // 1 physical px at 8x density: the derived logical size
+    // rounds to zero, which the frame surface rejects.
+    // SurfaceMetrics classifies it invalid up front, so a
+    // host reporting it (temporarily unavailable surface)
+    // can never reach allocation, and the live frame and
+    // build count are untouched by the rejection.
+    let (app, probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(800, 600, 1.0)).unwrap();
+    let rejected = SurfaceMetrics::new(1, 1, 8.0);
+    assert_eq!(
+        rejected.unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(rt.pixel_dimensions(), (800, 600));
+    assert_eq!(rt.dimensions(), (800, 600));
+    assert_eq!(probe.builds.get(), 1);
+    let _ = &mut rt;
+}

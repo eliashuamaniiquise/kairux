@@ -621,15 +621,13 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 // configured scale, so the same window resize
                 // produced different logical sizes per backend.
                 let metrics = linux_surface_metrics(width, height, scale)?;
-                let (logical_width, logical_height) = metrics.logical_dimensions();
                 if runtime.frame().presents_natively() {
                     if (width, height) != native_size {
                         native_size = (width, height);
-                        runtime.dispatch(Event::Resize {
-                            width: logical_width,
-                            height: logical_height,
-                            density: metrics.density(),
-                        })?;
+                        // KCP.01B: exact physical metrics through
+                        // the shared surface path (was the logical
+                        // Event::Resize reconstruction).
+                        runtime.resize_surface(metrics)?;
                         runtime.render()?;
                     }
                     continue;
@@ -638,11 +636,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                     continue;
                 }
                 let next_image = Image::new(display, visual_ptr, depth, width, height)?;
-                runtime.dispatch(Event::Resize {
-                    width: logical_width,
-                    height: logical_height,
-                    density: metrics.density(),
-                })?;
+                runtime.resize_surface(metrics)?;
                 runtime.render()?;
                 next_image.update(runtime.frame(), scale, visual);
                 image = next_image;

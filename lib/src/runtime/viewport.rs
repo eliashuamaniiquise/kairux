@@ -11,17 +11,53 @@ impl<A: Application> Runtime<A> {
         height: usize,
         density: f32,
     ) -> io::Result<EventOutcome> {
-        let before = (
-            self.frame.dimensions(),
-            self.frame.pixel_dimensions(),
-            self.frame.density(),
-        );
+        let before = self.surface_snapshot();
         self.resize_with_density_f32(width, height, density)?;
-        let after = (
+        self.finish_surface_resize(before)
+    }
+
+    /// Applies authoritative native surface metrics
+    /// (KCP.01B): the exact physical size and effective
+    /// density reported by a native host, retaining the
+    /// original physical dimensions instead of reconstructing
+    /// them from rounded logical dimensions (the
+    /// `Event::Resize` path's documented limitation at
+    /// density > 1 with odd physical sizes).
+    ///
+    /// This is the single canonical path for native surface
+    /// changes: CPU and GPU hosts derive the same
+    /// [`SurfaceMetrics`] and neither interprets the resize
+    /// separately. Unchanged metrics (duplicate native
+    /// notifications) skip all rebuild work; changed metrics
+    /// rebuild the root exactly once (KDX-R0.6 semantics,
+    /// shared with [`Runtime::resize_event`]). While
+    /// suspended, the change merges a rebuild invalidation
+    /// for resume instead of building (existing M06.6
+    /// contract via `resize_physical_with_density`).
+    pub fn resize_surface(&mut self, surface: SurfaceMetrics) -> io::Result<EventOutcome> {
+        surface.validate()?;
+        let before = self.surface_snapshot();
+        self.resize_physical_with_density(
+            surface.physical_width(),
+            surface.physical_height(),
+            surface.density(),
+        )?;
+        self.finish_surface_resize(before)
+    }
+
+    fn surface_snapshot(&self) -> ((usize, usize), (usize, usize), f32) {
+        (
             self.frame.dimensions(),
             self.frame.pixel_dimensions(),
             self.frame.density(),
-        );
+        )
+    }
+
+    fn finish_surface_resize(
+        &mut self,
+        before: ((usize, usize), (usize, usize), f32),
+    ) -> io::Result<EventOutcome> {
+        let after = self.surface_snapshot();
         let changed = before != after && self.is_active();
         if changed {
             // A changed viewport invalidates the built root:
