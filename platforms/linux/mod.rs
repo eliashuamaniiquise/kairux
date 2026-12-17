@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use std::{io, ptr};
 
 use crate::runtime::{
-    Application, CursorKind, Event, EventOutcome, KeyModifiers, PointerButton, PointerDevice,
-    PointerId, Runtime,
+    AppConfig, Application, CursorKind, Event, EventOutcome, KeyModifiers, PointerButton,
+    PointerDevice, PointerId, Runtime, SurfaceMetrics,
 };
 use crate::{Color, Frame};
 use clipboard::X11Clipboard;
@@ -256,7 +256,133 @@ unsafe extern "C" fn x_error_handler(_display: *mut Display, _event: *mut c_void
     0
 }
 
-pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> {
+/// The single Linux physical→logical metrics conversion
+/// (KCP.01A): initial construction and every resize branch
+/// (CPU mirror and native GPU) derive their
+/// [`SurfaceMetrics`] here, so the backends can never
+/// disagree about density. (Before KCP.01A the CPU resize
+/// branch emitted density 1.0 while the GPU branch emitted
+/// the configured `scale`.) Logical size derives by
+/// rounding — the frame surface rule — and is exact at
+/// `scale = 1`.
+fn linux_surface_metrics(
+    physical_width: c_uint,
+    physical_height: c_uint,
+    scale: usize,
+) -> io::Result<SurfaceMetrics> {
+    SurfaceMetrics::new(
+        physical_width as usize,
+        physical_height as usize,
+        scale as f32,
+    )
+}
+
+/// Bounded wait for the window manager's initial size
+/// assignment after mapping (KCP.01A host-first geometry).
+///
+/// Drains events until the first `ConfigureNotify` for
+/// `window` (followed by any already-pending successors, so
+/// the last assignment wins) or the deadline expires.
+/// Non-configure events received meanwhile are queued for
+/// replay by the main loop, never dropped. On timeout the
+/// server-side geometry is queried directly; if that also
+/// fails, the requested size is the fallback — the first
+/// later `ConfigureNotify` still corrects it through the
+/// normal resize path.
+///
+/// # Safety invariants
+///
+/// `display` is the live connection owned by the caller and
+/// `window` was just created and mapped on it; both outlive
+/// this call. Reading `event.configure` happens only when
+/// `event.kind == CONFIGURE_NOTIFY`, selecting the active
+/// union member per the Xlib contract.
+fn await_initial_geometry(
+    display: *mut Display,
+    window: Window,
+    requested_width: c_uint,
+    requested_height: c_uint,
+) -> io::Result<(std::collections::VecDeque<XEvent>, c_uint, c_uint)> {
+    let deadline = Instant::now() + Duration::from_millis(1000);
+    // Tiling/compositing window managers commonly send an
+    // initial ConfigureNotify echoing the requested size
+    // and only then their assigned size a few milliseconds
+    // later (observed under niri: ~20ms). So an assignment
+    // equal to the request is trusted only after a quiet
+    // grace window with no further configure; an assignment
+    // that differs from the request is trusted as soon as
+    // pending events drain. Worst-case added startup latency
+    // is the grace window on non-reconfiguring managers;
+    // the 1s deadline bounds the no-configure case.
+    const REQUESTED_SIZE_GRACE: Duration = Duration::from_millis(100);
+    let start = Instant::now();
+    let mut queued = std::collections::VecDeque::new();
+    let mut assigned: Option<(c_uint, c_uint)> = None;
+    let mut last_configure_at: Option<Instant> = None;
+    let mut event = XEvent { pad: [0; 24] };
+    loop {
+        if unsafe { XPending(display) } > 0 {
+            unsafe { XNextEvent(display, &mut event) };
+            if unsafe { event.kind } == CONFIGURE_NOTIFY {
+                let config = unsafe { event.configure };
+                if config.window == window
+                    && (1..=u16::MAX as c_int).contains(&config.width)
+                    && (1..=u16::MAX as c_int).contains(&config.height)
+                {
+                    assigned = Some((config.width as c_uint, config.height as c_uint));
+                    last_configure_at = Some(Instant::now());
+                }
+            } else {
+                // SAFETY: XEvent is plain-old-data (every
+                // member is a repr(C) data struct), so
+                // duplicating the initialized bytes for
+                // replay neither drops nor double-owns.
+                queued.push_back(unsafe { ptr::read(&event) });
+            }
+        } else {
+            let requested_size = (requested_width, requested_height);
+            let settled = match (assigned, last_configure_at) {
+                (Some(size), _) if size != requested_size => true,
+                (Some(_), Some(at)) => at.elapsed() >= REQUESTED_SIZE_GRACE,
+                _ => false,
+            };
+            if settled || start.elapsed() >= Duration::from_millis(1000) {
+                break;
+            }
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(25));
+            wait_for_x_input(display, Some(wait), None)?;
+        }
+    }
+    if let Some((width, height)) = assigned {
+        return Ok((queued, width, height));
+    }
+    let (mut root, mut x, mut y, mut border) = (0 as Window, 0 as c_int, 0 as c_int, 0 as c_uint);
+    let (mut width, mut height) = (0 as c_uint, 0 as c_uint);
+    let queried = unsafe {
+        XGetGeometry(
+            display,
+            window,
+            &mut root,
+            &mut x,
+            &mut y,
+            &mut width,
+            &mut height,
+            &mut border,
+        )
+    };
+    if queried != 0
+        && (1..=u16::MAX as c_uint).contains(&width)
+        && (1..=u16::MAX as c_uint).contains(&height)
+    {
+        Ok((queued, width, height))
+    } else {
+        Ok((queued, requested_width, requested_height))
+    }
+}
+
+pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> io::Result<()> {
     // The display may be touched by Vulkan WSI/driver threads
     // during surface creation; initialize Xlib threading
     // before opening it (SEC-09/H-09).
@@ -264,22 +390,64 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
         XInitThreads();
         XSetErrorHandler(Some(x_error_handler));
     }
-    let (width, height) = runtime.dimensions();
-    let width = scaled_extent(width, scale)?;
-    let height = scaled_extent(height, scale)?;
+    let (logical_width, logical_height) = config.dimensions();
+    let requested_width = scaled_extent(logical_width, scale)?;
+    let requested_height = scaled_extent(logical_height, scale)?;
+    let title = config.title().to_owned();
     let display = unsafe { XOpenDisplay(ptr::null()) };
     if display.is_null() {
         return Err(io::Error::other(
-            "no se pudo abrir el servidor X11; revisa DISPLAY",
+            "could not open the X11 server; check DISPLAY",
         ));
     }
     let _connection = Connection(display);
-    // Shadow the parameter so it drops *before* `_connection`
-    // (SEC-08/H-09): the frame's GPU teardown (swapchain and
-    // VkSurfaceKHR destruction) must complete while the X
-    // display is still open. Parameters otherwise drop after
-    // locals, which destroyed the surface after XCloseDisplay.
-    let mut runtime = runtime;
+    // Drop order (SEC-08/H-09): `runtime` is declared after
+    // `_connection` below, so it drops first — the frame's
+    // GPU teardown (swapchain and VkSurfaceKHR destruction)
+    // completes while the X display is still open.
+
+    // All of these resources belong to the connection and the default screen.
+    let screen = unsafe { XDefaultScreen(display) };
+    let visual_ptr = unsafe { XDefaultVisual(display, screen) };
+    let visual = unsafe { visual_ptr.as_ref() }
+        .filter(|visual| visual.class == TRUE_COLOR)
+        .ok_or_else(|| io::Error::other("Kairux requires a TrueColor X11 visual"))?;
+    let depth = unsafe { XDefaultDepth(display, screen) };
+    let gc = unsafe { XDefaultGC(display, screen) };
+    let mut delete = unsafe { XInternAtom(display, c"WM_DELETE_WINDOW".as_ptr(), 0) };
+    let protocols = unsafe { XInternAtom(display, c"WM_PROTOCOLS".as_ptr(), 0) };
+
+    // KCP.01A host-first startup: create and map the window
+    // at the *requested* size (the configuration
+    // preference), learn the size the window system
+    // actually assigned, and only then construct the
+    // Runtime against those surface metrics — the first
+    // application build already observes the real viewport
+    // instead of a fabricated preference size.
+    let window = unsafe {
+        XCreateSimpleWindow(
+            display,
+            XRootWindow(display, screen),
+            0,
+            0,
+            requested_width,
+            requested_height,
+            0,
+            0,
+            pixel(config.theme().colors.surface, visual),
+        )
+    };
+    unsafe {
+        XStoreName(display, window, title.as_ptr());
+        XSelectInput(display, window, WINDOW_EVENTS);
+        XMapWindow(display, window);
+        XFlush(display);
+    }
+    let (mut early_events, actual_width, actual_height) =
+        await_initial_geometry(display, window, requested_width, requested_height)?;
+    let surface_metrics = linux_surface_metrics(actual_width, actual_height, scale)?;
+    let mut runtime = Runtime::new_with_surface_metrics(config, application, surface_metrics)?;
+    crate::app::discover_fallback_fonts(&mut runtime);
     // System appearance contract (M07.1): there is no
     // dependency-free X11/Wayland source for the user's
     // color-scheme preference, so Linux hosts report it
@@ -293,34 +461,10 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
         _ => {}
     }
 
-    // All of these resources belong to the connection and the default screen.
-    let screen = unsafe { XDefaultScreen(display) };
-    let visual_ptr = unsafe { XDefaultVisual(display, screen) };
-    let visual = unsafe { visual_ptr.as_ref() }
-        .filter(|visual| visual.class == TRUE_COLOR)
-        .ok_or_else(|| io::Error::other("Kairux requiere un visual X11 TrueColor"))?;
-    let depth = unsafe { XDefaultDepth(display, screen) };
-    let gc = unsafe { XDefaultGC(display, screen) };
-    let mut delete = unsafe { XInternAtom(display, c"WM_DELETE_WINDOW".as_ptr(), 0) };
-    let protocols = unsafe { XInternAtom(display, c"WM_PROTOCOLS".as_ptr(), 0) };
-
-    let mut image = Image::new(display, visual_ptr, depth, width, height)?;
+    let mut image = Image::new(display, visual_ptr, depth, actual_width, actual_height)?;
     if !runtime.frame().presents_natively() {
         image.update(runtime.frame(), scale, visual);
     }
-    let window = unsafe {
-        XCreateSimpleWindow(
-            display,
-            XRootWindow(display, screen),
-            0,
-            0,
-            width,
-            height,
-            0,
-            0,
-            pixel(runtime.frame().background(), visual),
-        )
-    };
 
     let present = |image: &Image, native: bool| unsafe {
         if native {
@@ -347,21 +491,18 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
 
     let (natural_width, natural_height) = runtime.intrinsic_size().map_err(io::Error::other)?;
     let mut size_hints = SizeHints::minimum(
-        natural_width.saturating_mul(scale).clamp(1, width as usize) as c_int,
+        natural_width
+            .saturating_mul(scale)
+            .clamp(1, actual_width as usize) as c_int,
         natural_height
             .saturating_mul(scale)
-            .clamp(1, height as usize) as c_int,
+            .clamp(1, actual_height as usize) as c_int,
     );
     unsafe {
-        XStoreName(display, window, runtime.config().title().as_ptr());
         XSetWMNormalHints(display, window, &mut size_hints);
         if XSetWMProtocols(display, window, &mut delete, 1) == 0 {
-            return Err(io::Error::other(
-                "no se pudo registrar el cierre de la ventana X11",
-            ));
+            return Err(io::Error::other("could not register X11 window close"));
         }
-        XSelectInput(display, window, WINDOW_EVENTS);
-        XMapWindow(display, window);
     }
     // Window input context (XIM; degrades to
     // XLookupString without XIM). Declared after the connection so it is
@@ -386,17 +527,16 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
     let mut native_size = (0u32, 0u32);
     // SAFETY: `display` is the live XOpenDisplay connection
     // owned by `_connection`, kept until after the frame
-    // (and its swapchain surface) is gone via the shadowed
-    // runtime binding below; `window` was created on it
-    // above and outlives the attach period.
+    // (and its swapchain surface) is gone via the runtime
+    // local declared after `_connection`; `window` was
+    // created on it above and outlives the attach period.
     let surface = unsafe { crate::NativeSurface::xlib(display.cast(), window) };
     if runtime.frame_mut().set_native_surface(&surface) {
-        native_size = (width, height);
-        runtime.dispatch(Event::Resize {
-            width: (width as usize).div_ceil(scale),
-            height: (height as usize).div_ceil(scale),
-            density: scale as f32,
-        })?;
+        native_size = (actual_width, actual_height);
+        // No Resize dispatch (KCP.01A): the frame was
+        // constructed at exactly these surface metrics, so
+        // a dispatch would be a duplicate-unchanged no-op.
+        // Render the first frame directly.
         runtime.render()?;
     }
 
@@ -431,7 +571,9 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
         // wait on the descriptor with the scheduler's
         // timeout (indefinite with no temporal work: no busy
         // waiting or polling at rest).
-        if let Some(queued) = clipboard.take_pending() {
+        if let Some(queued) = early_events.pop_front() {
+            event = queued;
+        } else if let Some(queued) = clipboard.take_pending() {
             event = queued;
         } else if unsafe { XPending(display) } == 0 {
             wait_for_x_input(display, runtime.frame_wait(Instant::now()), Some(wake_fd))?;
@@ -473,13 +615,20 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                 }
                 let width = config.width as c_uint;
                 let height = config.height as c_uint;
+                // Single metrics conversion for both backends
+                // (KCP.01A): the CPU branch previously emitted
+                // density 1.0 while the GPU branch emitted the
+                // configured scale, so the same window resize
+                // produced different logical sizes per backend.
+                let metrics = linux_surface_metrics(width, height, scale)?;
+                let (logical_width, logical_height) = metrics.logical_dimensions();
                 if runtime.frame().presents_natively() {
                     if (width, height) != native_size {
                         native_size = (width, height);
                         runtime.dispatch(Event::Resize {
-                            width: (width as usize).div_ceil(scale),
-                            height: (height as usize).div_ceil(scale),
-                            density: scale as f32,
+                            width: logical_width,
+                            height: logical_height,
+                            density: metrics.density(),
                         })?;
                         runtime.render()?;
                     }
@@ -490,9 +639,9 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                 }
                 let next_image = Image::new(display, visual_ptr, depth, width, height)?;
                 runtime.dispatch(Event::Resize {
-                    width: (width as usize).div_ceil(scale),
-                    height: (height as usize).div_ceil(scale),
-                    density: 1.0,
+                    width: logical_width,
+                    height: logical_height,
+                    density: metrics.density(),
                 })?;
                 runtime.render()?;
                 next_image.update(runtime.frame(), scale, visual);
@@ -762,5 +911,39 @@ pub fn run<A: Application>(runtime: Runtime<A>, scale: usize) -> io::Result<()> 
                 present(&image, runtime.frame().presents_natively());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod surface_metrics_tests {
+    use super::linux_surface_metrics;
+
+    /// KCP.01A §17: the CPU and GPU resize branches share
+    /// this single conversion, so density and logical size
+    /// are backend-independent by construction. Pin the
+    /// conversion itself (including the rounding rule).
+    #[test]
+    fn linux_metrics_are_backend_independent() {
+        let unit = linux_surface_metrics(954, 1072, 1).unwrap();
+        assert_eq!(unit.physical_width(), 954);
+        assert_eq!(unit.physical_height(), 1072);
+        assert_eq!(unit.density(), 1.0);
+        assert_eq!(unit.logical_dimensions(), (954, 1072));
+
+        let scaled = linux_surface_metrics(1273, 801, 2).unwrap();
+        assert_eq!(scaled.density(), 2.0);
+        // 1273/2 = 636.5 -> round 637; 801/2 = 400.5 -> 401.
+        assert_eq!(scaled.logical_dimensions(), (637, 401));
+
+        let thirds = linux_surface_metrics(1000, 999, 3).unwrap();
+        assert_eq!(thirds.density(), 3.0);
+        assert_eq!(thirds.logical_dimensions(), (333, 333));
+    }
+
+    #[test]
+    fn linux_metrics_reject_zero_scale() {
+        assert!(linux_surface_metrics(800, 600, 0).is_err());
+        assert!(linux_surface_metrics(0, 600, 1).is_err());
+        assert!(linux_surface_metrics(800, 0, 1).is_err());
     }
 }

@@ -1125,11 +1125,6 @@ impl Frame {
         self.last_stats
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn background(&self) -> Color {
-        self.backend.background_color()
-    }
-
     pub fn render(&mut self, root: &View) -> Result<(), FontManagerError> {
         self.render_revealing(root, None)
     }

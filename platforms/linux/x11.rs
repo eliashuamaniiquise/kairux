@@ -328,6 +328,16 @@ unsafe extern "C" {
     pub(super) fn XMapWindow(display: *mut Display, window: Window) -> c_int;
     pub(super) fn XNextEvent(display: *mut Display, event: *mut XEvent) -> c_int;
     pub(super) fn XPending(display: *mut Display) -> c_int;
+    pub(super) fn XGetGeometry(
+        display: *mut Display,
+        drawable: Window,
+        root_return: *mut Window,
+        x_return: *mut c_int,
+        y_return: *mut c_int,
+        width_return: *mut c_uint,
+        height_return: *mut c_uint,
+        border_width_return: *mut c_uint,
+    ) -> c_int;
     pub(super) fn XConnectionNumber(display: *mut Display) -> c_int;
     pub(super) fn XFlush(display: *mut Display) -> c_int;
     pub(super) fn XCreateFontCursor(display: *mut Display, shape: c_uint) -> c_ulong;

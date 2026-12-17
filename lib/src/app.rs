@@ -39,7 +39,7 @@ pub fn launch(application: impl Application) -> Result<(), AppError> {
 /// skipped inside discovery); wired at the real launch sites
 /// only, never in `Runtime::new`, so unit tests stay
 /// filesystem-independent.
-fn discover_fallback_fonts<A: Application>(runtime: &mut Runtime<A>) {
+pub(crate) fn discover_fallback_fonts<A: Application>(runtime: &mut Runtime<A>) {
     let _ = runtime.frame_mut().typography_mut().discover_system_fonts();
 }
 
@@ -67,6 +67,8 @@ fn launch_inner(config: AppConfig, application: impl Application) -> Result<(), 
 
 /// Renders the current state with startup theme and logical size. Uses an
 /// ephemeral store for preview and export, not persistent application execution.
+/// This is explicit offscreen construction (KCP.01A): the configured
+/// dimensions are the exact render size because no native surface exists.
 pub fn render_app(config: &AppConfig, application: &impl Application) -> io::Result<Frame> {
     let (width, height) = config.dimensions();
     let mut frame = Frame::new(width, height, config.theme().colors.surface)?;
@@ -87,9 +89,12 @@ pub fn render_app(config: &AppConfig, application: &impl Application) -> io::Res
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub fn run_with_config(config: AppConfig, application: impl Application) -> Result<(), AppError> {
     let scale = config.scale();
-    let mut runtime = Runtime::new(config, application)?;
-    discover_fallback_fonts(&mut runtime);
-    native::run(runtime, scale)
+    // KCP.01A: the native host owns startup ordering. It
+    // creates the window, learns the actual surface metrics
+    // where the platform allows it, and only then constructs
+    // the Runtime against those metrics, so the first
+    // application build never runs at preference dimensions.
+    native::run(config, application, scale)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]

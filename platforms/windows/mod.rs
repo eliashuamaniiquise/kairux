@@ -9,7 +9,8 @@ use std::{cell::RefCell, io, ptr, sync::OnceLock};
 
 use crate::editing::{Clipboard, ClipboardService};
 use crate::runtime::{
-    Application, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers, PointerButton, Runtime,
+    AppConfig, Application, Event, EventOutcome, KeyChord, KeyCode, KeyModifiers, PointerButton,
+    Runtime, SurfaceMetrics,
 };
 use crate::windows_input::{
     KeyAction, SurrogateState, classify, decode_utf16le_bytes, modifiers_from_states,
@@ -329,14 +330,24 @@ impl Clipboard for WinClipboard {
 /// Opens a Win32 window on the UI thread and processes its
 /// messages until close. After an input event the
 /// application may update state and return a new view.
-pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<()> {
-    let title: Vec<_> = runtime
-        .config()
+pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> io::Result<()> {
+    let title: Vec<_> = config
         .title()
         .to_string_lossy()
         .encode_utf16()
         .chain([0])
         .collect();
+    // KCP.01A adapter: this host does not yet propagate
+    // WM_SIZE/WM_DPICHANGED (deferred to KCP.01B), so the
+    // window is created at the requested size and that size
+    // is the actual surface by construction. Construct the
+    // Runtime against explicit surface metrics (density 1.0,
+    // exactly as before) so the shared contract holds and a
+    // future host-first geometry query slots in here.
+    let (logical_width, logical_height) = config.dimensions();
+    let surface = SurfaceMetrics::new(logical_width, logical_height, 1.0)?;
+    let mut runtime = Runtime::new_with_surface_metrics(config, application, surface)?;
+    crate::app::discover_fallback_fonts(&mut runtime);
     let class: Vec<_> = "Kairux.Surface.1".encode_utf16().chain([0]).collect();
     let bitmap = Bitmap::new(runtime.frame(), scale)?;
     bitmap.update(runtime.frame());

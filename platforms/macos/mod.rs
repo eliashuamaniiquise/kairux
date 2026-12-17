@@ -3,7 +3,7 @@ mod objc;
 
 use std::{io, ptr};
 
-use crate::runtime::{Application, Event, PointerButton, Runtime};
+use crate::runtime::{AppConfig, Application, Event, PointerButton, Runtime, SurfaceMetrics};
 use crate::{Color, Frame};
 use objc::*;
 
@@ -84,7 +84,7 @@ fn present(view: Id, frame: &Frame, size: Size) -> io::Result<()> {
                 stride as isize => isize,
                 32 => isize,
             ),
-            "no se pudo crear el bitmap AppKit",
+            "could not create the AppKit bitmap",
         )?
     };
     let data = unsafe { send!(bitmap.0, c"bitmapData" => *mut u8) };
@@ -105,7 +105,7 @@ fn present(view: Id, frame: &Frame, size: Size) -> io::Result<()> {
         let image = Object::own_init(
             allocated,
             send!(allocated, c"initWithSize:" => Id, size => Size),
-            "no se pudo crear la imagen AppKit",
+            "could not create the AppKit image",
         )?;
         send!(image.0, c"addRepresentation:" => (), bitmap.0 => Id);
         send!(view, c"setImage:" => (), image.0 => Id);
@@ -162,12 +162,22 @@ fn event_loop(
 }
 
 /// Opens an AppKit window on the main thread and delivers clicks to the engine.
-pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<()> {
-    let title = runtime.config().title();
+pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> io::Result<()> {
+    let title = config.title().to_owned();
     if unsafe { pthread_main_np() } == 0 {
-        return Err(io::Error::other("AppKit requiere el hilo principal"));
+        return Err(io::Error::other("AppKit requires the main thread"));
     }
-    let (width, height) = runtime.dimensions();
+    // KCP.01A adapter: this host does not yet install a
+    // resize delegate or read backingScaleFactor (deferred
+    // to KCP.01B), so the window is created at the requested
+    // size and that size is the actual surface by
+    // construction. Construct the Runtime against explicit
+    // surface metrics (density 1.0, exactly as before) so
+    // the shared contract holds.
+    let (width, height) = config.dimensions();
+    let surface = SurfaceMetrics::new(width, height, 1.0)?;
+    let mut runtime = Runtime::new_with_surface_metrics(config, application, surface)?;
+    crate::app::discover_fallback_fonts(&mut runtime);
     let size = Size {
         width: scaled_extent(width, scale)? as f64,
         height: scaled_extent(height, scale)? as f64,
@@ -184,7 +194,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         if app.is_null()
             || send!(app, c"setActivationPolicy:" => Bool, ACTIVATION_REGULAR => isize) == NO
         {
-            return Err(io::Error::other("no se pudo iniciar AppKit"));
+            return Err(io::Error::other("could not start AppKit"));
         }
         send!(app, c"finishLaunching" => ());
         let allocated = send!(objc_getClass(c"NSWindow".as_ptr()), c"alloc" => Id);
@@ -193,7 +203,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
             send!(allocated, c"initWithContentRect:styleMask:backing:defer:" => Id,
                 rect => Rect, WINDOW_STYLE => usize, BACKING_BUFFERED => usize, NO => Bool,
             ),
-            "no se pudo crear la ventana AppKit",
+            "could not create the AppKit window",
         )?;
         send!(window.0, c"setReleasedWhenClosed:" => (), NO => Bool);
         let label = send!(
@@ -207,7 +217,7 @@ pub fn run<A: Application>(mut runtime: Runtime<A>, scale: usize) -> io::Result<
         let view = Object::own_init(
             allocated,
             send!(allocated, c"initWithFrame:" => Id, rect => Rect),
-            "no se pudo crear la vista AppKit",
+            "could not create the AppKit view",
         )?;
         send!(window.0, c"setContentView:" => (), view.0 => Id);
         (app, window, view)
