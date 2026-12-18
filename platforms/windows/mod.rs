@@ -292,6 +292,23 @@ fn reconcile_client_surface<A: Application>(
     }
 }
 
+/// Decodes one wheel message's whole-notch steps from the
+/// wParam high word, carrying sub-notch remainders across
+/// events (KCP.01G follow-up: high-resolution wheels emit
+/// fractional deltas that must not be dropped). One notch
+/// is 120 delta units (WinUser.h).
+fn wheel_steps(wparam: usize, remainder: &mut i32) -> i32 {
+    let delta = ((wparam >> 16) as u16 as i16) as i32;
+    let total = *remainder + delta;
+    let steps = total / 120;
+    *remainder = total - steps * 120;
+    steps
+}
+
+/// Logical pixels per wheel notch, mirroring the Linux
+/// host's `WHEEL_STEP` so both hosts scroll identically.
+const WHEEL_STEP_LOGICAL_PX: isize = 18;
+
 fn pointer_position(position: LParam, scale: usize) -> (usize, usize) {
     // Win32 packs X and Y as signed 16-bit integers.
     let coordinate =
@@ -531,6 +548,9 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     ))));
     // Pending high surrogate across WM_CHAR messages.
     let mut surrogates = SurrogateState::default();
+    // Sub-notch wheel remainders (KCP.01G follow-up).
+    let mut wheel_remainder: i32 = 0;
+    let mut wheel_h_remainder: i32 = 0;
 
     let mut message = Message::default();
     loop {
@@ -726,6 +746,55 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                     y,
                 })
             }
+            (true, WM_MOUSEWHEEL) | (true, WM_MOUSEHWHEEL) => {
+                // KCP.01G follow-up: mouse wheel parity with
+                // the Linux host. lParam is in SCREEN
+                // coordinates; convert to client first.
+                let horizontal = message.message == WM_MOUSEHWHEEL;
+                let remainder = if horizontal {
+                    &mut wheel_h_remainder
+                } else {
+                    &mut wheel_remainder
+                };
+                let steps = wheel_steps(message.wparam, remainder);
+                if steps == 0 {
+                    Ok(EventOutcome::default())
+                } else {
+                    let mut point = Point {
+                        x: message.lparam as i32,
+                        y: (message.lparam >> 16) as i32,
+                    };
+                    // SAFETY: `point` is a stack local;
+                    // `hwnd` is the owned window.
+                    let inside = unsafe { ScreenToClient(hwnd, &mut point) } != 0
+                        && point.x >= 0
+                        && point.y >= 0;
+                    if !inside {
+                        Ok(EventOutcome::default())
+                    } else {
+                        // Sign mirrors Linux X11: wheel away
+                        // (positive delta) scrolls content up
+                        // (negative Event delta); horizontal
+                        // wheel right (positive) scrolls right.
+                        let vertical = if horizontal {
+                            0
+                        } else {
+                            (-steps as isize) * WHEEL_STEP_LOGICAL_PX
+                        };
+                        let horizontal_delta = if horizontal {
+                            (steps as isize) * WHEEL_STEP_LOGICAL_PX
+                        } else {
+                            0
+                        };
+                        runtime.dispatch(Event::Scroll {
+                            x: (point.x as usize) / scale,
+                            y: (point.y as usize) / scale,
+                            delta: vertical,
+                            horizontal_delta,
+                        })
+                    }
+                }
+            }
             _ => {
                 unsafe {
                     TranslateMessage(&message);
@@ -755,7 +824,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
 mod size_transition_tests {
     use super::{
         SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SizeTransition, pointer_position,
-        size_transition,
+        size_transition, wheel_steps,
     };
 
     /// KCP.01C: LGWORD-packed client coordinates convert
@@ -817,6 +886,18 @@ mod size_transition_tests {
             }
             SizeTransition::Suspend => panic!("valid client area must apply"),
         }
+    }
+
+    #[test]
+    fn wheel_steps_accumulate_sub_notch_deltas() {
+        let encode = |delta: i16| (delta as u16 as usize) << 16;
+        let mut remainder = 0i32;
+        assert_eq!(wheel_steps(encode(120), &mut remainder), 1);
+        assert_eq!(wheel_steps(encode(60), &mut remainder), 0);
+        assert_eq!(wheel_steps(encode(60), &mut remainder), 1);
+        assert_eq!(wheel_steps(encode(-120), &mut remainder), -1);
+        assert_eq!(wheel_steps(encode(-240), &mut remainder), -2);
+        assert_eq!(remainder, 0);
     }
 
     #[test]

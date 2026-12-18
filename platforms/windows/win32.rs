@@ -35,6 +35,11 @@ pub(super) const WM_IME_ENDCOMPOSITION: u32 = 0x010e;
 pub(super) const WM_IME_COMPOSITION: u32 = 0x010f;
 pub(super) const WM_LBUTTONDOWN: u32 = 0x0201;
 pub(super) const WM_LBUTTONUP: u32 = 0x0202;
+/// Mouse wheel: wParam high word is the signed delta
+/// (multiples of 120 per notch); lParam packs the pointer
+/// position in SCREEN coordinates.
+pub(super) const WM_MOUSEWHEEL: u32 = 0x020a;
+pub(super) const WM_MOUSEHWHEEL: u32 = 0x020e;
 /// `WM_IME_COMPOSITION` lParam bit: a committed result
 /// string is available via `ImmGetCompositionStringW`.
 pub(super) const GCS_RESULTSTR: isize = 0x0800;
@@ -70,9 +75,9 @@ pub(super) struct Rect {
 
 #[repr(C)]
 #[derive(Default)]
-struct Point {
-    x: i32,
-    y: i32,
+pub(super) struct Point {
+    pub x: i32,
+    pub y: i32,
 }
 
 #[repr(C)]
@@ -169,6 +174,9 @@ unsafe extern "system" {
     pub(super) fn DispatchMessageW(msg: *const Message) -> isize;
     pub(super) fn TranslateMessage(msg: *const Message) -> i32;
     pub(super) fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: WParam, lparam: LParam) -> isize;
+    /// Converts screen coordinates to client coordinates
+    /// in place (WM_MOUSEWHEEL lParam is in screen space).
+    pub(super) fn ScreenToClient(hwnd: Hwnd, point: *mut Point) -> i32;
     pub(super) fn PostQuitMessage(exit_code: i32);
     pub(super) fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: i32) -> i32;
     /// Authoritative drawable-area size (KCP.01B): the
