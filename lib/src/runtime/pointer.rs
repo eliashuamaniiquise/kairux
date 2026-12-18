@@ -1242,8 +1242,37 @@ impl<A: Application> Runtime<A> {
                         .map(|area| area.id);
                 }
                 let cleared = self.frame.pointer_cancel();
-                let rebuilt = cancelled && self.rebuild_after_click();
-                (cleared || cancelled, rebuilt)
+                let rebuilt_click = cancelled && self.rebuild_after_click();
+                // KCP.01G follow-up: apply the displacement
+                // accumulated up to the claim. Previously the
+                // claiming move's delta (and every pending
+                // move before it) was discarded, so short or
+                // fast drags — and single-move drags entirely —
+                // felt dead while multi-step drags lagged the
+                // finger by one step. Finger-follow semantics:
+                // content tracks the finger from the claim on.
+                let acc_dx = x as i64 - start.0 as i64;
+                let acc_dy = y as i64 - start.1 as i64;
+                let (changed, rebuilt_scroll, first_moved) = if acc_dx != 0 || acc_dy != 0 {
+                    self.apply_scroll_at(
+                        start.0,
+                        start.1,
+                        acc_dx.saturating_neg() as f32,
+                        acc_dy.saturating_neg() as f32,
+                    )
+                } else {
+                    (false, false, None)
+                };
+                if let Some(target) = first_moved
+                    && let Some(sequence) = self.sequences.get_mut(&pointer)
+                    && sequence.scroll_target.is_none()
+                {
+                    sequence.scroll_target = Some(target);
+                }
+                (
+                    cleared || cancelled || changed,
+                    rebuilt_click || rebuilt_scroll,
+                )
             }
             Action::ScrollDelta((dx, dy)) => {
                 if !is_primary || (dx == 0 && dy == 0) {

@@ -663,3 +663,69 @@ fn scrollbar_thumb_drag_drives_the_controller() {
     let offset = rt.scroll_metrics(ScrollId(1)).unwrap().offset.1;
     assert!(offset > 800.0, "thumb drag jumped further: {offset}");
 }
+
+/// KCP.01G follow-up (scroll discordance analysis): the
+/// pre-fix gate covered only upward drags. Downward drags
+/// (finger down, content up) must decrease the offset
+/// symmetrically, and a single-move drag must apply its
+/// full travel at claim time instead of discarding the
+/// claiming move's delta.
+#[test]
+fn vertical_downward_drag_and_single_move_apply_full_travel() {
+    let mut rt = vertical_app(ScrollPhysics::Clamping);
+    // Finger up: offset grows by the full travel.
+    down(&mut rt, 1, 240, 400, 1_000_000);
+    move_to(&mut rt, 1, 240, 360, 1_200_000);
+    move_to(&mut rt, 1, 240, 320, 1_400_000);
+    move_to(&mut rt, 1, 240, 280, 1_600_000);
+    up(&mut rt, 1, 240, 280, 1_800_000);
+    let after_up = rt.scroll_metrics(ScrollId(1)).unwrap().offset.1;
+    assert_eq!(after_up, 120.0, "full upward travel applies: {after_up}");
+
+    // Finger down (slow steps, no fling): offset returns to 0.
+    down(&mut rt, 1, 240, 280, 3_000_000);
+    move_to(&mut rt, 1, 240, 320, 3_200_000);
+    move_to(&mut rt, 1, 240, 360, 3_400_000);
+    move_to(&mut rt, 1, 240, 400, 3_600_000);
+    up(&mut rt, 1, 240, 400, 3_800_000);
+    let after_down = rt.scroll_metrics(ScrollId(1)).unwrap().offset.1;
+    assert_eq!(
+        after_down, 0.0,
+        "downward drag returns to top: {after_down}"
+    );
+
+    // Single huge MOVE (one event): the accumulated travel
+    // applies at claim instead of being discarded.
+    let mut rt = vertical_app(ScrollPhysics::Clamping);
+    down(&mut rt, 1, 240, 580, 1_000_000);
+    move_to(&mut rt, 1, 240, 340, 1_400_000);
+    up(&mut rt, 1, 240, 340, 1_800_000);
+    let jumped = rt.scroll_metrics(ScrollId(1)).unwrap().offset.1;
+    assert_eq!(
+        jumped, 240.0,
+        "single-move drag applies full travel: {jumped}"
+    );
+}
+
+/// Horizontal mirror of the downward-drag contract: a
+/// rightward drag (finger right) decreases the x offset.
+#[test]
+fn horizontal_rightward_drag_decreases_offset() {
+    let mut rt = Runtime::new(config(), HorizontalApp).unwrap();
+    down(&mut rt, 1, 300, 100, 1_000_000);
+    move_to(&mut rt, 1, 260, 100, 1_200_000);
+    move_to(&mut rt, 1, 200, 100, 1_400_000);
+    up(&mut rt, 1, 200, 100, 1_600_000);
+    let after_left = rt.scroll_metrics(ScrollId(5)).unwrap().offset.0;
+    assert!(after_left > 0.0, "leftward drag: {after_left}");
+
+    down(&mut rt, 1, 200, 100, 3_000_000);
+    move_to(&mut rt, 1, 240, 100, 3_200_000);
+    move_to(&mut rt, 1, 300, 100, 3_400_000);
+    up(&mut rt, 1, 300, 100, 3_600_000);
+    let after_right = rt.scroll_metrics(ScrollId(5)).unwrap().offset.0;
+    assert_eq!(
+        after_right, 0.0,
+        "rightward drag returns to start: {after_right}"
+    );
+}

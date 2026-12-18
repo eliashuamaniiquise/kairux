@@ -386,19 +386,21 @@ impl Application for NestedScrollApp {
 #[test]
 fn nested_drag_chains_remainder_to_the_outer_scroll() {
     let mut rt = Runtime::new(config(), NestedScrollApp).unwrap();
-    // Start inside the inner region, drag upward: the claim move's
-    // delta is skipped, the next move applies 270 logical px.
+    // Start inside the inner region, drag upward: the claim
+    // move's accumulated delta applies at claim time
+    // (KCP.01G follow-up finger-follow fix), so the full
+    // 350 logical px of travel is conserved across the chain.
     down(&mut rt, 1, 200, 350, 1_000_000);
-    move_to(&mut rt, 1, 200, 270, 1_050_000); // claims scroll; delta skipped
-    move_to(&mut rt, 1, 200, 0, 1_100_000); // 270 logical px applied, finger-follow
+    move_to(&mut rt, 1, 200, 270, 1_050_000); // claims scroll; accumulated delta applied
+    move_to(&mut rt, 1, 200, 0, 1_100_000); // remaining 270 logical px, finger-follow
     up(&mut rt, 1, 200, 0, 1_150_000);
     let inner = rt.frame().scroll_offset(ScrollId(2));
     let outer = rt.frame().scroll_offset(ScrollId(1));
     assert!(inner > 0 && outer > 0, "inner {inner} outer {outer}");
     assert_eq!(
         inner + outer,
-        270,
-        "GST-04 remainder chaining keeps the total"
+        350,
+        "GST-04 remainder chaining keeps the total travel"
     );
 }
 
