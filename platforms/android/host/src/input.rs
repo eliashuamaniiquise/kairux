@@ -341,7 +341,13 @@ fn process_key_event<A: kairux::app::Application>(
             None => return (false, None),
         },
     };
-    let outcome = match state.runtime.dispatch(Event::Key {
+    // KCP.01G: input before the first valid surface (runtime
+    // still deferred) is consumed and dropped, never
+    // dispatched into a nonexistent Runtime.
+    let Some(runtime) = &mut state.runtime else {
+        return (true, None);
+    };
+    let outcome = match runtime.dispatch(Event::Key {
         chord: KeyChord { code, modifiers },
     }) {
         Ok(outcome) => Some(outcome),
@@ -381,11 +387,18 @@ fn process_one<A: kairux::app::Application>(
     };
     let time_us = motion_time_us(event);
     let modifiers = meta_modifiers(unsafe { AMotionEvent_getMetaState(event) });
-    let dispatch = |state: &mut HostState<A>, event: Event| match state.runtime.dispatch(event) {
-        Ok(outcome) => Some(outcome),
-        Err(error) => {
-            super::ffi::log_info(&format!("touch dispatch failed: {error}"));
-            None
+    let dispatch = |state: &mut HostState<A>, event: Event| {
+        // KCP.01G: pre-surface input (runtime deferred) is
+        // consumed and dropped, never dispatched blindly.
+        let Some(runtime) = &mut state.runtime else {
+            return None;
+        };
+        match runtime.dispatch(event) {
+            Ok(outcome) => Some(outcome),
+            Err(error) => {
+                super::ffi::log_info(&format!("touch dispatch failed: {error}"));
+                None
+            }
         }
     };
     // Hover-capable pointers (mouse/stylus, Phase 07G): ENTER/MOVE

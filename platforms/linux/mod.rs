@@ -504,6 +504,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         surface_metrics,
         density_source,
         initial_monitor,
+        crate::widgets::WindowInsets::ZERO,
     )?;
     crate::app::discover_fallback_fonts(&mut runtime);
     // System appearance contract (M07.1): there is no

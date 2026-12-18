@@ -16,16 +16,29 @@ use std::{ffi::CStr, fs, io, path::PathBuf};
 #[cfg(target_os = "android")]
 use kairux::Color;
 use kairux::app::Application;
-use kairux::runtime::{Event, EventOutcome, Invalidation, Runtime};
+use kairux::runtime::{DensitySource, Event, EventOutcome, Invalidation, Runtime, SurfaceMetrics};
 
 use super::ffi::*;
 use super::input;
 
 use super::window::{self, NativeWindow};
 
+/// Application + configuration awaiting the first valid
+/// native surface (KCP.01G host-first initialization):
+/// the Runtime is constructed only when real metrics
+/// exist, so no build ever runs at preference dimensions.
+pub(super) struct PendingRuntime<A: Application> {
+    app: A,
+    config: kairux::app::AppConfig,
+}
+
 /// Single host state for one activity.
 pub(super) struct HostState<A: Application> {
-    pub(super) runtime: Runtime<A>,
+    /// `None` until the first valid surface arrives (see
+    /// `try_construct_runtime`); every callback guards on
+    /// this instead of assuming a constructed Runtime.
+    pub(super) runtime: Option<Runtime<A>>,
+    pending: Option<PendingRuntime<A>>,
     pub(super) window: Option<NativeWindow>,
     pub(super) input_queue: *mut c_void,
     pub(super) density: f32,
@@ -59,9 +72,10 @@ pub(super) struct HostState<A: Application> {
 }
 
 impl<A: Application> HostState<A> {
-    fn new(runtime: Runtime<A>) -> Self {
+    fn new(pending: PendingRuntime<A>) -> Self {
         Self {
-            runtime,
+            runtime: None,
+            pending: Some(pending),
             window: None,
             input_queue: std::ptr::null_mut(),
             density: 1.0,
@@ -90,7 +104,10 @@ impl<A: Application> HostState<A> {
     pub(super) fn present_current(&mut self) {
         #[cfg(target_os = "android")]
         {
-            if !self.runtime.is_active() {
+            let Some(runtime) = &self.runtime else {
+                return;
+            };
+            if !runtime.is_active() {
                 return;
             }
             let Some(window) = &self.window else { return };
@@ -99,7 +116,7 @@ impl<A: Application> HostState<A> {
             // (stale) CPU mirror here would double-present
             // and must never touch the window with
             // ANativeWindow_lock while Vulkan owns it.
-            if self.runtime.frame().presents_natively() {
+            if runtime.frame().presents_natively() {
                 return;
             }
             let (window_width, window_height) = (window.width(), window.height());
@@ -108,8 +125,7 @@ impl<A: Application> HostState<A> {
             }
             let raw = window.raw();
             let (left, top, _, _) = self.effective_rect(window_width, window_height);
-            let background = self
-                .runtime
+            let background = runtime
                 .frame()
                 .pixels()
                 .first()
@@ -121,7 +137,7 @@ impl<A: Application> HostState<A> {
                 None
             };
             if let Err(error) = window::present(
-                self.runtime.frame(),
+                runtime.frame(),
                 raw,
                 super::window::PresentPlacement {
                     offset_x: left,
@@ -142,13 +158,21 @@ impl<A: Application> HostState<A> {
     /// the mirror, but native GPU presentation needs a
     /// fresh render+present (05E.3 black-screen fix).
     pub(super) fn render_for_present(&mut self) {
-        if self.runtime.is_active() && self.runtime.frame().presents_natively() {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let (active, native, needs_rebuild) = (
+            runtime.is_active(),
+            runtime.frame().presents_natively(),
+            runtime.pending_invalidation() == Invalidation::Rebuild,
+        );
+        if active && native {
             // M06.6: a plain render ignores a pending Rebuild
             // (invalidations raised while suspended, e.g. a
             // resize), so the first presented frame after
             // resume would show the stale root. Rebuild first
             // when one is pending; the rebuild also renders.
-            let result = if self.runtime.pending_invalidation() == Invalidation::Rebuild {
+            let result = if needs_rebuild {
                 self.rebuild_timed(None)
             } else {
                 self.render_timed()
@@ -179,9 +203,14 @@ impl<A: Application> HostState<A> {
         } else {
             None
         };
-        let result = match keyboard {
-            Some(open) => self.runtime.rebuild_for_keyboard(open, Instant::now()),
-            None => self.runtime.rebuild(),
+        let result = {
+            let Some(runtime) = &mut self.runtime else {
+                return Ok(());
+            };
+            match keyboard {
+                Some(open) => runtime.rebuild_for_keyboard(open, Instant::now()),
+                None => runtime.rebuild(),
+            }
         };
         if let Some(start) = started {
             self.perf.record_render(start.elapsed());
@@ -196,7 +225,10 @@ impl<A: Application> HostState<A> {
         } else {
             None
         };
-        let result = self.runtime.render();
+        let Some(runtime) = &mut self.runtime else {
+            return Ok(());
+        };
+        let result = runtime.render();
         if let Some(start) = started {
             self.perf.record_render(start.elapsed());
         }
@@ -206,11 +238,19 @@ impl<A: Application> HostState<A> {
     /// After a dispatch outcome: one render if requested and
     /// active, its presentation, and timer re-arming.
     pub(super) fn after_outcome(&mut self, outcome: EventOutcome) {
+        if self.runtime.is_none() {
+            return;
+        }
         #[cfg(all(target_os = "android", debug_assertions))]
         if outcome.rebuilt {
             self.checkpoint_reload_state();
         }
-        if outcome.render_needed && self.runtime.is_active() {
+        if outcome.render_needed
+            && self
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.is_active())
+        {
             match self.render_timed() {
                 Ok(()) => self.present_current(),
                 Err(error) => log_info(&format!("render after event failed: {error}")),
@@ -222,8 +262,19 @@ impl<A: Application> HostState<A> {
         // time and frame_wait would not know there is an
         // animation. The render above already anchored the
         // time reference, so this tick barely advances time.
-        if self.runtime.is_active() {
-            match self.runtime.tick(Instant::now()) {
+        if self
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.is_active())
+        {
+            // SAFETY of unwrap: checked is_some_and above on
+            // this sequential main-thread callback path.
+            let tick = self
+                .runtime
+                .as_mut()
+                .expect("runtime checked active above")
+                .tick(Instant::now());
+            match tick {
                 Ok(tick) if tick.rendered => self.present_current(),
                 Ok(_) => {}
                 Err(error) => log_info(&format!("tick after event failed: {error}")),
@@ -238,7 +289,11 @@ impl<A: Application> HostState<A> {
         let Some((path, previous)) = &mut self.reload_state else {
             return;
         };
-        let Some(snapshot) = self.runtime.application().save_reload_state() else {
+        let Some(snapshot) = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.application().save_reload_state())
+        else {
             return;
         };
         if previous.as_ref() == Some(&snapshot) {
@@ -255,7 +310,11 @@ impl<A: Application> HostState<A> {
 
     #[cfg(all(target_os = "android", debug_assertions))]
     pub(super) fn poll_live_text(&mut self) {
-        if !self.runtime.is_active() {
+        if self
+            .runtime
+            .as_ref()
+            .map_or(true, |runtime| !runtime.is_active())
+        {
             return;
         }
         let Some(path) = &self.live_text_file else {
@@ -269,14 +328,20 @@ impl<A: Application> HostState<A> {
         let _ = fs::remove_file(consumed);
         let ack = path.with_extension("ack");
         let applied = patch.map_err(|error| error.to_string()).and_then(|patch| {
+            // SAFETY of expect: the active-runtime guard at
+            // entry on this sequential callback path.
+            let runtime = self
+                .runtime
+                .as_mut()
+                .expect("runtime checked active above");
             if let Some((region, source)) = patch
                 .strip_prefix("layout\t")
                 .and_then(|body| body.split_once('\n'))
             {
-                self.runtime.patch_live_layout(region, source)
+                runtime.patch_live_layout(region, source)
             } else if patch
                 .split_once('\t')
-                .is_some_and(|(before, after)| self.runtime.patch_live_text(before, after))
+                .is_some_and(|(before, after)| runtime.patch_live_text(before, after))
             {
                 Ok(())
             } else {
@@ -284,7 +349,12 @@ impl<A: Application> HostState<A> {
             }
         });
         if applied.is_ok() {
-            match self.runtime.flush() {
+            match self
+                .runtime
+                .as_mut()
+                .expect("runtime checked active above")
+                .flush()
+            {
                 Ok(()) => self.present_current(),
                 Err(error) => log_info(&format!("could not present live text: {error}")),
             }
@@ -296,8 +366,13 @@ impl<A: Application> HostState<A> {
     }
 
     pub(super) fn sync_ime_visibility(&mut self) {
-        let active = self.runtime.has_active_text_editor();
-        let (_s, generation, _t, _ss, _se, _c) = self.runtime.ime_snapshot();
+        let (active, generation) = match &mut self.runtime {
+            Some(runtime) => {
+                let generation = runtime.ime_snapshot().1;
+                (runtime.has_active_text_editor(), generation)
+            }
+            None => return,
+        };
         if self.activity.is_null() {
             self.ime_visible = active;
             self.ime_last_generation = generation;
@@ -334,14 +409,24 @@ impl<A: Application> HostState<A> {
 
     fn request_frame(&self) {
         #[cfg(target_os = "android")]
-        if self.window.is_some() && self.runtime.frame_wait(Instant::now()).is_some() {
+        if self.window.is_some()
+            && self
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.frame_wait(Instant::now()).is_some())
+        {
             // SAFETY: this state belongs to the live activity on the main thread.
             unsafe { super::jni_bridge::request_frame(self.activity.cast()) };
         }
     }
 
     pub(super) fn on_frame(&mut self) {
-        if self.window.is_none() || !self.runtime.is_active() {
+        if self.window.is_none()
+            || self
+                .runtime
+                .as_ref()
+                .map_or(true, |runtime| !runtime.is_active())
+        {
             return;
         }
         let started = if self.perf_enabled {
@@ -349,7 +434,14 @@ impl<A: Application> HostState<A> {
         } else {
             None
         };
-        match self.runtime.tick(Instant::now()) {
+        // SAFETY of expect: checked active above on this
+        // sequential main-thread callback path.
+        let tick = self
+            .runtime
+            .as_mut()
+            .expect("runtime checked active above")
+            .tick(Instant::now());
+        match tick {
             Ok(outcome) => {
                 self.tick_error_streak = 0;
                 if outcome.rendered {
@@ -394,13 +486,14 @@ impl<A: Application> HostState<A> {
         #[cfg(target_os = "android")]
         {
             use kairux::BackendPreference;
-            let preference = self.runtime.config().backend_preference();
+            let Some(runtime) = &mut self.runtime else {
+                return;
+            };
+            let preference = runtime.config().backend_preference();
             if preference == BackendPreference::Cpu {
                 return;
             }
-            if preference == BackendPreference::Auto
-                && !self.runtime.frame().gpu_info().available
-            {
+            if preference == BackendPreference::Auto && !runtime.frame().gpu_info().available {
                 return;
             }
             let Some(window) = &self.window else { return };
@@ -413,8 +506,8 @@ impl<A: Application> HostState<A> {
             // onNativeWindowCreated; the host releases it
             // only after clear_native_surface (destroy path).
             let surface = unsafe { kairux::NativeSurface::android(raw, offset_x, offset_y) };
-            let attached = self.runtime.frame_mut().set_native_surface(&surface);
-            let info = self.runtime.frame().gpu_info();
+            let attached = runtime.frame_mut().set_native_surface(&surface);
+            let info = runtime.frame().gpu_info();
             log_info(&format!(
                 "gpu attach: attached={attached} available={} device={:?} error={:?}",
                 info.available, info.device_name, info.last_error
@@ -422,57 +515,210 @@ impl<A: Application> HostState<A> {
         }
     }
 
-    /// Brings the `Frame` to the physical dimensions of the
-    /// current content rectangle and presents when active.
-    fn resize_to_window(&mut self) {
+    /// Constructs the deferred Runtime at the first valid
+    /// native surface (KCP.01G host-first initialization):
+    /// exact content-rect physical size + activity density
+    /// + insets installed before the first build, backend
+    /// probe at the real size, one-time service registration.
+    /// Returns false when no valid surface exists yet (no
+    /// window, zero window/content) or creation failed;
+    /// callers retry on the next window/content callback.
+    /// Exactly-once: a constructed Runtime is never
+    /// reconstructed here and services register only here.
+    fn try_construct_runtime(&mut self, require_rect: bool) -> bool {
+        if self.runtime.is_some() {
+            return true;
+        }
+        // KCP.01G: on the window_created/resized paths, wait
+        // for the first content rect (it follows within a
+        // millisecond on NativeActivity) so the single
+        // construction already carries correct insets.
+        // The content-rect/config/redraw paths pass false
+        // and construct with whatever valid surface exists.
+        if require_rect && self.content_rect.is_none() {
+            return false;
+        }
+        let Some(window) = &self.window else {
+            return false;
+        };
+        let (window_width, window_height) = (window.width(), window.height());
+        if window_width <= 0 || window_height <= 0 {
+            return false;
+        }
+        let ((left, top, right, bottom), _) =
+            coherent_content_rect(self.content_rect, window_width, window_height);
+        let (content_w, content_h) = (right - left, bottom - top);
+        if content_w <= 0 || content_h <= 0 {
+            return false;
+        }
+        let (width, height) = (content_w as usize, content_h as usize);
+        let metrics = match SurfaceMetrics::new(width, height, self.density) {
+            Ok(metrics) => metrics,
+            Err(error) => {
+                log_info(&format!(
+                    "deferred runtime: invalid surface metrics: {error}"
+                ));
+                return false;
+            }
+        };
+        let insets = if self.density > 0.0 {
+            let inset = |physical: i32| -> f32 {
+                (physical.max(0) as f32 / self.density).max(0.0)
+            };
+            kairux::WindowInsets {
+                left: inset(left),
+                top: inset(top),
+                right: inset(window_width - right),
+                bottom: inset(window_height - bottom),
+            }
+        } else {
+            kairux::WindowInsets::ZERO
+        };
+        let Some(pending) = self.pending.take() else {
+            return false;
+        };
+        // Backend override (05E.2), probed at the REAL
+        // surface size instead of preference dimensions.
+        let config = match super::ffi::backend_override() {
+            Some(preference) => {
+                log_info(&format!("backend override: {preference:?}"));
+                let probe = if preference == kairux::BackendPreference::Gpu {
+                    kairux::Frame::with_backend_preference(
+                        width,
+                        height,
+                        pending.config.theme().colors.surface,
+                        preference,
+                    )
+                    .map(|_| ())
+                } else {
+                    Ok(())
+                };
+                match probe {
+                    Ok(()) => pending.config.with_backend_preference(preference),
+                    Err(error) => {
+                        log_info(&format!(
+                            "gpu backend unavailable ({error}); falling back to CPU (Auto)"
+                        ));
+                        pending
+                            .config
+                            .with_backend_preference(kairux::BackendPreference::Auto)
+                    }
+                }
+            }
+            None => pending.config,
+        };
+        let mut runtime = match Runtime::new_with_surface_and_density_source(
+            config,
+            pending.app,
+            metrics,
+            DensitySource::NativeScale,
+            None,
+            insets,
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                log_info(&format!(
+                    "could not create runtime at first surface: {error}"
+                ));
+                return false;
+            }
+        };
+        // M06.7 integration: register /system/fonts faces as
+        // the cross-font fallback chain (best-effort).
+        match runtime.frame_mut().typography_mut().discover_system_fonts() {
+            Ok(count) => log_info(&format!("registered {count} system fallback fonts")),
+            Err(error) => log_info(&format!("system font discovery failed: {error}")),
+        }
         #[cfg(target_os = "android")]
         {
+            // Phase 07E: task completions wake the UI thread
+            // through a JNI frame request from the worker.
+            let vm_usize = self.vm as usize;
+            let activity_usize = self.activity as usize;
+            runtime.set_wake_callback(move || {
+                super::jni_bridge::wake_from_worker(vm_usize, activity_usize)
+            });
+            // M10.2: single ClipboardService contract — the
+            // Android provider resolves through the activity
+            // ClipboardManager.
+            runtime.provide_service(std::sync::Arc::new(
+                kairux::editing::ClipboardService(std::sync::Arc::new(
+                    super::jni_bridge::AndroidClipboard::new(vm_usize, activity_usize),
+                )),
+            ));
+        }
+        log_info("runtime constructed at first valid surface");
+        self.runtime = Some(runtime);
+        true
+    }
+
+    /// Brings the frame to the current content rectangle
+    /// through the canonical exact-metrics path (KCP.01G):
+    /// constructs the deferred Runtime when this is the
+    /// first valid surface, installs insets before the
+    /// single rebuild, applies keyboard-aware metrics, and
+    /// presents. Identical metrics are deduplicated by
+    /// `resize_surface` (no rebuild, no reallocation).
+    fn resize_to_window(&mut self, require_rect: bool) {
+        #[cfg(target_os = "android")]
+        {
+            let just_constructed =
+                self.runtime.is_none() && self.try_construct_runtime(require_rect);
+            if self.runtime.is_none() {
+                return;
+            }
+            if just_constructed {
+                // First valid surface: attach GPU at the exact
+                // size the frame was constructed with and
+                // present the constructor's first frame.
+                self.try_attach_gpu();
+                self.render_for_present();
+                self.request_frame();
+                return;
+            }
             let Some(window) = &self.window else {
                 log_info("resize_to_window: no window");
                 return;
             };
-            log_info(&format!(
-                "resize_to_window: win={}x{} active={} native={}",
-                window.width(),
-                window.height(),
-                self.runtime.is_active(),
-                self.runtime.frame().presents_natively()
-            ));
             let (window_width, window_height) = (window.width(), window.height());
             if window_width <= 0 || window_height <= 0 {
                 return;
             }
             let ((left, top, right, bottom), stale_rect) =
                 coherent_content_rect(self.content_rect, window_width, window_height);
-            if stale_rect {
-                // The stored rect belongs to the previous
-                // configuration (rotation): present the
-                // full-window frame unplaced until the fresh
-                // content rect arrives, instead of copying
-                // it at a stale offset.
-                self.runtime.frame_mut().set_present_offset(0, 0);
+            {
+                let runtime = self
+                    .runtime
+                    .as_mut()
+                    .expect("runtime constructed above");
+                if stale_rect {
+                    // The stored rect belongs to the previous
+                    // configuration (rotation): present the
+                    // full-window frame unplaced until the fresh
+                    // content rect arrives, instead of copying
+                    // it at a stale offset.
+                    runtime.frame_mut().set_present_offset(0, 0);
+                }
             }
             let (content_w, content_h) = (right - left, bottom - top);
             if content_w <= 0 || content_h <= 0 {
                 return;
             }
-            let (previous_width, previous_height) = self.runtime.pixel_dimensions();
             let (width, height) = (content_w as usize, content_h as usize);
-            log_info("resize_to_window: resizing frame");
-            if let Err(error) =
-                self.runtime
-                    .resize_physical_with_density(width, height, self.density)
-            {
-                log_info(&format!("physical resize failed: {error}"));
-                return;
-            }
-            // Resize clears the buffer to the background and
-            // the root was built with the creation size/density:
-            // a rebuild (not just a repaint) is required so
-            // layout and diagnostics use the real window before
-            // presenting.
-            if self.runtime.is_active() {
-                let keyboard = if let Some((full_width, full_height)) = self.keyboard_viewport {
+            let (previous_width, previous_height) = self
+                .runtime
+                .as_ref()
+                .expect("runtime constructed above")
+                .pixel_dimensions();
+            // Keyboard tracking (unchanged semantics): the
+            // decision is installed before the rebuild so the
+            // single build observes it.
+            let keyboard = {
+                let runtime = self
+                    .runtime
+                    .as_ref()
+                    .expect("runtime constructed above");
+                if let Some((full_width, full_height)) = self.keyboard_viewport {
                     if width != full_width || height >= full_height {
                         self.keyboard_viewport = None;
                         // A width change is a rotation/resize,
@@ -487,37 +733,96 @@ impl<A: Application> HostState<A> {
                     }
                 } else if width == previous_width
                     && height < previous_height
-                    && self.runtime.has_active_text_editor()
+                    && runtime.has_active_text_editor()
                 {
                     self.keyboard_viewport = Some((width, previous_height));
                     Some(true)
                 } else {
                     None
+                }
+            };
+            // Phase 07C: report window insets (logical px)
+            // from the effective content rect BEFORE the
+            // rebuild so the single build observes them via
+            // ctx.viewport(). The frame starts at the content
+            // rect origin, so left/top are the system-bar
+            // areas of the window outside the drawable frame.
+            if self.density > 0.0 {
+                let inset = |physical: i32| -> f32 {
+                    (physical.max(0) as f32 / self.density).max(0.0)
                 };
-                // Phase 07C: report window insets (logical
-                // px) from the effective content rect so
-                // builds see them via ctx.viewport(). The
-                // frame starts at the content rect origin,
-                // so left/top are the system-bar areas of
-                // the window outside the drawable frame.
-                if self.density > 0.0 {
-                    let inset =
-                        |physical: i32| -> f32 { (physical.max(0) as f32 / self.density).max(0.0) };
-                    self.runtime.set_window_insets(kairux::WindowInsets {
+                self.runtime
+                    .as_mut()
+                    .expect("runtime constructed above")
+                    .set_window_insets(kairux::WindowInsets {
                         left: inset(left),
                         top: inset(top),
                         right: inset(window_width - right),
                         bottom: inset(window_height - bottom),
                     });
-                }
-                log_info("resize_to_window: rebuilding");
-                if let Err(error) = self.rebuild_timed(keyboard) {
-                    log_info(&format!("rebuild after resize failed: {error}"));
+            }
+            let metrics = match SurfaceMetrics::new(width, height, self.density) {
+                Ok(metrics) => metrics,
+                Err(error) => {
+                    log_info(&format!(
+                        "resize_to_window: invalid surface metrics: {error}"
+                    ));
                     return;
                 }
-                self.present_current();
-                {
-                    let info = self.runtime.frame().gpu_info();
+            };
+            let outcome = {
+                let runtime = self
+                    .runtime
+                    .as_mut()
+                    .expect("runtime constructed above");
+                match keyboard {
+                    Some(open) => {
+                        runtime.resize_surface_for_keyboard(metrics, open, Instant::now())
+                    }
+                    None => runtime.resize_surface(metrics),
+                }
+            };
+            let outcome = match outcome {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    log_info(&format!("surface resize failed: {error}"));
+                    return;
+                }
+            };
+            if self
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.is_active())
+            {
+                if outcome.render_needed {
+                    let started = if self.perf_enabled {
+                        Some(Instant::now())
+                    } else {
+                        None
+                    };
+                    let rendered = {
+                        let runtime = self
+                            .runtime
+                            .as_mut()
+                            .expect("runtime constructed above");
+                        runtime.render()
+                    };
+                    if let Some(start) = started {
+                        self.perf.record_render(start.elapsed());
+                    }
+                    if let Err(error) = rendered {
+                        log_info(&format!("render after resize failed: {error}"));
+                        return;
+                    }
+                    self.present_current();
+                }
+                if outcome.rebuilt {
+                    let info = self
+                        .runtime
+                        .as_ref()
+                        .expect("runtime constructed above")
+                        .frame()
+                        .gpu_info();
                     log_info(&format!(
                         "after resize render: mode={} errors={} last={:?} skipped={} draw_calls={} swapchain_images={}",
                         info.present_mode,
@@ -568,7 +873,9 @@ macro_rules! lifecycle_callback {
 
 lifecycle_callback!(cb_on_resume, |state: &mut HostState<A>| {
     log_info("host resumed");
-    if let Err(error) = state.runtime.resume() {
+    if let Some(runtime) = &mut state.runtime
+        && let Err(error) = runtime.resume()
+    {
         log_info(&format!("resume failed: {error}"));
     }
     state.render_for_present();
@@ -580,14 +887,18 @@ lifecycle_callback!(cb_on_pause, |state: &mut HostState<A>| {
     // The touch translator must not drag a gesture across
     // suspension: the runtime already cancelled its press.
     state.touch.reset();
-    if let Err(error) = state.runtime.pause() {
+    if let Some(runtime) = &mut state.runtime
+        && let Err(error) = runtime.pause()
+    {
         log_info(&format!("pause failed: {error}"));
     }
 });
 
 lifecycle_callback!(cb_on_low_memory, |state: &mut HostState<A>| {
-    state.runtime.clear_glyph_cache();
-    log_info("low memory: typography cache cleared");
+    if let Some(runtime) = &mut state.runtime {
+        runtime.clear_glyph_cache();
+        log_info("low memory: typography cache cleared");
+    }
 });
 
 unsafe extern "C" fn cb_on_window_focus_changed<A: Application>(
@@ -598,14 +909,22 @@ unsafe extern "C" fn cb_on_window_focus_changed<A: Application>(
     // (diagnostics and future keyboard input); the logical
     // component focus is preserved.
     with_state::<A>(activity, |state| {
-        state.runtime.set_window_focused(has_focus != 0);
-        if has_focus == 0 {
-            // Losing focus cancels the press; it neither
-            // suspends the app nor releases logical focus.
-            state.touch.reset();
-            if let Ok(outcome) = state.runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 }) {
-                state.after_outcome(outcome);
+        let outcome = {
+            let Some(runtime) = &mut state.runtime else {
+                return;
+            };
+            runtime.set_window_focused(has_focus != 0);
+            if has_focus == 0 {
+                // Losing focus cancels the press; it neither
+                // suspends the app nor releases logical focus.
+                state.touch.reset();
+                runtime.dispatch(Event::PointerCancel { pointer: kairux::runtime::PointerId::PRIMARY, time_us: 0 })
+            } else {
+                Ok(EventOutcome::default())
             }
+        };
+        if has_focus == 0 && let Ok(outcome) = outcome {
+            state.after_outcome(outcome);
         }
     });
 }
@@ -630,18 +949,31 @@ unsafe extern "C" fn cb_window_created<A: Application>(
         log_info("cb_window_created");
         state.window = NativeWindow::acquire(window);
         state.update_density(activity);
-        state.try_attach_gpu();
-        state.resize_to_window();
+        if state.runtime.is_none() {
+            // First valid surface: resize_to_window constructs
+            // at exact metrics once the content rect lands
+            // (require_rect), attaches GPU, and presents.
+            state.resize_to_window(true);
+        } else {
+            state.try_attach_gpu();
+            state.resize_to_window(false);
+        }
     });
 }
 
 window_callback!(cb_window_resized, |state: &mut HostState<A>| {
     log_info("cb_window_resized");
-    state.resize_to_window();
+    state.resize_to_window(true);
 });
 
 window_callback!(cb_window_redraw_needed, |state: &mut HostState<A>| {
-    state.render_for_present();
+    if state.runtime.is_none() {
+        // No content rect ever arrived: construct with the
+        // full-window surface rather than never presenting.
+        state.resize_to_window(false);
+    } else {
+        state.render_for_present();
+    }
 });
 
 window_callback!(cb_window_destroyed, |state: &mut HostState<A>| {
@@ -651,7 +983,9 @@ window_callback!(cb_window_destroyed, |state: &mut HostState<A>| {
     // guard drops our reference; afterwards the pointer
     // must never be touched again.
     log_info("window destroyed; clearing native surface");
-    state.runtime.frame_mut().clear_native_surface();
+    if let Some(runtime) = &mut state.runtime {
+        runtime.frame_mut().clear_native_surface();
+    }
     state.touch.reset();
     state.window = None;
 });
@@ -670,7 +1004,9 @@ unsafe extern "C" fn cb_on_destroy<A: Application>(activity: *mut ANativeActivit
         return;
     }
     let mut state = unsafe { Box::from_raw(raw as *mut HostState<A>) };
-    if let Err(error) = state.runtime.terminate() {
+    if let Some(runtime) = &mut state.runtime
+        && let Err(error) = runtime.terminate()
+    {
         log_info(&format!("terminate failed: {error}"));
     }
     if state.perf_enabled {
@@ -728,31 +1064,32 @@ unsafe extern "C" fn cb_on_content_rect_changed<A: Application>(
         if let Some(window) = &state.window {
             let (effective, _) =
                 coherent_content_rect(state.content_rect, window.width(), window.height());
-            state
-                .runtime
-                .frame_mut()
-                .set_present_offset(effective.0, effective.1);
+            if let Some(runtime) = &mut state.runtime {
+                runtime
+                    .frame_mut()
+                    .set_present_offset(effective.0, effective.1);
+            }
         }
         log_info(&format!(
             "content rect {} {} {} {}",
             rect.left, rect.top, rect.right, rect.bottom
         ));
-        state.resize_to_window();
+        state.resize_to_window(false);
     });
 }
 
 unsafe extern "C" fn cb_on_configuration_changed<A: Application>(activity: *mut ANativeActivity) {
     with_state::<A>(activity, |state| {
         state.update_density(activity);
-        state.resize_to_window();
+        state.resize_to_window(false);
     });
 }
 
 /// Installs the host state for `app` in the activity.
 ///
-/// Creates the `Runtime` (app config, first in-memory
-/// render) and registers callbacks with a real consumer.
-/// If creation fails, it is logged and no state is
+/// Registers callbacks and defers `Runtime` creation to
+/// the first valid native surface (KCP.01G). A broken
+/// application `config()` is logged and no state is
 /// installed (the activity ends without content, leaked
 /// memory or dangling callbacks).
 pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
@@ -785,64 +1122,22 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
         };
         (app, state)
     };
-    // Backend override (05E.2): debug.kairux.backend /
-    // KAIRUX_BACKEND select the experimental GPU backend
-    // explicitly; Auto (default) keeps CPU.
-    let config_result = app.config();
-    let mut runtime = match config_result.and_then(|config| {
-        let config = match super::ffi::backend_override() {
-            Some(preference) => {
-                log_info(&format!("backend override: {preference:?}"));
-                // Startup-only availability probe (05E
-                // section 19): strict GPU fails here when
-                // Vulkan is missing/incompatible; fall back
-                // to CPU once, loudly — never per frame.
-                let probe: Result<(), std::io::Error> =
-                    if preference == kairux::BackendPreference::Gpu {
-                        let (w, h) = config.dimensions();
-                        kairux::Frame::with_backend_preference(
-                            w.max(1),
-                            h.max(1),
-                            config.theme().colors.surface,
-                            preference,
-                        )
-                        .map(|_| ())
-                    } else {
-                        Ok(())
-                    };
-                match probe {
-                    Ok(()) => config.with_backend_preference(preference),
-                    Err(error) => {
-                        log_info(&format!(
-                            "gpu backend unavailable ({error}); falling back to CPU (Auto)"
-                        ));
-                        config.with_backend_preference(kairux::BackendPreference::Auto)
-                    }
-                }
-            }
-            None => config,
-        };
-        Runtime::new(config, app)
-    }) {
-        Ok(runtime) => runtime,
+    // KCP.01G host-first initialization: resolve the
+    // configuration now (fail fast on a broken config()),
+    // but defer Runtime construction until the first valid
+    // native surface — no build ever runs at preference
+    // dimensions. Backend override/probe and one-time
+    // service registration move to construction time (see
+    // `try_construct_runtime`), where the real surface
+    // size and density are known.
+    let config = match app.config() {
+        Ok(config) => config,
         Err(error) => {
-            log_info(&format!("could not create runtime: {error}"));
+            log_info(&format!("could not create runtime config: {error}"));
             return;
         }
     };
-    // M06.7 integration: register /system/fonts faces as the
-    // cross-font fallback chain (best-effort; see
-    // `FontManager::discover_system_fonts`).
-    match runtime
-        .frame_mut()
-        .typography_mut()
-        .discover_system_fonts()
-    {
-        Ok(count) => log_info(&format!("registered {count} system fallback fonts")),
-        Err(error) => log_info(&format!("system font discovery failed: {error}")),
-    }
-
-    let mut state = HostState::new(runtime);
+    let mut state = HostState::new(PendingRuntime { app, config });
     #[cfg(all(target_os = "android", debug_assertions))]
     {
         state.reload_state = reload_state;
@@ -854,23 +1149,6 @@ pub(super) fn install<A: Application>(activity: *mut ANativeActivity, app: A) {
     }
     state.activity = activity.cast();
     state.vm = unsafe { (*activity).vm };
-    #[cfg(target_os = "android")]
-    {
-        // Phase 07E: task completions wake the UI thread
-        // through a JNI frame request from the worker.
-        let vm_usize = state.vm as usize;
-        let activity_usize = state.activity as usize;
-        state.runtime.set_wake_callback(move || {
-            super::jni_bridge::wake_from_worker(vm_usize, activity_usize)
-        });
-        // M10.2: single ClipboardService contract — the Android
-        // provider resolves through the activity ClipboardManager.
-        state.runtime.provide_service(std::sync::Arc::new(
-            kairux::editing::ClipboardService(std::sync::Arc::new(
-                super::jni_bridge::AndroidClipboard::new(vm_usize, activity_usize),
-            )),
-        ));
-    }
     let raw = Box::into_raw(Box::new(state)) as *mut c_void;
     super::jni_bridge::register_host_state_raw(raw);
     // SAFETY: the framework owns activity/callbacks and they

@@ -456,6 +456,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         surface,
         density_source,
         None,
+        crate::widgets::WindowInsets::ZERO,
     )?;
     crate::app::discover_fallback_fonts(&mut runtime);
     let class: Vec<_> = "Kairux.Surface.1".encode_utf16().chain([0]).collect();

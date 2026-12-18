@@ -367,6 +367,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         initial_metrics,
         density_source,
         None,
+        crate::widgets::WindowInsets::ZERO,
     )?;
     crate::app::discover_fallback_fonts(&mut runtime);
     let mut current_size = initial_size;

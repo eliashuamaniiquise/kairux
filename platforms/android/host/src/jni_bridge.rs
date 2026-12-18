@@ -316,7 +316,12 @@ fn with_state_mut<R>(f: impl FnOnce(&mut HostState<crate::HostApp>) -> R) -> Opt
     // guards mirror `HostState::request_frame`, so suspension and
     // pre-window states stay idle instead of spinning.
     #[cfg(target_os = "android")]
-    if state.window.is_some() && state.runtime.is_active() && state.runtime.tasks().has_pending() {
+    if state.window.is_some()
+        && state
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.is_active() && runtime.tasks().has_pending())
+    {
         // SAFETY: state is installed and the host lock is held, so the
         // activity/vm pair belongs to the live activity.
         unsafe { request_frame_from_vm(state.vm as usize, state.activity as usize) };
@@ -804,7 +809,9 @@ unsafe fn exception_pending(env: JNIEnv) -> bool {
 }
 
 fn snapshot() -> (u64, u64, String, usize, usize, Option<(usize, usize)>) {
-    with_state_mut(|state| state.runtime.ime_snapshot()).unwrap_or((
+    with_state_mut(|state| state.runtime.as_mut().map(|runtime| runtime.ime_snapshot()))
+        .and_then(|snapshot| snapshot)
+        .unwrap_or((
         0,
         0,
         String::new(),
@@ -816,9 +823,10 @@ fn snapshot() -> (u64, u64, String, usize, usize, Option<(usize, usize)>) {
 
 fn active() -> bool {
     with_state_mut(|state| {
-        let (s, g, _, _, _, _) = state.runtime.ime_snapshot();
-        let _ = (s, g);
-        state.runtime.focused_widget().is_some()
+        state
+            .runtime
+            .as_ref()
+            .map_or(false, |runtime| runtime.focused_widget().is_some())
     })
     .unwrap_or(false)
 }
@@ -829,7 +837,13 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeIsTextEditorA
     _class: JClass,
 ) -> JBoolean {
     jni_guard!("nativeIsTextEditorActive", JNI_FALSE, {
-    let ok = with_state_mut(|state| state.runtime.has_active_text_editor()).unwrap_or(false);
+    let ok = with_state_mut(|state| {
+        state
+            .runtime
+            .as_ref()
+            .map_or(false, |runtime| runtime.has_active_text_editor())
+    })
+    .unwrap_or(false);
     if ok { JNI_TRUE } else { JNI_FALSE }
 
     })
@@ -842,7 +856,13 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeIsMultilineEd
     _class: JClass,
 ) -> JBoolean {
     jni_guard!("nativeIsMultilineEditor", JNI_FALSE, {
-    let ok = with_state_mut(|state| state.runtime.ime_editor_multiline()).unwrap_or(false);
+    let ok = with_state_mut(|state| {
+        state
+            .runtime
+            .as_mut()
+            .map_or(false, |runtime| runtime.ime_editor_multiline())
+    })
+    .unwrap_or(false);
     if ok { JNI_TRUE } else { JNI_FALSE }
 
     })
@@ -934,14 +954,22 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSelectedTe
 
 
 fn dispatch_ime(event: kairux::runtime::Event) -> bool {
-    with_state_mut(|state| match state.runtime.dispatch(event) {
-        Ok(outcome) => {
-            state.after_outcome(outcome);
-            true
-        }
-        Err(err) => {
-            log_info(&format!("ime dispatch: {err}"));
-            false
+    with_state_mut(|state| {
+        let outcome = {
+            let Some(runtime) = &mut state.runtime else {
+                return false;
+            };
+            runtime.dispatch(event)
+        };
+        match outcome {
+            Ok(outcome) => {
+                state.after_outcome(outcome);
+                true
+            }
+            Err(err) => {
+                log_info(&format!("ime dispatch: {err}"));
+                false
+            }
         }
     })
     .unwrap_or(false)
@@ -1102,36 +1130,40 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSendKeyEvent(
     jni_guard!("nativeSendKeyEvent", JNI_FALSE, {
     // Only simple DOWN/UP delete/enter actions; avoids a complex double path.
     let ok = with_state_mut(|state| {
+        // KCP.01G: pre-surface (deferred runtime) key events
+        // are consumed and dropped, never dispatched blindly.
+        let send = |state: &mut HostState<crate::HostApp>,
+                        event: kairux::runtime::Event|
+         -> bool {
+            let outcome = {
+                let Some(runtime) = &mut state.runtime else {
+                    return false;
+                };
+                runtime.dispatch(event)
+            };
+            match outcome {
+                Ok(outcome) => {
+                    state.after_outcome(outcome);
+                    true
+                }
+                Err(_) => true,
+            }
+        };
         if action == 0 {
             // ACTION_DOWN
             match key_code {
-                67 => {
-                    let _ = state
-                        .runtime
-                        .dispatch(kairux::runtime::Event::EditCommand(
-                            kairux::editing::EditCommand::Backspace,
-                        ))
-                        .map(|o| state.after_outcome(o));
-                    true
-                }
-                112 => {
-                    let _ = state
-                        .runtime
-                        .dispatch(kairux::runtime::Event::EditCommand(
-                            kairux::editing::EditCommand::Delete,
-                        ))
-                        .map(|o| state.after_outcome(o));
-                    true
-                }
-                66 => {
-                    let _ = state
-                        .runtime
-                        .dispatch(kairux::runtime::Event::EditCommand(
-                            kairux::editing::EditCommand::MoveEnd,
-                        ))
-                        .map(|o| state.after_outcome(o));
-                    true
-                } // Enter: no-op visible, keep safe
+                67 => send(
+                    state,
+                    kairux::runtime::Event::EditCommand(kairux::editing::EditCommand::Backspace),
+                ),
+                112 => send(
+                    state,
+                    kairux::runtime::Event::EditCommand(kairux::editing::EditCommand::Delete),
+                ),
+                66 => send(
+                    state,
+                    kairux::runtime::Event::EditCommand(kairux::editing::EditCommand::MoveEnd),
+                ), // Enter: no-op visible, keep safe
                 _ => false,
             }
         } else {
@@ -1157,13 +1189,17 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeBackPressed(
     // nothing consumed it, Java falls back to finishing
     // the activity.
     let consumed = with_state_mut(|state| {
-        match state
-            .runtime
-            .dispatch(kairux::runtime::Event::BackRequested)
-        {
+        let outcome = {
+            let Some(runtime) = &mut state.runtime else {
+                return false;
+            };
+            runtime.dispatch(kairux::runtime::Event::BackRequested)
+        };
+        match outcome {
             Ok(outcome) => {
+                let consumed = outcome.render_needed || outcome.rebuilt;
                 state.after_outcome(outcome);
-                outcome.render_needed || outcome.rebuilt
+                consumed
             }
             Err(error) => {
                 super::ffi::log_info(&format!("back dispatch failed: {error}"));
@@ -1188,7 +1224,9 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetReducedMot
     // Phase 07G: host-reported reduced-motion preference
     // (read-only query in Java; animator scale == 0).
     let _ = with_state_mut(|state| {
-        state.runtime.set_reduced_motion(reduced != JNI_FALSE);
+        if let Some(runtime) = &mut state.runtime {
+            runtime.set_reduced_motion(reduced != JNI_FALSE);
+        }
         true
     });
 
@@ -1224,7 +1262,9 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeReportSystemD
     // every other entry; no-op when no host state exists.
     jni_guard!("nativeReportSystemDark", (), {
         let _ = with_state_mut(|state| {
-            state.runtime.set_system_appearance(dark != JNI_FALSE);
+            if let Some(runtime) = &mut state.runtime {
+                runtime.set_system_appearance(dark != JNI_FALSE);
+            }
             true
         });
     })
@@ -1242,10 +1282,13 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSemanticsS
     // px), actionsMask, enabled, checked(-1 none), valueText,
     // valueNumber. Control chars in strings are flattened.
     let encoded = with_state_mut(|state| {
-        let density = state.runtime.viewport().density.max(0.0);
+        let Some(runtime) = &state.runtime else {
+            return String::new();
+        };
+        let density = runtime.viewport().density.max(0.0);
         let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
         let mut out = String::new();
-        for node in state.runtime.semantics_tree() {
+        for node in runtime.semantics_tree() {
             let (l, t, r, b) = node.bounds;
             let phys = |v: f32| (v * density).round().max(0.0) as i64;
             let (value_text, value_number) = match &node.value {
@@ -1302,9 +1345,12 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformSemant
         _ => return JNI_FALSE,
     };
     let ok = with_state_mut(|state| {
-        let done = state
-            .runtime
-            .perform_semantics_action(kairux::widgets::SemanticsId(id as u64), action);
+        let done = {
+            let Some(runtime) = &mut state.runtime else {
+                return false;
+            };
+            runtime.perform_semantics_action(kairux::widgets::SemanticsId(id as u64), action)
+        };
         if done {
             state.after_outcome(kairux::runtime::EventOutcome::new(true, true));
         }
