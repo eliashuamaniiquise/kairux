@@ -2004,6 +2004,18 @@ and a 15-minute stability session with no crashes,
 process restarts, or thermal issues. See
 kcp01g-android-native-surface.md.
 
+Improvement route (proposed, owner review pending):
+phased post-KCP.01 sequence — IMP-0 distribution and
+template migration (KCP.01I), IMP-1 mathematical
+foundations (transform decomposition, arcs), IMP-2
+typography quick wins (justify, OS/2 metrics, feature
+toggles), IMP-3 typography capability (color fonts
+after a shaping-coverage audit), IMP-4 layout contract
+(KCP.02), IMP-5 performance engineering (KCP.03), and
+IMP-6 deferred platforms (01E/01F) and large
+capabilities gated on hardware. See
+improvement-roadmap.md.
+
 KGA.3 (completed): spatial camera, viewport mathematics
 and interactive picking — validated `Camera` with
 generation-keyed derived data (VP/inverse/frustum),

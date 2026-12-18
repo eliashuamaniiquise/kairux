@@ -1,0 +1,169 @@
+# Improvement Roadmap — Phased Route After KCP.01A–H/G
+
+Status: proposed route (owner review pending). Baseline:
+`c5cf6b5` (1376 workspace tests green; Linux and Android
+physically verified; Windows/macOS implemented but not
+executed). This document sequences the deferred work
+accumulated across KCP.01A–H/G and the math/typography
+investigation into ordered phases with explicit gates.
+It does not replace the canonical milestone roadmap; it
+prioritizes what comes next and in which order.
+
+## Principles
+
+- Distribution before expansion: users should receive
+  the architecture already built before new capability
+  work starts.
+- Cheap correctness first: small, bounded fixes with
+  deterministic tests precede large capabilities.
+- Hardware-gated work stays gated: no platform is
+  declared verified without physical execution.
+- Every phase ends with the standard gates (workspace
+  tests, clippy `-D warnings`, rustfmt, rustdoc, MSRV
+  1.88) and a focused ADR or roadmap update.
+
+## IMP-0 — Distribution & template migration (KCP.01I)
+
+**Objective:** ship everything through KCP.01H/G.
+Publish a framework revision, repin `release.toml`
+(currently `c9de31d`), apply the validated template
+migration to `kairux-cli` (drop `desktop/window.rc`
+generation) and `kairux-web` (mirror), migrate the
+examples, and release 0.0.3 coherently.
+
+**Scope:** metadata pin commit; CLI template + tests;
+web generator + tests; example `window.rc` removals;
+docs/release notes. **Out:** new framework features.
+**Gate:** generated projects run on Linux/Android
+against the *published* pin (not a path override);
+CLI/web parity green. **Requires owner authorization**
+for secondary repositories and publication.
+
+## IMP-1 — Mathematical foundations completion
+
+**Objective:** close the small, bounded math gaps found
+in the investigation: transform decomposition (`decompose`
+for `Transform2D` and TRS for `Mat4`/`Affine3D`) so
+transform animation interpolates rigidly instead of
+element-wise; matrix/vector lerp where missing; `arc_to`
+on `Path` (endpoint and center parametrizations).
+
+**Out:** any layout coordinate migration; `f64` world
+paths (see IMP-6). **Gate:** unit tests for decompose
+round-trips (including shear/negative-determinant
+policy), arc geometry vs analytic expectations, Gallery
+demo for arc/transform interpolation.
+
+## IMP-2 — Typography quick wins
+
+**Objective:** bounded, high-value closures:
+justified text (`TextAlign::Justify` with word-space
+distribution inside the existing line breaker); OS/2
+typo metrics with `hhea` fallback for line height;
+OpenType feature toggles per `TextStyle` (liga/kern
+on/off at minimum, plumbed through shaping);
+script-aware fallback preference in font resolution.
+
+**Out:** hyphenation dictionaries, color fonts.
+**Gate:** layout conformance tests for justify edge
+cases (last line, single word, overflow), metric
+precedence tests with synthetic fonts, Gallery typography
+evidence on Linux.
+
+## IMP-3 — Typography capability
+
+**Objective:** color fonts (COLR/CPAL layered glyphs
+through the existing raster/composite pipeline) after a
+GSUB/GPOS coverage audit establishes what complex-script
+shaping already works (Indic reordering, Arabic joining
+via font lookups) and what is missing.
+
+**Sequence:** (a) shaping coverage audit with
+conformance-style fixtures; (b) COLR parser + layered
+rasterization behind the existing glyph cache budgets;
+(c) emoji presentation selection (text/emoji default
+per codepoint). **Out:** variable fonts and CFF/TTC
+(IMP-6). **Gate:** color emoji renders on Linux and
+Android physical devices; shaping audit published.
+
+## IMP-4 — Layout contract completion (KCP.02)
+
+**Objective:** the broader layout investigation deferred
+since KDX-R0: conditional pruning of retained boundaries
+(with the identity work it depends on), measured
+evaluation of subpixel positioning (only if a concrete
+visual defect is demonstrated — the integer contract of
+KCP.01C stands until then), and damage/fill contract
+harmonization under fractional densities.
+
+**Out:** a wholesale f32 layout migration without
+evidence. **Gate:** regression suite for retained
+boundaries, pixel-identical scroll-blit and composition
+contracts preserved.
+
+## IMP-5 — Performance engineering (KCP.03)
+
+**Objective:** measure-driven optimization starting
+from recorded baselines (Android Perf Lab animation
+1000 elements: median 29.3ms / p95 82.1ms on Adreno
+619; Linux/CPU and Vulkan idle near zero). Targets in
+order: rasterizer inner loops and damage coverage,
+glyph cache behavior under animation, startup latency
+(font discovery, GPU initialization), allocation churn
+in list/virtualized paths.
+
+**Rules:** no optimization without a reproducible
+scenario and before/after measurement on the same
+hardware; no algorithm changes that alter pixel output
+without golden updates justified per case. **Gate:**
+published before/after tables per scenario.
+
+## IMP-6 — Deferred platforms & large capabilities
+
+Hardware-gated, in order of unblocking value:
+
+- **KCP.01E (Windows):** per-monitor DPI awareness
+  context, `WM_DPICHANGED` density policy, pointer
+  parity — requires a Windows machine for acceptance.
+- **KCP.01F (macOS):** backing-scale transitions and
+  the confirmed pointer double-conversion fix (AppKit
+  points must not be divided by backing scale) —
+  requires a Mac.
+- **Variable fonts (`fvar`/`gvar`/axes) and CFF/TTC
+  ingestion:** only with a concrete coverage need
+  (macOS system fonts, design-variable axes); both are
+  large and must not precede their demand.
+- **Camera-relative `f64` spatial paths:** only if
+  large-world spatial scenes become a real use case.
+- **KDX.1 declarative expansion** (`ui!` grammar,
+  `App::view`): owner-gated, builds on every contract
+  above; starts only on explicit authorization.
+
+## Small deferred items (attach to nearest phase)
+
+- PageUp/PageDown viewport scrolling (needs focused-
+  scroller target design) — attach to IMP-4.
+- Landscape drag-down anomaly under synthetic ADB
+  gestures (needs a physical finger drag to classify)
+  — attach to IMP-5 input validation.
+- Android multi-window/split-screen validation —
+  attach to IMP-6 Android follow-ups.
+- macOS wheel events — with KCP.01F.
+
+## Sequencing summary
+
+| Phase | Theme | Depends on | Hardware gate |
+|---|---|---|---|
+| IMP-0 | Distribution (KCP.01I) | owner authorization | none (Linux/Android exist) |
+| IMP-1 | Math foundations | — | none |
+| IMP-2 | Typography quick wins | — | Linux physical |
+| IMP-3 | Typography capability (COLR) | IMP-1 (raster adjacencies) | Linux + Android |
+| IMP-4 | Layout contract (KCP.02) | IMP-1 | none |
+| IMP-5 | Performance (KCP.03) | IMP-4 (stable contracts) | Linux + Android |
+| IMP-6 | Deferred platforms & large caps | hardware availability | Windows/Mac |
+
+Recommended order: **IMP-0 first** (distribution of
+already-validated work), then IMP-1 + IMP-2 in any
+order (parallelizable, both small), IMP-3, IMP-4,
+IMP-5; IMP-6 items slot in as hardware becomes
+available without blocking the rest.
