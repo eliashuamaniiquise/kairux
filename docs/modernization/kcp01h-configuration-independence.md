@@ -24,6 +24,10 @@ This does **not** block configuration independence:
 Android never required `desktop/window.rc` (density
 comes from the activity, size from the content rect).
 Host-first Android migration remains KCP.01G scope.
+**Superseded by KCP.01G** (`kcp01g-android-native-surface.md`):
+host-first initialization implemented and verified on
+physical hardware; the correction path described here
+no longer exists.
 
 ## 2. Consumer inventory (verified by grep, all repos)
 

@@ -1985,6 +1985,25 @@ acceptance is BLOCKED (no device attached); KCP.01G
 and remains deferred without blocking independence.
 See kcp01h-configuration-independence.md.
 
+KCP.01G (completed, physically validated): Android
+native surface lifecycle and host-first initialization —
+the Runtime is now constructed at the first valid native
+surface (content-rect physical size, activity density,
+insets installed pre-build), eliminating the provisional
+build and correction rebuilds (measured baseline: 1
+provisional + 3 correction builds at startup; corrected:
+exactly one construction). All later changes flow
+through `resize_surface` / the new keyboard-aware
+variant with dedup on the full metrics triple. Verified
+on the owner's physical device (Xiaomi 2201116PG,
+Adreno 619): Gallery portrait/landscape, Responsive Lab
+metrics at 2.75 density, IME open/type/close cycle,
+rotation with state preserved, CPU and Vulkan
+presentations, NIVORA (temp copy) portrait/landscape,
+and a 15-minute stability session with no crashes,
+process restarts, or thermal issues. See
+kcp01g-android-native-surface.md.
+
 KGA.3 (completed): spatial camera, viewport mathematics
 and interactive picking — validated `Camera` with
 generation-keyed derived data (VP/inverse/frustum),
