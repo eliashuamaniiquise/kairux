@@ -35,6 +35,7 @@ struct Probe {
     services: Cell<usize>,
     state_inits: Cell<usize>,
     seen: RefCell<SeenVec>,
+    keyboard_seen: RefCell<Vec<bool>>,
 }
 
 /// Application probe: claims one `ctx.state` value whose
@@ -75,6 +76,10 @@ impl Application for ProbeApp {
         *value += 1;
         let claimed = *value;
         let vp = ctx.viewport();
+        self.probe
+            .keyboard_seen
+            .borrow_mut()
+            .push(vp.keyboard_visible);
         self.probe.seen.borrow_mut().push((
             vp.logical_width,
             vp.logical_height,
@@ -708,4 +713,49 @@ fn implicit_default_config_builds_at_actual_surface() {
     assert_eq!(probe.builds.get(), 1);
     assert_eq!(rt.dimensions(), (1919, 1079));
     assert_eq!(probe.seen.borrow()[0], (1919.0, 1079.0, 1.0, 1));
+}
+
+/// KCP.01G: the keyboard-aware surface resize employed by
+/// the Android host rebuilds exactly once with the
+/// keyboard state already visible to the build, and a
+/// duplicate notification rebuilds zero times.
+#[test]
+fn resize_surface_for_keyboard_rebuilds_once_with_keyboard_visible() {
+    let (app, probe) = ProbeApp::new();
+    let mut rt =
+        Runtime::new_with_surface_metrics(config(640, 420), app, metrics(1080, 2400, 2.75))
+            .unwrap();
+    assert_eq!(rt.dimensions(), (393, 873));
+    assert_eq!(probe.keyboard_seen.borrow()[0], false);
+
+    // IME opens: content height shrinks 2400 -> 1804 physical.
+    let outcome = rt
+        .resize_surface_for_keyboard(metrics(1080, 1804, 2.75), true, std::time::Instant::now())
+        .unwrap();
+    assert!(outcome.rebuilt && outcome.render_needed);
+    assert_eq!(rt.pixel_dimensions(), (1080, 1804));
+    assert_eq!(rt.dimensions(), (393, 656));
+    assert_eq!(
+        probe.keyboard_seen.borrow()[1],
+        true,
+        "the rebuild build must already observe keyboard_visible"
+    );
+    assert_eq!(probe.builds.get(), 2);
+
+    // Duplicate notification: no rebuild.
+    let dup = rt
+        .resize_surface_for_keyboard(metrics(1080, 1804, 2.75), true, std::time::Instant::now())
+        .unwrap();
+    assert!(!dup.rebuilt);
+    assert_eq!(probe.builds.get(), 2);
+
+    // IME closes: full height restored, one rebuild, the
+    // build observes the keyboard gone.
+    let closed = rt
+        .resize_surface_for_keyboard(metrics(1080, 2400, 2.75), false, std::time::Instant::now())
+        .unwrap();
+    assert!(closed.rebuilt);
+    assert_eq!(probe.keyboard_seen.borrow()[2], false);
+    assert_eq!(probe.builds.get(), 3);
+    assert_eq!(probe.state_inits.get(), 1);
 }

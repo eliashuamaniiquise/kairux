@@ -48,19 +48,24 @@ impl<A: Application> Runtime<A> {
             surface,
             DensitySource::Offscreen,
             None,
+            crate::widgets::WindowInsets::ZERO,
         )
     }
 
-    /// Surface-first construction with density provenance
-    /// and current-monitor diagnostics (KCP.01D, host use).
-    /// The provenance is diagnostic metadata only; the
-    /// authoritative metrics remain `surface`.
-    pub(crate) fn new_with_surface_and_density_source(
+    /// Surface-first construction with density provenance,
+    /// current-monitor diagnostics, and initial window
+    /// insets (KCP.01D/G, host use). Provenance is
+    /// diagnostic metadata only; the authoritative metrics
+    /// remain `surface`. Insets are installed before the
+    /// first build so it observes the host's area contract
+    /// (Android system bars) without a correction rebuild.
+    pub fn new_with_surface_and_density_source(
         mut config: AppConfig,
         application: A,
         surface: SurfaceMetrics,
         density_source: DensitySource,
         display_monitor: Option<String>,
+        insets: crate::widgets::WindowInsets,
     ) -> io::Result<Self> {
         surface.validate()?;
         // Initial mode resolution (M07.1): explicit themes
@@ -106,10 +111,10 @@ impl<A: Application> Runtime<A> {
                 density: frame.density(),
                 density_source,
                 display_monitor: display_monitor.clone(),
-                inset_top: 0.0,
-                inset_left: 0.0,
-                inset_bottom: 0.0,
-                inset_right: 0.0,
+                inset_top: insets.top,
+                inset_left: insets.left,
+                inset_bottom: insets.bottom,
+                inset_right: insets.right,
                 keyboard_visible: false,
                 keyboard_height: 0.0,
                 framebuffer_bytes: physical_width
@@ -527,7 +532,7 @@ impl<A: Application> Runtime<A> {
             live_text: Vec::new(),
             live_layouts: Default::default(),
             keyboard_scroll: keyboard_scroll::KeyboardScroll::default(),
-            window_insets: crate::widgets::WindowInsets::ZERO,
+            window_insets: insets,
             density_source,
             display_monitor,
             consumed_insets: None,

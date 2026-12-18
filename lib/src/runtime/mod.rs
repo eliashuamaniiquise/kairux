@@ -1127,6 +1127,18 @@ impl<A: Application> Runtime<A> {
         }
         let epoch = self.pending_epoch();
         self.rebuild_root_forced().map_err(state_io)?;
+        self.finish_keyboard_reveal(open, now)?;
+        self.render_at(Some(now))?;
+        self.clear_pending(epoch);
+        Ok(())
+    }
+
+    /// Editor-reveal tail shared by `rebuild_for_keyboard`
+    /// and `resize_surface_for_keyboard` (KCP.01G): after a
+    /// rebuild, begin scrolling the active editor into view
+    /// when the keyboard opens, or restore prior offsets
+    /// when it closes.
+    pub(super) fn finish_keyboard_reveal(&mut self, open: bool, now: Instant) -> io::Result<()> {
         if open {
             self.keyboard_scroll.begin_reveal();
             if let Some(target) = self.active_editor_button() {
@@ -1143,8 +1155,6 @@ impl<A: Application> Runtime<A> {
             self.keyboard_scroll
                 .restore(|id| self.frame.scroll_offset(id), now);
         }
-        self.render_at(Some(now))?;
-        self.clear_pending(epoch);
         Ok(())
     }
 

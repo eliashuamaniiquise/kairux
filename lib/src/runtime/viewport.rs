@@ -62,6 +62,43 @@ impl<A: Application> Runtime<A> {
         self.display_monitor = monitor;
     }
 
+    /// Keyboard-aware variant of [`Runtime::resize_surface`]
+    /// (KCP.01G, Android host): applies exact surface metrics
+    /// and, when they changed, rebuilds exactly once with
+    /// the keyboard visibility already installed in the
+    /// build snapshot, then runs the editor-reveal tail
+    /// (same semantics as `rebuild_for_keyboard`). The
+    /// caller renders after a reported-change outcome,
+    /// matching the Linux resize flow. While suspended it
+    /// merges a rebuild for resume without revealing, like
+    /// the pre-existing suspended resize path.
+    pub fn resize_surface_for_keyboard(
+        &mut self,
+        surface: SurfaceMetrics,
+        keyboard_open: bool,
+        now: Instant,
+    ) -> io::Result<EventOutcome> {
+        surface.validate()?;
+        let before = self.surface_snapshot();
+        self.resize_physical_with_density(
+            surface.physical_width(),
+            surface.physical_height(),
+            surface.density(),
+        )?;
+        let after = self.surface_snapshot();
+        let changed = before != after && self.is_active();
+        if changed {
+            self.keyboard_visible = keyboard_open;
+            if !keyboard_open {
+                self.keyboard_height = 0.0;
+            }
+            self.rebuild_root_forced().map_err(state_io)?;
+            self.finish_keyboard_reveal(keyboard_open, now)?;
+            return Ok(EventOutcome::new(true, true));
+        }
+        Ok(EventOutcome::new(changed, false))
+    }
+
     fn surface_snapshot(&self) -> ((usize, usize), (usize, usize), f32) {
         (
             self.frame.dimensions(),
