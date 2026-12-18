@@ -180,3 +180,47 @@ the session). No state loss across background cycles.
   NativeActivity callback order; startup is one build.
 - Process-death persistence remains debug-only reload
   state (pre-existing contract, unchanged).
+
+## 11. Follow-up analysis: scroll/navigation discordance
+
+Owner-reported perceived discordance in navigation and
+scrolling was investigated at the Runtime level with
+deterministic probes (both drag directions, single-move
+drags, wheel signs, start-point dependence):
+
+- **CONFIRMED + FIXED — claim-move delta loss**
+  (`lib/src/runtime/pointer.rs`, arena `ScrollFirst`):
+  the displacement accumulated up to and including the
+  claiming move was discarded. Multi-step drags lagged
+  the finger by one step (120px travel applied 80px);
+  a single-move drag applied **zero**. This is the main
+  "scroll feels dead/sticky" defect and also amplified
+  short-drag failures everywhere. `ScrollFirst` now
+  applies the accumulated displacement at claim
+  (finger-follow). The GST-04 chaining test expectation
+  was updated from the lossy 270px to the conserved
+  350px total travel. Both drag directions and wheel
+  signs are symmetric at Runtime level after the fix
+  (new regressions in `tests/scroll_engine.rs`).
+- **By design — start-point pinning:** the scroll
+  target is resolved at the touch-down point
+  (`scroll_areas_at_full(start)`); drags starting on a
+  header/appbar never scroll even after entering the
+  scroll area (verified: start above the area applies
+  nothing; at/inside the area edge it engages). This
+  matches toolkit convention (standard hit-test-at-down)
+  and explains most landscape ADB drag-down failures:
+  in landscape the appbar+inset zone is ~25% of the
+  393px logical height, so early downward swipes landed
+  on it. Not changed; recorded so the behavior is a
+  conscious contract, not a surprise.
+- **Dead keys:** `PageUp`/`PageDown` have no consumer
+  anywhere in the framework (editors use Home/End for
+  carets): page keys do not scroll viewports today.
+  Recorded as a navigation gap for a later milestone
+  (needs a target-selection design: focused scroller).
+- **Windows wheel was entirely unhandled** (no
+  `WM_MOUSEWHEEL`): implemented with the Linux sign
+  convention and sub-notch accumulation (cross-compiled
+  + decoder unit tests; native execution pending).
+  macOS wheel remains unimplemented (KCP.01F scope).
