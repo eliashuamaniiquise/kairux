@@ -5,13 +5,53 @@ The format follows Keep a Changelog; versions are
 pre-1.0 (`0.0.x`) and the distributed revision is pinned
 in `release.toml`.
 
-## [0.0.3] — local candidate (not yet distributed)
+## [0.0.4] — 2026-12-17
 
-Prepared for the coordinated 0.0.3 milestone. The public
-distribution pin remains `31c1440` (version 0.0.2) until
-this candidate is published and the canonical metadata
-commit is updated; do not depend on 0.0.3 contents from
-the public SDK yet.
+Coordinated distribution superseding 0.0.3 (identical
+version number/tree already tagged; 0.0.4 is the first
+version carrying the KCP.01 native-surface program).
+Highlights since 0.0.3:
+
+- Native surface contract (KCP.01A): `SurfaceMetrics`
+  authority, host-first Runtime construction on Linux
+  and Android (first build at actual dimensions),
+  `Runtime::resize_surface` exact physical path.
+- Resize propagation and lifecycle (KCP.01B): Windows
+  resizable window with WM_SIZE client metrics, macOS
+  content/backing-scale reconciliation, minimize
+  suspension semantics on all hosts.
+- Coordinate/density contract (KCP.01C): exact physical
+  dimensions preserved independently of integer logical
+  geometry; conservative clip coverage fix; unified
+  pointer conversion (floor divide by effective density).
+- Linux display discovery (KCP.01D): dynamic XRandR
+  monitor enumeration, deterministic selection, density
+  resolution with provenance (explicit override,
+  XSettings, Xft.dpi hint, fallback).
+- Android host-first integration (KCP.01G): deferred
+  Runtime construction at the first valid surface,
+  keyboard-aware resize, physically validated
+  (Gallery + NIVORA, CPU and Vulkan).
+- Configuration independence (KCP.01H): applications no
+  longer require `desktop/window.rc`; size/scale are
+  optional preferences and native hosts resolve actual
+  surface metrics and density (generated templates no
+  longer emit the file).
+- Scroll fixes: arena claim applies accumulated drag
+  travel (fast/short drags no longer lose their first
+  chunk); Windows mouse wheel parity with Linux.
+
+Compatibility: `window.rc` and all existing
+`AppConfig` fields/APIs keep working as explicit
+preferences; no breaking API changes in this range
+beyond the 0.0.3 notes below.
+
+## [0.0.3] — released via the KRA.3 coordinated distribution
+
+Prepared for the coordinated 0.0.3 milestone and
+distributed under the `c9de31d` pin; superseded by
+0.0.4 above. The paragraph below is the original
+candidate note, kept for history.
 
 Highlights since 0.0.2:
 
