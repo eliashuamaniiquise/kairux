@@ -726,7 +726,7 @@ fn resize_surface_for_keyboard_rebuilds_once_with_keyboard_visible() {
         Runtime::new_with_surface_metrics(config(640, 420), app, metrics(1080, 2400, 2.75))
             .unwrap();
     assert_eq!(rt.dimensions(), (393, 873));
-    assert_eq!(probe.keyboard_seen.borrow()[0], false);
+    assert!(!probe.keyboard_seen.borrow()[0]);
 
     // IME opens: content height shrinks 2400 -> 1804 physical.
     let outcome = rt
@@ -735,9 +735,8 @@ fn resize_surface_for_keyboard_rebuilds_once_with_keyboard_visible() {
     assert!(outcome.rebuilt && outcome.render_needed);
     assert_eq!(rt.pixel_dimensions(), (1080, 1804));
     assert_eq!(rt.dimensions(), (393, 656));
-    assert_eq!(
+    assert!(
         probe.keyboard_seen.borrow()[1],
-        true,
         "the rebuild build must already observe keyboard_visible"
     );
     assert_eq!(probe.builds.get(), 2);
@@ -755,7 +754,7 @@ fn resize_surface_for_keyboard_rebuilds_once_with_keyboard_visible() {
         .resize_surface_for_keyboard(metrics(1080, 2400, 2.75), false, std::time::Instant::now())
         .unwrap();
     assert!(closed.rebuilt);
-    assert_eq!(probe.keyboard_seen.borrow()[2], false);
+    assert!(!probe.keyboard_seen.borrow()[2]);
     assert_eq!(probe.builds.get(), 3);
     assert_eq!(probe.state_inits.get(), 1);
 }
