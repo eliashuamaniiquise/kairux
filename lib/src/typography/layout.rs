@@ -650,6 +650,7 @@ impl TextLayout {
                 };
                 Self::apply_gsub(
                     lookup,
+                    style.language,
                     &mut paragraph,
                     &script_runs,
                     font_size,
@@ -659,6 +660,7 @@ impl TextLayout {
                 );
                 Self::apply_gpos(
                     lookup,
+                    style.language,
                     &mut paragraph,
                     &script_runs,
                     font_size,
@@ -863,6 +865,7 @@ impl TextLayout {
         };
         Self::apply_gsub(
             lookup,
+            style.language,
             &mut paragraph,
             &script_runs,
             font_size,
@@ -872,6 +875,7 @@ impl TextLayout {
         );
         Self::apply_gpos(
             lookup,
+            style.language,
             &mut paragraph,
             &script_runs,
             font_size,
@@ -1142,6 +1146,7 @@ impl TextLayout {
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn apply_gpos(
         lookup: &mut FontLookup<'_>,
+        language: Option<[u8; 4]>,
         paragraph: &mut [GlyphItem],
         script_runs: &[ScriptRun],
         font_size: f32,
@@ -1172,7 +1177,7 @@ impl TextLayout {
             };
             let scale = Self::scale_for(scale_cache, &parser, font_id, font_size);
             let tag = script_tag_for(script).unwrap_or(*b"DFLT");
-            let program = parser.gpos_program(tag);
+            let program = parser.gpos_program(tag, language);
             let gdef = parser.table(*b"GDEF").ok().and_then(GdefTable::parse);
             if !program.is_empty() {
                 apply_gpos_program(
@@ -1209,6 +1214,7 @@ impl TextLayout {
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn apply_gsub(
         lookup: &mut FontLookup<'_>,
+        language: Option<[u8; 4]>,
         paragraph: &mut Vec<GlyphItem>,
         script_runs: &[ScriptRun],
         font_size: f32,
@@ -1216,6 +1222,69 @@ impl TextLayout {
         state: &mut ExecState,
         bidi_ctx: Option<&BidiContext>,
     ) {
+        // Preserve logical characters and source offsets for bidi and editing.
+        if paragraph.iter().any(|g| matches!(g.character, 'ء'..='ي')) {
+            let mut out = 0;
+            let mut i = 0;
+            let mut joins_next = false;
+            while i < paragraph.len() {
+                let mut item = paragraph[i];
+                if matches!(item.character, '\u{64b}'..='\u{65f}' | '\u{670}') {
+                    paragraph[out] = item;
+                    out += 1;
+                    i += 1;
+                    continue;
+                }
+                let forms = super::arabic::forms(item.character);
+                let prev = joins_next && forms[1] != 0;
+                joins_next = forms[2] != 0 || item.character == 'ـ';
+                let next = paragraph[i + 1..]
+                    .iter()
+                    .find(|g| !matches!(g.character, '\u{64b}'..='\u{65f}' | '\u{670}'));
+                let connects = joins_next
+                    && next.is_some_and(|g| {
+                        super::arabic::forms(g.character)[1] != 0 || g.character == 'ـ'
+                    });
+                let mut code = forms[usize::from(prev) + 2 * usize::from(connects)];
+                let ligature = if item.character == 'ل' {
+                    paragraph
+                        .get(i + 1)
+                        .filter(|g| g.font_id == item.font_id)
+                        .and_then(|g| match g.character {
+                            'آ' => Some(0xfef5),
+                            'أ' => Some(0xfef7),
+                            'إ' => Some(0xfef9),
+                            'ا' => Some(0xfefb),
+                            _ => None,
+                        })
+                } else {
+                    None
+                };
+                if let Some(base) = ligature {
+                    code = base + u32::from(prev);
+                }
+                if code != 0
+                    && let Some(parser) = lookup.parser_for(item.font_id)
+                    && let Some(ch) = char::from_u32(code)
+                    && let Ok(Some(id)) = parser.glyph_id(ch)
+                    && let Ok(metrics) = parser.horizontal_metrics(id)
+                {
+                    item.id = id;
+                    item.advance = f32::from(metrics.advance_width)
+                        * Self::scale_for(scale_cache, &parser, item.font_id, font_size);
+                    if ligature.is_some() {
+                        i += 1;
+                        item.byte_end = paragraph[i].byte_end;
+                        item.components = 2;
+                        joins_next = false;
+                    }
+                }
+                paragraph[out] = item;
+                out += 1;
+                i += 1;
+            }
+            paragraph.truncate(out);
+        }
         state.reset_paragraph(paragraph);
         // Snapshot (font, script, level) runs over the
         // paragraph (level split only when directional).
@@ -1251,7 +1320,7 @@ impl TextLayout {
             {
                 Some((_, _, program)) => program.clone(),
                 None => {
-                    let program = parser.gsub_program(tag);
+                    let program = parser.gsub_program(tag, language);
                     program_cache.push((font_id, tag, program.clone()));
                     program
                 }
@@ -1674,6 +1743,30 @@ impl TextLayout {
                 }
                 builder.items = reordered;
                 builder.positions = positions;
+            }
+        }
+
+        // Short i is stored after its base in Unicode but drawn before it.
+        // Keep source offsets on the glyphs for hit testing and line wrapping.
+        for end in 1..builder.items.len() {
+            if builder.items[end].character != 'ि' {
+                continue;
+            }
+            let mut base = end - 1;
+            if !matches!(builder.items[base].character, 'क'..='ह' | 'क़'..='य़') {
+                continue;
+            }
+            while base >= 2
+                && builder.items[base - 1].character == '्'
+                && matches!(builder.items[base-2].character, 'क'..='ह' | 'क़'..='य़')
+            {
+                base -= 2;
+            }
+            builder.items[base..=end].rotate_right(1);
+            let mut pen = builder.positions[base];
+            for index in base..=end {
+                builder.positions[index] = pen;
+                pen += builder.items[index].advance + letter_spacing;
             }
         }
 

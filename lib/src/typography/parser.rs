@@ -118,7 +118,7 @@ pub struct FontParser<'a> {
     gsub_programs: std::sync::Arc<
         std::sync::Mutex<
             std::collections::HashMap<
-                [u8; 4],
+                ([u8; 4], Option<[u8; 4]>),
                 std::sync::Arc<crate::typography::gsub::GsubProgram>,
             >,
         >,
@@ -126,7 +126,7 @@ pub struct FontParser<'a> {
     gpos_programs: std::sync::Arc<
         std::sync::Mutex<
             std::collections::HashMap<
-                [u8; 4],
+                ([u8; 4], Option<[u8; 4]>),
                 std::sync::Arc<crate::typography::gpos::GposProgram>,
             >,
         >,
@@ -220,15 +220,18 @@ impl<'a> FontParser<'a> {
     pub(crate) fn gpos_program(
         &self,
         script_tag: [u8; 4],
+        language: Option<[u8; 4]>,
     ) -> std::sync::Arc<crate::typography::gpos::GposProgram> {
         if let Ok(cache) = self.gpos_programs.lock()
-            && let Some(p) = cache.get(&script_tag)
+            && let Some(p) = cache.get(&(script_tag, language))
         {
             return p.clone();
         }
-        let program = crate::typography::gpos::build_gpos_program(self, script_tag);
+        let program = crate::typography::gpos::build_gpos_program(self, script_tag, language);
         if let Ok(mut cache) = self.gpos_programs.lock() {
-            cache.insert(script_tag, program.clone());
+            if cache.len() < 256 {
+                cache.insert((script_tag, language), program.clone());
+            }
         }
         program
     }
@@ -238,15 +241,18 @@ impl<'a> FontParser<'a> {
     pub(crate) fn gsub_program(
         &self,
         script_tag: [u8; 4],
+        language: Option<[u8; 4]>,
     ) -> std::sync::Arc<crate::typography::gsub::GsubProgram> {
         if let Ok(cache) = self.gsub_programs.lock()
-            && let Some(p) = cache.get(&script_tag)
+            && let Some(p) = cache.get(&(script_tag, language))
         {
             return p.clone();
         }
-        let program = crate::typography::gsub::build_program(self, script_tag);
+        let program = crate::typography::gsub::build_program(self, script_tag, language);
         if let Ok(mut cache) = self.gsub_programs.lock() {
-            cache.insert(script_tag, program.clone());
+            if cache.len() < 256 {
+                cache.insert((script_tag, language), program.clone());
+            }
         }
         program
     }
@@ -641,7 +647,7 @@ pub struct ParsedFont {
     gsub_programs: std::sync::Arc<
         std::sync::Mutex<
             std::collections::HashMap<
-                [u8; 4],
+                ([u8; 4], Option<[u8; 4]>),
                 std::sync::Arc<crate::typography::gsub::GsubProgram>,
             >,
         >,
@@ -649,7 +655,7 @@ pub struct ParsedFont {
     gpos_programs: std::sync::Arc<
         std::sync::Mutex<
             std::collections::HashMap<
-                [u8; 4],
+                ([u8; 4], Option<[u8; 4]>),
                 std::sync::Arc<crate::typography::gpos::GposProgram>,
             >,
         >,

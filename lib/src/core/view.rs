@@ -675,6 +675,9 @@ impl View {
             disc(&style.style).hash(&mut h);
             disc(&style.width).hash(&mut h);
             style.letter_spacing.to_bits().hash(&mut h);
+            if style.language.is_some() {
+                style.language.hash(&mut h);
+            }
             style.line_height.map(|v| v.to_bits()).hash(&mut h);
             h.finish()
         }
@@ -1665,6 +1668,9 @@ impl View {
             std::mem::discriminant(&style.style).hash(hasher);
             std::mem::discriminant(&style.width).hash(hasher);
             style.letter_spacing.to_bits().hash(hasher);
+            if style.language.is_some() {
+                style.language.hash(hasher);
+            }
             style.line_height.map(|v| v.to_bits()).hash(hasher);
         }
         fn family_mix<H: Hasher>(hasher: &mut H, family: &FontFamily) {

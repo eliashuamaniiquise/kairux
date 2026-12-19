@@ -467,7 +467,7 @@ impl FontMetricsDemo {
                     .table(*b"GDEF")
                     .ok()
                     .and_then(crate::typography::opentype::GdefTable::parse);
-                let gprogram = plain.gpos_program(*b"latn");
+                let gprogram = plain.gpos_program(*b"latn", None);
                 let feat_tags: Vec<String> = if let Ok(gpos) = plain.table(*b"GPOS") {
                     crate::typography::opentype::LayoutTable::parse(gpos)
                         .map(|t| {
@@ -553,7 +553,7 @@ impl FontMetricsDemo {
             {
                 use crate::typography::gsub::{ExecState, GlyphItem, apply_program};
                 use crate::typography::opentype::ExecutionBudget;
-                let program = plain.gsub_program(*b"latn");
+                let program = plain.gsub_program(*b"latn", None);
                 let gid = |ch: char| plain.glyph_id(ch).ok().flatten().map(|g| g.0).unwrap_or(0);
                 let (f_gid, i_gid) = (gid('f'), gid('i'));
                 let mut seg = vec![

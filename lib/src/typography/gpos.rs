@@ -768,6 +768,7 @@ fn plan_for_lookup(
 pub(crate) fn build_gpos_program(
     parser: &super::FontParser<'_>,
     script_tag: [u8; 4],
+    language: Option<[u8; 4]>,
 ) -> Arc<GposProgram> {
     let empty = Arc::new(GposProgram::default());
     let Ok(data) = parser.table(*b"GPOS") else {
@@ -789,7 +790,7 @@ pub(crate) fn build_gpos_program(
             }
         }
     };
-    if let Some(selection) = table.select_script(script_tag, None) {
+    if let Some(selection) = table.select_script(script_tag, language) {
         let mut indices = selection.feature_indices.clone();
         if let Some(req) = selection.required_feature_index {
             indices.push(req);

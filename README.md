@@ -539,6 +539,13 @@ screen stack and `Scaffold` to lay out each screen.
 
 ## Typography
 
+Use an OpenType language-system tag to select localized glyph forms and
+positioning when the font provides them. For example,
+`Text::new("ŞşŢţ").language_tag(*b"ROM ")` selects Romanian forms.
+Omitting the tag uses the default language system of each script.
+The tag is independent of text direction, font coverage, and translation.
+
+
 The typography engine is its own (`lib/src/typography/`): it
 parses TrueType/OpenType (including composite glyphs), applies
 GPOS `kern` kerning (with fallback to the `kern` table),

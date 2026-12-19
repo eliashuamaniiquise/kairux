@@ -507,6 +507,8 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         crate::widgets::WindowInsets::ZERO,
     )?;
     crate::app::discover_fallback_fonts(&mut runtime);
+    // The initial frame predates system font discovery. Refresh it before X11 presents it.
+    runtime.render()?;
     // System appearance contract (M07.1): there is no
     // dependency-free X11/Wayland source for the user's
     // color-scheme preference, so Linux hosts report it

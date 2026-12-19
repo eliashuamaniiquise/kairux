@@ -44,6 +44,8 @@ pub enum FontWidth {
 /// Visual text configuration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
+    /// Four-byte OpenType language-system tag, or the font default.
+    pub language: Option<[u8; 4]>,
     pub size: f32,
     pub weight: FontWeight,
     pub style: FontStyle,
@@ -55,6 +57,7 @@ pub struct TextStyle {
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
+            language: None,
             size: 14.0,
             weight: FontWeight::Regular,
             style: FontStyle::Normal,

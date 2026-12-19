@@ -52,9 +52,27 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         );
     }
 
+    let mut scripts = Column::new().stretch().spacing(6);
+    for (label, sample, tag) in [
+        ("Arabic", "سلام بالعالم 123", *b"ARA "),
+        ("Hindi", "हिन्दी · क्षिति", *b"HIN "),
+        ("Chinese", "中文 · 你好世界", *b"ZHS "),
+        ("Japanese", "日本語 · こんにちは", *b"JAN "),
+        ("Korean", "한국어 · 안녕하세요", *b"KOR "),
+    ] {
+        scripts = scripts
+            .child(Text::new(label).size(13.0).color(on_surface))
+            .child(
+                Text::new(sample)
+                    .language_tag(tag)
+                    .size(26.0)
+                    .color(on_surface),
+            );
+    }
     Column::new()
         .spacing(16)
         .stretch()
+        .child(section(theme, "Writing systems", "System font fallback and localized shaping.", scripts))
         .child(section(
             theme,
             "MaterialTheme roles",

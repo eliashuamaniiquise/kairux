@@ -1260,6 +1260,7 @@ pub(crate) fn parse_reverse_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
 pub(crate) fn build_program(
     parser: &super::FontParser<'_>,
     script_tag: [u8; 4],
+    language: Option<[u8; 4]>,
 ) -> Arc<GsubProgram> {
     let empty = Arc::new(GsubProgram::default());
     let Ok(data) = parser.table(*b"GSUB") else {
@@ -1269,7 +1270,13 @@ pub(crate) fn build_program(
         return empty;
     };
     let mut ids = std::collections::BTreeSet::new();
-    if let Some(selection) = table.select_script(script_tag, None) {
+    let devanagari = script_tag == *b"deva";
+    let selection = if devanagari && table.script_tags().contains(b"dev2") {
+        table.select_script(*b"dev2", language)
+    } else {
+        table.select_script(script_tag, language)
+    };
+    if let Some(selection) = selection {
         // Script-aware: features of the selected LangSys.
         let tag_of = |idx: u16| -> Option<[u8; 4]> { table.feature_tag_at(idx) };
         let mut wanted: Vec<u16> = selection.feature_indices.clone();
@@ -1278,7 +1285,8 @@ pub(crate) fn build_program(
         }
         for idx in wanted {
             if let Some(tag) = tag_of(idx)
-                && ENABLED_FEATURES.contains(&&tag)
+                && (ENABLED_FEATURES.contains(&&tag)
+                    || (devanagari && matches!(&tag, b"akhn" | b"cjct" | b"half" | b"nukt")))
                 && let Some(looks) = table.feature_lookups_at(idx)
             {
                 ids.extend(looks);
@@ -2733,7 +2741,7 @@ pub(crate) mod tests {
         use crate::typography::{FontManager, LayoutConfig, TextStyle};
         let font = Font::new(FontFamily::Roboto, ROBOTO);
         let parser = FontParser::parse(&font).unwrap();
-        let program = parser.gsub_program(*b"latn");
+        let program = parser.gsub_program(*b"latn", None);
         assert!(!program.is_empty());
         let bytes = program.retained_bytes();
         assert!(bytes > 0, "Roboto latn program must retain bytes");

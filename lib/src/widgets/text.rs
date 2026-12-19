@@ -68,6 +68,12 @@ impl Text {
         self
     }
 
+    /// Select localized OpenType forms, for example `*b"SRB "` for Serbian.
+    pub fn language_tag(mut self, tag: [u8; 4]) -> Self {
+        self.style.language = Some(tag);
+        self
+    }
+
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
         self.style = self.style.letter_spacing(spacing);
         self

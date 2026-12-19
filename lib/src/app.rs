@@ -54,6 +54,7 @@ fn launch_inner(config: AppConfig, application: impl Application) -> Result<(), 
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "use --ppm file.ppm"))?;
             let mut runtime = Runtime::new(config, application)?;
             discover_fallback_fonts(&mut runtime);
+            runtime.render()?;
             runtime
                 .frame()
                 .write_ppm(BufWriter::new(File::create(path)?))

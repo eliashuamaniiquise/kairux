@@ -580,6 +580,9 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
                 mix(&mut hasher, std::mem::discriminant(&style.style));
                 mix(&mut hasher, std::mem::discriminant(&style.width));
                 mix(&mut hasher, style.letter_spacing.to_bits());
+                if style.language.is_some() {
+                    mix(&mut hasher, style.language);
+                }
                 mix(&mut hasher, style.line_height.map(|v| v.to_bits()));
                 mix(&mut hasher, std::mem::discriminant(wrap));
                 mix(&mut hasher, std::mem::discriminant(align));

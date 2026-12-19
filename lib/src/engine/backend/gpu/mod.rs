@@ -716,9 +716,31 @@ impl GpuBackend {
             }
             return Err(error);
         }
+        self.framebuffers_off = fbs;
+        self.scratch_off = Some(scratch);
+        self.scratch_off_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        self.color_image = Some(image);
+        self.depth_image = Some(depth);
+        self.physical = physical;
+        self.mirror = vec![self.background; count];
+        self.mirror_valid = true;
+        self.refresh_memory_stat();
+        Ok(())
+    }
+
+    fn ensure_readback_buffer(&mut self) -> GpuResult<()> {
+        if self.readback_buffer.is_some() {
+            return Ok(());
+        }
+        let bytes = self
+            .physical
+            .0
+            .checked_mul(self.physical.1)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| GpuError::Unsupported("readback too large".into()))?;
         let readback = GpuBuffer::create(
             &self.ctx,
-            (count * 4) as VkDeviceSize,
+            bytes as VkDeviceSize,
             VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             // HOST_CACHED matters: reading the copy back from
             // write-combining memory measured ~300 ms at
@@ -728,15 +750,7 @@ impl GpuBackend {
                 | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
                 | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
         )?;
-        self.framebuffers_off = fbs;
-        self.scratch_off = Some(scratch);
-        self.scratch_off_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        self.color_image = Some(image);
-        self.depth_image = Some(depth);
         self.readback_buffer = Some(readback);
-        self.physical = physical;
-        self.mirror = vec![self.background; count];
-        self.mirror_valid = true;
         self.refresh_memory_stat();
         Ok(())
     }
@@ -931,6 +945,24 @@ impl GpuBackend {
     fn unsupported(&mut self, op: &'static str) {
         self.stats.note_unsupported(op);
     }
+}
+
+fn content_fits(offset: (i32, i32), size: (u32, u32), extent: (u32, u32)) -> bool {
+    let fits = |origin, length, limit| {
+        u32::try_from(origin)
+            .ok()
+            .and_then(|start| start.checked_add(length))
+            .is_some_and(|end| end <= limit)
+    };
+    fits(offset.0, size.0, extent.0) && fits(offset.1, size.1, extent.1)
+}
+
+#[test]
+fn presented_content_bounds() {
+    assert!(content_fits((0, 24), (400, 776), (400, 800)));
+    assert!(!content_fits((0, 25), (400, 776), (400, 800)));
+    assert!(!content_fits((-1, 0), (400, 800), (400, 800)));
+    assert!(!content_fits((1, 0), (u32::MAX, 1), (u32::MAX, 1)));
 }
 
 impl Drop for GpuBackend {
@@ -3697,11 +3729,7 @@ impl GpuBackend {
         let placed = self.present_offset != (0, 0);
         let (width, height) = if placed {
             let (w, h) = (self.physical.0 as u32, self.physical.1 as u32);
-            if self.present_offset.0 < 0
-                || self.present_offset.1 < 0
-                || self.present_offset.0 as u32 + w > sc_width
-                || self.present_offset.1 as u32 + h > sc_height
-            {
+            if !content_fits(self.present_offset, (w, h), (sc_width, sc_height)) {
                 return;
             }
             (w, h)
@@ -7816,6 +7844,7 @@ impl GpuBackend {
         if self.color_image.is_none() || self.physical.0 == 0 || self.physical.1 == 0 {
             return Ok(());
         }
+        self.ensure_readback_buffer()?;
         // SAFETY: same invariants as execute_inner; the copy
         // source layout is the renderpass final layout.
         unsafe {
@@ -7832,7 +7861,7 @@ impl GpuBackend {
             let readback = self
                 .readback_buffer
                 .as_ref()
-                .expect("created with target")
+                .expect("readback buffer prepared")
                 .buffer;
             lib.dev(&lib.cmd_copy_image_to_buffer, "vkCmdCopyImageToBuffer")?(
                 cmd,
@@ -7875,7 +7904,10 @@ impl GpuBackend {
         // SAFETY: copy submission fenced+waited by caller;
         // buffer is host-visible/coherent/cached.
         unsafe {
-            let buffer = self.readback_buffer.as_mut().expect("created with target");
+            let buffer = self
+                .readback_buffer
+                .as_mut()
+                .expect("readback buffer prepared");
             let mapped = buffer.map(&self.ctx)?;
             let bytes = std::slice::from_raw_parts(mapped, self.mirror.len() * 4);
             for (pixel, rgba) in self.mirror.iter_mut().zip(bytes.as_chunks::<4>().0) {
@@ -7910,9 +7942,21 @@ impl GpuBackend {
                 self.idle();
                 self.recreate_swapchain()?;
             }
+            self.ensure_readback_buffer()?;
             let sc = self.swapchain.as_ref().expect("present path");
             let image = sc.images[self.last_image_index];
-            let extent = sc.extent;
+            let mut copy = self.copy_region();
+            let (x, y) = self.present_offset;
+            if !content_fits(
+                self.present_offset,
+                (copy.image_extent.width, copy.image_extent.height),
+                (sc.extent.width, sc.extent.height),
+            ) {
+                return Err(GpuError::Unsupported(
+                    "readback outside presentation surface".into(),
+                ));
+            }
+            copy.image_offset = VkOffset3D { x, y, z: 0 };
             self.commands.begin(&self.ctx)?;
             let cmd = self.commands.buffer;
             let lib = &self.ctx.lib;
@@ -7954,27 +7998,10 @@ impl GpuBackend {
                 1,
                 &barrier_to_transfer,
             );
-            let copy = VkBufferImageCopy {
-                buffer_offset: 0,
-                buffer_row_length: 0,
-                buffer_image_height: 0,
-                image_subresource: VkImageSubresourceLayers {
-                    aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                },
-                image_offset: VkOffset3D { x: 0, y: 0, z: 0 },
-                image_extent: VkExtent3D {
-                    width: extent.width,
-                    height: extent.height,
-                    depth: 1,
-                },
-            };
             let readback = self
                 .readback_buffer
                 .as_ref()
-                .expect("created with target")
+                .expect("readback buffer prepared")
                 .buffer;
             lib.dev(&lib.cmd_copy_image_to_buffer, "vkCmdCopyImageToBuffer")?(
                 cmd,

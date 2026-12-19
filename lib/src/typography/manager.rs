@@ -138,6 +138,7 @@ struct LayoutCacheKey {
     /// entry text on hit; avoids a String alloc per lookup).
     text_hash: u64,
     text_len: u32,
+    language: Option<[u8; 4]>,
     size_bits: u32,
     weight: u16,
     style: u8,
@@ -179,6 +180,7 @@ fn layout_cache_key(
         font_id,
         text_hash: hasher.finish(),
         text_len: u32::try_from(text.len()).unwrap_or(u32::MAX),
+        language: style.language,
         size_bits: style.size.to_bits(),
         weight: style.weight.value(),
         style: match style.style {
@@ -494,7 +496,13 @@ impl FontManager {
             dirs.push(PathBuf::from(root).join("Fonts"));
         }
         let mut files = collect_font_files(dirs);
-        files.sort();
+        // Prefer regular faces before the registration cap is reached:
+        // large system families can have dozens of weights per script.
+        files.sort_by_cached_key(|path| {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let regular = name.ends_with("-Regular") || !name.contains('-');
+            (!regular, path.clone())
+        });
         // Filesystem sizes bound registration memory: skip
         // oversized faces (full CJK TTCs are .ttc and already
         // excluded by the .ttf filter above).
@@ -1045,6 +1053,39 @@ mod tests {
         );
         assert!(manager.register_unvalidated(font).is_err());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn localized_romanian_uses_distinct_programs_and_layouts() {
+        let manager = FontManager::with_builtin_fonts().unwrap();
+        let shape = |language| {
+            let style = TextStyle {
+                language,
+                style: super::super::FontStyle::Italic,
+                ..TextStyle::default()
+            };
+            manager
+                .layout(
+                    &FontFamily::Roboto,
+                    "ŞşŢţ",
+                    &style,
+                    &LayoutConfig::default(),
+                )
+                .unwrap()
+                .layout
+        };
+        let default = shape(None);
+        let romanian = shape(Some(*b"ROM "));
+        let ids = |layout: &LayoutResult| {
+            layout.lines[0]
+                .glyphs
+                .iter()
+                .map(|g| g.id)
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(ids(&default), ids(&romanian));
+        assert!(Arc::ptr_eq(&default, &shape(None)));
+        assert_eq!(ids(&default), ids(&shape(Some(*b"ZZZ "))));
     }
 
     #[test]

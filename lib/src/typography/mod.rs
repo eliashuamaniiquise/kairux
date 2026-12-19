@@ -1,3 +1,4 @@
+mod arabic;
 pub(crate) mod bidi;
 mod cache;
 mod family;
